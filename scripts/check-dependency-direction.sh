@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 status=0
-for crate in leaph-gql leaph-gql-keywords leaph-gql-macros leaph-gql-planner leaph-gql-value; do
+for crate in leaph-gql leaph-gql-keywords leaph-gql-macros leaph-gql-planner leaph-gql-value leaph-sql; do
   while read -r name _rest; do
     if [[ "$name" =~ $FORBIDDEN ]]; then
       echo "error: $crate depends on Internet Computer crate $name" >&2

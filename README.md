@@ -1,6 +1,6 @@
 # leaph
 
-The GQL (ISO/IEC 39075) language crates shared by [Gleaph](https://github.com/perforate-org/gleaph)
+The GQL (ISO/IEC 39075) and SQL language crates shared by [Gleaph](https://github.com/perforate-org/gleaph)
 and Oleaph. *leaph* is what the two names have in common.
 
 | Crate                | Path                  | What it owns                                                                 |
@@ -10,10 +10,16 @@ and Oleaph. *leaph* is what the two names have in common.
 | `leaph-gql-planner`  | `crates/gql-planner`  | Cost-based planner from the AST to a physical plan                           |
 | `leaph-gql-keywords` | `crates/gql-keywords` | Reserved and prereserved keywords, and the Gleaph dialect's qualified names  |
 | `leaph-gql-macros`   | `crates/gql-macros`   | `gql_extension!`, which registers a host's extension types and functions     |
+| `leaph-sql`          | `crates/sql`          | SQL front end: lowers SQL to the GQL AST so both languages share the planner |
 
 `leaph-gql-keywords` and `leaph-gql-macros` are internal to `leaph-gql`; depend on `leaph-gql`.
 
 Execution is not here: each database runs plans against its own storage.
+
+SQL and GQL are equal entry points to the same data. A vertex label reads as a table whose columns
+are its properties; `leaph-sql` parses SQL with `sqlparser` and lowers it to the GQL AST, so one
+planner serves both. On a point read (`benches/point_query.rs`) parsing, lowering and planning
+SQL takes about 16 µs against 12 µs for the same read written in GQL.
 
 ## Using it
 

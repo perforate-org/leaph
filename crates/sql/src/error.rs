@@ -1,0 +1,123 @@
+//! Why a SQL statement could not be planned.
+
+use std::fmt;
+
+use leaph_gql_planner::PlannerError;
+use sqlparser::parser::ParserError;
+
+/// A SQL statement that could not be lowered or planned.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum SqlError {
+    /// The text is not SQL.
+    #[error("SQL syntax error: {0}")]
+    Syntax(#[from] ParserError),
+    /// The text holds no statement, or more than one.
+    #[error("expected one SQL statement, found {found}")]
+    StatementCount {
+        /// How many statements the text holds.
+        found: usize,
+    },
+    /// The statement uses a construct this front end does not lower yet.
+    #[error("{construct} is not supported yet: {sql}")]
+    Unsupported {
+        /// What kind of construct it is.
+        construct: Construct,
+        /// The construct as SQL.
+        sql: String,
+    },
+    /// A column the table's label does not declare.
+    #[error("table {table} has no column {column}")]
+    UnknownColumn {
+        /// The table, as the query names it.
+        table: String,
+        /// The column, as the query names it.
+        column: String,
+    },
+    /// A column or table qualifier with no table to read it from.
+    #[error("no table in scope provides {name}")]
+    NoTable {
+        /// The name that needed a table.
+        name: String,
+    },
+    /// `*` over a table whose label declares no columns.
+    #[error("table {table} declares no columns, so {table}.* has nothing to expand to")]
+    NoColumns {
+        /// The table, as the query names it.
+        table: String,
+    },
+    /// A number literal no GQL numeric value holds.
+    #[error("number literal {0} is out of range")]
+    Number(String),
+    /// A `GROUP BY` key that the select list does not also return.
+    #[error("GROUP BY key {0} must also appear in the select list")]
+    UngroupedKey(String),
+    /// An `ORDER BY` position past the end of the select list.
+    #[error("ORDER BY position {0} is not in the select list")]
+    OrderPosition(String),
+    /// The GQL planner rejected the lowered statement.
+    #[error(transparent)]
+    Plan(#[from] PlannerError),
+}
+
+impl SqlError {
+    /// An [`SqlError::Unsupported`] for `sql`.
+    pub(crate) fn unsupported(construct: Construct, sql: &impl fmt::Display) -> Self {
+        Self::Unsupported {
+            construct,
+            sql: sql.to_string(),
+        }
+    }
+}
+
+/// A kind of SQL construct that is not lowered yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Construct {
+    /// A statement other than a query.
+    Statement,
+    /// A `WITH` clause.
+    With,
+    /// `UNION`, `INTERSECT`, `EXCEPT`, `VALUES` or a parenthesised query body.
+    QueryBody,
+    /// A join, or more than one table in `FROM`.
+    Join,
+    /// A `FROM` item other than a plain table name.
+    TableFactor,
+    /// A clause outside `SELECT … FROM … WHERE … GROUP BY … ORDER BY … LIMIT … OFFSET`.
+    Clause,
+    /// `DISTINCT ON`.
+    DistinctOn,
+    /// `HAVING`.
+    Having,
+    /// A subquery.
+    Subquery,
+    /// An expression form.
+    Expression,
+    /// A function.
+    Function,
+    /// A window (`OVER`).
+    Window,
+    /// A literal form.
+    Literal,
+}
+
+impl fmt::Display for Construct {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Statement => "this statement",
+            Self::With => "WITH",
+            Self::QueryBody => "this query body",
+            Self::Join => "a join",
+            Self::TableFactor => "this FROM item",
+            Self::Clause => "this clause",
+            Self::DistinctOn => "DISTINCT ON",
+            Self::Having => "HAVING",
+            Self::Subquery => "a subquery",
+            Self::Expression => "this expression",
+            Self::Function => "this function",
+            Self::Window => "a window function",
+            Self::Literal => "this literal",
+        })
+    }
+}

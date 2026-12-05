@@ -5,6 +5,7 @@ members = [
     "crates/gql-macros",
     "crates/gql-planner",
     "crates/gql-value",
+    "crates/sql",
 ]
 resolver = "3"
 
@@ -20,6 +21,7 @@ rust-version = "1.88"
 leaph-gql = { path = "crates/gql" }
 leaph-gql-keywords = { path = "crates/gql-keywords" }
 leaph-gql-macros = { path = "crates/gql-macros" }
+leaph-gql-planner = { path = "crates/gql-planner" }
 leaph-gql-value = { path = "crates/gql-value", default-features = false }
 
 base64 = "0.23"
@@ -34,6 +36,8 @@ rkyv = "0.8.18"
 rust_decimal = "1.42"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# `std` only: `recursive-protection` grows the stack through `stacker`, which a canister lacks.
+sqlparser = { version = "0.64", default-features = false, features = ["std"] }
 thiserror = "2"
 
 # Thresholds live in clippy.toml. Cargo does not allow a member to add its own `[lints]` entries
