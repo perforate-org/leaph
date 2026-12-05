@@ -5,7 +5,7 @@
 //!
 //! | Cypher | GQL |
 //! |---|---|
-//! | `MATCH`, `OPTIONAL MATCH` (with `WHERE`) | the same |
+//! | `MATCH`, `OPTIONAL MATCH` (with `WHERE`) | the same, in `DIFFERENT EDGES` mode |
 //! | `WITH items [ORDER BY] [SKIP] [LIMIT] [WHERE c]` | `RETURN items … NEXT FILTER c` |
 //! | `UNWIND list AS x` | `FOR x IN list` |
 //! | `RETURN [DISTINCT] items [ORDER BY] [SKIP] [LIMIT]` | the same |
@@ -26,9 +26,9 @@ mod functions;
 
 use crate::ast::{
     CompositeQueryExpr, Expr, ExprKind, FilterStatement, ForStatement, GqlProgram, InsertStatement,
-    IsOrColon, LinearQueryStatement, NextStatement, RemoveItem, RemoveStatement, ResultStatement,
-    SetItem, SetOp, SetStatement, SimpleQueryStatement, Statement, StatementBlock,
-    TransactionActivity,
+    IsOrColon, LinearQueryStatement, MatchMode, MatchModeEdgeKeyword, NextStatement, RemoveItem,
+    RemoveStatement, ResultStatement, SetItem, SetOp, SetStatement, SimpleQueryStatement,
+    Statement, StatementBlock, TransactionActivity,
 };
 use crate::error::GqlError;
 use crate::lexer::{self, Language};
@@ -242,9 +242,15 @@ impl Parser<'_> {
         if self.at_keyword("MATCH")
             || (self.at_keyword("OPTIONAL") && self.at_keyword_ahead(1, "MATCH"))
         {
-            return Ok(Some(SimpleQueryStatement::Match(
-                self.parse_match_statement()?,
-            )));
+            let mut statement = self.parse_match_statement()?;
+            // A Cypher MATCH never binds one relationship twice unless it says otherwise.
+            statement
+                .pattern
+                .match_mode
+                .get_or_insert(MatchMode::DifferentEdges {
+                    keyword: MatchModeEdgeKeyword::Relationships,
+                });
+            return Ok(Some(SimpleQueryStatement::Match(statement)));
         }
         if self.at_keyword("UNWIND") {
             return self.parse_unwind().map(Some);

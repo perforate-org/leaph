@@ -219,6 +219,9 @@ pub enum PlanOpWire {
     KeepBindings {
         bindings: Vec<String>,
     },
+    DistinctEdges {
+        edges: Vec<String>,
+    },
     Materialize {
         columns: Vec<ProjectColumnWire>,
         distinct: bool,

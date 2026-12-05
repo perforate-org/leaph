@@ -135,14 +135,7 @@ pub(crate) fn plan_match(
         .collect();
     // `REPEATABLE ELEMENTS` is the match mode this planner declares as its default (ISO/IEC 39075
     // leaves the implicit mode implementation-defined, ID086), so writing it out is a no-op here.
-    // `DIFFERENT EDGES` forbids one matched edge binding two edge variables (4.11.9) and needs a
-    // per-match edge-disjointness check this planner does not emit yet.
-    if let Some(MatchMode::DifferentEdges { .. }) = match_stmt.pattern.match_mode {
-        return Err(PlannerError::UnsupportedPattern(
-            "DIFFERENT EDGES match mode (per-match edge-disjointness, ISO 4.11.9) is not implemented"
-                .into(),
-        ));
-    }
+    // `DIFFERENT EDGES` (4.11.9) and `TRAIL` paths lower to `DistinctEdges` after the paths.
 
     // `plan_match` reads only the statistics from the shared inputs; the rest travel to the path builders.
     let stats = inputs.stats;
@@ -151,7 +144,8 @@ pub(crate) fn plan_match(
         optional: optional_node_vars,
     } = vars;
     let PlanOutput { ops, annotations } = output;
-    let pattern = &distribute_keep(&match_stmt.pattern);
+    let (pattern, distinct_scopes) = distinct_edges::prepare(distribute_keep(&match_stmt.pattern))?;
+    let pattern = &*pattern;
     let mut where_conjuncts: Vec<Expr> = pattern
         .where_clause
         .as_ref()
@@ -181,6 +175,7 @@ pub(crate) fn plan_match(
                 },
             )?;
         }
+        sub_ops.extend(distinct_scopes.ops());
         if !where_conjuncts.is_empty() {
             sub_ops.push(PlanOp::PropertyFilter {
                 predicates: where_conjuncts,
@@ -291,6 +286,7 @@ pub(crate) fn plan_match(
         annotations.optimizer.text_seed = None;
     }
 
+    ops.extend(distinct_scopes.ops());
     if !where_conjuncts.is_empty() {
         ops.push(PlanOp::PropertyFilter {
             predicates: where_conjuncts,
@@ -345,6 +341,7 @@ fn apply_graph_pattern_yield(
     ops.push(PlanOp::KeepBindings { bindings: kept });
 }
 
+mod distinct_edges;
 mod lower;
 mod term;
 

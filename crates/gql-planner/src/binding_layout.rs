@@ -274,6 +274,7 @@ fn register_op_bindings(op: &PlanOp, layout: &mut BindingLayout) {
             layout.insert_name(output.alias.clone());
         }
         PlanOp::Filter { .. }
+        | PlanOp::DistinctEdges { .. }
         | PlanOp::PropertyFilter { .. }
         | PlanOp::Sort { .. }
         | PlanOp::Limit { .. }

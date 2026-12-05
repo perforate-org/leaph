@@ -935,6 +935,18 @@ pub enum PlanOp {
         bindings: Vec<Str>,
     },
 
+    /// Drops each row in which one edge is bound twice among `edges` (ISO/IEC 39075:2024 4.11.9
+    /// `DIFFERENT EDGES`, and the `TRAIL` path mode).
+    ///
+    /// Each name binds one edge or, for a quantified edge, the group of edges it walked; every edge
+    /// of every listed binding counts, so a group that walks one edge twice is dropped too. A name
+    /// listed twice is one edge bound by two patterns, which always repeats. A name the row does not
+    /// bind (an unmatched branch of a pattern union) contributes no edge.
+    DistinctEdges {
+        /// The edge and edge-group bindings that must not share an edge, in pattern order.
+        edges: Vec<Str>,
+    },
+
     // ──── Pipeline boundaries ────
     /// Materialize: pipeline boundary between NEXT-chained statement blocks.
     /// Collects the current result set and re-exposes specified columns.
@@ -1128,7 +1140,7 @@ fn collect_label_uses_in_label_expr(expr: &LabelExpr, uses: &mut PlanLabelUses) 
 fn collect_label_uses_in_ops(ops: &[PlanOp], uses: &mut PlanLabelUses) {
     for op in ops {
         match op {
-            PlanOp::KeepBindings { .. } => {}
+            PlanOp::KeepBindings { .. } | PlanOp::DistinctEdges { .. } => {}
             PlanOp::NodeScan { label, .. } => {
                 if let Some(label) = label {
                     uses.add_node(label, LabelUseIntent::ReadExisting);

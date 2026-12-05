@@ -241,6 +241,10 @@ fn format_property_projection(names: Option<&[Str]>) -> String {
 
 fn format_op(op: &PlanOp) -> String {
     match op {
+        PlanOp::DistinctEdges { edges } => {
+            let joined: Vec<&str> = edges.iter().map(AsRef::as_ref).collect();
+            format!("DistinctEdges({})", joined.join(", "))
+        }
         PlanOp::KeepBindings { bindings } => {
             let joined: Vec<&str> = bindings.iter().map(AsRef::as_ref).collect();
             format!("KeepBindings({})", joined.join(", "))

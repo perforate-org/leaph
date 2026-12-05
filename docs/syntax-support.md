@@ -58,9 +58,9 @@ not a comment. Function names GQL spells differently are renamed (`toUpper`, `co
 
 - **Refused at parse:** `MERGE`, `CALL`, `FOREACH`, `LOAD CSV`, `USE`, `id()` (use `elementId()`),
   `SET n += <anything but a map literal>`, and `WITH` inside a `UNION` branch.
-- **Differs from Cypher:** a Cypher `MATCH` never binds one relationship twice; GQL's default
-  match mode may, and the planner does not yet plan `DIFFERENT EDGES`, so a pattern that could
-  walk one relationship twice can return rows Cypher would not.
+- **Relationship uniqueness:** a Cypher `MATCH` never binds one relationship twice, so it is
+  planned in `DIFFERENT EDGES` mode: a `DistinctEdges` step drops rows that bind one edge to two
+  edge variables (variable-length groups included). Paths under `shortestPath(…)` are not checked.
 
 ## Variables cannot be rebound
 
@@ -72,9 +72,10 @@ reads only the incoming working record, not an earlier item of the same list (§
 
 ## Not supported
 
-- **Plan-rejected:** `DIFFERENT EDGES`; path modes `TRAIL`/`SIMPLE`/`ACYCLIC` and path variables
-  declared with a mode; `ALL`/`ANY` non-shortest path searches; a path count given as a parameter
-  (`SHORTEST $k`); ambient `SET`/`REMOVE`/`DELETE`; `CREATE`/`DROP SCHEMA`.
+- **Plan-rejected:** path modes `SIMPLE`/`ACYCLIC`, `TRAIL` on a shortest-path search or written
+  `TRAIL PATH`, and path variables declared with a mode; `DIFFERENT EDGES` over quantified
+  parenthesized paths or mixed with a shortest-path search; `ALL`/`ANY` non-shortest path
+  searches; a path count given as a parameter (`SHORTEST $k`); ambient `SET`/`REMOVE`/`DELETE`; `CREATE`/`DROP SCHEMA`.
 - **Catalog-rejected:** `CREATE GRAPH TYPE ... LIKE <graph>` and `AS COPY OF` sources
   ([ADR 0013](https://github.com/perforate-org/gleaph/blob/main/design/adr/0013-gql-graph-type-catalog-on-router.md)).
 - **Exec-rejected:** the predicates `IS TYPED`, `IS NORMALIZED`, `IS DIRECTED`, `ALL_DIFFERENT`,

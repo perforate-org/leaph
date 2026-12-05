@@ -9195,13 +9195,6 @@ struct PlanRejectCase {
 
 const PLAN_REJECTIONS: &[PlanRejectCase] = &[
     PlanRejectCase {
-        id: "s16.4-match-mode-different-edges",
-        input: "MATCH DIFFERENT EDGES (a)-[e]->(b) RETURN a",
-        entry: Entry::Query,
-        variant: Variant::Pattern,
-        fragment: "DIFFERENT EDGES match mode",
-    },
-    PlanRejectCase {
         id: "s16.6-path-mode-qualified-shortest",
         input: "MATCH ANY SHORTEST WALK (a)-[e]->{1,2}(b) RETURN a",
         entry: Entry::Query,
