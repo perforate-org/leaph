@@ -60,23 +60,30 @@ impl<'a> Scope<'a> {
         }
     }
 
-    /// The unqualified column `column`, read from the one table that can have it: a table of
-    /// this query, or else one of an enclosing query.
-    fn column(self, column: String) -> Result<Expr, SqlError> {
-        let mut candidates = self.tables.iter().filter(|table| table.may_have(&column));
+    /// The column `column` of the table `table` names, or else, unqualified, of the one table
+    /// that can have it: a table of this query, or else one of an enclosing query; with its
+    /// name as the table spells it.
+    pub(crate) fn column(
+        self,
+        table: Option<&String>,
+        column: &sql::Name,
+    ) -> Result<(Expr, String), SqlError> {
+        if let Some(table) = table {
+            return self.table(table.clone())?.column(column);
+        }
+        let mut candidates = self.tables.iter().filter(|table| table.may_have(column));
         match (candidates.next(), candidates.next()) {
             (Some(table), None) => table.column(column),
-            (Some(_), Some(_)) => Err(SqlError::AmbiguousColumn(column)),
+            (Some(_), Some(_)) => Err(SqlError::AmbiguousColumn(column.written.clone())),
             (None, _) => {
-                if let Some(found) = self
-                    .outer
-                    .and_then(|outer| outer.column(column.clone()).ok())
-                {
+                if let Some(found) = self.outer.and_then(|outer| outer.column(None, column).ok()) {
                     return Ok(found);
                 }
                 match self.tables {
                     [table] => table.column(column),
-                    _ => Err(SqlError::NoTable { name: column }),
+                    _ => Err(SqlError::NoTable {
+                        name: column.written.clone(),
+                    }),
                 }
             }
         }
@@ -103,14 +110,9 @@ impl<'a> Scope<'a> {
     /// `sql` as a GQL expression.
     pub(crate) fn expr(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
         let kind = match &sql.kind {
-            sql::ExprKind::Column {
-                table: None,
-                column,
-            } => return self.column(column.clone()),
-            sql::ExprKind::Column {
-                table: Some(table),
-                column,
-            } => return self.table(table.clone())?.column(column.clone()),
+            sql::ExprKind::Column { table, column } => {
+                return self.column(table.as_ref(), column).map(|(expr, _)| expr);
+            }
             sql::ExprKind::Literal(value) => ExprKind::Literal(value.clone()),
             sql::ExprKind::Parameter(name) => ExprKind::Parameter(name.clone()),
             sql::ExprKind::Paren(inner) => ExprKind::Paren(self.boxed(inner)?),

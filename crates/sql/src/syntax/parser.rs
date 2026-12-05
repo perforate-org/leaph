@@ -11,7 +11,7 @@ use leaph_gql::ast::{
 };
 
 use super::ast::{
-    Argument, Delete, Duplicates, Expr, ExprKind, FromItem, Function, Insert, Join, JoinKind,
+    Argument, Delete, Duplicates, Expr, ExprKind, FromItem, Function, Insert, Join, JoinKind, Name,
     Negation, Operator, OrderKey, Query, SelectItem, Statement, TableRef, TableSource, Update,
 };
 use super::lexer::{self, Kind, Symbol, Token};
@@ -282,6 +282,25 @@ impl Parser<'_> {
         }
     }
 
+    /// A name the catalog resolves, which must come next, with its spelling as written.
+    fn catalog_name(&mut self) -> Result<Name, SqlError> {
+        let start = match self.tokens.get(self.next) {
+            Some(Token {
+                kind: Kind::Word(_),
+                start,
+                ..
+            }) => Some(*start),
+            _ => None,
+        };
+        let folded = self.name()?;
+        // Folding changes only ASCII letters, so the written name is as long as the folded one.
+        let written = start
+            .and_then(|start| Some((start, start.checked_add(folded.len())?)))
+            .and_then(|(start, end)| self.sql.get(start..end))
+            .map_or_else(|| folded.clone(), str::to_owned);
+        Ok(Name { folded, written })
+    }
+
     /// `item, item, …`, at least one.
     fn list<T>(
         &mut self,
@@ -509,9 +528,9 @@ impl Parser<'_> {
             } else if self.is_symbol(Symbol::Open) || self.is_any(&["lateral", "only"]) {
                 return Err(self.unsupported(Construct::TableFactor));
             } else {
-                let first = self.name()?;
+                let first = self.catalog_name()?;
                 let (graph, label) = if self.eat_symbol(Symbol::Dot) {
-                    (Some(first), self.name()?)
+                    (Some(first.folded), self.catalog_name()?)
                 } else {
                     (None, first)
                 };
@@ -574,9 +593,9 @@ impl Parser<'_> {
         self.expect("insert")?;
         self.expect("into")?;
         let at = self.at();
-        let first = self.name()?;
+        let first = self.catalog_name()?;
         let (graph, label) = if self.eat_symbol(Symbol::Dot) {
-            (Some(first), self.name()?)
+            (Some(first.folded), self.catalog_name()?)
         } else {
             (None, first)
         };
@@ -587,7 +606,7 @@ impl Parser<'_> {
             alias,
         };
         let columns = if self.eat_symbol(Symbol::Open) {
-            let columns = self.list(Self::name)?;
+            let columns = self.list(Self::catalog_name)?;
             self.expect_symbol(Symbol::Close, ")")?;
             columns
         } else {
@@ -619,7 +638,7 @@ impl Parser<'_> {
             if parser.is_symbol(Symbol::Open) {
                 return Err(parser.unsupported(Construct::Clause));
             }
-            let column = parser.name()?;
+            let column = parser.catalog_name()?;
             if parser.is_symbol(Symbol::Dot) {
                 return Err(parser.unsupported(Construct::Clause));
             }
@@ -1060,12 +1079,12 @@ impl Parser<'_> {
 
     /// A column `[table.]column` or a call `name(…)`, beginning at `at`.
     fn named(&mut self, at: Location) -> Result<Expr, SqlError> {
-        let first = self.name()?;
+        let first = self.catalog_name()?;
         if self.is_symbol(Symbol::Open) {
-            return self.call(first, at);
+            return self.call(first.folded, at);
         }
         let kind = if self.eat_symbol(Symbol::Dot) {
-            let column = self.name()?;
+            let column = self.catalog_name()?;
             if self.is_symbol(Symbol::Open) {
                 return Err(SqlError::unsupported(Construct::Function, at));
             }
@@ -1073,7 +1092,7 @@ impl Parser<'_> {
                 return Err(SqlError::unsupported(Construct::Expression, at));
             }
             ExprKind::Column {
-                table: Some(first),
+                table: Some(first.folded),
                 column,
             }
         } else {

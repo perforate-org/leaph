@@ -43,6 +43,9 @@ pub enum SqlError {
     /// An unqualified column that more than one table in scope can have.
     #[error("column {0} is ambiguous: qualify it with its table")]
     AmbiguousColumn(String),
+    /// A name the catalog holds in more than one spelling that differ only in case.
+    #[error("{0} names more than one label or column that differ only in case: quote it")]
+    AmbiguousName(String),
     /// Two tables in `FROM` read by the same name.
     #[error("table name {0} is given more than once in FROM: give one an alias")]
     DuplicateTable(String),

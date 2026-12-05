@@ -26,9 +26,19 @@ fn quoted_names_keep_their_case() {
 }
 
 #[test]
+fn names_the_catalog_does_not_hold_are_read_as_written() {
+    let gql = lowered("SELECT firstName FROM Person AS P WHERE p.Age > 1");
+    assert!(gql.contains("Name(\"Person\")"), "{gql}");
+    assert!(gql.contains("\"firstName\""), "{gql}");
+    assert!(gql.contains("\"Age\""), "{gql}");
+    // The table's own name folds, as SQL folds every name it defines.
+    assert!(gql.contains("Variable(\"p\")"), "{gql}");
+}
+
+#[test]
 fn keywords_are_read_in_any_case_and_trailing_semicolons_are_allowed() {
     assert_eq!(
-        lowered("select NAME from PERSON where AGE >= 1 order by NAME limit all offset 2 rows;;"),
+        lowered("select name from person where age >= 1 order by name limit all offset 2 rows;;"),
         lowered("SELECT name FROM person WHERE age >= 1 ORDER BY name OFFSET 2"),
     );
 }

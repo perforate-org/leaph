@@ -106,27 +106,34 @@ impl Table {
                     source: graph_source(table)?,
                 })
             }
-            sql::TableSource::Named { graph, label } => Ok(Self::label(
-                graph.clone(),
-                label.clone(),
-                relation.alias.clone(),
-                schema,
-                naming,
-            )),
+            sql::TableSource::Named { graph, label } => {
+                Self::label(graph.clone(), label, relation.alias.clone(), schema, naming)
+            }
         }
     }
 
     /// The vertex label `label`, in `graph` when the query names one, read by `alias` or else
     /// by the label.
+    ///
+    /// The label is the one the schema knows by that name in any case, or else the name as
+    /// written.
     fn label(
         graph: Option<String>,
-        label: String,
+        label: &sql::Name,
         alias: Option<String>,
         schema: &dyn PropertySchema,
         naming: Naming,
-    ) -> Self {
-        let name = alias.unwrap_or_else(|| label.clone());
+    ) -> Result<Self, SqlError> {
+        let name = alias.unwrap_or_else(|| label.folded.clone());
         let variable = naming.variable(&name);
+        let label = one_of(
+            schema
+                .node_labels()
+                .into_iter()
+                .filter(|known| label.names(known)),
+            label,
+        )?
+        .unwrap_or_else(|| label.written.clone());
         let declared: Vec<String> = schema
             .node_property_types(std::slice::from_ref(&label))
             .into_iter()
@@ -137,7 +144,7 @@ impl Table {
         } else {
             Columns::Declared(declared)
         };
-        Self {
+        Ok(Self {
             name,
             variable,
             source: Source::Label {
@@ -145,7 +152,7 @@ impl Table {
                 graph: graph.map(|graph| ObjectName { parts: vec![graph] }),
                 columns,
             },
-        }
+        })
     }
 
     /// The `INSERT` that adds one vertex per row, each row the properties to give it, inside
@@ -178,16 +185,16 @@ impl Table {
     }
 
     /// The `MATCH` that binds the rows a vertex `UPDATE` or `DELETE` changes, followed by
-    /// `change`, which reads them by this table's variable.
+    /// `change`, which reads them by this table's variable and label.
     pub(crate) fn into_change(
         self,
         filter: Option<Expr>,
-        change: impl FnOnce(String) -> Vec<SimpleQueryStatement>,
+        change: impl FnOnce(String, String) -> Vec<SimpleQueryStatement>,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
-        if self.is_graph_table() {
+        let Source::Label { label, .. } = &self.source else {
             return Err(SqlError::NotLabel(self.name));
-        }
-        let changes = change(self.variable.clone());
+        };
+        let changes = change(self.variable.clone(), label.clone());
         let mut parts = vec![self.into_match(filter, Presence::Required)];
         parts.extend(changes);
         Ok(parts)
@@ -200,48 +207,63 @@ impl Table {
 
     /// Whether this table can have a column named `column`: a label whose schema declares
     /// nothing can have any.
-    pub(crate) fn may_have(&self, column: &str) -> bool {
+    pub(crate) fn may_have(&self, column: &sql::Name) -> bool {
         match &self.source {
             Source::Label {
                 columns: Columns::Declared(declared),
                 ..
-            } => declared.iter().any(|declared| declared == column),
+            } => declared.iter().any(|declared| column.names(declared)),
             Source::Label {
                 columns: Columns::Open,
                 ..
             } => true,
-            Source::Graph { columns, .. } => columns.iter().any(|(name, _)| name == column),
+            Source::Graph { columns, .. } => columns.iter().any(|(name, _)| column.names(name)),
         }
     }
 
-    /// Whether this is a graph table, whose pattern binds variables of its own.
-    pub(crate) fn is_graph_table(&self) -> bool {
-        matches!(self.source, Source::Graph { .. })
-    }
-
-    /// The column `column` of this table.
+    /// The column `column` of this table and its name as the table spells it.
     ///
     /// A graph table's column is its `COLUMNS` expression itself, so the pattern's variables
-    /// stay hidden from the query and the planner sees the properties the column reads.
-    pub(crate) fn column(&self, column: String) -> Result<Expr, SqlError> {
+    /// stay hidden from the query and the planner sees the properties the column reads. A
+    /// label's column is a property: one the schema declares by that name in any case, or, when
+    /// the schema declares none, the property named as written.
+    pub(crate) fn column(&self, column: &sql::Name) -> Result<(Expr, String), SqlError> {
         let unknown = || SqlError::UnknownColumn {
             table: self.name.clone(),
-            column: column.clone(),
+            column: column.written.clone(),
+        };
+        let property = |property: String| {
+            let read = Expr::new(ExprKind::PropertyAccess {
+                expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
+                property: property.clone(),
+            });
+            (read, property)
         };
         match &self.source {
             Source::Label {
                 columns: Columns::Declared(declared),
                 ..
-            } if !declared.contains(&column) => Err(unknown()),
-            Source::Label { .. } => Ok(Expr::new(ExprKind::PropertyAccess {
-                expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
-                property: column,
-            })),
-            Source::Graph { columns, .. } => columns
-                .iter()
-                .find(|(name, _)| *name == column)
-                .map(|(_, expr)| expr.clone())
-                .ok_or_else(unknown),
+            } => one_of(
+                declared
+                    .iter()
+                    .filter(|declared| column.names(declared))
+                    .cloned(),
+                column,
+            )?
+            .map(property)
+            .ok_or_else(unknown),
+            Source::Label {
+                columns: Columns::Open,
+                ..
+            } => Ok(property(column.written.clone())),
+            Source::Graph { columns, .. } => one_of(
+                columns
+                    .iter()
+                    .filter(|(name, _)| column.names(name))
+                    .map(|(name, expr)| (expr.clone(), name.clone())),
+                column,
+            )?
+            .ok_or_else(unknown),
         }
     }
 
@@ -252,10 +274,16 @@ impl Table {
             Source::Label {
                 columns: Columns::Declared(declared),
                 ..
-            } => declared
+            } => Ok(declared
                 .iter()
-                .map(|column| Ok((self.column(column.clone())?, column.clone())))
-                .collect(),
+                .map(|column| {
+                    let read = Expr::new(ExprKind::PropertyAccess {
+                        expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
+                        property: column.clone(),
+                    });
+                    (read, column.clone())
+                })
+                .collect()),
             Source::Label {
                 columns: Columns::Open,
                 ..
@@ -295,6 +323,14 @@ impl Table {
             yield_items: None,
         });
         in_graph(graph, matched)
+    }
+}
+
+/// The one of `found` that `name` names, if any; more than one is ambiguous.
+fn one_of<T>(mut found: impl Iterator<Item = T>, name: &sql::Name) -> Result<Option<T>, SqlError> {
+    match (found.next(), found.next()) {
+        (first, None) => Ok(first),
+        (_, Some(_)) => Err(SqlError::AmbiguousName(name.written.clone())),
     }
 }
 
@@ -364,7 +400,10 @@ fn graph_source(table: &GraphTable) -> Result<Source, SqlError> {
             (None, ExprKind::Variable(variable)) => variable.clone(),
             (None, _) => return Err(SqlError::UnnamedColumn(position)),
         };
-        if columns.iter().any(|(seen, _)| *seen == name) {
+        if columns
+            .iter()
+            .any(|(seen, _)| seen.eq_ignore_ascii_case(&name))
+        {
             return Err(SqlError::DuplicateColumn(name));
         }
         columns.push((name, item.expr.clone()));
