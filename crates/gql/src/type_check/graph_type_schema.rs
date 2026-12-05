@@ -134,7 +134,35 @@ impl GraphTypePropertySchema {
             }
         }
 
+        s.refuse_names_differing_only_in_case()?;
         Ok(s)
+    }
+
+    /// Refuses two node labels, or two properties of one node label, that differ only in ASCII
+    /// case: a front end that reads names without regard to case (SQL) could not tell them
+    /// apart.
+    fn refuse_names_differing_only_in_case(&self) -> Result<(), String> {
+        let clash = |names: &mut dyn Iterator<Item = &String>| {
+            let mut seen: Vec<&String> = Vec::new();
+            for name in names {
+                if let Some(earlier) = seen.iter().find(|seen| seen.eq_ignore_ascii_case(name)) {
+                    return Some(format!("`{earlier}` and `{name}`"));
+                }
+                seen.push(name);
+            }
+            None
+        };
+        if let Some(pair) = clash(&mut self.node_properties.keys()) {
+            return Err(format!("node labels {pair} differ only in case"));
+        }
+        for (label, properties) in &self.node_properties {
+            if let Some(pair) = clash(&mut properties.iter().map(|(name, _, _)| name)) {
+                return Err(format!(
+                    "properties {pair} of node label `{label}` differ only in case"
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -213,6 +241,10 @@ fn resolve_node_type_name(
 }
 
 impl PropertySchema for GraphTypePropertySchema {
+    fn node_labels(&self) -> Vec<String> {
+        self.node_properties.keys().cloned().collect()
+    }
+
     fn node_property_types(&self, labels: &[String]) -> Vec<PropertyTypeSpec> {
         let mut properties = Vec::new();
         for label in labels {
@@ -261,6 +293,22 @@ mod tests {
             label_set: None,
             properties: vec![],
         })
+    }
+
+    #[test]
+    fn node_labels_that_differ_only_in_case_fail() {
+        let def = GraphTypeDefinition {
+            span: Span::DUMMY,
+            elements: vec![node_named("Person"), node_named("PERSON")],
+        };
+        let err = GraphTypePropertySchema::try_from_definition(&def).unwrap_err();
+        assert!(err.contains("differ only in case"), "{err}");
+        let def = GraphTypeDefinition {
+            span: Span::DUMMY,
+            elements: vec![node_named("Person"), node_named("Tag")],
+        };
+        let schema = GraphTypePropertySchema::try_from_definition(&def).unwrap();
+        assert_eq!(schema.node_labels(), ["Person", "Tag"]);
     }
 
     #[test]
