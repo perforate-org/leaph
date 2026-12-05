@@ -1,11 +1,27 @@
 use leaph_gql::ast::*;
-use leaph_gql::type_check::BindingKind;
+use leaph_gql::type_check::{BindingKind, PropertySchema};
 
 use crate::plan::*;
+
+/// The declared defaults of the properties `assigned` leaves unset, as assignments.
+fn defaults_left_unset(
+    defaults: Vec<(String, Expr)>,
+    assigned: &[PropertyAssignment],
+) -> impl Iterator<Item = PropertyAssignment> {
+    let assigned: Vec<Str> = assigned.iter().map(|a| a.name.clone()).collect();
+    defaults
+        .into_iter()
+        .filter(move |(name, _)| !assigned.iter().any(|taken| &**taken == name.as_str()))
+        .map(|(name, value)| PropertyAssignment {
+            name: name.into(),
+            value,
+        })
+}
 
 pub(super) fn plan_insert(
     insert_stmt: &InsertStatement,
     binding_kinds: &std::collections::BTreeMap<String, BindingKind>,
+    schema: &dyn PropertySchema,
     ops: &mut Vec<PlanOp>,
     _annotations: &mut PlanAnnotations,
 ) {
@@ -42,7 +58,7 @@ pub(super) fn plan_insert(
                 {
                     continue;
                 }
-                let props: Vec<PropertyAssignment> = node
+                let mut props: Vec<PropertyAssignment> = node
                     .properties
                     .iter()
                     .map(|p| PropertyAssignment {
@@ -50,6 +66,10 @@ pub(super) fn plan_insert(
                         value: p.value.clone(),
                     })
                     .collect();
+                let defaults =
+                    defaults_left_unset(schema.node_property_defaults(&node.labels), &props)
+                        .collect::<Vec<_>>();
+                props.extend(defaults);
                 ops.push(PlanOp::InsertVertex {
                     variable: Some(Str::from(var.as_str())),
                     labels: node
@@ -79,7 +99,7 @@ pub(super) fn plan_insert(
                     .find_map(|(node_index, node_var)| (*node_index > i).then_some(node_var))
                     .cloned()
                     .unwrap_or_else(|| format!("__insert_dst_{i}"));
-                let props: Vec<PropertyAssignment> = edge
+                let mut props: Vec<PropertyAssignment> = edge
                     .properties
                     .iter()
                     .map(|p| PropertyAssignment {
@@ -87,6 +107,12 @@ pub(super) fn plan_insert(
                         value: p.value.clone(),
                     })
                     .collect();
+                if let Some(label) = edge.labels.first() {
+                    let defaults =
+                        defaults_left_unset(schema.edge_property_defaults(label), &props)
+                            .collect::<Vec<_>>();
+                    props.extend(defaults);
+                }
                 ops.push(PlanOp::InsertEdge {
                     variable: Some(Str::from(var.as_str())),
                     src: Str::from(src.as_str()),
@@ -107,10 +133,11 @@ pub(super) fn plan_insert(
 pub(super) fn plan_set(
     set_stmt: &SetStatement,
     _binding_kinds: &std::collections::BTreeMap<String, BindingKind>,
+    schema: &dyn PropertySchema,
     ops: &mut Vec<PlanOp>,
     _annotations: &mut PlanAnnotations,
 ) {
-    let items: Vec<SetPlanItem> = set_stmt
+    let mut items: Vec<SetPlanItem> = set_stmt
         .items
         .iter()
         .map(|item| match item {
@@ -143,8 +170,39 @@ pub(super) fn plan_set(
             },
         })
         .collect();
+    items.extend(label_defaults(&items, schema));
 
     ops.push(PlanOp::SetProperties { items });
+}
+
+/// For each label the items add to a vertex, its declared defaults of the properties the items
+/// do not set: `v.p = COALESCE(v.p, default)`, so a vertex that already has a value keeps it.
+fn label_defaults(items: &[SetPlanItem], schema: &dyn PropertySchema) -> Vec<SetPlanItem> {
+    let mut defaults: Vec<SetPlanItem> = Vec::new();
+    for item in items {
+        let SetPlanItem::Label { variable, label } = item else {
+            continue;
+        };
+        for (property, value) in schema.node_property_defaults(&[label.to_string()]) {
+            let set_already = items.iter().chain(&defaults).any(|other| {
+                matches!(other, SetPlanItem::Property { variable: v, property: p, .. }
+                    if v == variable && &**p == property.as_str())
+            });
+            if set_already {
+                continue;
+            }
+            let current = Expr::new(ExprKind::PropertyAccess {
+                expr: Box::new(Expr::var(&**variable)),
+                property: property.clone(),
+            });
+            defaults.push(SetPlanItem::Property {
+                variable: variable.clone(),
+                property: property.into(),
+                value: Expr::new(ExprKind::Coalesce(vec![current, value])),
+            });
+        }
+    }
+    defaults
 }
 
 pub(super) fn plan_remove(

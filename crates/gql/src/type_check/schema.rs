@@ -1,6 +1,6 @@
 //! Schema interface for property-type-aware type checking.
 
-use crate::ast::ValueType;
+use crate::ast::{Expr, ValueType};
 
 /// Abstract interface for schema-aware property type lookups.
 ///
@@ -12,6 +12,20 @@ pub trait PropertySchema {
     ///
     /// Each tuple is `(property_name, value_type, required)`.
     fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)>;
+
+    /// The declared default of each property of a vertex with `labels`, as `(property,
+    /// default)`: the planner writes it when an insert or a label added to a vertex leaves the
+    /// property unset. When labels declare the same property, the first label's default is
+    /// taken. The default declares none.
+    fn node_property_defaults(&self, _labels: &[String]) -> Vec<(String, Expr)> {
+        Vec::new()
+    }
+
+    /// The declared default of each property of an edge with `label`, as for
+    /// [`Self::node_property_defaults`].
+    fn edge_property_defaults(&self, _label: &str) -> Vec<(String, Expr)> {
+        Vec::new()
+    }
 
     /// Every node label the graph knows, declared or in use.
     ///
