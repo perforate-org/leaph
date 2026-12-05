@@ -24,6 +24,9 @@ plan-wire = [
     "leaph-gql/f256",
 ]
 cypher = ["leaph-gql/cypher"]
+# Plans Cypher read by `leaph_gql::parser::parse_cypher`; its tests check that a Cypher query
+# plans exactly as the GQL that means the same.
+opencypher = ["cypher", "leaph-gql/opencypher"]
 sql-compat = ["leaph-gql/sql-compat"]
 
 [dev-dependencies]

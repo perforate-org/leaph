@@ -54,6 +54,32 @@ pub fn tokenize_with_comments(input: &str) -> Result<TokenizeResult, GqlError> {
     })
 }
 
+/// Tokenizes an openCypher source string.
+///
+/// Cypher spells a few tokens differently from GQL, and this lexer gives each the GQL token that
+/// means the same: `"…"` is a string literal (in GQL a delimited identifier), `--` is an edge in
+/// any direction (in GQL a line comment), and `-->`, `<--` and `<-->` are the abbreviated edges
+/// GQL spells `->`, `<-` and `<->`.
+#[cfg(feature = "opencypher")]
+pub fn tokenize_cypher(input: &str) -> LexResult {
+    let mut lexer = Lexer::new(input);
+    lexer.language = Language::Cypher;
+    lexer.run()?;
+    Ok(lexer.tokens)
+}
+
+/// The language a source text is written in, where the two spell a token differently.
+#[cfg(feature = "opencypher")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Language {
+    /// ISO GQL.
+    #[default]
+    Gql,
+    /// openCypher.
+    Cypher,
+}
+
 /// Tokenizes and strips span information, returning bare tokens.
 /// Convenience for tests and simple use cases.
 pub fn tokenize_bare(input: &str) -> Result<Vec<Token>, GqlError> {
@@ -70,6 +96,8 @@ struct Lexer<'a> {
     pos: usize,
     tokens: Vec<Spanned>,
     comments: Vec<Comment>,
+    #[cfg(feature = "opencypher")]
+    language: Language,
 }
 
 impl<'a> Lexer<'a> {
@@ -80,6 +108,20 @@ impl<'a> Lexer<'a> {
             pos: 0,
             tokens: Vec::new(),
             comments: Vec::new(),
+            #[cfg(feature = "opencypher")]
+            language: Language::Gql,
+        }
+    }
+
+    /// Whether the source is Cypher, which spells some tokens differently.
+    fn is_cypher(&self) -> bool {
+        #[cfg(feature = "opencypher")]
+        {
+            self.language == Language::Cypher
+        }
+        #[cfg(not(feature = "opencypher"))]
+        {
+            false
         }
     }
 
@@ -109,7 +151,8 @@ impl<'a> Lexer<'a> {
             if self.pos + 1 < self.bytes.len() {
                 let a = self.bytes[self.pos];
                 let b = self.bytes[self.pos + 1];
-                if (a == b'/' && b == b'/') || (a == b'-' && b == b'-') {
+                // Cypher has no `--` comment: there `--` is an edge.
+                if (a == b'/' && b == b'/') || (a == b'-' && b == b'-' && !self.is_cypher()) {
                     let comment_start = self.pos;
                     #[cfg(feature = "gleaph")]
                     let is_doc = a == b'/'
@@ -352,6 +395,7 @@ impl<'a> Lexer<'a> {
 
             // ── String & byte literals ───────────────────────────────
             b'\'' => self.lex_string(start),
+            b'"' if self.is_cypher() => self.lex_string(start),
             b'"' => self.lex_double_quoted(start),
             b'`' => self.lex_backtick(start),
 
@@ -402,6 +446,17 @@ impl<'a> Lexer<'a> {
 
     /// Tokens starting with `<`: `<->`, `<-[`, `<-/`, `<-`, `<~[`, `<~/`, `<~`, `<=`, `<>`, `<`.
     fn lex_left_angle(&mut self, start: usize) -> Result<(), GqlError> {
+        // Cypher's `<-->` and `<--` are GQL's `<->` and `<-`.
+        if self.is_cypher() && self.peek(1) == Some(b'-') && self.peek(2) == Some(b'-') {
+            if self.peek(3) == Some(b'>') {
+                self.pos += 4;
+                self.emit(Token::LeftMinusRight, start);
+            } else {
+                self.pos += 3;
+                self.emit(Token::LeftArrow, start);
+            }
+            return Ok(());
+        }
         match self.peek(1) {
             Some(b'-') => match self.peek(2) {
                 Some(b'>') => {
@@ -482,6 +537,17 @@ impl<'a> Lexer<'a> {
 
     /// Tokens starting with `-`: `->`, `-[`, `-/`, `-`.
     fn lex_minus(&mut self, start: usize) -> Result<(), GqlError> {
+        // Cypher's `-->` and `--` are GQL's `->` and `-`.
+        if self.is_cypher() && self.peek(1) == Some(b'-') {
+            if self.peek(2) == Some(b'>') {
+                self.pos += 3;
+                self.emit(Token::RightArrow, start);
+            } else {
+                self.pos += 2;
+                self.emit(Token::Minus, start);
+            }
+            return Ok(());
+        }
         match self.peek(1) {
             Some(b'>') => {
                 self.pos += 2;
@@ -597,9 +663,10 @@ impl<'a> Lexer<'a> {
 
     // ── String literals ──────────────────────────────────────────────────
 
-    /// Lexes a single-quoted string: `'hello'`.
+    /// Lexes a quoted string: `'hello'`, or in Cypher also `"hello"`.
     fn lex_string(&mut self, start: usize) -> Result<(), GqlError> {
-        self.pos += 1; // skip opening '
+        let quote = self.bytes[self.pos];
+        self.pos += 1; // skip the opening quote
         let mut buf = String::new();
         loop {
             if self.pos >= self.bytes.len() {
@@ -607,10 +674,10 @@ impl<'a> Lexer<'a> {
             }
             let b = self.bytes[self.pos];
             match b {
-                b'\'' => {
-                    // Doubled quote ('') is an escape for literal '.
-                    if self.peek(1) == Some(b'\'') {
-                        buf.push('\'');
+                b if b == quote => {
+                    // A doubled quote is an escape for the quote itself.
+                    if self.peek(1) == Some(quote) {
+                        buf.push(char::from(quote));
                         self.pos += 2;
                     } else {
                         self.pos += 1;

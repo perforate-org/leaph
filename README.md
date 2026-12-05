@@ -24,6 +24,11 @@ On a point read (`benches/point_query.rs`) parsing, lowering and planning SQL ta
 against 12 µs for the same read written in GQL; a one-hop `GRAPH_TABLE` read takes about 31 µs
 against 18 µs.
 
+Cypher is a third entry point. With the `opencypher` feature, `leaph_gql::parser::parse_cypher`
+reads an openCypher query into the GQL AST that means the same, so it plans exactly as that GQL
+does (`crates/gql-planner/tests/cypher_plans.rs`). What it reads and refuses is in
+[docs/syntax-support.md](docs/syntax-support.md#cypher).
+
 ## Using it
 
 The crates are not published yet. Depend on them by git revision:

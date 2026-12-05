@@ -16,6 +16,9 @@ pub struct Parser<'a> {
     /// [`Parser::MAX_RECURSION_DEPTH`] via [`Parser::recurse`] so a maliciously
     /// nested input cannot overflow the native/wasm stack.
     depth: usize,
+    /// The language the tokens are written in.
+    #[cfg(feature = "opencypher")]
+    language: crate::lexer::Language,
 }
 
 impl<'a> Parser<'a> {
@@ -40,6 +43,31 @@ impl<'a> Parser<'a> {
             tokens,
             pos: 0,
             depth: 0,
+            #[cfg(feature = "opencypher")]
+            language: crate::lexer::Language::Gql,
+        }
+    }
+
+    /// Creates a parser over tokens written in `language`.
+    #[cfg(feature = "opencypher")]
+    #[must_use]
+    pub fn with_language(tokens: &'a [Spanned], language: crate::lexer::Language) -> Self {
+        Self {
+            language,
+            ..Self::new(tokens)
+        }
+    }
+
+    /// Whether the tokens are Cypher, whose grammar differs from GQL's in a few productions.
+    #[must_use]
+    pub fn is_cypher(&self) -> bool {
+        #[cfg(feature = "opencypher")]
+        {
+            self.language == crate::lexer::Language::Cypher
+        }
+        #[cfg(not(feature = "opencypher"))]
+        {
+            false
         }
     }
 

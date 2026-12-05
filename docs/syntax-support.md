@@ -46,6 +46,22 @@ Silent semantic degradation is not a class: a parsed clause either changes the p
 - In the `gleaph` dialect a property definition may end in `INLINE` (node or edge) and
   `DEFAULT <expr>`.
 
+## Cypher
+
+With the `opencypher` feature, `parser::parse_cypher` reads openCypher into the GQL AST. The table
+in `crates/gql/src/parser/cypher.rs` lists each clause and the GQL it becomes; `WITH` becomes
+`RETURN … NEXT`, `UNWIND` becomes `FOR`, `CREATE` becomes `INSERT`, and the Gleaph `SEARCH` clause
+reads as it does in GQL. Inside patterns `:A:B` is `:A&B`, `-[*1..3]->` is `-[]->{1,3}`, `--` is
+`-`, and `shortestPath(…)` is `ANY SHORTEST …`. `"…"` is a string literal, and `--` is an edge,
+not a comment. Function names GQL spells differently are renamed (`toUpper`, `collect`,
+`elementId`, `type`, `startNode`, `toInteger` and the other conversions).
+
+- **Refused at parse:** `MERGE`, `CALL`, `FOREACH`, `LOAD CSV`, `USE`, `id()` (use `elementId()`),
+  `SET n += <anything but a map literal>`, and `WITH` inside a `UNION` branch.
+- **Differs from Cypher:** a Cypher `MATCH` never binds one relationship twice; GQL's default
+  match mode may, and the planner does not yet plan `DIFFERENT EDGES`, so a pattern that could
+  walk one relationship twice can return rows Cypher would not.
+
 ## Variables cannot be rebound
 
 `LET`, `FOR` and `LET ... IN ... END` introduce variables, and a name already in scope is rejected,
