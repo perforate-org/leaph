@@ -5,7 +5,10 @@
 
 mod dml;
 mod expr;
+mod subquery;
 mod table;
+
+use std::cell::Cell;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
@@ -17,8 +20,9 @@ use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 
 use self::expr::Scope;
-use self::table::{Presence, Table};
-use crate::error::{Construct, SqlError};
+use self::subquery::Subqueries;
+use self::table::{Naming, Presence, Table};
+use crate::error::{Construct, Location, SqlError};
 use crate::syntax::ast as sql;
 
 /// The GQL statement that means `statement`.
@@ -52,11 +56,44 @@ fn linear(parts: Vec<SimpleQueryStatement>, result: Option<ResultStatement>) -> 
     }
 }
 
+/// Where a query is lowered: a statement, or a subquery inside another query.
+#[derive(Clone, Copy)]
+struct Nest<'a> {
+    /// The schema the tables are read with.
+    schema: &'a dyn PropertySchema,
+    /// The number the next subquery of the statement takes.
+    next: &'a Cell<usize>,
+    /// The scope of the query this one is a subquery of.
+    outer: Option<&'a Scope<'a>>,
+    /// The variables this query's tables bind.
+    naming: Naming,
+}
+
 /// A query: one `SELECT` with its `ORDER BY`, `LIMIT` and `OFFSET`.
 fn query(query: &sql::Query, schema: &dyn PropertySchema) -> Result<CompositeQueryExpr, SqlError> {
-    let from = From::lower(&query.from, schema)?;
-    let scope = Scope::new(&from.tables);
-    let selected = Selected::lower(&query.items, scope)?;
+    let next = Cell::new(0);
+    let nest = Nest {
+        schema,
+        next: &next,
+        outer: None,
+        naming: Naming::AsWritten,
+    };
+    query_in(query, nest, None)
+}
+
+/// `query` where `nest` says, its one column named `single` when given.
+fn query_in(
+    query: &sql::Query,
+    nest: Nest<'_>,
+    single: Option<String>,
+) -> Result<CompositeQueryExpr, SqlError> {
+    let from = From::lower(&query.from, nest)?;
+    let scope = Scope::nested(&from.tables, nest.outer);
+    let selecting = Subqueries::new(nest.schema, nest.next);
+    let mut selected = Selected::lower(&query.items, scope.lowering(&selecting))?;
+    if let Some(name) = single {
+        selected.name_single(name, query.at)?;
+    }
     let order_by = if query.order_by.is_empty() {
         None
     } else {
@@ -90,7 +127,7 @@ fn query(query: &sql::Query, schema: &dyn PropertySchema) -> Result<CompositeQue
         .as_ref()
         .map(|having| scope.expr(having))
         .transpose()?;
-    let parts = from.into_parts(query)?;
+    let parts = from.into_parts(query, nest, selecting.into_calls(), None)?;
     let body = ReturnBody::Items {
         items: selected.items,
         group_by,
@@ -125,6 +162,14 @@ struct Joined<'q> {
     on: Option<&'q sql::Expr>,
 }
 
+/// A condition a subquery adds to its own `WHERE`.
+struct Extra<'q> {
+    /// The expression of the subquery it reads.
+    reads: &'q sql::Expr,
+    /// The condition.
+    condition: Expr,
+}
+
 /// Where each condition of `ON` and `WHERE` is checked.
 struct Placed {
     /// The conditions each table's `MATCH` checks, by table index.
@@ -135,7 +180,7 @@ struct Placed {
 
 impl<'q> From<'q> {
     /// The tables of `from`, refusing a graph table joined with another table.
-    fn lower(from: &'q [sql::FromItem], schema: &dyn PropertySchema) -> Result<Self, SqlError> {
+    fn lower(from: &'q [sql::FromItem], nest: Nest<'_>) -> Result<Self, SqlError> {
         let mut lowered = Self {
             tables: Vec::new(),
             joins: Vec::new(),
@@ -155,7 +200,10 @@ impl<'q> From<'q> {
                 if matches!(table.source, sql::TableSource::Graph(_)) {
                     graph_table = Some(table.at);
                 }
-                lowered.push(Table::from_sql(table, schema)?, Joined { presence, on })?;
+                lowered.push(
+                    Table::from_sql(table, nest.schema, nest.naming)?,
+                    Joined { presence, on },
+                )?;
             }
         }
         if let Some(at) = graph_table
@@ -183,21 +231,28 @@ impl<'q> From<'q> {
         })
     }
 
-    /// Where each condition of every `ON` and of `filter` is checked.
+    /// Where each condition of every `ON`, of `filter` and `extra` is checked.
     ///
     /// A condition is checked by the first `MATCH` that is not optional and comes no earlier than
     /// every table it reads, so rows are dropped as soon as they can be; GQL plans each `MATCH`
     /// on its own, so a condition left until the end would not filter the tables it reads
     /// before the later ones are scanned. A `LEFT JOIN`'s `ON` stays with its `OPTIONAL MATCH`,
-    /// where it decides only whether that table matched.
-    fn place(&self, filter: Option<&sql::Expr>) -> Result<Placed, SqlError> {
+    /// where it decides only whether that table matched. A condition with a subquery is checked
+    /// at the end, once the subquery's call has bound its result.
+    fn place(
+        &self,
+        filter: Option<&sql::Expr>,
+        outer: Option<&Scope<'_>>,
+        filtering: &Subqueries<'_>,
+        extra: Option<Extra<'_>>,
+    ) -> Result<Placed, SqlError> {
         let mut placed = Placed {
             at: self.tables.iter().map(|_| Vec::new()).collect(),
             after: Vec::new(),
         };
         for (index, joined) in self.joins.iter().enumerate() {
             let Some(on) = joined.on else { continue };
-            let scope = Scope::new(self.through(index)?);
+            let scope = Scope::nested(self.through(index)?, outer);
             for condition in conjuncts(on) {
                 let lowered = scope.expr(condition)?;
                 match joined.presence {
@@ -206,42 +261,67 @@ impl<'q> From<'q> {
                             at.push(lowered);
                         }
                     }
-                    Presence::Required => self.put(&mut placed, condition, lowered, index)?,
+                    Presence::Required => {
+                        let from = self.reads_through(condition, &lowered, index, outer)?;
+                        self.put(&mut placed, lowered, from);
+                    }
                 }
             }
         }
+        let last = self.tables.len().checked_sub(1);
         if let Some(filter) = filter {
-            let Some(last) = self.tables.len().checked_sub(1) else {
+            let Some(last) = last else {
                 return Err(SqlError::NoTable {
                     name: String::from("WHERE"),
                 });
             };
-            let scope = Scope::new(&self.tables);
+            let scope = Scope::nested(&self.tables, outer);
             for condition in conjuncts(filter) {
-                let lowered = scope.expr(condition)?;
-                self.put(&mut placed, condition, lowered, last)?;
+                if condition.has_subquery() {
+                    placed
+                        .after
+                        .push(scope.lowering(filtering).condition(condition)?);
+                } else {
+                    let lowered = scope.expr(condition)?;
+                    let from = self.reads_through(condition, &lowered, last, outer)?;
+                    self.put(&mut placed, lowered, from);
+                }
+            }
+        }
+        if let Some(extra) = extra {
+            match last {
+                Some(last) => {
+                    let reads = Scope::nested(&self.tables, outer).expr(extra.reads)?;
+                    let from = self.reads_through(extra.reads, &reads, last, outer)?;
+                    self.put(&mut placed, extra.condition, from);
+                }
+                None => placed.after.push(extra.condition),
             }
         }
         Ok(placed)
     }
 
-    /// Puts `condition`, lowered as `lowered` over the tables through `last`, at the first
-    /// `MATCH` that may check it.
-    fn put(
+    /// The first table from which on `condition`, lowered as `lowered` over the tables through
+    /// `last`, reads only bound tables.
+    fn reads_through(
         &self,
-        placed: &mut Placed,
         condition: &sql::Expr,
-        lowered: Expr,
+        lowered: &Expr,
         last: usize,
-    ) -> Result<(), SqlError> {
-        let mut reads_through = last;
+        outer: Option<&Scope<'_>>,
+    ) -> Result<usize, SqlError> {
         for earlier in 0..last {
-            let scope = Scope::new(self.through(earlier)?);
-            if scope.expr(condition).is_ok_and(|expr| expr == lowered) {
-                reads_through = earlier;
-                break;
+            let scope = Scope::nested(self.through(earlier)?, outer);
+            if scope.expr(condition).is_ok_and(|expr| expr == *lowered) {
+                return Ok(earlier);
             }
         }
+        Ok(last)
+    }
+
+    /// Puts `condition`, which reads tables through the one at `reads_through`, at the first
+    /// `MATCH` that may check it.
+    fn put(&self, placed: &mut Placed, condition: Expr, reads_through: usize) {
         let checker = self
             .joins
             .iter()
@@ -250,17 +330,25 @@ impl<'q> From<'q> {
             .find(|(_, joined)| matches!(joined.presence, Presence::Required))
             .and_then(|(index, _)| placed.at.get_mut(index));
         match checker {
-            Some(at) => at.push(lowered),
-            None => placed.after.push(lowered),
+            Some(at) => at.push(condition),
+            None => placed.after.push(condition),
         }
-        Ok(())
     }
 
-    /// The statements that bind the rows of every table and keep those the `WHERE` of `select`
-    /// accepts: one `MATCH` per table in order (`OPTIONAL MATCH` for a `LEFT JOIN`), each
-    /// checking the conditions [`From::place`] gives it, then a `FILTER` for the rest.
-    fn into_parts(self, query: &sql::Query) -> Result<Vec<SimpleQueryStatement>, SqlError> {
-        let placed = match self.place(query.filter.as_ref()) {
+    /// The statements that bind the rows of every table and keep those the `WHERE` of `query`
+    /// (and `extra`) accepts: one `MATCH` per table in order (`OPTIONAL MATCH` for a
+    /// `LEFT JOIN`), each checking the conditions [`From::place`] gives it, the calls of the
+    /// subqueries in `WHERE`, a `FILTER` for the rest, then `selecting`, the calls of the
+    /// subqueries in the select list.
+    fn into_parts(
+        self,
+        query: &sql::Query,
+        nest: Nest<'_>,
+        selecting: Vec<SimpleQueryStatement>,
+        extra: Option<Extra<'_>>,
+    ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+        let filtering = Subqueries::new(nest.schema, nest.next);
+        let placed = match self.place(query.filter.as_ref(), nest.outer, &filtering, extra) {
             Err(SqlError::NoTable { .. }) if self.tables.is_empty() => {
                 return Err(SqlError::unsupported(Construct::Clause, query.at));
             }
@@ -273,6 +361,7 @@ impl<'q> From<'q> {
             .zip(placed.at)
             .map(|((table, joined), conditions)| table.into_match(all(conditions), joined.presence))
             .collect();
+        parts.extend(filtering.into_calls());
         if let Some(condition) = all(placed.after) {
             parts.push(SimpleQueryStatement::Filter(FilterStatement {
                 span: Span::DUMMY,
@@ -280,6 +369,7 @@ impl<'q> From<'q> {
                 condition,
             }));
         }
+        parts.extend(selecting);
         Ok(parts)
     }
 }
@@ -348,6 +438,17 @@ impl Selected {
             return Err(SqlError::DuplicateColumn(duplicate));
         }
         Ok(Self { items: lowered })
+    }
+
+    /// Names the one returned item `name`, as a scalar subquery returns its value.
+    fn name_single(&mut self, name: String, at: Location) -> Result<(), SqlError> {
+        match self.items.as_mut_slice() {
+            [item] => {
+                item.alias = Some(name);
+                Ok(())
+            }
+            _ => Err(SqlError::unsupported(Construct::Subquery, at)),
+        }
     }
 
     /// The alias of the returned item that `key` names or computes, if any.
@@ -447,6 +548,16 @@ fn column_name(expr: &sql::Expr) -> String {
         sql::ExprKind::Function(function) => function.name.clone(),
         sql::ExprKind::Paren(inner) | sql::ExprKind::Cast(inner, _) => column_name(inner),
         sql::ExprKind::Case { .. } => String::from("case"),
+        sql::ExprKind::Exists(_) => String::from("exists"),
+        sql::ExprKind::Subquery(query) => match query.items.as_slice() {
+            [
+                sql::SelectItem::Expr {
+                    alias: Some(alias), ..
+                },
+            ] => alias.clone(),
+            [sql::SelectItem::Expr { expr, alias: None }] => column_name(expr),
+            _ => String::from("?column?"),
+        },
         sql::ExprKind::Literal(_)
         | sql::ExprKind::Parameter(_)
         | sql::ExprKind::Not(_)
@@ -455,6 +566,7 @@ fn column_name(expr: &sql::Expr) -> String {
         | sql::ExprKind::IsNull(..)
         | sql::ExprKind::IsTruth(..)
         | sql::ExprKind::InList(..)
+        | sql::ExprKind::InQuery(..)
         | sql::ExprKind::Between { .. } => String::from("?column?"),
         #[cfg(feature = "cypher")]
         sql::ExprKind::Like { .. } => String::from("?column?"),

@@ -123,9 +123,9 @@ fn unsupported_forms_are_refused_where_they_begin() {
         ),
         ("SELECT ARRAY[1] FROM t", Construct::Expression, 8),
         (
-            "SELECT x FROM t WHERE EXISTS (SELECT 1)",
+            "SELECT x FROM t WHERE EXISTS (VALUES (1))",
             Construct::Subquery,
-            23,
+            31,
         ),
         ("SELECT DISTINCT ON (x) x FROM t", Construct::DistinctOn, 17),
         (

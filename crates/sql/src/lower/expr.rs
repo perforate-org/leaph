@@ -3,6 +3,7 @@
 use leaph_gql::ast::{AggregateFunc, CmpOp, Expr, ExprKind, WhenClause};
 use leaph_gql::token::Span;
 
+use super::subquery::Subqueries;
 use super::table::Table;
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast as sql;
@@ -12,12 +13,35 @@ use crate::syntax::ast as sql;
 pub(crate) struct Scope<'a> {
     /// The tables in `FROM` that are visible here, in order.
     tables: &'a [Table],
+    /// The scope of the query this one is a subquery of: its tables are visible here too,
+    /// behind this query's own.
+    outer: Option<&'a Scope<'a>>,
+    /// Where the subqueries of an expression here are lowered; `None` where SQL may have one
+    /// but this front end does not lower it.
+    subqueries: Option<&'a Subqueries<'a>>,
 }
 
 impl<'a> Scope<'a> {
     /// A scope over `tables`.
     pub(crate) fn new(tables: &'a [Table]) -> Self {
-        Self { tables }
+        Self::nested(tables, None)
+    }
+
+    /// A scope over `tables`, inside `outer` when it is a subquery's.
+    pub(crate) fn nested(tables: &'a [Table], outer: Option<&'a Scope<'a>>) -> Self {
+        Self {
+            tables,
+            outer,
+            subqueries: None,
+        }
+    }
+
+    /// This scope, lowering the subqueries of its expressions into `subqueries`.
+    pub(crate) fn lowering(self, subqueries: &'a Subqueries<'a>) -> Self {
+        Self {
+            subqueries: Some(subqueries),
+            ..self
+        }
     }
 
     /// The tables in scope, in order.
@@ -25,25 +49,55 @@ impl<'a> Scope<'a> {
         self.tables
     }
 
-    /// The table that `qualifier` names.
+    /// The table that `qualifier` names, here or else in an enclosing query.
     pub(crate) fn table(self, qualifier: String) -> Result<&'a Table, SqlError> {
-        self.tables
-            .iter()
-            .find(|table| table.name() == qualifier)
-            .ok_or(SqlError::NoTable { name: qualifier })
+        match self.tables.iter().find(|table| table.name() == qualifier) {
+            Some(table) => Ok(table),
+            None => match self.outer {
+                Some(outer) => outer.table(qualifier),
+                None => Err(SqlError::NoTable { name: qualifier }),
+            },
+        }
     }
 
-    /// The unqualified column `column`, read from the one table that can have it.
+    /// The unqualified column `column`, read from the one table that can have it: a table of
+    /// this query, or else one of an enclosing query.
     fn column(self, column: String) -> Result<Expr, SqlError> {
         let mut candidates = self.tables.iter().filter(|table| table.may_have(&column));
         match (candidates.next(), candidates.next()) {
             (Some(table), None) => table.column(column),
             (Some(_), Some(_)) => Err(SqlError::AmbiguousColumn(column)),
-            (None, _) => match self.tables {
-                [table] => table.column(column),
-                _ => Err(SqlError::NoTable { name: column }),
-            },
+            (None, _) => {
+                if let Some(found) = self
+                    .outer
+                    .and_then(|outer| outer.column(column.clone()).ok())
+                {
+                    return Ok(found);
+                }
+                match self.tables {
+                    [table] => table.column(column),
+                    _ => Err(SqlError::NoTable { name: column }),
+                }
+            }
         }
+    }
+
+    /// Where the subquery at `at` is lowered.
+    fn subqueries(self, at: &sql::Expr) -> Result<&'a Subqueries<'a>, SqlError> {
+        self.subqueries
+            .ok_or_else(|| SqlError::unsupported(Construct::Subquery, at.at))
+    }
+
+    /// `sql` as a condition that only needs to hold: as [`Scope::expr`], except that
+    /// `value IN (SELECT …)` becomes a semi-join, which never has to tell false from unknown.
+    pub(crate) fn condition(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
+        if let sql::ExprKind::InQuery(value, query, sql::Negation::Plain) = &sql.kind {
+            let value = self.expr(value)?;
+            return Ok(Expr::new(
+                self.subqueries(sql)?.semi_join(value, query, self)?,
+            ));
+        }
+        self.expr(sql)
     }
 
     /// `sql` as a GQL expression.
@@ -113,6 +167,13 @@ impl<'a> Scope<'a> {
                 expr: self.boxed(inner)?,
                 target: target.clone(),
             },
+            sql::ExprKind::Exists(query) => self.subqueries(sql)?.exists(query, self)?,
+            sql::ExprKind::InQuery(value, query, negation) => {
+                let value = self.expr(value)?;
+                self.subqueries(sql)?
+                    .in_query(value, query, *negation, self)?
+            }
+            sql::ExprKind::Subquery(query) => self.subqueries(sql)?.scalar(query, self)?,
             #[cfg(feature = "cypher")]
             sql::ExprKind::Like {
                 expr,
@@ -255,6 +316,11 @@ impl<'a> Scope<'a> {
     }
 }
 
+/// Whether the function called `name` (already folded) is an aggregate.
+pub(crate) fn is_aggregate(name: &str) -> bool {
+    matches!(Called::named(name), Some(Called::Aggregate(_)))
+}
+
 /// One argument of a call, lowered.
 enum Argument {
     /// `*`, as in `count(*)`.
@@ -342,7 +408,7 @@ impl Scalar {
 }
 
 /// `left op right`.
-fn compare(left: Expr, op: CmpOp, right: Expr) -> Expr {
+pub(crate) fn compare(left: Expr, op: CmpOp, right: Expr) -> Expr {
     Expr::new(ExprKind::Compare {
         left: Box::new(left),
         op,

@@ -384,6 +384,16 @@ impl Parser<'_> {
         })
     }
 
+    /// The `SELECT …)` of a subquery whose `(` is already read.
+    fn subquery(&mut self) -> Result<Query, SqlError> {
+        if !self.is_word(0, "select") {
+            return Err(self.unsupported(Construct::Subquery));
+        }
+        let query = self.query()?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        Ok(query)
+    }
+
     /// Whether `(` follows the next token, as after `ROLLUP` or `GROUPING SETS`.
     fn is_any_open_after(&self) -> bool {
         matches!(self.kind(1), Kind::Symbol(Symbol::Open)) || self.is_word(1, "sets")
@@ -747,12 +757,18 @@ impl Parser<'_> {
                 }
             } else if self.eat("in") {
                 self.expect_symbol(Symbol::Open, "(")?;
-                if self.is_any(&["select", "with", "values"]) {
-                    return Err(self.unsupported(Construct::Subquery));
+                if self.is_word(0, "select") {
+                    let query = self.query()?;
+                    self.expect_symbol(Symbol::Close, ")")?;
+                    ExprKind::InQuery(Box::new(left), Box::new(query), negation)
+                } else {
+                    if self.is_any(&["with", "values"]) {
+                        return Err(self.unsupported(Construct::Subquery));
+                    }
+                    let list = self.list(Self::expr)?;
+                    self.expect_symbol(Symbol::Close, ")")?;
+                    ExprKind::InList(Box::new(left), list, negation)
                 }
-                let list = self.list(Self::expr)?;
-                self.expect_symbol(Symbol::Close, ")")?;
-                ExprKind::InList(Box::new(left), list, negation)
             } else if self.is_any(&["like", "ilike"]) {
                 self.like(left, negation)?
             } else if self.is_word(0, "similar") {
@@ -856,15 +872,17 @@ impl Parser<'_> {
                 if matches!(self.kind(1), Kind::Word(word)
                     if ["select", "with", "values"].contains(&word.as_str()))
                 {
-                    return Err(self.unsupported(Construct::Subquery));
+                    self.bump();
+                    ExprKind::Subquery(Box::new(self.subquery()?))
+                } else {
+                    self.bump();
+                    let inner = self.expr()?;
+                    if self.is_symbol(Symbol::Comma) {
+                        return Err(SqlError::unsupported(Construct::Expression, at));
+                    }
+                    self.expect_symbol(Symbol::Close, ")")?;
+                    ExprKind::Paren(Box::new(inner))
                 }
-                self.bump();
-                let inner = self.expr()?;
-                if self.is_symbol(Symbol::Comma) {
-                    return Err(SqlError::unsupported(Construct::Expression, at));
-                }
-                self.expect_symbol(Symbol::Close, ")")?;
-                ExprKind::Paren(Box::new(inner))
             }
             Kind::Word(word) => match word.as_str() {
                 "null" => {
@@ -876,7 +894,11 @@ impl Parser<'_> {
                     self.bump();
                     ExprKind::Literal(Value::Bool(truth))
                 }
-                "exists" => return Err(self.unsupported(Construct::Subquery)),
+                "exists" if matches!(self.kind(1), Kind::Symbol(Symbol::Open)) => {
+                    self.bump();
+                    self.bump();
+                    ExprKind::Exists(Box::new(self.subquery()?))
+                }
                 "case" => {
                     self.bump();
                     self.case()?
