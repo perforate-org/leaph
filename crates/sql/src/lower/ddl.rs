@@ -1,0 +1,186 @@
+//! `CREATE TABLE`, `ALTER TABLE` and `DROP TABLE` as changes to the graph's schema.
+//!
+//! A table's name and its columns' names are stored as SQL folds them (`CREATE TABLE Person`
+//! declares `person`; a quoted name keeps its case). A name that refers to a declared label
+//! (an edge table's endpoints, the table an `ALTER` or `DROP` names) matches the catalog in any
+//! case, like every other name SQL reads.
+
+use leaph_gql::type_check::PropertySchema;
+
+use super::expr::Scope;
+use super::table::one_of;
+use crate::error::{Construct, SqlError};
+use crate::schema::{
+    AddColumn, Column, ColumnDefault, Connection, DropColumn, DropTable, EdgeShape, Nullability,
+    SchemaChange, Shape, Storage, Table, Uniqueness,
+};
+use crate::syntax::ast as sql;
+
+/// The columns every vertex table has without declaring them.
+const VERTEX_COLUMNS: &[&str] = &["id"];
+
+/// The columns every edge table has without declaring them.
+const EDGE_COLUMNS: &[&str] = &["id", "src", "dst"];
+
+/// The schema change `CREATE [EDGE] TABLE` makes.
+pub(crate) fn create_table(
+    create: &sql::CreateTable,
+    schema: &dyn PropertySchema,
+) -> Result<SchemaChange, SqlError> {
+    let (shape, implicit) = match &create.shape {
+        sql::TableShape::Vertex => (Shape::Vertex, VERTEX_COLUMNS),
+        sql::TableShape::Edge {
+            connections,
+            on_delete,
+        } => {
+            let connections = connections
+                .iter()
+                .map(|(from, to)| {
+                    Ok(Connection {
+                        from: label(from, schema)?,
+                        to: label(to, schema)?,
+                    })
+                })
+                .collect::<Result<_, SqlError>>()?;
+            let shape = Shape::Edge(EdgeShape {
+                connections,
+                on_delete: *on_delete,
+            });
+            (shape, EDGE_COLUMNS)
+        }
+    };
+    let mut keys = create
+        .columns
+        .iter()
+        .filter(|column| matches!(column.key, sql::ColumnKey::Primary))
+        .map(|column| (&column.name, column.at))
+        .chain(create.primary_key.iter().map(|(name, at)| (name, *at)));
+    let primary_key = match (keys.next(), keys.next()) {
+        (None, _) => None,
+        (Some((key, at)), None) => {
+            if matches!(shape, Shape::Edge(_)) {
+                return Err(SqlError::unsupported(Construct::EdgeKey, at));
+            }
+            let column = create
+                .columns
+                .iter()
+                .find(|column| column.name.folded == key.folded)
+                .ok_or_else(|| SqlError::UnknownColumn {
+                    table: create.name.written.clone(),
+                    column: key.written.clone(),
+                })?;
+            Some(column.name.folded.clone())
+        }
+        (Some(_), Some((_, at))) => return Err(SqlError::unsupported(Construct::Constraint, at)),
+    };
+    let mut columns: Vec<Column> = Vec::with_capacity(create.columns.len());
+    for definition in &create.columns {
+        if matches!(shape, Shape::Vertex) && matches!(definition.storage, Storage::Inline) {
+            return Err(SqlError::unsupported(
+                Construct::VertexInline,
+                definition.at,
+            ));
+        }
+        let name = &definition.name.folded;
+        if implicit
+            .iter()
+            .any(|implicit| implicit.eq_ignore_ascii_case(name))
+        {
+            return Err(SqlError::ImplicitColumn(definition.name.written.clone()));
+        }
+        if columns
+            .iter()
+            .any(|column| column.name.eq_ignore_ascii_case(name))
+        {
+            return Err(SqlError::RedeclaredColumn(definition.name.written.clone()));
+        }
+        let mut column = column(definition)?;
+        // The primary key identifies a vertex, so it is never null and never shared.
+        if primary_key.as_deref() == Some(name.as_str()) {
+            column.nullability = Nullability::NotNull;
+            column.uniqueness = Uniqueness::Unique;
+        }
+        columns.push(column);
+    }
+    Ok(SchemaChange::CreateTable(Table {
+        name: create.name.folded.clone(),
+        existing: create.existing,
+        shape,
+        columns,
+        primary_key,
+        mode: create.mode,
+    }))
+}
+
+/// The schema change `ALTER TABLE` makes.
+pub(crate) fn alter_table(
+    alter: &sql::AlterTable,
+    schema: &dyn PropertySchema,
+) -> Result<SchemaChange, SqlError> {
+    let table = label(&alter.name, schema)?;
+    match &alter.action {
+        sql::AlterAction::AddColumn(definition) => {
+            if matches!(definition.key, sql::ColumnKey::Primary) {
+                return Err(SqlError::unsupported(Construct::Constraint, definition.at));
+            }
+            Ok(SchemaChange::AddColumn(AddColumn {
+                table,
+                column: column(definition)?,
+            }))
+        }
+        sql::AlterAction::DropColumn(name, missing) => {
+            let declared = schema
+                .node_property_types(std::slice::from_ref(&table))
+                .into_iter()
+                .chain(schema.edge_property_types(&table))
+                .map(|(property, _, _)| property)
+                .filter(|property| name.names(property));
+            let column = one_of(declared, name)?.unwrap_or_else(|| name.folded.clone());
+            Ok(SchemaChange::DropColumn(DropColumn {
+                table,
+                column,
+                missing: *missing,
+            }))
+        }
+    }
+}
+
+/// The schema change `DROP TABLE` makes.
+pub(crate) fn drop_table(
+    drop: &sql::DropTable,
+    schema: &dyn PropertySchema,
+) -> Result<SchemaChange, SqlError> {
+    Ok(SchemaChange::DropTable(DropTable {
+        table: label(&drop.name, schema)?,
+        missing: drop.missing,
+    }))
+}
+
+/// The column a column definition declares.
+fn column(definition: &sql::ColumnDef) -> Result<Column, SqlError> {
+    let default = match &definition.default {
+        None => None,
+        Some(sql::DefaultDef::Value(value)) => {
+            Some(ColumnDefault::Value(Scope::new(&[]).expr(value)?))
+        }
+        Some(sql::DefaultDef::Generated(generated)) => Some(ColumnDefault::Generated(*generated)),
+    };
+    Ok(Column {
+        name: definition.name.folded.clone(),
+        value_type: definition.value_type.clone(),
+        nullability: definition.nullability,
+        uniqueness: definition.uniqueness,
+        default,
+        storage: definition.storage,
+    })
+}
+
+/// The label `name` refers to: the one the catalog holds in any case, or else the name as SQL
+/// folds it.
+fn label(name: &sql::Name, schema: &dyn PropertySchema) -> Result<String, SqlError> {
+    let known = schema
+        .node_labels()
+        .into_iter()
+        .filter(|known| name.names(known));
+    Ok(one_of(known, name)?.unwrap_or_else(|| name.folded.clone()))
+}

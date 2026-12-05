@@ -47,6 +47,8 @@
 //! `ORDER BY`, `LIMIT` and `OFFSET`; `CASE`, `CAST`, `LIKE` (with the `cypher` feature) and
 //! `EXISTS`, `IN` and scalar subqueries; and `INSERT … VALUES`, `UPDATE` and `DELETE` on one
 //! vertex label, where `DELETE` takes the label off and deletes only a vertex left with none.
+//! `CREATE TABLE`, `CREATE EDGE TABLE`, `ALTER TABLE … ADD | DROP COLUMN` and `DROP TABLE` lower
+//! to a [`schema::SchemaChange`] for the host to apply (see [`lower`]).
 //! Everything else is refused with
 //! [`SqlError::Unsupported`] rather than planned with a meaning SQL does not give it.
 //!
@@ -56,6 +58,7 @@
 
 mod error;
 mod lower;
+pub mod schema;
 mod syntax;
 
 pub use error::{Construct, Location, SqlError};
@@ -66,19 +69,46 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::PhysicalPlan;
 use leaph_gql_planner::stats::GraphStats;
 
-/// Lowers one SQL statement to the GQL statement that means the same.
+/// What one SQL statement does.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum Lowered {
+    /// Reads or writes data: the GQL statement that does the same.
+    Gql(Statement),
+    /// Changes the schema.
+    Schema(schema::SchemaChange),
+}
+
+/// Lowers one SQL statement: a query or a change to data to the GQL statement that means the
+/// same, and DDL to the change it makes to the schema.
 ///
 /// # Errors
 ///
 /// [`SqlError::Syntax`] when `sql` does not parse, [`SqlError::StatementCount`] when it holds
 /// other than one statement, and the lowering errors of [`SqlError`] for statements that parse
 /// but cannot be lowered.
-pub fn to_gql(sql: &str, schema: &dyn PropertySchema) -> Result<Statement, SqlError> {
+pub fn lower(sql: &str, schema: &dyn PropertySchema) -> Result<Lowered, SqlError> {
     let statements = syntax::statements(sql)?;
     let found = statements.len();
-    match <[_; 1]>::try_from(statements) {
-        Ok([statement]) => lower::statement(&statement, schema),
-        Err(_) => Err(SqlError::StatementCount { found }),
+    let Ok([statement]) = <[_; 1]>::try_from(statements) else {
+        return Err(SqlError::StatementCount { found });
+    };
+    match lower::schema_change(&statement, schema)? {
+        Some(change) => Ok(Lowered::Schema(change)),
+        None => lower::statement(&statement, schema).map(Lowered::Gql),
+    }
+}
+
+/// Lowers one SQL statement that reads or writes data to the GQL statement that means the same.
+///
+/// # Errors
+///
+/// Every error of [`lower`], and [`SqlError::SchemaStatement`] for a statement that changes the
+/// schema.
+pub fn to_gql(sql: &str, schema: &dyn PropertySchema) -> Result<Statement, SqlError> {
+    match lower(sql, schema)? {
+        Lowered::Gql(statement) => Ok(statement),
+        Lowered::Schema(_) => Err(SqlError::SchemaStatement),
     }
 }
 

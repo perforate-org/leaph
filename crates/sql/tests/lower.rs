@@ -239,7 +239,7 @@ fn unsupported_constructs_are_refused() {
         ),
         ("SELECT row_number() OVER () FROM person", Construct::Window),
         ("SELECT md5(name) FROM person", Construct::Function),
-        ("CREATE TABLE t (x INT)", Construct::Statement),
+        ("CREATE VIEW v AS SELECT 1", Construct::Statement),
     ];
     for (sql, construct) in cases {
         let err = leaph_sql::plan(sql, &People, None).unwrap_err();

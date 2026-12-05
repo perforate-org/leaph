@@ -22,6 +22,102 @@ pub(crate) enum Statement {
     Update(Update),
     /// `DELETE FROM …`
     Delete(Delete),
+    /// `CREATE [EDGE] TABLE …`
+    CreateTable(CreateTable),
+    /// `ALTER TABLE … ADD | DROP COLUMN …`
+    AlterTable(AlterTable),
+    /// `DROP TABLE …`
+    DropTable(DropTable),
+}
+
+/// `CREATE [EDGE] TABLE [IF NOT EXISTS] name ( … ) [ON DELETE …] [STRICT]`.
+pub(crate) struct CreateTable {
+    /// The table.
+    pub(crate) name: Name,
+    /// What `IF NOT EXISTS` asks of an existing table.
+    pub(crate) existing: crate::schema::OnExisting,
+    /// A vertex table, or an edge table with its endpoints.
+    pub(crate) shape: TableShape,
+    /// The columns, in order.
+    pub(crate) columns: Vec<ColumnDef>,
+    /// The column a table-level `PRIMARY KEY ( … )` names, with where it is.
+    pub(crate) primary_key: Option<(Name, Location)>,
+    /// `STRICT` or not.
+    pub(crate) mode: crate::schema::Mode,
+}
+
+/// The shape a `CREATE TABLE` gives its table.
+pub(crate) enum TableShape {
+    /// `CREATE TABLE`: a vertex label.
+    Vertex,
+    /// `CREATE EDGE TABLE`: an edge label.
+    Edge {
+        /// The `FROM a TO b` pairs, in order.
+        connections: Vec<(Name, Name)>,
+        /// `ON DELETE`.
+        on_delete: crate::schema::OnDelete,
+    },
+}
+
+/// `name type [NOT NULL | NULL | PRIMARY KEY | UNIQUE | DEFAULT … | STORAGE …] …`.
+pub(crate) struct ColumnDef {
+    /// Where the column's name is.
+    pub(crate) at: Location,
+    /// The column.
+    pub(crate) name: Name,
+    /// The type, in GQL's terms.
+    pub(crate) value_type: ValueType,
+    /// `NOT NULL` or not.
+    pub(crate) nullability: crate::schema::Nullability,
+    /// `PRIMARY KEY` on the column, or not.
+    pub(crate) key: ColumnKey,
+    /// `UNIQUE` or not.
+    pub(crate) uniqueness: crate::schema::Uniqueness,
+    /// `DEFAULT`, or the value a `serial` type gives.
+    pub(crate) default: Option<DefaultDef>,
+    /// `STORAGE INLINE` or the default.
+    pub(crate) storage: crate::schema::Storage,
+}
+
+/// Whether a column is its table's primary key.
+#[derive(Clone, Copy)]
+pub(crate) enum ColumnKey {
+    /// It is not.
+    Plain,
+    /// `PRIMARY KEY`.
+    Primary,
+}
+
+/// The value a column takes when a row leaves it out.
+pub(crate) enum DefaultDef {
+    /// `DEFAULT expr`.
+    Value(Expr),
+    /// A value the host makes.
+    Generated(crate::schema::Generated),
+}
+
+/// `ALTER TABLE name ADD [COLUMN] … | DROP [COLUMN] name`.
+pub(crate) struct AlterTable {
+    /// The table.
+    pub(crate) name: Name,
+    /// The one change.
+    pub(crate) action: AlterAction,
+}
+
+/// The change an `ALTER TABLE` makes.
+pub(crate) enum AlterAction {
+    /// `ADD [COLUMN] …`
+    AddColumn(ColumnDef),
+    /// `DROP [COLUMN] [IF EXISTS] name`
+    DropColumn(Name, crate::schema::OnMissing),
+}
+
+/// `DROP TABLE [IF EXISTS] name`.
+pub(crate) struct DropTable {
+    /// The table.
+    pub(crate) name: Name,
+    /// What `IF EXISTS` asks of a missing table.
+    pub(crate) missing: crate::schema::OnMissing,
 }
 
 /// `SELECT … [FROM …] [WHERE …] [GROUP BY …] [HAVING …] [ORDER BY …] [LIMIT …] [OFFSET …]`.

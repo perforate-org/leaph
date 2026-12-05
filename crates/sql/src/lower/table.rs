@@ -327,7 +327,10 @@ impl Table {
 }
 
 /// The one of `found` that `name` names, if any; more than one is ambiguous.
-fn one_of<T>(mut found: impl Iterator<Item = T>, name: &sql::Name) -> Result<Option<T>, SqlError> {
+pub(crate) fn one_of<T>(
+    mut found: impl Iterator<Item = T>,
+    name: &sql::Name,
+) -> Result<Option<T>, SqlError> {
     match (found.next(), found.next()) {
         (first, None) => Ok(first),
         (_, Some(_)) => Err(SqlError::AmbiguousName(name.written.clone())),
