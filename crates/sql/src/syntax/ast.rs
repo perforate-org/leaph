@@ -159,6 +159,75 @@ pub(crate) struct Expr {
     pub(crate) at: Location,
 }
 
+impl Expr {
+    /// Whether `test` holds for this expression or one inside it, not looking into subqueries.
+    pub(crate) fn any(&self, test: &impl Fn(&Self) -> bool) -> bool {
+        test(self) || self.children().into_iter().any(|child| child.any(test))
+    }
+
+    /// Whether a subquery is in this expression.
+    pub(crate) fn has_subquery(&self) -> bool {
+        self.any(&|expr| {
+            matches!(
+                expr.kind,
+                ExprKind::Exists(_) | ExprKind::InQuery(..) | ExprKind::Subquery(_)
+            )
+        })
+    }
+
+    /// The expressions directly inside this one, outside subqueries.
+    fn children(&self) -> Vec<&Self> {
+        match &self.kind {
+            ExprKind::Column { .. }
+            | ExprKind::Literal(_)
+            | ExprKind::Parameter(_)
+            | ExprKind::Exists(_)
+            | ExprKind::Subquery(_) => Vec::new(),
+            ExprKind::Paren(inner)
+            | ExprKind::Not(inner)
+            | ExprKind::Unary(_, inner)
+            | ExprKind::IsNull(inner, _)
+            | ExprKind::IsTruth(inner, ..)
+            | ExprKind::Cast(inner, _)
+            | ExprKind::InQuery(inner, ..) => vec![&**inner],
+            ExprKind::Binary(left, _, right) => vec![&**left, &**right],
+            ExprKind::InList(inner, list, _) => std::iter::once(&**inner).chain(list).collect(),
+            ExprKind::Between {
+                expr, low, high, ..
+            } => vec![&**expr, &**low, &**high],
+            ExprKind::Function(function) => function
+                .args
+                .iter()
+                .filter_map(|arg| match arg {
+                    Argument::Star => None,
+                    Argument::Value(value) => Some(value),
+                })
+                .chain(function.filter.as_deref())
+                .collect(),
+            ExprKind::Case {
+                operand,
+                whens,
+                otherwise,
+            } => operand
+                .as_deref()
+                .into_iter()
+                .chain(whens.iter().flat_map(|(when, then)| [when, then]))
+                .chain(otherwise.as_deref())
+                .collect(),
+            #[cfg(feature = "cypher")]
+            ExprKind::Like {
+                expr,
+                pattern,
+                escape,
+                ..
+            } => [&**expr, &**pattern]
+                .into_iter()
+                .chain(escape.as_deref())
+                .collect(),
+        }
+    }
+}
+
 /// What a value expression is.
 pub(crate) enum ExprKind {
     /// `column` or `table.column`.
@@ -210,6 +279,12 @@ pub(crate) enum ExprKind {
     },
     /// `CAST(expr AS type)` or `expr::type`
     Cast(Box<Expr>, ValueType),
+    /// `EXISTS (SELECT …)`
+    Exists(Box<Query>),
+    /// `expr [NOT] IN (SELECT …)`
+    InQuery(Box<Expr>, Box<Query>, Negation),
+    /// `(SELECT …)` read as one value.
+    Subquery(Box<Query>),
     /// `expr [NOT] LIKE | ILIKE pattern [ESCAPE escape]`, which GQL defines in its `cypher`
     /// dialect.
     #[cfg(feature = "cypher")]

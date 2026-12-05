@@ -181,7 +181,7 @@ fn unsupported_constructs_are_refused() {
         ),
         ("WITH t AS (SELECT 1) SELECT * FROM t", Construct::With),
         (
-            "SELECT name FROM person WHERE age IN (SELECT 1)",
+            "SELECT name FROM person WHERE age IN (SELECT 1 LIMIT 1)",
             Construct::Subquery,
         ),
         ("SELECT row_number() OVER () FROM person", Construct::Window),
@@ -393,4 +393,108 @@ fn program_holds_the_lowered_statement() {
     assert!(block.next.is_empty());
     assert_eq!(block.first, leaph_sql::to_gql(sql, &People).unwrap());
     assert!(program.session_activity.is_empty());
+}
+
+#[test]
+fn exists_is_a_call_that_counts_one_row() {
+    same_plan(
+        "SELECT p.name FROM person AS p \
+         WHERE EXISTS (SELECT 1 FROM person AS f WHERE f.city = p.city AND f.age > p.age)",
+        "MATCH (p:person) \
+         CALL { MATCH (__t0_f:person) WHERE __t0_f.city = p.city AND __t0_f.age > p.age \
+                LIMIT 1 RETURN count(*) AS __q0 } \
+         FILTER __q0 > 0 RETURN p.name AS name",
+    );
+}
+
+#[test]
+fn a_subquery_table_shadows_the_one_outside() {
+    same_plan(
+        "SELECT name FROM person WHERE NOT EXISTS (SELECT 1 FROM person WHERE person.age > 3)",
+        "MATCH (person:person) \
+         CALL { MATCH (__t0_person:person) WHERE __t0_person.age > 3 \
+                LIMIT 1 RETURN count(*) AS __q0 } \
+         FILTER NOT __q0 > 0 RETURN person.name AS name",
+    );
+}
+
+#[test]
+fn in_as_a_condition_is_a_semi_join() {
+    same_plan(
+        "SELECT name FROM person AS p \
+         WHERE p.age > 30 AND p.city IN (SELECT c.name FROM city AS c WHERE c.big)",
+        "MATCH (p:person) WHERE p.age > 30 \
+         CALL { MATCH (__t0_c:city) WHERE __t0_c.big AND __t0_c.name = p.city \
+                LIMIT 1 RETURN count(*) AS __q0 } \
+         FILTER __q0 > 0 RETURN p.name AS name",
+    );
+}
+
+#[test]
+fn not_in_keeps_three_values() {
+    same_plan(
+        "SELECT name FROM person AS p WHERE p.city NOT IN (SELECT c.name FROM city AS c)",
+        "MATCH (p:person) \
+         CALL { MATCH (__t0_c:city) \
+                RETURN count(*) AS __q0_rows, \
+                       count(CASE WHEN __t0_c.name = p.city THEN 1 END) AS __q0, \
+                       count(CASE WHEN __t0_c.name IS NULL THEN 1 END) AS __q0_nulls } \
+         FILTER NOT (CASE WHEN __q0 > 0 THEN TRUE WHEN __q0_rows = 0 THEN FALSE \
+                          WHEN p.city IS NULL OR __q0_nulls > 0 THEN NULL ELSE FALSE END) \
+         RETURN p.name AS name",
+    );
+}
+
+#[test]
+fn scalar_subqueries_are_optional_calls() {
+    same_plan(
+        "SELECT p.name, (SELECT count(*) FROM person AS f WHERE f.city = p.city) AS neighbours \
+         FROM person AS p WHERE p.age > 20",
+        "MATCH (p:person) WHERE p.age > 20 \
+         OPTIONAL CALL { MATCH (__t0_f:person) WHERE __t0_f.city = p.city \
+                         RETURN count(*) AS __q0 } \
+         RETURN p.name AS name, __q0 AS neighbours",
+    );
+    same_plan(
+        "SELECT name, (SELECT f.name FROM person AS f WHERE f.age > p.age ORDER BY f.age LIMIT 1) \
+         AS next \
+         FROM person AS p",
+        "MATCH (p:person) \
+         OPTIONAL CALL { MATCH (__t0_f:person) WHERE __t0_f.age > p.age \
+                         RETURN __t0_f.name AS __q0 ORDER BY __t0_f.age LIMIT 1 } \
+         RETURN p.name AS name, __q0 AS next",
+    );
+}
+
+#[test]
+fn subqueries_this_front_end_does_not_lower_are_refused() {
+    for sql in [
+        // A scalar subquery that may return more than one row.
+        "SELECT (SELECT f.name FROM person AS f) AS x FROM person",
+        "SELECT (SELECT city, count(*) FROM person GROUP BY city) FROM person",
+        // Grouping or a limit inside a filtering subquery.
+        "SELECT name FROM person WHERE EXISTS (SELECT city FROM person GROUP BY city)",
+        "SELECT name FROM person WHERE EXISTS (SELECT count(*) FROM person)",
+        "SELECT name FROM person WHERE age IN (SELECT age FROM person OFFSET 2)",
+        // Outside the select list and WHERE.
+        "SELECT city FROM person GROUP BY city HAVING EXISTS (SELECT 1 FROM city)",
+        "SELECT name FROM person ORDER BY (SELECT max(age) FROM person)",
+        "SELECT a.name FROM person a JOIN person b ON EXISTS (SELECT 1 FROM city)",
+        "UPDATE person SET age = 1 WHERE EXISTS (SELECT 1 FROM city)",
+        // A graph table inside a subquery.
+        "SELECT name FROM person WHERE EXISTS (SELECT 1 FROM GRAPH_TABLE (MATCH (n) COLUMNS (n.x)))",
+        "SELECT name FROM person WHERE age IN (SELECT * FROM city)",
+    ] {
+        let err = leaph_sql::plan(sql, &People, None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                SqlError::Unsupported {
+                    construct: Construct::Subquery,
+                    ..
+                }
+            ),
+            "{sql}: {err}"
+        );
+    }
 }

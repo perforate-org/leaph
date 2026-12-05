@@ -14,7 +14,7 @@ use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 
 use super::expr::Scope;
-use super::table::Table;
+use super::table::{Naming, Table};
 use crate::error::SqlError;
 use crate::syntax::ast as sql;
 
@@ -23,7 +23,7 @@ pub(crate) fn insert(
     insert: &sql::Insert,
     schema: &dyn PropertySchema,
 ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
-    let table = Table::from_sql(&insert.table, schema)?;
+    let table = Table::from_sql(&insert.table, schema, Naming::AsWritten)?;
     let columns = if insert.columns.is_empty() {
         table
             .all_columns()?
@@ -69,7 +69,7 @@ pub(crate) fn update(
     update: &sql::Update,
     schema: &dyn PropertySchema,
 ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
-    let tables = [Table::from_sql(&update.table, schema)?];
+    let tables = [Table::from_sql(&update.table, schema, Naming::AsWritten)?];
     let scope = Scope::new(&tables);
     let assignments = update
         .assignments
@@ -99,7 +99,7 @@ pub(crate) fn delete(
     delete: &sql::Delete,
     schema: &dyn PropertySchema,
 ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
-    let tables = [Table::from_sql(&delete.table, schema)?];
+    let tables = [Table::from_sql(&delete.table, schema, Naming::AsWritten)?];
     let filter = delete
         .filter
         .as_ref()

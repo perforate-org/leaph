@@ -9,7 +9,7 @@ use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::LabelExpr;
 
-use crate::error::SqlError;
+use crate::error::{Construct, SqlError};
 use crate::syntax::ast as sql;
 
 /// A `FROM` item: a vertex label or a graph table, read by one name.
@@ -17,8 +17,29 @@ pub(crate) struct Table {
     /// The name the query reads it by: its alias, or else the label (`graph_table` for an
     /// unaliased graph table).
     name: String,
+    /// The GQL variable its rows bind to.
+    variable: String,
     /// Where its rows come from.
     source: Source,
+}
+
+/// Which GQL variable a table binds its rows to.
+#[derive(Clone, Copy)]
+pub(crate) enum Naming {
+    /// Its SQL name: the tables of a statement.
+    AsWritten,
+    /// A name only subquery `n` uses, so its tables never meet a variable of a query around it.
+    Fresh(usize),
+}
+
+impl Naming {
+    /// The variable of the table read by `name`.
+    fn variable(self, name: &str) -> String {
+        match self {
+            Self::AsWritten => name.to_owned(),
+            Self::Fresh(n) => format!("__t{n}_{name}"),
+        }
+    }
 }
 
 /// Whether a table's rows must match for a result row to exist.
@@ -63,23 +84,34 @@ enum Columns {
 
 impl Table {
     /// The table that `relation` names.
+    ///
+    /// A graph table binds the variables its pattern names, so a subquery cannot read one yet.
     pub(crate) fn from_sql(
         relation: &sql::TableRef,
         schema: &dyn PropertySchema,
+        naming: Naming,
     ) -> Result<Self, SqlError> {
         match &relation.source {
-            sql::TableSource::Graph(table) => Ok(Self {
-                name: relation
+            sql::TableSource::Graph(table) => {
+                if let Naming::Fresh(_) = naming {
+                    return Err(SqlError::unsupported(Construct::Subquery, relation.at));
+                }
+                let name = relation
                     .alias
                     .clone()
-                    .unwrap_or_else(|| String::from("graph_table")),
-                source: graph_source(table)?,
-            }),
+                    .unwrap_or_else(|| String::from("graph_table"));
+                Ok(Self {
+                    variable: name.clone(),
+                    name,
+                    source: graph_source(table)?,
+                })
+            }
             sql::TableSource::Named { graph, label } => Ok(Self::label(
                 graph.clone(),
                 label.clone(),
                 relation.alias.clone(),
                 schema,
+                naming,
             )),
         }
     }
@@ -91,8 +123,10 @@ impl Table {
         label: String,
         alias: Option<String>,
         schema: &dyn PropertySchema,
+        naming: Naming,
     ) -> Self {
         let name = alias.unwrap_or_else(|| label.clone());
+        let variable = naming.variable(&name);
         let declared: Vec<String> = schema
             .node_property_types(std::slice::from_ref(&label))
             .into_iter()
@@ -105,6 +139,7 @@ impl Table {
         };
         Self {
             name,
+            variable,
             source: Source::Label {
                 label,
                 graph: graph.map(|graph| ObjectName { parts: vec![graph] }),
@@ -143,7 +178,7 @@ impl Table {
     }
 
     /// The `MATCH` that binds the rows a vertex `UPDATE` or `DELETE` changes, followed by
-    /// `change`, which reads them by this table's name.
+    /// `change`, which reads them by this table's variable.
     pub(crate) fn into_change(
         self,
         filter: Option<Expr>,
@@ -152,7 +187,7 @@ impl Table {
         if self.is_graph_table() {
             return Err(SqlError::NotLabel(self.name));
         }
-        let changes = change(self.name.clone());
+        let changes = change(self.variable.clone());
         let mut parts = vec![self.into_match(filter, Presence::Required)];
         parts.extend(changes);
         Ok(parts)
@@ -199,7 +234,7 @@ impl Table {
                 ..
             } if !declared.contains(&column) => Err(unknown()),
             Source::Label { .. } => Ok(Expr::new(ExprKind::PropertyAccess {
-                expr: Box::new(Expr::new(ExprKind::Variable(self.name.clone()))),
+                expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
                 property: column,
             })),
             Source::Graph { columns, .. } => columns
@@ -242,7 +277,9 @@ impl Table {
         presence: Presence,
     ) -> SimpleQueryStatement {
         let (graph, pattern) = match self.source {
-            Source::Label { label, graph, .. } => (graph, label_pattern(self.name, label, filter)),
+            Source::Label { label, graph, .. } => {
+                (graph, label_pattern(self.variable, label, filter))
+            }
             Source::Graph {
                 graph, mut pattern, ..
             } => {
@@ -272,11 +309,11 @@ fn in_graph(graph: Option<ObjectName>, statement: SimpleQueryStatement) -> Simpl
     }
 }
 
-/// The pattern `(name:label) WHERE filter`.
-fn label_pattern(name: String, label: String, filter: Option<Expr>) -> GraphPattern {
+/// The pattern `(variable:label) WHERE filter`.
+fn label_pattern(variable: String, label: String, filter: Option<Expr>) -> GraphPattern {
     let node = NodePattern {
         span: Span::DUMMY,
-        variable: Some(name),
+        variable: Some(variable),
         is_or_colon: Some(IsOrColon::Colon),
         label: Some(LabelExpr::Name(label)),
         properties: Vec::new(),
