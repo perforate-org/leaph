@@ -122,8 +122,10 @@ pub fn to_program(sql: &str, schema: &dyn PropertySchema) -> Result<GqlProgram, 
     to_gql(sql, schema).map(program)
 }
 
-/// A GQL program of one statement.
-pub(crate) fn program(statement: Statement) -> GqlProgram {
+/// A GQL program of one statement, as [`to_program`] gives it: for a host that lowered with
+/// [`lower`] and runs the statement as a program.
+#[must_use]
+pub fn program(statement: Statement) -> GqlProgram {
     GqlProgram {
         span: Span::DUMMY,
         session_activity: Vec::new(),
