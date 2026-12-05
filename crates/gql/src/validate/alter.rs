@@ -98,6 +98,23 @@ fn apply(
     }
 }
 
+/// The node or edge types `element` names in `definition`, by the rule [`alter_graph_type`]
+/// follows; empty when it names none.
+#[must_use]
+pub fn elements_named<'a>(
+    definition: &'a GraphTypeDefinition,
+    element: &ElementTypeRef,
+) -> Vec<&'a GraphTypeElement> {
+    let named = positions(definition, element).unwrap_or_default();
+    definition
+        .elements
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| named.contains(at))
+        .map(|(_, element)| element)
+        .collect()
+}
+
 /// The indexes of the elements `element` names, never none. A type name or alias names its one
 /// element. Failing that, a label names every element of the kind whose only key label it is: an
 /// edge label that connects several pairs of node types has one edge type per pair, and a change

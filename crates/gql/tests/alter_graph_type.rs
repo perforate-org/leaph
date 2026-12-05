@@ -196,3 +196,47 @@ fn a_label_names_every_edge_type_that_carries_it() {
     .expect("drop");
     assert_eq!(dropped.elements.len(), 2);
 }
+
+#[test]
+fn elements_named_finds_what_a_change_would_touch() {
+    use leaph_gql::ast::ElementTypeRef;
+    use leaph_gql::token::Span;
+    use leaph_gql::validate::elements_named;
+
+    let base = definition(SOCIAL);
+    let named = |kind, name: &str| {
+        elements_named(
+            &base,
+            &ElementTypeRef {
+                span: Span::DUMMY,
+                kind,
+                name: name.to_owned(),
+            },
+        )
+        .len()
+    };
+    assert_eq!(named(ElementKind::Node, "Person"), 1);
+    assert_eq!(named(ElementKind::Node, "CITY"), 1);
+    assert_eq!(named(ElementKind::Edge, "LIVES_IN"), 1);
+    assert_eq!(named(ElementKind::Edge, "Person"), 0);
+}
+
+#[cfg(feature = "format")]
+#[test]
+fn an_altered_definition_formats_to_source_that_parses_back() {
+    use leaph_gql::format::{FormatOptions, format_graph_type_definition};
+
+    let altered = alter_graph_type(
+        &definition(SOCIAL),
+        &alterations(
+            "ALTER GRAPH TYPE social ALTER NODE TYPE Person ADD PROPERTY score INT64 INLINE DEFAULT 0",
+        ),
+    )
+    .expect("alter");
+    let source = format_graph_type_definition(&altered, &FormatOptions::default()).expect("format");
+    let reparsed = definition(&format!("CREATE GRAPH TYPE social {source}"));
+    assert_eq!(
+        format_graph_type_definition(&reparsed, &FormatOptions::default()).expect("format"),
+        source
+    );
+}

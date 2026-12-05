@@ -21,7 +21,7 @@ mod session_graph;
 mod transaction;
 
 #[cfg(feature = "gleaph")]
-pub use alter::alter_graph_type;
+pub use alter::{alter_graph_type, elements_named};
 pub use session_graph::SessionGraphSeed;
 
 use procedure::{

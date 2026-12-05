@@ -86,6 +86,22 @@ pub fn format_program(
     f.program(program)
 }
 
+/// Formats a graph type definition (`{ … }`) alone, as `CREATE GRAPH TYPE t <definition>`
+/// would print it, so a host can store a changed definition as source text.
+///
+/// # Errors
+///
+/// [`FormatError::InvalidOptions`] for unusable options, and [`FormatError::Unsupported`] for a
+/// construct the formatter does not print.
+pub fn format_graph_type_definition(
+    definition: &GraphTypeDefinition,
+    options: &FormatOptions,
+) -> Result<String, FormatError> {
+    validate_options(options)?;
+    let mut f = Formatter { options };
+    f.graph_type_definition(definition)
+}
+
 /// Appends `args` to `out`.
 ///
 /// `fmt::Write for String` never returns an error, so there is nothing to propagate.
