@@ -693,6 +693,14 @@ fn invalid_create_graph_type_edge_endpoint_ambiguous_node_ref() {
         );
 }
 
+#[test]
+fn a_node_named_like_its_label_is_one_endpoint() {
+    parse_and_validate(
+        "CREATE GRAPH TYPE myType { NODE Person LABEL Person, DIRECTED EDGE Knows LABEL KNOWS CONNECTING (Person -> Person) }",
+    )
+    .expect("a type name equal to its own label names one node");
+}
+
 // ── Top-level DML statements (Statement::Set, Statement::Remove,
 //    Statement::Delete, Statement::DropGraphType, Statement::Session) ──
 
