@@ -186,7 +186,7 @@ fn unsupported_constructs_are_refused() {
         ),
         ("SELECT row_number() OVER () FROM person", Construct::Window),
         ("SELECT md5(name) FROM person", Construct::Function),
-        ("DELETE FROM person", Construct::Statement),
+        ("CREATE TABLE t (x INT)", Construct::Statement),
     ];
     for (sql, construct) in cases {
         let err = leaph_sql::plan(sql, &People, None).unwrap_err();
@@ -308,4 +308,82 @@ fn having_filters_groups() {
         "MATCH (person:person) RETURN person.city AS city, count(*) AS n GROUP BY city \
          HAVING count(*) > 1 AND max(person.age) < 60 AND person.city <> 'Osaka'",
     );
+}
+
+#[test]
+fn insert_rows_as_vertices() {
+    same_plan(
+        "INSERT INTO person (name, age) VALUES ('Ann', 31), ('Bo', $1)",
+        "INSERT (:person {name: 'Ann', age: 31}), (:person {name: 'Bo', age: $1})",
+    );
+    same_plan(
+        "INSERT INTO person VALUES ('Ann', 31, 'a@x', 'Tokyo')",
+        "INSERT (:person {name: 'Ann', age: 31, email: 'a@x', city: 'Tokyo'})",
+    );
+    same_plan(
+        "INSERT INTO social.person (name) VALUES ('Ann')",
+        "USE social INSERT (:person {name: 'Ann'})",
+    );
+}
+
+#[test]
+fn update_sets_from_the_old_row() {
+    same_plan(
+        "UPDATE person SET age = age + 1 WHERE name = 'Ann'",
+        "MATCH (person:person) WHERE person.name = 'Ann' SET person.age = person.age + 1",
+    );
+    same_plan(
+        "UPDATE person AS p SET name = p.city, city = name",
+        "MATCH (p:person) LET __set_name = p.city, __set_city = p.name \
+         SET p.name = __set_name, p.city = __set_city",
+    );
+}
+
+#[test]
+fn delete_refuses_vertices_with_edges() {
+    same_plan(
+        "DELETE FROM person WHERE age < 18",
+        "MATCH (person:person) WHERE person.age < 18 NODETACH DELETE person",
+    );
+}
+
+#[test]
+fn malformed_changes_are_refused() {
+    let refused = |sql| leaph_sql::plan(sql, &People, None).unwrap_err();
+    let err = refused("INSERT INTO person (name, age) VALUES ('Ann')");
+    assert!(
+        matches!(
+            err,
+            SqlError::InsertArity {
+                columns: 2,
+                values: 1
+            }
+        ),
+        "{err}"
+    );
+    let err = refused("INSERT INTO person (height) VALUES (1)");
+    assert!(matches!(err, SqlError::UnknownColumn { .. }), "{err}");
+    let err = refused("INSERT INTO person (name, name) VALUES ('a', 'b')");
+    assert!(matches!(err, SqlError::DuplicateColumn(_)), "{err}");
+    let err = refused("INSERT INTO post VALUES (1)");
+    assert!(matches!(err, SqlError::NoColumns { .. }), "{err}");
+    let err = refused("UPDATE person SET age = 1, age = 2");
+    assert!(matches!(err, SqlError::DuplicateColumn(_)), "{err}");
+    let err = refused("UPDATE GRAPH_TABLE (MATCH (n) COLUMNS (n.x AS x)) SET x = 1");
+    assert!(
+        matches!(err, SqlError::NotLabel(_) | SqlError::Syntax(_)),
+        "{err}"
+    );
+    let err = refused("DELETE FROM GRAPH_TABLE (MATCH (n) COLUMNS (n.x AS x))");
+    assert!(matches!(err, SqlError::NotLabel(_)), "{err}");
+    for sql in [
+        "INSERT INTO person (name) SELECT name FROM person",
+        "INSERT INTO person (name) VALUES ('a') RETURNING name",
+        "UPDATE person SET age = 1 RETURNING age",
+        "DELETE FROM person USING person q WHERE person.age = q.age",
+        "UPDATE person SET age = q.age FROM person q",
+    ] {
+        let err = refused(sql);
+        assert!(matches!(err, SqlError::Unsupported { .. }), "{sql}: {err}");
+    }
 }

@@ -37,7 +37,8 @@
 //! commas, `CROSS JOIN`, `[INNER] JOIN … ON` and `LEFT [OUTER] JOIN … ON`, or over one
 //! `GRAPH_TABLE ( [graph [,]] MATCH … COLUMNS ( … ) )`; with `WHERE`, `DISTINCT`, `GROUP BY`
 //! over selected expressions, `HAVING`, the aggregates `count`, `sum`, `avg`, `min` and `max`,
-//! `ORDER BY`, `LIMIT` and `OFFSET`. Everything else is refused with
+//! `ORDER BY`, `LIMIT` and `OFFSET`; and `INSERT … VALUES`, `UPDATE` and `DELETE` on one vertex
+//! label. Everything else is refused with
 //! [`SqlError::Unsupported`] rather than planned with a meaning SQL does not give it.
 //!
 //! Joined tables bind in order, one `MATCH` each (`OPTIONAL MATCH` for a `LEFT JOIN`), and each
