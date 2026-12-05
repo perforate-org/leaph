@@ -222,6 +222,7 @@ fn build_statement_plan_with_binding_kinds_and_options(
             plan_insert(
                 insert_stmt,
                 binding_kinds,
+                schema,
                 &mut plan.ops,
                 &mut plan.annotations,
             );
@@ -280,6 +281,7 @@ fn build_statement_plan_with_binding_kinds(
             plan_insert(
                 insert_stmt,
                 binding_kinds,
+                schema,
                 &mut plan.ops,
                 &mut plan.annotations,
             );

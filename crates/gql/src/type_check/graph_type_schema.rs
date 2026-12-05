@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{
-    EdgeEndpoint, EdgeTypeDef, GraphTypeDefinition, GraphTypeElement, NodeTypeDef, ValueType,
+    EdgeEndpoint, EdgeTypeDef, Expr, GraphTypeDefinition, GraphTypeElement, NodeTypeDef,
+    PropertyDef, ValueType,
 };
 use crate::types::EdgeDirection;
 
@@ -62,6 +63,10 @@ pub struct GraphTypePropertySchema {
     /// keys, so the host adds them with [`Self::with_node_key`].
     node_keys: BTreeMap<String, String>,
     edge_properties: BTreeMap<String, Vec<PropertyTypeSpec>>,
+    /// The declared `DEFAULT` of node label properties, in declaration order.
+    node_defaults: BTreeMap<String, Vec<(String, Expr)>>,
+    /// The declared `DEFAULT` of edge label properties, in declaration order.
+    edge_defaults: BTreeMap<String, Vec<(String, Expr)>>,
     /// The single label-resolution map (ADR 0018): node type names, aliases, and declared
     /// runtime labels all resolve to the same runtime label set. Both schema-side constraint
     /// construction (`endpoint_constraint_labels`) and pattern-side label resolution
@@ -91,6 +96,10 @@ impl GraphTypePropertySchema {
             if let GraphTypeElement::Node(node) = element {
                 let labels = node_runtime_labels(node);
                 for label in labels {
+                    add_defaults(
+                        s.node_defaults.entry(label.clone()).or_default(),
+                        &node.properties,
+                    );
                     let entry = s.node_properties.entry(label).or_default();
                     for property in &node.properties {
                         if !entry.iter().any(|(name, _, _)| name == &property.name) {
@@ -131,6 +140,10 @@ impl GraphTypePropertySchema {
             }
 
             for k in &keys {
+                add_defaults(
+                    s.edge_defaults.entry(k.clone()).or_default(),
+                    &edge.properties,
+                );
                 s.edge_undirected.entry(k.clone()).or_insert(undirected);
                 s.edge_endpoints
                     .entry(k.clone())
@@ -241,6 +254,17 @@ fn endpoint_constraint_labels(
     vec![]
 }
 
+/// Adds each of `properties`' declared default that `defaults` does not have yet.
+fn add_defaults(defaults: &mut Vec<(String, Expr)>, properties: &[PropertyDef]) {
+    for property in properties {
+        if let Some(value) = &property.default_value
+            && !defaults.iter().any(|(name, _)| name == &property.name)
+        {
+            defaults.push((property.name.clone(), value.clone()));
+        }
+    }
+}
+
 /// The shared label-resolution function: a node type name, alias, or declared runtime label
 /// resolves to the runtime label set of its node type. Returns `None` for names outside the
 /// graph type vocabulary (open-world — the runtime may bind such labels anywhere).
@@ -280,6 +304,22 @@ impl PropertySchema for GraphTypePropertySchema {
 
     fn edge_property_types(&self, label: &str) -> Vec<PropertyTypeSpec> {
         self.edge_properties.get(label).cloned().unwrap_or_default()
+    }
+
+    fn node_property_defaults(&self, labels: &[String]) -> Vec<(String, Expr)> {
+        let mut defaults: Vec<(String, Expr)> = Vec::new();
+        for label in labels {
+            for (name, value) in self.node_defaults.get(label).into_iter().flatten() {
+                if !defaults.iter().any(|(taken, _)| taken == name) {
+                    defaults.push((name.clone(), value.clone()));
+                }
+            }
+        }
+        defaults
+    }
+
+    fn edge_property_defaults(&self, label: &str) -> Vec<(String, Expr)> {
+        self.edge_defaults.get(label).cloned().unwrap_or_default()
     }
 
     fn edge_endpoint_types(&self, label: &str) -> Vec<EndpointLabelsPair> {

@@ -9956,3 +9956,105 @@ fn label_expressions_on_a_scanned_node_are_filtered() {
         );
     }
 }
+
+fn defaults_schema() -> leaph_gql::type_check::GraphTypePropertySchema {
+    let program = parser::parse(
+        "CREATE GRAPH TYPE t { NODE P LABEL P { name STRING, status STRING DEFAULT 'new' }, \
+         (:P)-[:R { w INT64 DEFAULT 1 }]->(:P) }",
+    )
+    .expect("graph type");
+    let Statement::CreateGraphType(create) = &program
+        .transaction_activity
+        .as_ref()
+        .and_then(|activity| activity.body.as_ref())
+        .expect("body")
+        .first
+    else {
+        panic!("CREATE GRAPH TYPE");
+    };
+    leaph_gql::type_check::GraphTypePropertySchema::try_from_definition(
+        create.nested_definition().expect("definition"),
+    )
+    .expect("schema")
+}
+
+fn plan_with(schema: &dyn PropertySchema, gql: &str) -> PhysicalPlan {
+    let program = parser::parse(gql).expect("parse");
+    let block = program
+        .transaction_activity
+        .expect("transaction")
+        .body
+        .expect("body");
+    build_statement_plan_with_schema(&block.first, None, schema).expect("plan")
+}
+
+fn assigned(properties: &[PropertyAssignment]) -> Vec<(String, String)> {
+    properties
+        .iter()
+        .map(|p| (p.name.to_string(), format!("{:?}", p.value.kind)))
+        .collect()
+}
+
+#[test]
+fn inserts_write_the_declared_defaults_of_unset_properties() {
+    let schema = defaults_schema();
+    let plan = plan_with(
+        &schema,
+        "INSERT (:P {name: 'a'})-[:R]->(:P {status: 'old'})",
+    );
+    let mut vertices = Vec::new();
+    let mut edges = Vec::new();
+    for op in plan.ops() {
+        match op {
+            PlanOp::InsertVertex { properties, .. } => vertices.push(assigned(properties)),
+            PlanOp::InsertEdge { properties, .. } => edges.push(assigned(properties)),
+            _ => {}
+        }
+    }
+    let names = |rows: &[Vec<(String, String)>]| -> Vec<Vec<String>> {
+        rows.iter()
+            .map(|row| row.iter().map(|(name, _)| name.clone()).collect())
+            .collect()
+    };
+    assert_eq!(
+        names(&vertices),
+        vec![
+            vec!["name".to_owned(), "status".to_owned()],
+            vec!["status".to_owned()]
+        ],
+        "a value written keeps its place, a default fills an unset property"
+    );
+    assert!(vertices[1][0].1.contains("old"), "{vertices:?}");
+    assert_eq!(names(&edges), [vec!["w".to_owned()]]);
+}
+
+#[test]
+fn a_label_added_by_set_writes_its_defaults_where_unset() {
+    let schema = defaults_schema();
+    let plan = plan_with(&schema, "MATCH (v) SET v:P, v.name = 'x'");
+    let items = plan
+        .ops()
+        .iter()
+        .find_map(|op| match op {
+            PlanOp::SetProperties { items } => Some(items.clone()),
+            _ => None,
+        })
+        .expect("SET");
+    let properties: Vec<(String, bool)> = items
+        .iter()
+        .filter_map(|item| match item {
+            SetPlanItem::Property {
+                property, value, ..
+            } => Some((
+                property.to_string(),
+                matches!(value.kind, ExprKind::Coalesce(_)),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        properties,
+        [("name".to_owned(), false), ("status".to_owned(), true)],
+        "a property the statement sets takes its value; another keeps a value it has"
+    );
+}
