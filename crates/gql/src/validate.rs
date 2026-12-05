@@ -8,6 +8,8 @@ use crate::ast::*;
 use crate::error::GqlError;
 use rapidhash::RapidHashSet;
 
+#[cfg(feature = "gleaph")]
+mod alter;
 mod ddl;
 mod dml;
 mod expr;
@@ -18,6 +20,8 @@ mod session;
 mod session_graph;
 mod transaction;
 
+#[cfg(feature = "gleaph")]
+pub use alter::{alter_graph_type, elements_named};
 pub use session_graph::SessionGraphSeed;
 
 use procedure::{
@@ -113,6 +117,10 @@ fn validate_statement_with_scope(
         Statement::DropGraph(drop) => validate_drop_name(&drop.name, "DROP GRAPH"),
         Statement::CreateGraphType(create) => validate_create_graph_type(create),
         Statement::DropGraphType(drop) => validate_drop_name(&drop.name, "DROP GRAPH TYPE"),
+        // The changes are checked against the stored type when they are applied
+        // ([`alter_graph_type`]); here only the name.
+        #[cfg(feature = "gleaph")]
+        Statement::AlterGraphType(alter) => validate_drop_name(&alter.name, "ALTER GRAPH TYPE"),
 
         // — DML (§13) —
         Statement::Insert(ins) => validate_insert(ins),

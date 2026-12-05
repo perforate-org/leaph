@@ -86,6 +86,22 @@ pub fn format_program(
     f.program(program)
 }
 
+/// Formats a graph type definition (`{ … }`) alone, as `CREATE GRAPH TYPE t <definition>`
+/// would print it, so a host can store a changed definition as source text.
+///
+/// # Errors
+///
+/// [`FormatError::InvalidOptions`] for unusable options, and [`FormatError::Unsupported`] for a
+/// construct the formatter does not print.
+pub fn format_graph_type_definition(
+    definition: &GraphTypeDefinition,
+    options: &FormatOptions,
+) -> Result<String, FormatError> {
+    validate_options(options)?;
+    let mut f = Formatter { options };
+    f.graph_type_definition(definition)
+}
+
 /// Appends `args` to `out`.
 ///
 /// `fmt::Write for String` never returns an error, so there is nothing to propagate.
@@ -356,6 +372,8 @@ impl Formatter<'_> {
             Statement::DropGraph(drop) => self.drop_graph(drop),
             Statement::CreateGraphType(create) => self.create_graph_type(create),
             Statement::DropGraphType(drop) => self.drop_graph_type(drop),
+            #[cfg(feature = "gleaph")]
+            Statement::AlterGraphType(alter) => self.alter_graph_type(alter),
             Statement::Session(command) => self.session_command(command),
             #[cfg(feature = "gleaph")]
             Statement::ExplainAuthorization(x) => self.explain_authorization(x),
@@ -2562,6 +2580,81 @@ impl Formatter<'_> {
             self.name(&drop.name)
         ))
     }
+    #[cfg(feature = "gleaph")]
+    fn alter_graph_type(&mut self, alter: &AlterGraphTypeStatement) -> Result<String, FormatError> {
+        let alterations = alter
+            .alterations
+            .iter()
+            .map(|alteration| self.graph_type_alteration(alteration))
+            .collect::<Result<Vec<_>, FormatError>>()?;
+        Ok(format!(
+            "{} {} {}",
+            self.kw("ALTER GRAPH TYPE"),
+            self.name(&alter.name),
+            alterations.join(", ")
+        ))
+    }
+    #[cfg(feature = "gleaph")]
+    fn graph_type_alteration(
+        &mut self,
+        alteration: &GraphTypeAlteration,
+    ) -> Result<String, FormatError> {
+        Ok(match alteration {
+            GraphTypeAlteration::AddElement(element) => {
+                let element = match element {
+                    GraphTypeElement::Node(node) => self.node_type_def(node)?,
+                    GraphTypeElement::Edge(edge) => self.edge_type_def(edge)?,
+                };
+                format!("{} {element}", self.kw("ADD"))
+            }
+            GraphTypeAlteration::DropElement(element) => {
+                format!("{} {}", self.kw("DROP"), self.element_type_ref(element))
+            }
+            GraphTypeAlteration::AddProperty { element, property } => format!(
+                "{} {} {} {}",
+                self.kw("ALTER"),
+                self.element_type_ref(element),
+                self.kw("ADD PROPERTY"),
+                self.property_def(property)?
+            ),
+            GraphTypeAlteration::DropProperty { element, property } => format!(
+                "{} {} {} {}",
+                self.kw("ALTER"),
+                self.element_type_ref(element),
+                self.kw("DROP PROPERTY"),
+                self.ident(property)
+            ),
+            GraphTypeAlteration::AlterProperty {
+                element,
+                property,
+                change,
+            } => {
+                let change = match change {
+                    PropertyChange::SetDefault(value) => {
+                        format!("{} {}", self.kw("SET DEFAULT"), self.expr(value)?)
+                    }
+                    PropertyChange::DropDefault => self.kw("DROP DEFAULT"),
+                    PropertyChange::SetNotNull => self.kw("SET NOT NULL"),
+                    PropertyChange::DropNotNull => self.kw("DROP NOT NULL"),
+                };
+                format!(
+                    "{} {} {} {} {change}",
+                    self.kw("ALTER"),
+                    self.element_type_ref(element),
+                    self.kw("ALTER PROPERTY"),
+                    self.ident(property)
+                )
+            }
+        })
+    }
+    #[cfg(feature = "gleaph")]
+    fn element_type_ref(&self, element: &ElementTypeRef) -> String {
+        let kind = match element.kind {
+            ElementKind::Node => self.kw("NODE TYPE"),
+            ElementKind::Edge => self.kw("EDGE TYPE"),
+        };
+        format!("{kind} {}", self.ident(&element.name))
+    }
     fn graph_type_definition(
         &mut self,
         definition: &GraphTypeDefinition,
@@ -2594,7 +2687,7 @@ impl Formatter<'_> {
             }
             if !node.properties.is_empty() {
                 text.push(' ');
-                text.push_str(&self.property_defs(&node.properties, false)?);
+                text.push_str(&self.property_defs(&node.properties)?);
             }
             text.push(')');
             return Ok(text);
@@ -2610,7 +2703,7 @@ impl Formatter<'_> {
         }
         if !node.properties.is_empty() {
             text.push(' ');
-            text.push_str(&self.property_defs(&node.properties, false)?);
+            text.push_str(&self.property_defs(&node.properties)?);
         }
         if let Some(alias) = &node.alias {
             push_fmt(
@@ -2629,7 +2722,7 @@ impl Formatter<'_> {
             }
             if !edge.properties.is_empty() {
                 filler.push(' ');
-                filler.push_str(&self.property_defs(&edge.properties, true)?);
+                filler.push_str(&self.property_defs(&edge.properties)?);
             }
             let source = self.endpoint_pattern(&edge.source);
             let destination = self.endpoint_pattern(&edge.destination);
@@ -2656,7 +2749,7 @@ impl Formatter<'_> {
         }
         if !edge.properties.is_empty() {
             text.push(' ');
-            text.push_str(&self.property_defs(&edge.properties, true)?);
+            text.push_str(&self.property_defs(&edge.properties)?);
         }
         if let Some(order) = &edge.storage_order {
             push_fmt(
@@ -2731,22 +2824,14 @@ impl Formatter<'_> {
                 .join("&")
         )
     }
-    fn property_defs(
-        &mut self,
-        definitions: &[PropertyDef],
-        allow_inline: bool,
-    ) -> Result<String, FormatError> {
+    fn property_defs(&mut self, definitions: &[PropertyDef]) -> Result<String, FormatError> {
         let rendered = definitions
             .iter()
-            .map(|definition| self.property_def(definition, allow_inline))
+            .map(|definition| self.property_def(definition))
             .collect::<Result<Vec<_>, FormatError>>()?;
         Ok(format!("{{{}}}", rendered.join(", ")))
     }
-    fn property_def(
-        &mut self,
-        definition: &PropertyDef,
-        allow_inline: bool,
-    ) -> Result<String, FormatError> {
+    fn property_def(&mut self, definition: &PropertyDef) -> Result<String, FormatError> {
         let mut text = format!(
             "{} {}",
             self.ident(&definition.name),
@@ -2756,7 +2841,7 @@ impl Formatter<'_> {
             push_fmt(&mut text, format_args!(" {}", self.kw("NOT NULL")));
         }
         #[cfg(feature = "gleaph")]
-        if definition.inline && allow_inline {
+        if definition.inline {
             push_fmt(&mut text, format_args!(" {}", self.kw("INLINE")));
         }
         if let Some(default) = &definition.default_value {

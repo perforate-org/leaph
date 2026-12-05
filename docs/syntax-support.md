@@ -36,6 +36,14 @@ Silent semantic degradation is not a class: a parsed clause either changes the p
 - `SELECT ... FROM` is planned as the standard's rewrite into `CALL { ... RETURN ... }` for every
   source shape (ISO/IEC 39075:2024 §14.12).
 - Quoted parameter names (`$"a b"`) are out of scope.
+- The `gleaph` dialect changes a graph type in place with `ALTER GRAPH TYPE <name>` followed by
+  comma-separated `ADD <element>`, `DROP NODE|EDGE TYPE <name>` and
+  `ALTER NODE|EDGE TYPE <name> ADD PROPERTY <definition> | DROP PROPERTY <name> |
+  ALTER PROPERTY <name> SET DEFAULT <expr> | DROP DEFAULT | SET NOT NULL | DROP NOT NULL`. ISO GQL
+  has no such statement. `leaph_gql::validate::alter_graph_type` applies the changes to a stored
+  definition; the host checks its data against them.
+- In the `gleaph` dialect a property definition may end in `INLINE` (node or edge) and
+  `DEFAULT <expr>`.
 
 ## Variables cannot be rebound
 

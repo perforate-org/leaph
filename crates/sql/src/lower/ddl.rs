@@ -12,7 +12,7 @@ use super::table::one_of;
 use crate::error::{Construct, SqlError};
 use crate::schema::{
     AddColumn, Column, ColumnDefault, Connection, DropColumn, DropTable, EdgeShape, Nullability,
-    SchemaChange, Shape, Storage, Table, Uniqueness,
+    SchemaChange, Shape, Table, Uniqueness,
 };
 use crate::syntax::ast as sql;
 
@@ -75,12 +75,6 @@ pub(crate) fn create_table(
     };
     let mut columns: Vec<Column> = Vec::with_capacity(create.columns.len());
     for definition in &create.columns {
-        if matches!(shape, Shape::Vertex) && matches!(definition.storage, Storage::Inline) {
-            return Err(SqlError::unsupported(
-                Construct::VertexInline,
-                definition.at,
-            ));
-        }
         let name = &definition.name.folded;
         if implicit
             .iter()

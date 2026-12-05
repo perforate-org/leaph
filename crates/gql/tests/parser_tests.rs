@@ -1616,6 +1616,44 @@ fn create_graph_type_edge_inline_property_ast() {
     assert_eq!(edge.properties[0].name, "distance");
 }
 
+#[cfg(all(feature = "gleaph", feature = "format"))]
+#[test]
+fn create_graph_type_node_inline_property_round_trips() {
+    let source = "CREATE GRAPH TYPE myType { NODE City LABEL CITY { population INT64 INLINE, name STRING } }";
+    let program = parse_program_ok(source);
+    let statement = &program
+        .transaction_activity
+        .as_ref()
+        .expect("expected transaction activity")
+        .body
+        .as_ref()
+        .unwrap()
+        .first;
+    let Statement::CreateGraphType(stmt) = statement else {
+        panic!("expected create graph type statement, got {statement:?}");
+    };
+    let [GraphTypeElement::Node(node)] = &stmt
+        .nested_definition()
+        .expect("nested graph type source")
+        .elements[..]
+    else {
+        panic!("expected one node element");
+    };
+    let inline: Vec<bool> = node
+        .properties
+        .iter()
+        .map(|property| property.inline)
+        .collect();
+    assert_eq!(inline, [true, false]);
+    let formatted =
+        leaph_gql::format::format_program(&program, &FormatOptions::default()).expect("format");
+    assert!(formatted.contains("population INT64 INLINE"), "{formatted}");
+    let again =
+        leaph_gql::format::format_program(&parse_program_ok(&formatted), &FormatOptions::default())
+            .expect("format again");
+    assert_eq!(again, formatted);
+}
+
 #[cfg(feature = "gleaph")]
 #[test]
 fn create_graph_type_nested_record_inline_property_ast() {

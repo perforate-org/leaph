@@ -153,6 +153,12 @@ impl Parser<'_> {
             return self.parse_catalog_statement();
         }
 
+        // ALTER GRAPH TYPE (Gleaph extension).
+        #[cfg(feature = "gleaph")]
+        if self.at_keyword("ALTER") {
+            return self.parse_alter_graph_type();
+        }
+
         // Session commands appearing as statements.
         if self.at_keyword("SESSION") {
             let cmd = self.parse_session_command()?;

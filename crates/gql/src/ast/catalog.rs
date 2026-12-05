@@ -47,6 +47,9 @@ pub enum Statement {
     DropGraph(DropGraphStatement),
     CreateGraphType(CreateGraphTypeStatement),
     DropGraphType(DropGraphTypeStatement),
+    /// `ALTER GRAPH TYPE` (Gleaph extension).
+    #[cfg(feature = "gleaph")]
+    AlterGraphType(super::graph_type::AlterGraphTypeStatement),
 
     // — DML (§13) —
     Insert(InsertStatement),

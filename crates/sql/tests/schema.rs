@@ -83,6 +83,25 @@ fn a_vertex_table_declares_typed_columns_and_its_key() {
 }
 
 #[test]
+fn a_vertex_table_may_store_a_column_inline() {
+    let person = created("CREATE TABLE person (age int4 STORAGE INLINE, name text)");
+    let [age, _] = person.columns() else {
+        panic!("two columns");
+    };
+    assert_eq!(age.storage(), Storage::Inline);
+    let elements = person.graph_type_elements();
+    let [leaph_gql::ast::GraphTypeElement::Node(node)] = elements.as_slice() else {
+        panic!("one node type");
+    };
+    let inline: Vec<bool> = node
+        .properties
+        .iter()
+        .map(|property| property.inline)
+        .collect();
+    assert_eq!(inline, [true, false]);
+}
+
+#[test]
 fn a_table_level_primary_key_names_one_of_the_columns() {
     let table = created(r#"CREATE TABLE IF NOT EXISTS "Tag" (name text, PRIMARY KEY (NAME))"#);
     assert_eq!(table.name(), "Tag", "a quoted name keeps its case");
@@ -233,10 +252,6 @@ fn names_of_declared_labels_and_columns_match_in_any_case() {
 #[test]
 fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
     assert_eq!(
-        refused("CREATE TABLE person (age int4 STORAGE INLINE)"),
-        Construct::VertexInline
-    );
-    assert_eq!(
         refused("CREATE EDGE TABLE f (FROM a TO b, n int8 PRIMARY KEY)"),
         Construct::EdgeKey
     );
@@ -288,4 +303,73 @@ fn a_query_entry_point_refuses_a_schema_change() {
         leaph_sql::lower("SELECT 1", &NoSchema),
         Ok(Lowered::Gql(_))
     ));
+}
+
+/// `definition` after the statement `sql`, applied as `ALTER GRAPH TYPE` changes.
+fn after(definition: &GraphTypeDefinition, sql: &str) -> Result<GraphTypeDefinition, SqlError> {
+    let schema = GraphTypePropertySchema::try_from_definition(definition).unwrap();
+    let alterations = change_in(sql, &schema).alterations(definition)?;
+    Ok(leaph_gql::validate::alter_graph_type(
+        definition,
+        &alterations,
+    )?)
+}
+
+#[test]
+fn ddl_statements_change_a_graph_type_one_difference_at_a_time() {
+    let empty = GraphTypeDefinition {
+        span: Span::DUMMY,
+        elements: Vec::new(),
+    };
+    let mut definition = after(&empty, "CREATE TABLE person (name text NOT NULL)").unwrap();
+    for sql in [
+        "CREATE TABLE IF NOT EXISTS Person (other text)",
+        "CREATE EDGE TABLE knows (FROM person TO person)",
+        "ALTER TABLE Person ADD COLUMN age int8",
+        "ALTER TABLE knows ADD COLUMN since date",
+        "ALTER TABLE person DROP COLUMN IF EXISTS height",
+        "ALTER TABLE PERSON DROP COLUMN NAME",
+        "DROP TABLE IF EXISTS company",
+    ] {
+        definition = after(&definition, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let schema = GraphTypePropertySchema::try_from_definition(&definition).unwrap();
+    let person: Vec<String> = schema
+        .node_property_types(&["person".to_owned()])
+        .into_iter()
+        .map(|(name, _, _)| name)
+        .collect();
+    assert_eq!(person, ["age"]);
+    let knows: Vec<String> = schema
+        .edge_property_types("knows")
+        .into_iter()
+        .map(|(name, _, _)| name)
+        .collect();
+    assert_eq!(knows, ["since"]);
+
+    assert!(matches!(
+        after(&definition, "CREATE TABLE person (x text)"),
+        Err(SqlError::TableExists(name)) if name == "person"
+    ));
+    assert!(matches!(
+        after(&definition, "DROP TABLE company"),
+        Err(SqlError::UnknownTable(_))
+    ));
+    assert!(matches!(
+        after(&definition, "ALTER TABLE person DROP COLUMN height"),
+        Err(SqlError::UnknownColumn { .. })
+    ));
+    // An edge table still connects person.
+    assert!(matches!(
+        after(&definition, "DROP TABLE person"),
+        Err(SqlError::GraphTable(_))
+    ));
+    let without_knows = after(&definition, "DROP TABLE knows").unwrap();
+    assert_eq!(
+        after(&without_knows, "DROP TABLE person")
+            .unwrap()
+            .elements
+            .len(),
+        0
+    );
 }

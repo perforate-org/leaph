@@ -16,7 +16,7 @@
 //! - `sql-pgq` -- Enables [`parser::parse_graph_table`], which parses the operand of a SQL/PGQ
 //!   `GRAPH_TABLE ( … )` table function into an [`ast::GraphTable`].
 //! - `gleaph` -- Enables Gleaph-specific GQL syntax extensions such as `SEARCH ... IN (VECTOR INDEX ...)`
-//!   edge `INLINE` schema modifiers, and `///` doc comments retained on the AST.
+//!   node and edge `INLINE` schema modifiers, and `///` doc comments retained on the AST.
 //!   This feature is **non-default**; standard-GQL consumers should not enable it.
 //! - `format` -- Enables the AST-based query formatter (`crate::format`). Does not imply `gleaph`;
 //!   select both features to format Gleaph-specific syntax.

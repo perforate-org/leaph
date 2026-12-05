@@ -31,20 +31,24 @@ pub(super) fn validate_graph_type_definition(def: &GraphTypeDefinition) -> VResu
                         return Err(verr(&format!("duplicate graph type node alias '{alias}'")));
                     }
                 }
+                // A name the node answers to in more than one way (`NODE Person LABEL Person`)
+                // still names one node, so each node counts once per name.
+                let mut own_refs = RapidHashSet::default();
                 if let Some(name) = &node.name {
-                    node_refs.insert(name.clone());
-                    *node_ref_counts.entry(name.clone()).or_insert(0) += 1;
+                    own_refs.insert(name.clone());
                 }
                 if let Some(alias) = &node.alias {
-                    node_refs.insert(alias.clone());
-                    *node_ref_counts.entry(alias.clone()).or_insert(0) += 1;
+                    own_refs.insert(alias.clone());
                 }
                 if let Some(ref ls) = node.label_set {
                     for label in &ls.labels {
                         validate_label_name(label).map_err(|e| verr(&e.to_string()))?;
-                        node_refs.insert(label.clone());
-                        *node_ref_counts.entry(label.clone()).or_insert(0) += 1;
+                        own_refs.insert(label.clone());
                     }
+                }
+                for reference in own_refs {
+                    *node_ref_counts.entry(reference.clone()).or_insert(0) += 1;
+                    node_refs.insert(reference);
                 }
             }
             GraphTypeElement::Edge(edge) => {

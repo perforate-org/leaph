@@ -150,8 +150,9 @@ pub struct PropertyDef {
     #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
     pub value_type: ValueType,
     pub not_null: bool,
-    /// Gleaph's fixed-width edge storage modifier. This is meaningful only for
-    /// properties declared on an edge type; node properties must leave it false.
+    /// Gleaph's fixed-width storage modifier (`INLINE`): the value is kept beside the
+    /// element in the graph's own storage rather than with its other properties. Allowed on
+    /// node and edge properties; which types and how many a host stores inline is the host's.
     #[cfg(feature = "gleaph")]
     pub inline: bool,
     #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
@@ -390,4 +391,100 @@ pub struct RecordFieldType {
     pub typed_prefix: TypedPrefix,
     #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
     pub value_type: ValueType,
+}
+
+// ──── Graph type changes (Gleaph extension) ────
+
+/// `ALTER GRAPH TYPE <name> <alteration> [, <alteration>]...`: changes a graph type in place, one
+/// difference at a time, instead of replacing it whole. A Gleaph extension: ISO GQL has no
+/// statement that changes a graph type.
+#[cfg(feature = "gleaph")]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub struct AlterGraphTypeStatement {
+    #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(with = rkyv::with::Skip))]
+    pub span: Span,
+    pub name: ObjectName,
+    /// The changes, applied in order; never empty.
+    pub alterations: Vec<GraphTypeAlteration>,
+}
+
+/// One change to a graph type.
+#[cfg(feature = "gleaph")]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum GraphTypeAlteration {
+    /// `ADD <graph type element>`: a new node or edge type.
+    AddElement(GraphTypeElement),
+    /// `DROP NODE TYPE <name>` or `DROP EDGE TYPE <name>`.
+    DropElement(ElementTypeRef),
+    /// `ALTER NODE|EDGE TYPE <name> ADD PROPERTY <property definition>`.
+    AddProperty {
+        element: ElementTypeRef,
+        property: PropertyDef,
+    },
+    /// `ALTER NODE|EDGE TYPE <name> DROP PROPERTY <property name>`.
+    DropProperty {
+        element: ElementTypeRef,
+        property: String,
+    },
+    /// `ALTER NODE|EDGE TYPE <name> ALTER PROPERTY <property name> <change>`.
+    AlterProperty {
+        element: ElementTypeRef,
+        property: String,
+        change: PropertyChange,
+    },
+}
+
+/// The node or edge type an alteration names: `NODE TYPE <name>` or `EDGE TYPE <name>`. The name
+/// is a type name or alias, or else a key label, which names every type of that kind whose only
+/// key label it is (an edge label that connects several pairs of node types has one edge type per
+/// pair).
+#[cfg(feature = "gleaph")]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub struct ElementTypeRef {
+    #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(with = rkyv::with::Skip))]
+    pub span: Span,
+    pub kind: ElementKind,
+    pub name: String,
+}
+
+/// Whether a graph type element is a node type or an edge type.
+#[cfg(feature = "gleaph")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum ElementKind {
+    Node,
+    Edge,
+}
+
+/// A change to one declared property.
+#[cfg(feature = "gleaph")]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum PropertyChange {
+    /// `SET DEFAULT <expression>`
+    SetDefault(Expr),
+    /// `DROP DEFAULT`
+    DropDefault,
+    /// `SET NOT NULL`
+    SetNotNull,
+    /// `DROP NOT NULL`
+    DropNotNull,
 }

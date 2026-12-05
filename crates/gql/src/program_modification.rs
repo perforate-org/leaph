@@ -98,6 +98,10 @@ fn walk_statement(stmt: &Statement, flags: &mut ProgramModificationFlags) {
         | Statement::DropGraphType(_) => {
             flags.has_catalog_modification = true;
         }
+        #[cfg(feature = "gleaph")]
+        Statement::AlterGraphType(_) => {
+            flags.has_catalog_modification = true;
+        }
         Statement::Query(q) => walk_composite(q, flags),
         // EXPLAIN AUTHORIZATION (ADR 0084) is a pure diagnostic read: non-DML,
         // non-catalog-modification, no procedure call.
