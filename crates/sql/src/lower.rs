@@ -13,7 +13,7 @@ use std::cell::Cell;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    CompositeQueryExpr, Expr, ExprKind, FilterStatement, GroupByClause, LimitClause,
+    CmpOp, CompositeQueryExpr, Expr, ExprKind, FilterStatement, GroupByClause, LimitClause,
     LinearQueryStatement, OffsetClause, OrderByClause, ResultStatement, ReturnBody, ReturnItem,
     ReturnStatement, SimpleQueryStatement, SortItem, Statement,
 };
@@ -22,7 +22,7 @@ use leaph_gql::type_check::PropertySchema;
 
 use self::expr::Scope;
 use self::subquery::Subqueries;
-use self::table::{Naming, Presence, Table};
+use self::table::{Naming, Presence, Table, Vertex};
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::SchemaChange;
 use crate::syntax::ast as sql;
@@ -108,7 +108,7 @@ fn query_in(
     nest: Nest<'_>,
     single: Option<String>,
 ) -> Result<CompositeQueryExpr, SqlError> {
-    let from = From::lower(&query.from, nest)?;
+    let from = From::lower(query, nest)?;
     let scope = Scope::nested(&from.tables, nest.outer);
     let selecting = Subqueries::new(nest.schema, nest.next);
     let mut selected = Selected::lower(&query.items, scope.lowering(&selecting))?;
@@ -200,8 +200,17 @@ struct Placed {
 }
 
 impl<'q> From<'q> {
+    /// The tables of `query`, refusing a graph table joined with another table, with the
+    /// endpoints of its edge tables bound to the vertices its join conditions equate them with
+    /// ([`From::join_ends`]).
+    fn lower(query: &'q sql::Query, nest: Nest<'_>) -> Result<Self, SqlError> {
+        let mut lowered = Self::tables(&query.from, nest)?;
+        lowered.join_ends(query.filter.as_ref(), nest.outer)?;
+        Ok(lowered)
+    }
+
     /// The tables of `from`, refusing a graph table joined with another table.
-    fn lower(from: &'q [sql::FromItem], nest: Nest<'_>) -> Result<Self, SqlError> {
+    fn tables(from: &'q [sql::FromItem], nest: Nest<'_>) -> Result<Self, SqlError> {
         let mut lowered = Self {
             tables: Vec::new(),
             joins: Vec::new(),
@@ -233,6 +242,106 @@ impl<'q> From<'q> {
             return Err(SqlError::unsupported(Construct::Join, at));
         }
         Ok(lowered)
+    }
+
+    /// Binds each endpoint of an edge table that a join condition equates with another vertex
+    /// (`p.id = l.src`, `a.dst = b.src`) to that vertex, so the edge's `MATCH` binds or starts
+    /// from it instead of the planner reading both tables and comparing every pair.
+    ///
+    /// The condition then compares a vertex with itself, and [`From::place`] drops it. An
+    /// endpoint is bound only where that keeps the meaning: both tables must match (inner
+    /// joins and `WHERE`), or the edge table is the one a `LEFT JOIN` adds and the vertex is
+    /// bound before it; and both tables are in the same graph.
+    fn join_ends(
+        &mut self,
+        filter: Option<&sql::Expr>,
+        outer: Option<&Scope<'_>>,
+    ) -> Result<(), SqlError> {
+        let mut conditions: Vec<(&sql::Expr, usize, Presence)> = Vec::new();
+        for (index, joined) in self.joins.iter().enumerate() {
+            if let Some(on) = joined.on {
+                conditions.extend(
+                    conjuncts(on)
+                        .into_iter()
+                        .map(|c| (c, index, joined.presence)),
+                );
+            }
+        }
+        if let (Some(filter), Some(last)) = (filter, self.tables.len().checked_sub(1)) {
+            conditions.extend(
+                conjuncts(filter)
+                    .into_iter()
+                    .filter(|condition| !condition.has_subquery())
+                    .map(|condition| (condition, last, Presence::Required)),
+            );
+        }
+        for (condition, through, presence) in conditions {
+            let Ok(lowered) = Scope::nested(self.through(through)?, outer).expr(condition) else {
+                continue;
+            };
+            let Some((left, right)) = equated(&lowered) else {
+                continue;
+            };
+            let (Some(left), Some(right)) =
+                (self.vertex(left, through), self.vertex(right, through))
+            else {
+                continue;
+            };
+            // The endpoint to bind: an edge's own one, the later one when both are.
+            let (joined, onto) = match (&left.vertex, &right.vertex) {
+                (Vertex::End, Vertex::End) if left.table < right.table => (right, left),
+                (Vertex::End, _) => (left, right),
+                (_, Vertex::End) => (right, left),
+                (Vertex::Row(_), Vertex::Row(_)) => continue,
+            };
+            if !self.may_join(joined.table, onto.table, through, presence) {
+                continue;
+            }
+            let label = match &onto.vertex {
+                Vertex::Row(label) => Some(label),
+                Vertex::End => None,
+            };
+            // Every endpoint already bound to the one being bound moves with it.
+            for table in &mut self.tables {
+                table.join_ends(&joined.variable, &onto.variable, label);
+            }
+        }
+        Ok(())
+    }
+
+    /// The vertex a table through the one at `last` binds to `variable`.
+    fn vertex(&self, variable: &str, last: usize) -> Option<Found> {
+        self.tables
+            .iter()
+            .enumerate()
+            .take(last.saturating_add(1))
+            .find_map(|(table, read)| {
+                read.vertex_named(variable).map(|vertex| Found {
+                    table,
+                    variable: variable.to_owned(),
+                    vertex,
+                })
+            })
+    }
+
+    /// Whether the edge table at `edge` may bind an endpoint to a vertex of the table at
+    /// `onto`, by a condition of the `ON` of the table at `through` (or of `WHERE`), which
+    /// must hold for a row as `presence` says.
+    fn may_join(&self, edge: usize, onto: usize, through: usize, presence: Presence) -> bool {
+        let required = |index: usize| {
+            self.joins
+                .get(index)
+                .is_some_and(|joined| matches!(joined.presence, Presence::Required))
+        };
+        let same_graph = match (self.tables.get(edge), self.tables.get(onto)) {
+            (Some(edge), Some(onto)) => edge.graph() == onto.graph(),
+            _ => false,
+        };
+        let placed = match presence {
+            Presence::Required => required(edge) && required(onto),
+            Presence::Optional => edge == through && (onto == through || required(onto)),
+        };
+        same_graph && placed
     }
 
     /// Adds `table`, joined as `joined` says.
@@ -276,6 +385,9 @@ impl<'q> From<'q> {
             let scope = Scope::nested(self.through(index)?, outer);
             for condition in conjuncts(on) {
                 let lowered = scope.expr(condition)?;
+                if is_identity(&lowered) {
+                    continue;
+                }
                 match joined.presence {
                     Presence::Optional => {
                         if let Some(at) = placed.at.get_mut(index) {
@@ -304,6 +416,9 @@ impl<'q> From<'q> {
                         .push(scope.lowering(filtering).condition(condition)?);
                 } else {
                     let lowered = scope.expr(condition)?;
+                    if is_identity(&lowered) {
+                        continue;
+                    }
                     let from = self.reads_through(condition, &lowered, last, outer)?;
                     self.put(&mut placed, lowered, from);
                 }
@@ -375,24 +490,84 @@ impl<'q> From<'q> {
             }
             other => other?,
         };
-        let mut parts: Vec<SimpleQueryStatement> = self
+        let bound: Vec<bool> = self
+            .tables
+            .iter()
+            .enumerate()
+            .map(|(index, table)| {
+                self.tables
+                    .get(..index)
+                    .is_some_and(|earlier| table.is_bound_by(earlier))
+            })
+            .collect();
+        let mut parts: Vec<SimpleQueryStatement> = Vec::new();
+        for (((table, joined), conditions), bound) in self
             .tables
             .into_iter()
             .zip(self.joins)
             .zip(placed.at)
-            .map(|((table, joined), conditions)| table.into_match(all(conditions), joined.presence))
-            .collect();
-        parts.extend(filtering.into_calls());
-        if let Some(condition) = all(placed.after) {
-            parts.push(SimpleQueryStatement::Filter(FilterStatement {
-                span: Span::DUMMY,
-                where_keyword: true,
-                condition,
-            }));
+            .zip(bound)
+        {
+            let condition = all(conditions);
+            if bound {
+                parts.extend(condition.map(filter_statement));
+            } else {
+                parts.push(table.into_match(condition, joined.presence));
+            }
         }
+        parts.extend(filtering.into_calls());
+        parts.extend(all(placed.after).map(filter_statement));
         parts.extend(selecting);
         Ok(parts)
     }
+}
+
+/// `FILTER WHERE condition`.
+fn filter_statement(condition: Expr) -> SimpleQueryStatement {
+    SimpleQueryStatement::Filter(FilterStatement {
+        span: Span::DUMMY,
+        where_keyword: true,
+        condition,
+    })
+}
+
+/// A vertex that a variable a join condition reads is bound to.
+struct Found {
+    /// The index of the table that binds it.
+    table: usize,
+    /// The variable.
+    variable: String,
+    /// What the table binds there.
+    vertex: Vertex,
+}
+
+/// The two variables `condition` says are the same element: `ELEMENT_ID(a) = ELEMENT_ID(b)`.
+fn equated(condition: &Expr) -> Option<(&str, &str)> {
+    let ExprKind::Compare {
+        left,
+        op: CmpOp::Eq,
+        right,
+    } = &condition.kind
+    else {
+        return None;
+    };
+    Some((element_of(left)?, element_of(right)?))
+}
+
+/// The variable `ELEMENT_ID(variable)` reads, if `expr` is one.
+fn element_of(expr: &Expr) -> Option<&str> {
+    if let ExprKind::ElementId(element) = &expr.kind
+        && let ExprKind::Variable(name) = &element.kind
+    {
+        return Some(name.as_str());
+    }
+    None
+}
+
+/// Whether `condition` compares an element with itself, which a join that bound an endpoint
+/// to the vertex it equates leaves behind.
+fn is_identity(condition: &Expr) -> bool {
+    equated(condition).is_some_and(|(left, right)| left == right)
 }
 
 /// The conditions `sql` joins with `AND`, in order.
