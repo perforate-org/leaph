@@ -451,8 +451,42 @@ fn update_sets_from_the_old_row() {
 fn delete_takes_the_label_off_and_deletes_unlabelled_vertices() {
     same_plan(
         "DELETE FROM person WHERE age < 18",
-        "MATCH (person:person) WHERE person.age < 18 REMOVE person:person \
+        "MATCH (person:person) WHERE person.age < 18 \
+         REMOVE person.name, person.age, person.email, person.city, person:person \
          FILTER person IS NOT LABELED % NODETACH DELETE person",
+    );
+}
+
+#[test]
+fn insert_with_an_id_adds_the_label_to_that_vertex() {
+    same_plan(
+        "INSERT INTO person (id, name) VALUES ($a, 'Ann'), ($b, 'Bob')",
+        "OPTIONAL MATCH (__v0), (__v1) WHERE ELEMENT_ID(__v0) = $a \
+         AND __v0 IS NOT LABELED person AND ELEMENT_ID(__v1) = $b \
+         AND __v1 IS NOT LABELED person \
+         SET __v0:person, __v0.name = 'Ann', __v1:person, __v1.name = 'Bob'",
+    );
+    // An edge's `id` is the database's own.
+    let err = leaph_sql::plan(
+        "INSERT INTO lives_in (id, src, dst) VALUES ($e, $a, $b)",
+        &Places,
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(err, SqlError::ImplicitColumnWrite { .. }), "{err}");
+    let err =
+        leaph_sql::plan("INSERT INTO person (id, id) VALUES ($a, $a)", &People, None).unwrap_err();
+    assert!(matches!(err, SqlError::DuplicateColumn(_)), "{err}");
+}
+
+#[test]
+fn delete_keeps_a_column_another_label_still_shows() {
+    // `name` is declared by `person` and by `city`: a vertex that keeps `city` keeps its name.
+    same_plan_in_places(
+        "DELETE FROM person",
+        "MATCH (person:person) \
+         REMOVE person:person \
+         SET person.name = CASE WHEN person IS LABELED city THEN person.name END FILTER person IS NOT LABELED % NODETACH DELETE person",
     );
 }
 
@@ -677,16 +711,10 @@ fn joined_endpoints_bind_the_vertices_they_equal() {
 
 #[test]
 fn implicit_columns_are_kept_by_the_database() {
-    for sql in [
-        "UPDATE person SET id = 'x'",
-        "INSERT INTO person (id, name) VALUES ('x', 'a')",
-    ] {
-        let err = leaph_sql::plan(sql, &Places, None).unwrap_err();
-        assert!(
-            matches!(err, SqlError::ImplicitColumnWrite { .. }),
-            "{sql}: {err}"
-        );
-    }
+    // `INSERT` may name a vertex by its `id` (it adds the label to that vertex), but no
+    // statement changes one.
+    let err = leaph_sql::plan("UPDATE person SET id = 'x'", &Places, None).unwrap_err();
+    assert!(matches!(err, SqlError::ImplicitColumnWrite { .. }), "{err}");
     // A vertex table without declared columns reads `id` as a property, as it always has.
     same_plan(
         "SELECT id FROM post",

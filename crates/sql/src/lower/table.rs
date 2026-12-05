@@ -4,7 +4,7 @@ use leaph_gql::ast::{
     CmpOp, EdgePattern, Expr, ExprKind, GraphPattern, GraphTable, InsertEdgePattern, InsertElement,
     InsertNodePattern, InsertPathPattern, InsertStatement, IsOrColon, MatchStatement, NodePattern,
     ObjectName, PathFactor, PathPattern, PathPatternExpr, PathPrimary, PathTerm, PropertySetting,
-    SimpleQueryStatement,
+    SetItem, SetStatement, SimpleQueryStatement,
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
@@ -142,12 +142,23 @@ pub(crate) enum Vertex {
 
 /// What a column of an `INSERT` writes.
 pub(crate) enum Written {
+    /// A vertex table's `id`: the row adds the label to that existing vertex.
+    Id,
     /// An edge's source vertex, named by its key or its `id`.
     Src,
     /// An edge's destination vertex, named by its key or its `id`.
     Dst,
     /// A property.
     Property(String),
+}
+
+/// One row of an `INSERT` that adds a label to an existing vertex: the value naming it by its
+/// `id`, and the properties to give it.
+pub(crate) struct LabelRow {
+    /// The `id` of the vertex.
+    pub(crate) id: Expr,
+    /// The properties to give it.
+    pub(crate) properties: Vec<PropertySetting>,
 }
 
 /// One row of an edge `INSERT`: the values naming its endpoints, and its properties.
@@ -311,6 +322,7 @@ impl Table {
         match self.implicit_named(column) {
             Some(Implicit::Src) => Ok(Written::Src),
             Some(Implicit::Dst) => Ok(Written::Dst),
+            Some(Implicit::Id) if !self.is_edge() => Ok(Written::Id),
             Some(Implicit::Id) | None => self.property(column).map(Written::Property),
         }
     }
@@ -387,6 +399,73 @@ impl Table {
             patterns: inserts,
         });
         Ok(vec![in_graph(graph, matched), insert])
+    }
+
+    /// The statements that add this vertex table's label to the existing vertices `rows` name
+    /// by their `id`, and give them the rows' properties: one `OPTIONAL MATCH` binds every
+    /// row's vertex, which must not have the label yet, and one `SET` labels them all.
+    ///
+    /// A row whose vertex is missing, or already has the label, leaves its variable null, and
+    /// the `SET` then fails, so the statement adds the label to every vertex or to none, and
+    /// never creates a vertex or overwrites a row the table already has.
+    pub(crate) fn into_label_insert(
+        self,
+        rows: Vec<LabelRow>,
+    ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+        let Source::Label { label, graph, .. } = self.source else {
+            return Err(SqlError::NotLabel(self.name));
+        };
+        let mut paths = Vec::with_capacity(rows.len());
+        let mut conditions = Vec::with_capacity(rows.len());
+        let mut items = Vec::new();
+        for (n, row) in rows.into_iter().enumerate() {
+            let variable = format!("__v{n}");
+            let vertex = || Box::new(Expr::new(ExprKind::Variable(variable.clone())));
+            paths.push(node_path(&variable, &[]));
+            conditions.push(Expr::new(ExprKind::Compare {
+                left: Box::new(Expr::new(ExprKind::ElementId(vertex()))),
+                op: CmpOp::Eq,
+                right: Box::new(row.id),
+            }));
+            conditions.push(Expr::new(ExprKind::IsLabeled {
+                expr: vertex(),
+                label: LabelExpr::Name(label.clone()),
+                negated: true,
+            }));
+            items.push(SetItem::Label {
+                span: Span::DUMMY,
+                variable: variable.clone(),
+                label: label.clone(),
+                is_or_colon: IsOrColon::Colon,
+            });
+            items.extend(row.properties.into_iter().map(|setting| SetItem::Property {
+                span: Span::DUMMY,
+                variable: variable.clone(),
+                property: setting.name,
+                value: setting.value,
+            }));
+        }
+        let filter = conditions
+            .into_iter()
+            .reduce(|all, next| Expr::new(ExprKind::And(Box::new(all), Box::new(next))));
+        let matched = SimpleQueryStatement::Match(MatchStatement {
+            span: Span::DUMMY,
+            optional: true,
+            graph_name: None,
+            pattern: GraphPattern {
+                span: Span::DUMMY,
+                match_mode: None,
+                paths,
+                keep: None,
+                where_clause: filter,
+            },
+            yield_items: None,
+        });
+        let set = SimpleQueryStatement::Set(SetStatement {
+            span: Span::DUMMY,
+            items,
+        });
+        Ok(vec![in_graph(graph, matched), set])
     }
 
     /// The `MATCH` that binds the rows an `UPDATE` or `DELETE` changes, followed by `change`,
@@ -635,6 +714,11 @@ impl Table {
                     table: self.name.clone(),
                 }),
         }
+    }
+
+    /// The properties a label declares, in the schema's order; none for an open label.
+    pub(crate) fn declared_properties(&self) -> Vec<String> {
+        self.declared().map(<[String]>::to_vec).unwrap_or_default()
     }
 
     /// Every column of this table with its name: the implicit ones, then the declared ones in
