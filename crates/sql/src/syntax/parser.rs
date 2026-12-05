@@ -1,0 +1,1025 @@
+//! SQL tokens as a tree, by recursive descent.
+//!
+//! The grammar is PostgreSQL's, cut down to the forms in [`super::ast`]. A form PostgreSQL has
+//! but this front end does not lower is refused here, at the place it begins, with
+//! [`SqlError::Unsupported`] and the [`Construct`] it is; anything else that does not parse is a
+//! [`SqlError::Syntax`] error.
+
+use leaph_gql::Value;
+use leaph_gql::ast::{
+    BinaryOp, CmpOp, NullOrder, SetQuantifier, SortDirection, TruthValue, UnaryOp,
+};
+
+use super::ast::{
+    Argument, Delete, Duplicates, Expr, ExprKind, FromItem, Function, Insert, Join, JoinKind,
+    Negation, Operator, OrderKey, Query, SelectItem, Statement, TableRef, TableSource, Update,
+};
+use super::lexer::{self, Kind, Symbol, Token};
+use crate::error::{Construct, Location, SqlError};
+
+/// Words that are never a name unless quoted, so that a clause keyword is never read as an
+/// alias. PostgreSQL's reserved words, with `set` (so `UPDATE t SET` has no alias).
+const RESERVED: &[&str] = &[
+    "all",
+    "and",
+    "any",
+    "array",
+    "as",
+    "asc",
+    "between",
+    "both",
+    "case",
+    "cast",
+    "check",
+    "collate",
+    "column",
+    "constraint",
+    "create",
+    "cross",
+    "default",
+    "desc",
+    "distinct",
+    "do",
+    "else",
+    "end",
+    "except",
+    "exists",
+    "false",
+    "fetch",
+    "for",
+    "foreign",
+    "from",
+    "full",
+    "grant",
+    "group",
+    "having",
+    "ilike",
+    "in",
+    "inner",
+    "intersect",
+    "into",
+    "is",
+    "join",
+    "lateral",
+    "leading",
+    "left",
+    "like",
+    "limit",
+    "natural",
+    "not",
+    "null",
+    "offset",
+    "on",
+    "only",
+    "or",
+    "order",
+    "outer",
+    "over",
+    "primary",
+    "references",
+    "returning",
+    "right",
+    "select",
+    "set",
+    "similar",
+    "some",
+    "table",
+    "then",
+    "to",
+    "trailing",
+    "true",
+    "union",
+    "unique",
+    "using",
+    "values",
+    "when",
+    "where",
+    "window",
+    "with",
+];
+
+/// Clause keywords that may follow a statement in PostgreSQL but are not lowered.
+const CLAUSES: &[&str] = &[
+    "fetch",
+    "for",
+    "from",
+    "into",
+    "lock",
+    "on",
+    "returning",
+    "tablesample",
+    "using",
+    "window",
+];
+
+/// The keyword that opens a graph table.
+const GRAPH_TABLE: &str = "graph_table";
+
+/// The token after the last one: [`Kind::End`].
+static END: Kind = Kind::End;
+
+/// The statements of `sql`, separated by semicolons.
+pub(crate) fn statements(sql: &str) -> Result<Vec<Statement>, SqlError> {
+    let mut parser = Parser {
+        sql,
+        tokens: lexer::tokens(sql)?,
+        next: 0,
+    };
+    let mut found = Vec::new();
+    loop {
+        while parser.eat_symbol(Symbol::Semicolon) {}
+        if matches!(parser.kind(0), Kind::End) {
+            return Ok(found);
+        }
+        found.push(parser.statement()?);
+        if !matches!(parser.kind(0), Kind::End | Kind::Symbol(Symbol::Semicolon)) {
+            return Err(parser.trailing());
+        }
+    }
+}
+
+/// The state of parsing one text.
+struct Parser<'s> {
+    /// The text, for the GQL inside `GRAPH_TABLE`.
+    sql: &'s str,
+    /// Its tokens, ending with [`Kind::End`].
+    tokens: Vec<Token>,
+    /// The index of the next token.
+    next: usize,
+}
+
+impl Parser<'_> {
+    // ---- Tokens ----
+
+    /// The kind of the token `ahead` places after the next one.
+    fn kind(&self, ahead: usize) -> &Kind {
+        self.next
+            .checked_add(ahead)
+            .and_then(|index| self.tokens.get(index))
+            .map_or(&END, |token| &token.kind)
+    }
+
+    /// Where the next token begins.
+    fn at(&self) -> Location {
+        self.tokens
+            .get(self.next)
+            .or_else(|| self.tokens.last())
+            .map_or(Location::START, |token| token.at)
+    }
+
+    /// Moves past the next token, returning its kind.
+    fn bump(&mut self) -> Kind {
+        let kind = self.tokens.get_mut(self.next).map_or(Kind::End, |token| {
+            std::mem::replace(&mut token.kind, Kind::End)
+        });
+        self.next = self.next.saturating_add(1);
+        kind
+    }
+
+    /// Whether the token `ahead` places after the next one is the keyword `word`.
+    fn is_word(&self, ahead: usize, word: &str) -> bool {
+        matches!(self.kind(ahead), Kind::Word(found) if found == word)
+    }
+
+    /// Whether the next token is one of `words`.
+    fn is_any(&self, words: &[&str]) -> bool {
+        matches!(self.kind(0), Kind::Word(found) if words.contains(&found.as_str()))
+    }
+
+    /// Moves past the keyword `word` if it comes next.
+    fn eat(&mut self, word: &str) -> bool {
+        let found = self.is_word(0, word);
+        if found {
+            self.bump();
+        }
+        found
+    }
+
+    /// Moves past the keyword `word`, which must come next.
+    fn expect(&mut self, word: &'static str) -> Result<(), SqlError> {
+        if self.eat(word) {
+            Ok(())
+        } else {
+            Err(self.error(word))
+        }
+    }
+
+    /// Whether the next token is `symbol`.
+    fn is_symbol(&self, symbol: Symbol) -> bool {
+        matches!(self.kind(0), Kind::Symbol(found) if *found == symbol)
+    }
+
+    /// Moves past `symbol` if it comes next.
+    fn eat_symbol(&mut self, symbol: Symbol) -> bool {
+        let found = self.is_symbol(symbol);
+        if found {
+            self.bump();
+        }
+        found
+    }
+
+    /// Moves past `symbol`, which must come next; `shown` is how an error names it.
+    fn expect_symbol(&mut self, symbol: Symbol, shown: &'static str) -> Result<(), SqlError> {
+        if self.eat_symbol(symbol) {
+            Ok(())
+        } else {
+            Err(self.error(shown))
+        }
+    }
+
+    /// A syntax error at the next token, which is not `expected`.
+    fn error(&self, expected: &'static str) -> SqlError {
+        SqlError::Syntax {
+            at: self.at(),
+            expected,
+            found: describe(self.kind(0)),
+        }
+    }
+
+    /// An [`SqlError::Unsupported`] for the construct that begins at the next token.
+    fn unsupported(&self, construct: Construct) -> SqlError {
+        SqlError::unsupported(construct, self.at())
+    }
+
+    /// The error for a token after a complete statement.
+    fn trailing(&self) -> SqlError {
+        if self.is_any(&["union", "intersect", "except"]) {
+            self.unsupported(Construct::QueryBody)
+        } else if self.is_any(CLAUSES) {
+            self.unsupported(Construct::Clause)
+        } else {
+            self.error("the end of the statement")
+        }
+    }
+
+    /// Whether the next token can be a name: an unreserved word or a quoted name.
+    fn at_name(&self) -> bool {
+        match self.kind(0) {
+            Kind::Word(word) => !RESERVED.contains(&word.as_str()),
+            Kind::Quoted(_) => true,
+            Kind::Text(_)
+            | Kind::Number(_)
+            | Kind::Parameter(_)
+            | Kind::Symbol(_)
+            | Kind::Other(_)
+            | Kind::End => false,
+        }
+    }
+
+    /// A name, which must come next.
+    fn name(&mut self) -> Result<String, SqlError> {
+        if !self.at_name() {
+            return Err(self.error("a name"));
+        }
+        match self.bump() {
+            Kind::Word(name) | Kind::Quoted(name) => Ok(name),
+            Kind::Text(_)
+            | Kind::Number(_)
+            | Kind::Parameter(_)
+            | Kind::Symbol(_)
+            | Kind::Other(_)
+            | Kind::End => Err(self.error("a name")),
+        }
+    }
+
+    /// `item, item, …`, at least one.
+    fn list<T>(
+        &mut self,
+        mut item: impl FnMut(&mut Self) -> Result<T, SqlError>,
+    ) -> Result<Vec<T>, SqlError> {
+        let mut items = vec![item(self)?];
+        while self.eat_symbol(Symbol::Comma) {
+            items.push(item(self)?);
+        }
+        Ok(items)
+    }
+
+    // ---- Statements ----
+
+    /// One statement.
+    fn statement(&mut self) -> Result<Statement, SqlError> {
+        if self.is_word(0, "select") {
+            Ok(Statement::Query(Box::new(self.query()?)))
+        } else if self.is_word(0, "insert") {
+            Ok(Statement::Insert(self.insert()?))
+        } else if self.is_word(0, "update") {
+            Ok(Statement::Update(self.update()?))
+        } else if self.is_word(0, "delete") {
+            Ok(Statement::Delete(self.delete()?))
+        } else if self.is_word(0, "with") {
+            Err(self.unsupported(Construct::With))
+        } else if self.is_any(&["values", "table"]) || self.is_symbol(Symbol::Open) {
+            Err(self.unsupported(Construct::QueryBody))
+        } else {
+            Err(self.unsupported(Construct::Statement))
+        }
+    }
+
+    /// `SELECT …` with its `ORDER BY`, `LIMIT` and `OFFSET`.
+    fn query(&mut self) -> Result<Query, SqlError> {
+        let at = self.at();
+        self.expect("select")?;
+        let quantifier = if self.eat("distinct") {
+            if self.is_word(0, "on") {
+                return Err(self.unsupported(Construct::DistinctOn));
+            }
+            SetQuantifier::Distinct
+        } else if self.eat("all") {
+            SetQuantifier::All
+        } else {
+            SetQuantifier::None
+        };
+        let items = self.list(Self::select_item)?;
+        let from = if self.eat("from") {
+            self.list(Self::joined_tables)?
+        } else {
+            Vec::new()
+        };
+        let filter = self.eat("where").then(|| self.expr()).transpose()?;
+        let group_by = if self.eat("group") {
+            self.expect("by")?;
+            if self.is_any(&["rollup", "cube", "grouping"]) && self.is_any_open_after() {
+                return Err(self.unsupported(Construct::Clause));
+            }
+            self.list(Self::expr)?
+        } else {
+            Vec::new()
+        };
+        let having = self.eat("having").then(|| self.expr()).transpose()?;
+        let order_by = if self.eat("order") {
+            self.expect("by")?;
+            self.list(Self::order_key)?
+        } else {
+            Vec::new()
+        };
+        let mut limit = None;
+        let mut offset = None;
+        loop {
+            if limit.is_none() && self.eat("limit") {
+                limit = Some(if self.eat("all") {
+                    None
+                } else {
+                    Some(self.expr()?)
+                });
+            } else if offset.is_none() && self.eat("offset") {
+                offset = Some(self.expr()?);
+                if !self.eat("rows") {
+                    self.eat("row");
+                }
+            } else {
+                break;
+            }
+        }
+        Ok(Query {
+            at,
+            quantifier,
+            items,
+            from,
+            filter,
+            group_by,
+            having,
+            order_by,
+            limit: limit.flatten(),
+            offset,
+        })
+    }
+
+    /// Whether `(` follows the next token, as after `ROLLUP` or `GROUPING SETS`.
+    fn is_any_open_after(&self) -> bool {
+        matches!(self.kind(1), Kind::Symbol(Symbol::Open)) || self.is_word(1, "sets")
+    }
+
+    /// One item of a select list.
+    fn select_item(&mut self) -> Result<SelectItem, SqlError> {
+        if self.eat_symbol(Symbol::Star) {
+            return Ok(SelectItem::Star);
+        }
+        if self.at_name()
+            && matches!(self.kind(1), Kind::Symbol(Symbol::Dot))
+            && matches!(self.kind(2), Kind::Symbol(Symbol::Star))
+        {
+            let table = self.name()?;
+            self.bump();
+            self.bump();
+            return Ok(SelectItem::TableStar(table));
+        }
+        let expr = self.expr()?;
+        let alias = self.alias()?;
+        Ok(SelectItem::Expr { expr, alias })
+    }
+
+    /// `[AS] alias`, if one comes next.
+    fn alias(&mut self) -> Result<Option<String>, SqlError> {
+        if self.eat("as") || self.at_name() {
+            self.name().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// One `ORDER BY` key.
+    fn order_key(&mut self) -> Result<OrderKey, SqlError> {
+        let expr = self.expr()?;
+        let direction = if self.eat("asc") {
+            Some(SortDirection::Asc)
+        } else if self.eat("desc") {
+            Some(SortDirection::Desc)
+        } else if self.is_word(0, "using") {
+            return Err(self.unsupported(Construct::Clause));
+        } else {
+            None
+        };
+        let nulls = if self.eat("nulls") {
+            if self.eat("first") {
+                Some(NullOrder::First)
+            } else {
+                self.expect("last")?;
+                Some(NullOrder::Last)
+            }
+        } else {
+            None
+        };
+        Ok(OrderKey {
+            expr,
+            direction,
+            nulls,
+        })
+    }
+
+    /// A `FROM` item and the tables joined to it.
+    fn joined_tables(&mut self) -> Result<FromItem, SqlError> {
+        let first = self.table_ref()?;
+        let mut joins = Vec::new();
+        loop {
+            let at = self.at();
+            let kind = if self.eat("cross") {
+                self.expect("join")?;
+                let table = self.table_ref()?;
+                joins.push(Join {
+                    kind: JoinKind::Inner,
+                    table,
+                    on: None,
+                });
+                continue;
+            } else if self.is_any(&["natural", "right", "full"]) {
+                return Err(self.unsupported(Construct::Join));
+            } else if self.eat("left") {
+                self.eat("outer");
+                self.expect("join")?;
+                JoinKind::Left
+            } else if self.eat("inner") {
+                self.expect("join")?;
+                JoinKind::Inner
+            } else if self.eat("join") {
+                JoinKind::Inner
+            } else {
+                return Ok(FromItem { first, joins });
+            };
+            let table = self.table_ref()?;
+            let on = if self.eat("on") {
+                Some(self.expr()?)
+            } else if self.is_word(0, "using") {
+                return Err(self.unsupported(Construct::Join));
+            } else {
+                None
+            };
+            if matches!(kind, JoinKind::Left) && on.is_none() {
+                return Err(SqlError::unsupported(Construct::Join, at));
+            }
+            joins.push(Join { kind, table, on });
+        }
+    }
+
+    /// A table: `[graph.]label [[AS] alias]` or `GRAPH_TABLE ( … ) [[AS] alias]`.
+    fn table_ref(&mut self) -> Result<TableRef, SqlError> {
+        let at = self.at();
+        let source =
+            if self.is_word(0, GRAPH_TABLE) && matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
+                self.graph_table()?
+            } else if self.is_symbol(Symbol::Open) || self.is_any(&["lateral", "only"]) {
+                return Err(self.unsupported(Construct::TableFactor));
+            } else {
+                let first = self.name()?;
+                let (graph, label) = if self.eat_symbol(Symbol::Dot) {
+                    (Some(first), self.name()?)
+                } else {
+                    (None, first)
+                };
+                if self.is_symbol(Symbol::Dot) || self.is_symbol(Symbol::Open) {
+                    return Err(SqlError::unsupported(Construct::TableFactor, at));
+                }
+                TableSource::Named { graph, label }
+            };
+        let alias = self.alias()?;
+        if self.is_symbol(Symbol::Open) {
+            return Err(SqlError::unsupported(Construct::TableFactor, at));
+        }
+        Ok(TableRef { at, source, alias })
+    }
+
+    /// `GRAPH_TABLE ( … )`: the GQL between the parentheses, parsed by `leaph-gql`.
+    fn graph_table(&mut self) -> Result<TableSource, SqlError> {
+        let at = self.at();
+        let open = self.next.saturating_add(1);
+        let mut depth = 0_usize;
+        let mut close = None;
+        for (index, token) in self.tokens.iter().enumerate().skip(open) {
+            match token.kind {
+                Kind::Symbol(Symbol::Open) => depth = depth.saturating_add(1),
+                Kind::Symbol(Symbol::Close) => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        close = Some(index);
+                        break;
+                    }
+                }
+                Kind::End => break,
+                Kind::Word(_)
+                | Kind::Quoted(_)
+                | Kind::Text(_)
+                | Kind::Number(_)
+                | Kind::Parameter(_)
+                | Kind::Symbol(_)
+                | Kind::Other(_) => {}
+            }
+        }
+        let start = |index: usize| self.tokens.get(index).map(|token| token.start);
+        let operand = close
+            .and_then(|close| {
+                let from = start(open)?.checked_add(1)?;
+                self.sql.get(from..start(close)?)
+            })
+            .ok_or(SqlError::Syntax {
+                at,
+                expected: "the ) that closes GRAPH_TABLE",
+                found: String::from("the end"),
+            })?;
+        let table = leaph_gql::parser::parse_graph_table(operand)?;
+        self.next = close.map_or(self.tokens.len(), |close| close.saturating_add(1));
+        Ok(TableSource::Graph(Box::new(table)))
+    }
+
+    /// `INSERT INTO [graph.]label [AS alias] [(columns)] VALUES (…), …`.
+    fn insert(&mut self) -> Result<Insert, SqlError> {
+        self.expect("insert")?;
+        self.expect("into")?;
+        let at = self.at();
+        let first = self.name()?;
+        let (graph, label) = if self.eat_symbol(Symbol::Dot) {
+            (Some(first), self.name()?)
+        } else {
+            (None, first)
+        };
+        let alias = self.eat("as").then(|| self.name()).transpose()?;
+        let table = TableRef {
+            at,
+            source: TableSource::Named { graph, label },
+            alias,
+        };
+        let columns = if self.eat_symbol(Symbol::Open) {
+            let columns = self.list(Self::name)?;
+            self.expect_symbol(Symbol::Close, ")")?;
+            columns
+        } else {
+            Vec::new()
+        };
+        if self.is_any(&["select", "with", "default"]) || self.is_symbol(Symbol::Open) {
+            return Err(self.unsupported(Construct::QueryBody));
+        }
+        self.expect("values")?;
+        let rows = self.list(|parser| {
+            parser.expect_symbol(Symbol::Open, "(")?;
+            let row = parser.list(Self::expr)?;
+            parser.expect_symbol(Symbol::Close, ")")?;
+            Ok(row)
+        })?;
+        Ok(Insert {
+            table,
+            columns,
+            rows,
+        })
+    }
+
+    /// `UPDATE table SET column = value, … [WHERE …]`.
+    fn update(&mut self) -> Result<Update, SqlError> {
+        self.expect("update")?;
+        let table = self.table_ref()?;
+        self.expect("set")?;
+        let assignments = self.list(|parser| {
+            if parser.is_symbol(Symbol::Open) {
+                return Err(parser.unsupported(Construct::Clause));
+            }
+            let column = parser.name()?;
+            if parser.is_symbol(Symbol::Dot) {
+                return Err(parser.unsupported(Construct::Clause));
+            }
+            parser.expect_symbol(Symbol::Eq, "=")?;
+            Ok((column, parser.expr()?))
+        })?;
+        let filter = self.eat("where").then(|| self.expr()).transpose()?;
+        Ok(Update {
+            table,
+            assignments,
+            filter,
+        })
+    }
+
+    /// `DELETE FROM table [WHERE …]`.
+    fn delete(&mut self) -> Result<Delete, SqlError> {
+        self.expect("delete")?;
+        self.expect("from")?;
+        let table = self.table_ref()?;
+        let filter = self.eat("where").then(|| self.expr()).transpose()?;
+        Ok(Delete { table, filter })
+    }
+
+    // ---- Expressions, from the loosest operator to the tightest ----
+
+    /// A value expression.
+    fn expr(&mut self) -> Result<Expr, SqlError> {
+        let mut left = self.and()?;
+        while self.eat("or") {
+            let right = self.and()?;
+            left = binary(left, Operator::Or, right);
+        }
+        Ok(left)
+    }
+
+    /// `… AND …`
+    fn and(&mut self) -> Result<Expr, SqlError> {
+        let mut left = self.not()?;
+        while self.eat("and") {
+            let right = self.not()?;
+            left = binary(left, Operator::And, right);
+        }
+        Ok(left)
+    }
+
+    /// `NOT …`
+    fn not(&mut self) -> Result<Expr, SqlError> {
+        let at = self.at();
+        if self.eat("not") {
+            let inner = self.not()?;
+            return Ok(Expr {
+                kind: ExprKind::Not(Box::new(inner)),
+                at,
+            });
+        }
+        self.is()
+    }
+
+    /// `… IS [NOT] NULL | TRUE | FALSE | UNKNOWN`
+    fn is(&mut self) -> Result<Expr, SqlError> {
+        let mut left = self.comparison()?;
+        while self.eat("is") {
+            let negation = if self.eat("not") {
+                Negation::Negated
+            } else {
+                Negation::Plain
+            };
+            let at = left.at;
+            let inner = Box::new(left);
+            let kind = if self.eat("null") {
+                ExprKind::IsNull(inner, negation)
+            } else if self.eat("true") {
+                ExprKind::IsTruth(inner, TruthValue::True, negation)
+            } else if self.eat("false") {
+                ExprKind::IsTruth(inner, TruthValue::False, negation)
+            } else if self.eat("unknown") {
+                ExprKind::IsTruth(inner, TruthValue::Unknown, negation)
+            } else if self.is_word(0, "distinct") {
+                return Err(self.unsupported(Construct::Expression));
+            } else {
+                return Err(self.error("NULL, TRUE, FALSE or UNKNOWN"));
+            };
+            left = Expr { kind, at };
+        }
+        Ok(left)
+    }
+
+    /// `… = … ` and the other comparisons, which do not chain.
+    fn comparison(&mut self) -> Result<Expr, SqlError> {
+        let left = self.predicate()?;
+        let op = match self.kind(0) {
+            Kind::Symbol(Symbol::Eq) => CmpOp::Eq,
+            Kind::Symbol(Symbol::NotEq) => CmpOp::Ne,
+            Kind::Symbol(Symbol::Lt) => CmpOp::Lt,
+            Kind::Symbol(Symbol::LtEq) => CmpOp::Le,
+            Kind::Symbol(Symbol::Gt) => CmpOp::Gt,
+            Kind::Symbol(Symbol::GtEq) => CmpOp::Ge,
+            Kind::Word(_)
+            | Kind::Quoted(_)
+            | Kind::Text(_)
+            | Kind::Number(_)
+            | Kind::Parameter(_)
+            | Kind::Symbol(_)
+            | Kind::Other(_)
+            | Kind::End => return Ok(left),
+        };
+        self.bump();
+        let right = self.predicate()?;
+        Ok(binary(left, Operator::Compare(op), right))
+    }
+
+    /// `… [NOT] BETWEEN … AND …`, `… [NOT] IN (…)`
+    fn predicate(&mut self) -> Result<Expr, SqlError> {
+        let mut left = self.concat()?;
+        loop {
+            let negated = self.is_word(0, "not")
+                && matches!(self.kind(1), Kind::Word(word)
+                    if ["between", "in", "like", "ilike", "similar"].contains(&word.as_str()));
+            let negation = if negated {
+                self.bump();
+                Negation::Negated
+            } else {
+                Negation::Plain
+            };
+            let at = left.at;
+            let kind = if self.eat("between") {
+                let low = self.concat()?;
+                self.expect("and")?;
+                let high = self.concat()?;
+                ExprKind::Between {
+                    expr: Box::new(left),
+                    low: Box::new(low),
+                    high: Box::new(high),
+                    negation,
+                }
+            } else if self.eat("in") {
+                self.expect_symbol(Symbol::Open, "(")?;
+                if self.is_any(&["select", "with", "values"]) {
+                    return Err(self.unsupported(Construct::Subquery));
+                }
+                let list = self.list(Self::expr)?;
+                self.expect_symbol(Symbol::Close, ")")?;
+                ExprKind::InList(Box::new(left), list, negation)
+            } else if self.is_any(&["like", "ilike", "similar"]) {
+                return Err(self.unsupported(Construct::Expression));
+            } else {
+                return Ok(left);
+            };
+            left = Expr { kind, at };
+        }
+    }
+
+    /// `… || …`
+    fn concat(&mut self) -> Result<Expr, SqlError> {
+        let mut left = self.additive()?;
+        loop {
+            if self.eat_symbol(Symbol::Concat) {
+                let right = self.additive()?;
+                left = binary(left, Operator::Concat, right);
+            } else if matches!(self.kind(0), Kind::Other(_)) {
+                return Err(self.unsupported(Construct::Expression));
+            } else {
+                return Ok(left);
+            }
+        }
+    }
+
+    /// `… + …`, `… - …`
+    fn additive(&mut self) -> Result<Expr, SqlError> {
+        let mut left = self.multiplicative()?;
+        loop {
+            let op = if self.eat_symbol(Symbol::Plus) {
+                BinaryOp::Add
+            } else if self.eat_symbol(Symbol::Minus) {
+                BinaryOp::Sub
+            } else {
+                return Ok(left);
+            };
+            let right = self.multiplicative()?;
+            left = binary(left, Operator::Arithmetic(op), right);
+        }
+    }
+
+    /// `… * …`, `… / …`
+    fn multiplicative(&mut self) -> Result<Expr, SqlError> {
+        let mut left = self.unary()?;
+        loop {
+            let op = if self.eat_symbol(Symbol::Star) {
+                BinaryOp::Mul
+            } else if self.eat_symbol(Symbol::Slash) {
+                BinaryOp::Div
+            } else if self.is_symbol(Symbol::Percent) {
+                return Err(self.unsupported(Construct::Expression));
+            } else {
+                return Ok(left);
+            };
+            let right = self.unary()?;
+            left = binary(left, Operator::Arithmetic(op), right);
+        }
+    }
+
+    /// `-…`, `+…`
+    fn unary(&mut self) -> Result<Expr, SqlError> {
+        let at = self.at();
+        let op = if self.eat_symbol(Symbol::Minus) {
+            UnaryOp::Neg
+        } else if self.eat_symbol(Symbol::Plus) {
+            UnaryOp::Pos
+        } else {
+            let primary = self.primary()?;
+            if self.is_symbol(Symbol::Cast) {
+                return Err(self.unsupported(Construct::Expression));
+            }
+            return Ok(primary);
+        };
+        let inner = self.unary()?;
+        Ok(Expr {
+            kind: ExprKind::Unary(op, Box::new(inner)),
+            at,
+        })
+    }
+
+    /// A literal, parameter, column, call or parenthesised expression.
+    fn primary(&mut self) -> Result<Expr, SqlError> {
+        let at = self.at();
+        let kind = match self.kind(0) {
+            Kind::Number(_) | Kind::Text(_) | Kind::Parameter(_) => match self.bump() {
+                Kind::Number(text) => ExprKind::Literal(number(&text)?),
+                Kind::Text(text) => ExprKind::Literal(Value::Text(text)),
+                Kind::Parameter(name) => ExprKind::Parameter(name),
+                Kind::Word(_) | Kind::Quoted(_) | Kind::Symbol(_) | Kind::Other(_) | Kind::End => {
+                    return Err(self.error("an expression"));
+                }
+            },
+            Kind::Symbol(Symbol::Open) => {
+                if matches!(self.kind(1), Kind::Word(word)
+                    if ["select", "with", "values"].contains(&word.as_str()))
+                {
+                    return Err(self.unsupported(Construct::Subquery));
+                }
+                self.bump();
+                let inner = self.expr()?;
+                if self.is_symbol(Symbol::Comma) {
+                    return Err(SqlError::unsupported(Construct::Expression, at));
+                }
+                self.expect_symbol(Symbol::Close, ")")?;
+                ExprKind::Paren(Box::new(inner))
+            }
+            Kind::Word(word) => match word.as_str() {
+                "null" => {
+                    self.bump();
+                    ExprKind::Literal(Value::Null)
+                }
+                "true" | "false" => {
+                    let truth = word == "true";
+                    self.bump();
+                    ExprKind::Literal(Value::Bool(truth))
+                }
+                "exists" => return Err(self.unsupported(Construct::Subquery)),
+                "case" | "cast" | "array" | "row" => {
+                    return Err(self.unsupported(Construct::Expression));
+                }
+                "date" | "time" | "timestamp" | "interval"
+                    if matches!(self.kind(1), Kind::Text(_)) =>
+                {
+                    return Err(self.unsupported(Construct::Literal));
+                }
+                _ => return self.named(at),
+            },
+            Kind::Quoted(_) => return self.named(at),
+            Kind::Other(_) => return Err(self.unsupported(Construct::Expression)),
+            Kind::Symbol(_) | Kind::End => return Err(self.error("an expression")),
+        };
+        Ok(Expr { kind, at })
+    }
+
+    /// A column `[table.]column` or a call `name(…)`, beginning at `at`.
+    fn named(&mut self, at: Location) -> Result<Expr, SqlError> {
+        let first = self.name()?;
+        if self.is_symbol(Symbol::Open) {
+            return self.call(first, at);
+        }
+        let kind = if self.eat_symbol(Symbol::Dot) {
+            let column = self.name()?;
+            if self.is_symbol(Symbol::Open) {
+                return Err(SqlError::unsupported(Construct::Function, at));
+            }
+            if self.is_symbol(Symbol::Dot) {
+                return Err(SqlError::unsupported(Construct::Expression, at));
+            }
+            ExprKind::Column {
+                table: Some(first),
+                column,
+            }
+        } else {
+            ExprKind::Column {
+                table: None,
+                column: first,
+            }
+        };
+        Ok(Expr { kind, at })
+    }
+
+    /// The call of `name`, whose `(` comes next.
+    fn call(&mut self, name: String, at: Location) -> Result<Expr, SqlError> {
+        self.expect_symbol(Symbol::Open, "(")?;
+        let duplicates = if self.eat("distinct") {
+            Duplicates::Distinct
+        } else {
+            self.eat("all");
+            Duplicates::All
+        };
+        let mut args = Vec::new();
+        if !self.eat_symbol(Symbol::Close) {
+            loop {
+                if self.eat_symbol(Symbol::Star) {
+                    args.push(Argument::Star);
+                } else {
+                    args.push(Argument::Value(self.expr()?));
+                }
+                if self.eat_symbol(Symbol::Comma) {
+                    continue;
+                }
+                if self.is_word(0, "order") {
+                    return Err(SqlError::unsupported(Construct::Function, at));
+                }
+                self.expect_symbol(Symbol::Close, ")")?;
+                break;
+            }
+        }
+        if self.is_word(0, "within") {
+            return Err(SqlError::unsupported(Construct::Function, at));
+        }
+        let filter = if self.eat("filter") {
+            self.expect_symbol(Symbol::Open, "(")?;
+            self.expect("where")?;
+            let filter = self.expr()?;
+            self.expect_symbol(Symbol::Close, ")")?;
+            Some(Box::new(filter))
+        } else {
+            None
+        };
+        if self.is_word(0, "over") {
+            return Err(SqlError::unsupported(Construct::Window, at));
+        }
+        Ok(Expr {
+            kind: ExprKind::Function(Function {
+                name,
+                duplicates,
+                args,
+                filter,
+            }),
+            at,
+        })
+    }
+}
+
+/// `left op right`, beginning where `left` does.
+fn binary(left: Expr, op: Operator, right: Expr) -> Expr {
+    let at = left.at;
+    Expr {
+        kind: ExprKind::Binary(Box::new(left), op, Box::new(right)),
+        at,
+    }
+}
+
+/// A number literal as a GQL value.
+///
+/// A number with a fraction or an exponent is a `Float64`, as the GQL lexer reads it, so the
+/// same literal means the same in both languages.
+fn number(text: &str) -> Result<Value, SqlError> {
+    match text.parse::<i64>() {
+        Ok(integer) => Ok(Value::Int64(integer)),
+        Err(_) if text.contains(['.', 'e', 'E']) => text
+            .parse::<f64>()
+            .map(Value::Float64)
+            .map_err(|_| SqlError::Number(text.to_owned())),
+        Err(_) => Err(SqlError::Number(text.to_owned())),
+    }
+}
+
+/// How an error shows the token `kind`.
+fn describe(kind: &Kind) -> String {
+    match kind {
+        Kind::Word(word) => word.clone(),
+        Kind::Quoted(name) => format!("\"{name}\""),
+        Kind::Text(text) => format!("'{text}'"),
+        Kind::Number(text) => text.clone(),
+        Kind::Parameter(name) => format!("${name}"),
+        Kind::Symbol(symbol) => String::from(match symbol {
+            Symbol::Open => "(",
+            Symbol::Close => ")",
+            Symbol::Comma => ",",
+            Symbol::Dot => ".",
+            Symbol::Semicolon => ";",
+            Symbol::Star => "*",
+            Symbol::Plus => "+",
+            Symbol::Minus => "-",
+            Symbol::Slash => "/",
+            Symbol::Percent => "%",
+            Symbol::Eq => "=",
+            Symbol::NotEq => "<>",
+            Symbol::Lt => "<",
+            Symbol::LtEq => "<=",
+            Symbol::Gt => ">",
+            Symbol::GtEq => ">=",
+            Symbol::Concat => "||",
+            Symbol::Cast => "::",
+        }),
+        Kind::Other(c) => c.to_string(),
+        Kind::End => String::from("the end"),
+    }
+}

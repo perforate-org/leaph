@@ -1,15 +1,10 @@
 //! SQL value expressions as GQL expressions.
 
-use leaph_gql::Value;
-use leaph_gql::ast::{AggregateFunc, BinaryOp, CmpOp, Expr, ExprKind, TruthValue, UnaryOp};
-use sqlparser::ast::{
-    BinaryOperator, DuplicateTreatment, Expr as SqlExpr, Function, FunctionArg, FunctionArgExpr,
-    FunctionArguments, InTarget, ObjectNamePart, UnaryOperator, Value as SqlValue,
-};
+use leaph_gql::ast::{AggregateFunc, CmpOp, Expr, ExprKind};
 
-use super::name;
 use super::table::Table;
 use crate::error::{Construct, SqlError};
+use crate::syntax::ast as sql;
 
 /// The tables an expression may read columns from.
 #[derive(Clone, Copy)]
@@ -51,293 +46,147 @@ impl<'a> Scope<'a> {
     }
 
     /// `sql` as a GQL expression.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser's expression enum has dozens of variants; every form not lowered here is refused"
-    )]
-    pub(crate) fn expr(self, sql: &SqlExpr) -> Result<Expr, SqlError> {
-        let kind = match sql {
-            SqlExpr::Identifier(ident) => return self.column(name(ident)),
-            SqlExpr::CompoundIdentifier(idents) => return self.compound(sql, idents),
-            SqlExpr::Value(value) => match &value.value {
-                SqlValue::Placeholder(placeholder) => match placeholder.strip_prefix('$') {
-                    Some(parameter) => ExprKind::Parameter(parameter.to_owned()),
-                    None => return Err(SqlError::unsupported(Construct::Literal, value)),
-                },
-                other => ExprKind::Literal(literal(other)?),
+    pub(crate) fn expr(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
+        let kind = match &sql.kind {
+            sql::ExprKind::Column {
+                table: None,
+                column,
+            } => return self.column(column.clone()),
+            sql::ExprKind::Column {
+                table: Some(table),
+                column,
+            } => return self.table(table.clone())?.column(column.clone()),
+            sql::ExprKind::Literal(value) => ExprKind::Literal(value.clone()),
+            sql::ExprKind::Parameter(name) => ExprKind::Parameter(name.clone()),
+            sql::ExprKind::Paren(inner) => ExprKind::Paren(self.boxed(inner)?),
+            sql::ExprKind::Not(inner) => ExprKind::Not(self.boxed(inner)?),
+            sql::ExprKind::Unary(op, inner) => ExprKind::UnaryOp {
+                op: *op,
+                expr: self.boxed(inner)?,
             },
-            SqlExpr::Nested(inner) => ExprKind::Paren(self.boxed(inner)?),
-            SqlExpr::BinaryOp { left, op, right } => self.binary(sql, left, op, right)?,
-            SqlExpr::UnaryOp { op, expr } => match op {
-                UnaryOperator::Not => ExprKind::Not(self.boxed(expr)?),
-                UnaryOperator::Minus => ExprKind::UnaryOp {
-                    op: UnaryOp::Neg,
-                    expr: self.boxed(expr)?,
-                },
-                UnaryOperator::Plus => ExprKind::UnaryOp {
-                    op: UnaryOp::Pos,
-                    expr: self.boxed(expr)?,
-                },
-                _ => return Err(SqlError::unsupported(Construct::Expression, sql)),
+            sql::ExprKind::Binary(left, op, right) => {
+                let (left, right) = (self.boxed(left)?, self.boxed(right)?);
+                match op {
+                    sql::Operator::Arithmetic(op) => ExprKind::BinaryOp {
+                        left,
+                        op: *op,
+                        right,
+                    },
+                    sql::Operator::Compare(op) => ExprKind::Compare {
+                        left,
+                        op: *op,
+                        right,
+                    },
+                    sql::Operator::And => ExprKind::And(left, right),
+                    sql::Operator::Or => ExprKind::Or(left, right),
+                    sql::Operator::Concat => ExprKind::Concat(left, right),
+                }
+            }
+            sql::ExprKind::IsNull(inner, sql::Negation::Plain) => {
+                ExprKind::IsNull(self.boxed(inner)?)
+            }
+            sql::ExprKind::IsNull(inner, sql::Negation::Negated) => {
+                ExprKind::IsNotNull(self.boxed(inner)?)
+            }
+            sql::ExprKind::IsTruth(inner, value, negation) => ExprKind::IsTruth {
+                expr: self.boxed(inner)?,
+                value: *value,
+                negated: matches!(negation, sql::Negation::Negated),
             },
-            SqlExpr::IsNull(inner) => ExprKind::IsNull(self.boxed(inner)?),
-            SqlExpr::IsNotNull(inner) => ExprKind::IsNotNull(self.boxed(inner)?),
-            SqlExpr::IsTrue(inner) => self.truth(inner, TruthValue::True, Negation::Plain)?,
-            SqlExpr::IsNotTrue(inner) => self.truth(inner, TruthValue::True, Negation::Negated)?,
-            SqlExpr::IsFalse(inner) => self.truth(inner, TruthValue::False, Negation::Plain)?,
-            SqlExpr::IsNotFalse(inner) => {
-                self.truth(inner, TruthValue::False, Negation::Negated)?
-            }
-            SqlExpr::IsUnknown(inner) => self.truth(inner, TruthValue::Unknown, Negation::Plain)?,
-            SqlExpr::IsNotUnknown(inner) => {
-                self.truth(inner, TruthValue::Unknown, Negation::Negated)?
-            }
-            SqlExpr::In {
-                expr,
-                target: InTarget::List(list),
-                negated,
-                global: false,
-            } => ExprKind::InList {
-                expr: self.boxed(expr)?,
+            sql::ExprKind::InList(inner, list, negation) => ExprKind::InList {
+                expr: self.boxed(inner)?,
                 list: list
                     .iter()
                     .map(|item| self.expr(item))
                     .collect::<Result<_, _>>()?,
-                negated: *negated,
+                negated: matches!(negation, sql::Negation::Negated),
             },
-            SqlExpr::In { .. } | SqlExpr::Subquery(_) | SqlExpr::Exists { .. } => {
-                return Err(SqlError::unsupported(Construct::Subquery, sql));
-            }
-            SqlExpr::Between {
+            sql::ExprKind::Between {
                 expr,
-                negated,
                 low,
                 high,
+                negation,
             } => {
                 let value = self.expr(expr)?;
                 let within = ExprKind::And(
                     Box::new(compare(value.clone(), CmpOp::Ge, self.expr(low)?)),
                     Box::new(compare(value, CmpOp::Le, self.expr(high)?)),
                 );
-                if *negated {
-                    ExprKind::Not(Box::new(Expr::new(ExprKind::Paren(Box::new(Expr::new(
-                        within,
-                    ))))))
-                } else {
-                    within
+                match negation {
+                    sql::Negation::Plain => within,
+                    sql::Negation::Negated => ExprKind::Not(Box::new(Expr::new(ExprKind::Paren(
+                        Box::new(Expr::new(within)),
+                    )))),
                 }
             }
-            SqlExpr::Function(function) => self.function(function)?,
-            _ => return Err(SqlError::unsupported(Construct::Expression, sql)),
+            sql::ExprKind::Function(function) => self.function(function, sql)?,
         };
         Ok(Expr::new(kind))
     }
 
     /// `sql` lowered and boxed.
-    fn boxed(self, sql: &SqlExpr) -> Result<Box<Expr>, SqlError> {
+    fn boxed(self, sql: &sql::Expr) -> Result<Box<Expr>, SqlError> {
         self.expr(sql).map(Box::new)
     }
 
-    /// `table.column`.
-    fn compound(self, sql: &SqlExpr, idents: &[sqlparser::ast::Ident]) -> Result<Expr, SqlError> {
-        let [qualifier, column] = idents else {
-            return Err(SqlError::unsupported(Construct::Expression, sql));
-        };
-        self.table(name(qualifier))?.column(name(column))
-    }
-
-    /// A binary operator.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser's operator enum covers every dialect; operators not lowered here are refused"
-    )]
-    fn binary(
-        self,
-        sql: &SqlExpr,
-        left: &SqlExpr,
-        op: &BinaryOperator,
-        right: &SqlExpr,
-    ) -> Result<ExprKind, SqlError> {
-        let left = self.expr(left)?;
-        let right = self.expr(right)?;
-        let arithmetic = |op| ExprKind::BinaryOp {
-            left: Box::new(left.clone()),
-            op,
-            right: Box::new(right.clone()),
-        };
-        let comparison = |op| ExprKind::Compare {
-            left: Box::new(left.clone()),
-            op,
-            right: Box::new(right.clone()),
-        };
-        Ok(match op {
-            BinaryOperator::Plus => arithmetic(BinaryOp::Add),
-            BinaryOperator::Minus => arithmetic(BinaryOp::Sub),
-            BinaryOperator::Multiply => arithmetic(BinaryOp::Mul),
-            BinaryOperator::Divide => arithmetic(BinaryOp::Div),
-            BinaryOperator::Eq => comparison(CmpOp::Eq),
-            BinaryOperator::NotEq => comparison(CmpOp::Ne),
-            BinaryOperator::Lt => comparison(CmpOp::Lt),
-            BinaryOperator::LtEq => comparison(CmpOp::Le),
-            BinaryOperator::Gt => comparison(CmpOp::Gt),
-            BinaryOperator::GtEq => comparison(CmpOp::Ge),
-            BinaryOperator::And => ExprKind::And(Box::new(left), Box::new(right)),
-            BinaryOperator::Or => ExprKind::Or(Box::new(left), Box::new(right)),
-            BinaryOperator::Xor => ExprKind::Xor(Box::new(left), Box::new(right)),
-            BinaryOperator::StringConcat => ExprKind::Concat(Box::new(left), Box::new(right)),
-            _ => return Err(SqlError::unsupported(Construct::Expression, sql)),
-        })
-    }
-
-    /// `inner IS [NOT] TRUE | FALSE | UNKNOWN`.
-    fn truth(
-        self,
-        inner: &SqlExpr,
-        value: TruthValue,
-        negation: Negation,
-    ) -> Result<ExprKind, SqlError> {
-        Ok(ExprKind::IsTruth {
-            expr: self.boxed(inner)?,
-            value,
-            negated: matches!(negation, Negation::Negated),
-        })
-    }
-
     /// A function call: the aggregates and the scalar functions GQL has under the same name.
-    fn function(self, function: &Function) -> Result<ExprKind, SqlError> {
-        let Function {
-            name: function_name,
-            uses_odbc_syntax: false,
-            parameters: FunctionArguments::None,
-            args,
-            within_group,
-            filter,
-            null_treatment: None,
-            over,
-        } = function
-        else {
-            return Err(SqlError::unsupported(Construct::Function, function));
-        };
-        if over.is_some() {
-            return Err(SqlError::unsupported(Construct::Window, function));
-        }
-        if !within_group.is_empty() {
-            return Err(SqlError::unsupported(Construct::Function, function));
-        }
-        let [ObjectNamePart::Identifier(ident)] = function_name.0.as_slice() else {
-            return Err(SqlError::unsupported(Construct::Function, function));
-        };
-        let Some(called) = Called::named(&name(ident)) else {
-            return Err(SqlError::unsupported(Construct::Function, function));
-        };
-        let arguments = self.arguments(function, args)?;
+    fn function(self, function: &sql::Function, call: &sql::Expr) -> Result<ExprKind, SqlError> {
+        let refused = || SqlError::unsupported(Construct::Function, call.at);
+        let called = Called::named(&function.name).ok_or_else(refused)?;
+        let args = function
+            .args
+            .iter()
+            .map(|arg| match arg {
+                sql::Argument::Star => Ok(Argument::Star),
+                sql::Argument::Value(value) => self.expr(value).map(Argument::Value),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         match called {
             Called::Aggregate(func) => {
-                let filter = filter.as_deref().map(|f| self.boxed(f)).transpose()?;
-                let (func, expr) = match (func, arguments.values.as_slice()) {
+                let filter = function
+                    .filter
+                    .as_deref()
+                    .map(|f| self.boxed(f))
+                    .transpose()?;
+                let (func, expr) = match (func, args.as_slice()) {
                     (AggregateFunc::Count, [Argument::Star]) => (AggregateFunc::CountStar, None),
                     (func, [Argument::Value(value)]) => (func, Some(Box::new(value.clone()))),
-                    _ => return Err(SqlError::unsupported(Construct::Function, function)),
+                    _ => return Err(refused()),
                 };
                 Ok(ExprKind::Aggregate {
                     func,
                     expr,
                     expr2: None,
-                    distinct: matches!(arguments.duplicates, Duplicates::Distinct),
+                    distinct: matches!(function.duplicates, sql::Duplicates::Distinct),
                     order_by: None,
                     filter,
                 })
             }
             Called::Scalar(scalar) => {
-                if filter.is_some() || matches!(arguments.duplicates, Duplicates::Distinct) {
-                    return Err(SqlError::unsupported(Construct::Function, function));
+                if function.filter.is_some()
+                    || matches!(function.duplicates, sql::Duplicates::Distinct)
+                {
+                    return Err(refused());
                 }
-                let values = arguments
-                    .values
+                let values = args
                     .into_iter()
                     .map(|argument| match argument {
                         Argument::Value(value) => Ok(value),
-                        Argument::Star => Err(SqlError::unsupported(Construct::Function, function)),
+                        Argument::Star => Err(refused()),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                scalar
-                    .apply(values)
-                    .ok_or_else(|| SqlError::unsupported(Construct::Function, function))
+                scalar.apply(values).ok_or_else(refused)
             }
         }
     }
-
-    /// The arguments of `function`.
-    fn arguments(
-        self,
-        function: &Function,
-        args: &FunctionArguments,
-    ) -> Result<Arguments, SqlError> {
-        let list = match args {
-            FunctionArguments::List(list) if list.clauses.is_empty() => list,
-            FunctionArguments::None
-            | FunctionArguments::Subquery(_)
-            | FunctionArguments::List(_) => {
-                return Err(SqlError::unsupported(Construct::Function, function));
-            }
-        };
-        let duplicates = match list.duplicate_treatment {
-            None | Some(DuplicateTreatment::All) => Duplicates::All,
-            Some(DuplicateTreatment::Distinct) => Duplicates::Distinct,
-        };
-        let values = list
-            .args
-            .iter()
-            .map(|arg| match arg {
-                FunctionArg::Unnamed(FunctionArgExpr::Expr(value)) => {
-                    self.expr(value).map(Argument::Value)
-                }
-                FunctionArg::Unnamed(FunctionArgExpr::Wildcard) => Ok(Argument::Star),
-                FunctionArg::Unnamed(
-                    FunctionArgExpr::QualifiedWildcard(_) | FunctionArgExpr::WildcardWithOptions(_),
-                )
-                | FunctionArg::Named { .. }
-                | FunctionArg::ExprNamed { .. } => {
-                    Err(SqlError::unsupported(Construct::Function, function))
-                }
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Arguments { duplicates, values })
-    }
 }
 
-/// Whether a predicate is negated.
-#[derive(Clone, Copy)]
-enum Negation {
-    /// `IS …`
-    Plain,
-    /// `IS NOT …`
-    Negated,
-}
-
-/// Whether an aggregate reads every value or each distinct value once.
-#[derive(Clone, Copy)]
-enum Duplicates {
-    /// Every value (`ALL`, the default).
-    All,
-    /// Each distinct value once (`DISTINCT`).
-    Distinct,
-}
-
-/// One argument of a call.
+/// One argument of a call, lowered.
 enum Argument {
     /// `*`, as in `count(*)`.
     Star,
     /// A value.
     Value(Expr),
-}
-
-/// The arguments of a call.
-struct Arguments {
-    /// `DISTINCT` or not.
-    duplicates: Duplicates,
-    /// The arguments in order.
-    values: Vec<Argument>,
 }
 
 /// A function this front end lowers.
@@ -409,32 +258,5 @@ fn compare(left: Expr, op: CmpOp, right: Expr) -> Expr {
         left: Box::new(left),
         op,
         right: Box::new(right),
-    })
-}
-
-/// A SQL literal as a GQL value.
-///
-/// A number with a fraction or an exponent is a `Float64`, as the GQL lexer reads it, so the
-/// same literal means the same in both languages.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "sqlparser's value enum covers every dialect's literal forms; forms not lowered here are refused"
-)]
-fn literal(value: &SqlValue) -> Result<Value, SqlError> {
-    Ok(match value {
-        SqlValue::Number(text, _) => match text.parse::<i64>() {
-            Ok(integer) => Value::Int64(integer),
-            Err(_) if text.contains(['.', 'e', 'E']) => text
-                .parse::<f64>()
-                .map(Value::Float64)
-                .map_err(|_| SqlError::Number(text.clone()))?,
-            Err(_) => return Err(SqlError::Number(text.clone())),
-        },
-        SqlValue::SingleQuotedString(text) | SqlValue::EscapedStringLiteral(text) => {
-            Value::Text(text.clone())
-        }
-        SqlValue::Boolean(truth) => Value::Bool(*truth),
-        SqlValue::Null => Value::Null,
-        _ => return Err(SqlError::unsupported(Construct::Literal, value)),
     })
 }
