@@ -41,6 +41,8 @@ i256 = ["leaph-gql-value/i256"]
 u256 = ["leaph-gql-value/u256"]
 f16 = ["leaph-gql-value/f16"]
 sql-compat = []
+# SQL/PGQ (ISO/IEC 9075-16) `GRAPH_TABLE` operand: `parser::parse_graph_table` and `ast::GraphTable`.
+sql-pgq = []
 f128 = ["leaph-gql-value/f128"]
 f256 = ["dep:f256", "leaph-gql-value/f256"]
 # Gleaph-specific GQL dialect (e.g. `SEARCH ... VECTOR INDEX ...` and edge `INLINE`).

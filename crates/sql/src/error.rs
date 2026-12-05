@@ -55,6 +55,20 @@ pub enum SqlError {
     /// An `ORDER BY` position past the end of the select list.
     #[error("ORDER BY position {0} is not in the select list")]
     OrderPosition(String),
+    /// The operand of a `GRAPH_TABLE ( … )` is not a graph pattern with columns.
+    #[error("GRAPH_TABLE operand: {0}")]
+    GraphTable(#[from] leaph_gql::GqlError),
+    /// A column of a graph table, by 1-based position, whose expression is neither a variable
+    /// nor a property and that is not named with `AS`.
+    #[error("graph table column {0} needs a name: write it with AS")]
+    UnnamedColumn(usize),
+    /// Two columns of one graph table with the same name.
+    #[error("graph table has two columns named {0}")]
+    DuplicateColumn(String),
+    /// A tokenizer location that does not fall inside the SQL text; a bug, never the query's
+    /// fault.
+    #[error("internal error: a token location is outside the SQL text")]
+    Offset,
     /// The GQL planner rejected the lowered statement.
     #[error(transparent)]
     Plan(#[from] PlannerError),

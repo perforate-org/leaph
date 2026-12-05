@@ -9,7 +9,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-leaph-gql = { workspace = true, features = ["gleaph"] }
+leaph-gql = { workspace = true, features = ["gleaph", "sql-pgq"] }
 leaph-gql-planner.workspace = true
 sqlparser.workspace = true
 thiserror.workspace = true

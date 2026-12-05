@@ -5,6 +5,8 @@
 
 mod catalog;
 mod expr;
+#[cfg(feature = "sql-pgq")]
+mod graph_table;
 mod graph_type;
 mod pattern;
 mod program;
@@ -12,6 +14,8 @@ mod query;
 
 pub use catalog::*;
 pub use expr::*;
+#[cfg(feature = "sql-pgq")]
+pub use graph_table::*;
 pub use graph_type::*;
 pub use pattern::*;
 pub use program::*;

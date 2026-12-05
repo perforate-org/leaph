@@ -16,16 +16,36 @@
 //! # Ok::<(), leaph_sql::SqlError>(())
 //! ```
 //!
-//! What is lowered so far: one `SELECT` over at most one label (`graph.label` names the graph),
+//! A SQL/PGQ graph table reads one row per match of a GQL pattern:
+//!
+//! ```
+//! use leaph_gql::type_check::NoSchema;
+//!
+//! let plan = leaph_sql::plan(
+//!     "SELECT t.who, count(*) AS friends \
+//!      FROM GRAPH_TABLE (social MATCH (a:person)-[:knows]->(b:person) \
+//!                        COLUMNS (a.name AS who, b.name AS friend)) AS t \
+//!      GROUP BY t.who",
+//!     &NoSchema,
+//!     None,
+//! )?;
+//! assert!(!plan.ops().is_empty());
+//! # Ok::<(), leaph_sql::SqlError>(())
+//! ```
+//!
+//! What is lowered so far: one `SELECT` over at most one label (`graph.label` names the graph) or
+//! one `GRAPH_TABLE ( [graph [,]] MATCH … COLUMNS ( … ) )`,
 //! with `WHERE`, `DISTINCT`, `GROUP BY` over selected expressions, the aggregates `count`, `sum`,
 //! `avg`, `min` and `max`, `ORDER BY`, `LIMIT` and `OFFSET`. Everything else is refused with
 //! [`SqlError::Unsupported`] rather than planned with a meaning SQL does not give it.
 
 mod error;
+mod graph_table;
 mod lower;
 
 pub use error::{Construct, SqlError};
 
+use graph_table::GraphTables;
 use leaph_gql::ast::Statement;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::PhysicalPlan;
@@ -41,9 +61,13 @@ use sqlparser::parser::Parser;
 /// other than one statement, and the lowering errors of [`SqlError`] for statements that parse
 /// but cannot be lowered.
 pub fn to_gql(sql: &str, schema: &dyn PropertySchema) -> Result<Statement, SqlError> {
-    let statements = Parser::parse_sql(&PostgreSqlDialect {}, sql)?;
+    let dialect = PostgreSqlDialect {};
+    let (tokens, graph_tables) = GraphTables::cut(&dialect, sql)?;
+    let statements = Parser::new(&dialect)
+        .with_tokens_with_locations(tokens)
+        .parse_statements()?;
     match statements.as_slice() {
-        [statement] => lower::statement(statement, schema),
+        [statement] => lower::statement(statement, schema, &graph_tables),
         others => Err(SqlError::StatementCount {
             found: others.len(),
         }),
