@@ -43,6 +43,55 @@ impl PropertySchema for People {
     }
 }
 
+/// `person(name)`, `city(name)` and the edge label `lives_in(since)` from person to city.
+struct Places;
+
+impl PropertySchema for Places {
+    fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        match labels {
+            [label] if label == "person" || label == "city" => vec![(
+                "name".to_owned(),
+                ValueType::String {
+                    min_length: None,
+                    max_length: None,
+                },
+                false,
+            )],
+            _ => Vec::new(),
+        }
+    }
+
+    fn node_labels(&self) -> Vec<String> {
+        vec!["person".to_owned(), "city".to_owned()]
+    }
+
+    fn edge_labels(&self) -> Vec<String> {
+        vec!["lives_in".to_owned()]
+    }
+
+    fn edge_property_types(&self, label: &str) -> Vec<(String, ValueType, bool)> {
+        if label == "lives_in" {
+            vec![(
+                "since".to_owned(),
+                ValueType::Int64 {
+                    keyword: Keyword::new("INT64"),
+                },
+                false,
+            )]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn edge_endpoint_types(&self, label: &str) -> Vec<(Vec<String>, Vec<String>)> {
+        if label == "lives_in" {
+            vec![(vec!["person".to_owned()], vec!["city".to_owned()])]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 /// `Person(firstName)` and the labels `Tag` and `TAG`, which differ only in case.
 struct Camel;
 
@@ -125,7 +174,8 @@ fn catalog_names_match_in_any_case() {
 fn star_expands_to_declared_columns() {
     same_plan(
         "SELECT * FROM person",
-        "MATCH (person:person) RETURN person.name AS name, person.age AS age, person.email AS email, person.city AS city",
+        "MATCH (person:person) RETURN ELEMENT_ID(person) AS id, person.name AS name, \
+         person.age AS age, person.email AS email, person.city AS city",
     );
 }
 
@@ -551,4 +601,51 @@ fn subqueries_this_front_end_does_not_lower_are_refused() {
             "{sql}: {err}"
         );
     }
+}
+
+/// `sql` plans exactly as `gql` does over [`Places`].
+fn same_plan_in_places(sql: &str, gql: &str) {
+    let from_sql = leaph_sql::plan(sql, &Places, None).unwrap();
+    let from_gql = gql_plan(gql, &Places);
+    assert_eq!(explain_plan(&from_sql), explain_plan(&from_gql), "{sql}");
+}
+
+#[test]
+fn an_edge_label_reads_as_a_table_of_its_edges() {
+    same_plan_in_places(
+        "SELECT * FROM lives_in WHERE since > 2020",
+        "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) WHERE lives_in.since > 2020 \
+         RETURN ELEMENT_ID(lives_in) AS id, ELEMENT_ID(__src_lives_in) AS src, \
+         ELEMENT_ID(__dst_lives_in) AS dst, lives_in.since AS since",
+    );
+    // The implicit columns join an edge table to its endpoints' tables.
+    same_plan_in_places(
+        "SELECT p.name, c.name AS city FROM lives_in l \
+         JOIN person p ON p.id = l.src JOIN city c ON c.id = l.dst",
+        "MATCH (__src_l)-[l:lives_in]->(__dst_l) \
+         MATCH (p:person) WHERE ELEMENT_ID(p) = ELEMENT_ID(__src_l) \
+         MATCH (c:city) WHERE ELEMENT_ID(c) = ELEMENT_ID(__dst_l) \
+         RETURN p.name AS name, c.name AS city",
+    );
+}
+
+#[test]
+fn implicit_columns_are_kept_by_the_database() {
+    for sql in [
+        "UPDATE person SET id = 'x'",
+        "INSERT INTO person (id, name) VALUES ('x', 'a')",
+    ] {
+        let err = leaph_sql::plan(sql, &Places, None).unwrap_err();
+        assert!(
+            matches!(err, SqlError::ImplicitColumnWrite { .. }),
+            "{sql}: {err}"
+        );
+    }
+    // A vertex table without declared columns reads `id` as a property, as it always has.
+    same_plan(
+        "SELECT id FROM post",
+        "MATCH (post:post) RETURN post.id AS id",
+    );
+    let err = leaph_sql::plan("DELETE FROM lives_in", &Places, None).unwrap_err();
+    assert!(matches!(err, SqlError::EdgeTableWrite(_)), "{err}");
 }

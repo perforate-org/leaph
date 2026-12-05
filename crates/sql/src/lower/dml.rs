@@ -28,16 +28,12 @@ pub(crate) fn insert(
 ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
     let table = Table::from_sql(&insert.table, schema, Naming::AsWritten)?;
     let columns: Vec<String> = if insert.columns.is_empty() {
-        table
-            .all_columns()?
-            .into_iter()
-            .map(|(_, column)| column)
-            .collect()
+        table.properties()?
     } else {
         insert
             .columns
             .iter()
-            .map(|column| Ok(table.column(column)?.1))
+            .map(|column| table.property(column))
             .collect::<Result<_, SqlError>>()?
     };
     unique(&columns)?;
@@ -80,7 +76,7 @@ pub(crate) fn update(
         .iter()
         .map(|(column, value)| {
             let [table] = &tables;
-            Ok((table.column(column)?.1, scope.expr(value)?))
+            Ok((table.property(column)?, scope.expr(value)?))
         })
         .collect::<Result<Vec<_>, SqlError>>()?;
     let columns: Vec<String> = assignments

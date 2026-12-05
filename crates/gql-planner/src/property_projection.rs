@@ -220,10 +220,11 @@ fn collect_traversal_source_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTr
 /// expressions outside of pure property access (`v.prop`).
 ///
 /// Every `ExprKind::Variable(v)` occurrence counts except when it is the direct
-/// subject of a `PropertyAccess`: a property read resolves against the projected
-/// record, while label checks (`IsLabeled`), element functions (`Labels`, `Nodes`,
-/// `Edges`, `Source`, `Destination`, `ElementId`), generic function arguments, and
-/// bare references need the original vertex/edge binding. Deliberately
+/// subject of a `PropertyAccess` or of `ElementId`: a property read resolves against
+/// the projected record, and an element id is the binding's identity, which a
+/// projection keeps; label checks (`IsLabeled`), the other element functions
+/// (`Labels`, `Nodes`, `Edges`, `Source`, `Destination`), generic function arguments,
+/// and bare references need the original vertex/edge binding. Deliberately
 /// conservative: an extra member only forces full hydration for that slot, never
 /// changes results.
 fn collect_entity_used_bindings(exprs: &[&Expr]) -> BTreeSet<String> {
@@ -231,7 +232,7 @@ fn collect_entity_used_bindings(exprs: &[&Expr]) -> BTreeSet<String> {
         match &expr.kind {
             // A chained base (`v.a.b`) still roots at a property access, so only a
             // direct variable subject is exempt from entity usage.
-            ExprKind::PropertyAccess { expr: base, .. }
+            ExprKind::PropertyAccess { expr: base, .. } | ExprKind::ElementId(base)
                 if matches!(&base.kind, ExprKind::Variable(_)) => {}
             ExprKind::Variable(v) => {
                 out.insert(v.clone());
@@ -605,6 +606,8 @@ fn var_used_as_non_property_receiver(expr: &Expr, var: &str) -> bool {
             }
         }
         ExprKind::Variable(v) => v == var,
+        // An element id is the binding's identity, which a projection keeps.
+        ExprKind::ElementId(base) if matches!(&base.kind, ExprKind::Variable(_)) => false,
         ExprKind::IsLabeled { .. } => false,
         _ => {
             let mut any = false;

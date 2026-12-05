@@ -22,6 +22,14 @@ pub trait PropertySchema {
         Vec::new()
     }
 
+    /// Every edge label the graph type declares.
+    ///
+    /// The SQL front end reads a table name that names one of these as an edge table. The
+    /// default knows none.
+    fn edge_labels(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Return property types for edges with the given label.
     fn edge_property_types(&self, label: &str) -> Vec<(String, ValueType, bool)>;
 

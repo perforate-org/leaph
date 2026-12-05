@@ -1954,16 +1954,16 @@ fn expand_edge_projection(plan: &PhysicalPlan) -> Option<Option<Vec<String>>> {
 }
 
 #[test]
-fn expand_edge_slot_keeps_full_edge_for_element_id_use_with_property_read() {
-    // Mixed entity + property use of an edge variable: ELEMENT_ID(e) needs the
-    // element identity while e.weight only reads a projected property.
+fn expand_edge_slot_projects_properties_beside_element_id() {
+    // ELEMENT_ID(e) reads the binding's identity, which a projection keeps, so only
+    // e.weight decides what the edge slot reads.
     let plan =
         plan_query("MATCH (a:X)-[e:R]->(b:Y) WHERE e.weight > 5 RETURN element_id(e), e.weight");
 
     assert_eq!(
         expand_edge_projection(&plan),
-        Some(None),
-        "ELEMENT_ID(e) must keep the full edge binding, ops={:?}",
+        Some(Some(vec!["weight".to_owned()])),
+        "ELEMENT_ID(e) must not force the full edge binding, ops={:?}",
         plan.ops()
     );
 }

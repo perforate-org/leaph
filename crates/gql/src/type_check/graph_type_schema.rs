@@ -245,6 +245,10 @@ impl PropertySchema for GraphTypePropertySchema {
         self.node_properties.keys().cloned().collect()
     }
 
+    fn edge_labels(&self) -> Vec<String> {
+        self.edge_properties.keys().cloned().collect()
+    }
+
     fn node_property_types(&self, labels: &[String]) -> Vec<PropertyTypeSpec> {
         let mut properties = Vec::new();
         for label in labels {

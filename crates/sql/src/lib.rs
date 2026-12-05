@@ -1,7 +1,11 @@
 //! SQL front end for the leaph planner.
 //!
 //! SQL and GQL are equal entry points to the same data: a vertex label reads as a table whose
-//! columns are the label's properties. This crate parses SQL (PostgreSQL's syntax, cut down to
+//! columns are the label's properties, and an edge label the graph type declares reads as a
+//! table of its edges. A declared vertex table also has the column `id`, and an edge table has
+//! `id`, `src` and `dst`, where `src` and `dst` are the `id` of the edge's endpoints; all three
+//! are `ELEMENT_ID`s, kept by the database, so they are read and never written. A vertex label
+//! with no declared columns reads `id` as a property, like any other column. This crate parses SQL (PostgreSQL's syntax, cut down to
 //! what it lowers), lowers it to the GQL AST of [`leaph_gql`], and hands that to
 //! [`leaph_gql_planner`], so both languages share one planner and every host executes one kind
 //! of plan.
