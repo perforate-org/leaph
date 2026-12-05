@@ -104,5 +104,5 @@ fn malformed_operands_are_refused() {
     let err = refused("SELECT * FROM GRAPH_TABLE (MATCH (a) RETURN a)");
     assert!(matches!(err, SqlError::GraphTable(_)), "{err}");
     let err = refused("SELECT * FROM GRAPH_TABLE (MATCH (a) COLUMNS (a.x)");
-    assert!(matches!(err, SqlError::Syntax(_)), "{err}");
+    assert!(matches!(err, SqlError::Syntax { .. }), "{err}");
 }

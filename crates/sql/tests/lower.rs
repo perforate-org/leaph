@@ -370,10 +370,7 @@ fn malformed_changes_are_refused() {
     let err = refused("UPDATE person SET age = 1, age = 2");
     assert!(matches!(err, SqlError::DuplicateColumn(_)), "{err}");
     let err = refused("UPDATE GRAPH_TABLE (MATCH (n) COLUMNS (n.x AS x)) SET x = 1");
-    assert!(
-        matches!(err, SqlError::NotLabel(_) | SqlError::Syntax(_)),
-        "{err}"
-    );
+    assert!(matches!(err, SqlError::NotLabel(_)), "{err}");
     let err = refused("DELETE FROM GRAPH_TABLE (MATCH (n) COLUMNS (n.x AS x))");
     assert!(matches!(err, SqlError::NotLabel(_)), "{err}");
     for sql in [
@@ -386,4 +383,14 @@ fn malformed_changes_are_refused() {
         let err = refused(sql);
         assert!(matches!(err, SqlError::Unsupported { .. }), "{sql}: {err}");
     }
+}
+
+#[test]
+fn program_holds_the_lowered_statement() {
+    let sql = "SELECT name FROM person WHERE age > 30";
+    let program = leaph_sql::to_program(sql, &People).unwrap();
+    let block = program.transaction_activity.unwrap().body.unwrap();
+    assert!(block.next.is_empty());
+    assert_eq!(block.first, leaph_sql::to_gql(sql, &People).unwrap());
+    assert!(program.session_activity.is_empty());
 }

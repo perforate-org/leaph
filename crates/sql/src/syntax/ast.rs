@@ -1,0 +1,254 @@
+//! The SQL this front end reads, as a tree.
+//!
+//! Only the forms the lowering gives a meaning to have a place here; the parser refuses the
+//! rest with [`SqlError::Unsupported`](crate::SqlError::Unsupported). Names are already folded
+//! as PostgreSQL folds them, and operators and literals already use the GQL types they lower to.
+
+use leaph_gql::Value;
+use leaph_gql::ast::{
+    BinaryOp, CmpOp, GraphTable, NullOrder, SetQuantifier, SortDirection, TruthValue, UnaryOp,
+};
+
+use crate::error::Location;
+
+/// One statement.
+pub(crate) enum Statement {
+    /// `SELECT …`
+    Query(Box<Query>),
+    /// `INSERT INTO … VALUES …`
+    Insert(Insert),
+    /// `UPDATE … SET …`
+    Update(Update),
+    /// `DELETE FROM …`
+    Delete(Delete),
+}
+
+/// `SELECT … [FROM …] [WHERE …] [GROUP BY …] [HAVING …] [ORDER BY …] [LIMIT …] [OFFSET …]`.
+pub(crate) struct Query {
+    /// Where `SELECT` is.
+    pub(crate) at: Location,
+    /// `ALL`, `DISTINCT` or neither.
+    pub(crate) quantifier: SetQuantifier,
+    /// The select list.
+    pub(crate) items: Vec<SelectItem>,
+    /// The `FROM` items, separated by commas.
+    pub(crate) from: Vec<FromItem>,
+    /// `WHERE`.
+    pub(crate) filter: Option<Expr>,
+    /// The `GROUP BY` keys.
+    pub(crate) group_by: Vec<Expr>,
+    /// `HAVING`.
+    pub(crate) having: Option<Expr>,
+    /// The `ORDER BY` keys.
+    pub(crate) order_by: Vec<OrderKey>,
+    /// `LIMIT`.
+    pub(crate) limit: Option<Expr>,
+    /// `OFFSET`.
+    pub(crate) offset: Option<Expr>,
+}
+
+/// One item of a select list.
+pub(crate) enum SelectItem {
+    /// An expression, named by its alias when it has one.
+    Expr {
+        /// The expression.
+        expr: Expr,
+        /// `AS alias`.
+        alias: Option<String>,
+    },
+    /// `*`
+    Star,
+    /// `table.*`
+    TableStar(String),
+}
+
+/// A `FROM` item and the tables joined to it.
+pub(crate) struct FromItem {
+    /// The first table.
+    pub(crate) first: TableRef,
+    /// The joined tables, in order.
+    pub(crate) joins: Vec<Join>,
+}
+
+/// One joined table.
+pub(crate) struct Join {
+    /// Inner or left.
+    pub(crate) kind: JoinKind,
+    /// The table.
+    pub(crate) table: TableRef,
+    /// `ON`.
+    pub(crate) on: Option<Expr>,
+}
+
+/// How a table joins.
+#[derive(Clone, Copy)]
+pub(crate) enum JoinKind {
+    /// `[INNER] JOIN` or `CROSS JOIN`.
+    Inner,
+    /// `LEFT [OUTER] JOIN`.
+    Left,
+}
+
+/// A table in `FROM`, or the table a change is aimed at.
+pub(crate) struct TableRef {
+    /// Where it begins.
+    pub(crate) at: Location,
+    /// Where its rows come from.
+    pub(crate) source: TableSource,
+    /// `AS alias`.
+    pub(crate) alias: Option<String>,
+}
+
+/// Where a table's rows come from.
+pub(crate) enum TableSource {
+    /// `label` or `graph.label`.
+    Named {
+        /// The graph, when named.
+        graph: Option<String>,
+        /// The label.
+        label: String,
+    },
+    /// `GRAPH_TABLE ( … )`.
+    Graph(Box<GraphTable>),
+}
+
+/// One `ORDER BY` key.
+pub(crate) struct OrderKey {
+    /// The key.
+    pub(crate) expr: Expr,
+    /// `ASC` or `DESC`.
+    pub(crate) direction: Option<SortDirection>,
+    /// `NULLS FIRST` or `NULLS LAST`.
+    pub(crate) nulls: Option<NullOrder>,
+}
+
+/// `INSERT INTO table [(columns)] VALUES (…), …`.
+pub(crate) struct Insert {
+    /// The table.
+    pub(crate) table: TableRef,
+    /// The columns named, if any.
+    pub(crate) columns: Vec<String>,
+    /// The rows of values.
+    pub(crate) rows: Vec<Vec<Expr>>,
+}
+
+/// `UPDATE table SET column = value, … [WHERE …]`.
+pub(crate) struct Update {
+    /// The table.
+    pub(crate) table: TableRef,
+    /// Each column and the value it is set to.
+    pub(crate) assignments: Vec<(String, Expr)>,
+    /// `WHERE`.
+    pub(crate) filter: Option<Expr>,
+}
+
+/// `DELETE FROM table [WHERE …]`.
+pub(crate) struct Delete {
+    /// The table.
+    pub(crate) table: TableRef,
+    /// `WHERE`.
+    pub(crate) filter: Option<Expr>,
+}
+
+/// A value expression and where it begins.
+pub(crate) struct Expr {
+    /// What it is.
+    pub(crate) kind: ExprKind,
+    /// Where it begins.
+    pub(crate) at: Location,
+}
+
+/// What a value expression is.
+pub(crate) enum ExprKind {
+    /// `column` or `table.column`.
+    Column {
+        /// The table, when named.
+        table: Option<String>,
+        /// The column.
+        column: String,
+    },
+    /// A literal.
+    Literal(Value),
+    /// `$name`
+    Parameter(String),
+    /// `( expr )`
+    Paren(Box<Expr>),
+    /// `NOT expr`
+    Not(Box<Expr>),
+    /// `-expr` or `+expr`
+    Unary(UnaryOp, Box<Expr>),
+    /// `left op right`
+    Binary(Box<Expr>, Operator, Box<Expr>),
+    /// `expr IS [NOT] NULL`
+    IsNull(Box<Expr>, Negation),
+    /// `expr IS [NOT] TRUE | FALSE | UNKNOWN`
+    IsTruth(Box<Expr>, TruthValue, Negation),
+    /// `expr [NOT] IN (list)`
+    InList(Box<Expr>, Vec<Expr>, Negation),
+    /// `expr [NOT] BETWEEN low AND high`
+    Between {
+        /// The value.
+        expr: Box<Expr>,
+        /// The lower bound.
+        low: Box<Expr>,
+        /// The upper bound.
+        high: Box<Expr>,
+        /// `NOT BETWEEN` or not.
+        negation: Negation,
+    },
+    /// A function call.
+    Function(Function),
+}
+
+/// A binary operator.
+#[derive(Clone, Copy)]
+pub(crate) enum Operator {
+    /// `+ - * /`
+    Arithmetic(BinaryOp),
+    /// `= <> < <= > >=`
+    Compare(CmpOp),
+    /// `AND`
+    And,
+    /// `OR`
+    Or,
+    /// `||`
+    Concat,
+}
+
+/// Whether a predicate is negated.
+#[derive(Clone, Copy)]
+pub(crate) enum Negation {
+    /// `IS …`, `IN`, `BETWEEN`
+    Plain,
+    /// `IS NOT …`, `NOT IN`, `NOT BETWEEN`
+    Negated,
+}
+
+/// `name([DISTINCT] args) [FILTER (WHERE …)]`.
+pub(crate) struct Function {
+    /// The function's name.
+    pub(crate) name: String,
+    /// `DISTINCT` or not.
+    pub(crate) duplicates: Duplicates,
+    /// The arguments.
+    pub(crate) args: Vec<Argument>,
+    /// `FILTER (WHERE …)`.
+    pub(crate) filter: Option<Box<Expr>>,
+}
+
+/// Whether an aggregate reads every value or each distinct value once.
+#[derive(Clone, Copy)]
+pub(crate) enum Duplicates {
+    /// Every value (`ALL`, the default).
+    All,
+    /// Each distinct value once (`DISTINCT`).
+    Distinct,
+}
+
+/// One argument of a call.
+pub(crate) enum Argument {
+    /// `*`, as in `count(*)`.
+    Star,
+    /// A value.
+    Value(Expr),
+}

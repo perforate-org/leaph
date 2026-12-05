@@ -7,56 +7,32 @@ mod dml;
 mod expr;
 mod table;
 
-use leaph_gql::ast::NullOrder;
+use leaph_gql::Value;
 use leaph_gql::ast::{
     CompositeQueryExpr, Expr, ExprKind, FilterStatement, GroupByClause, LimitClause,
     LinearQueryStatement, OffsetClause, OrderByClause, ResultStatement, ReturnBody, ReturnItem,
-    ReturnStatement, SetQuantifier, SimpleQueryStatement, SortDirection, SortItem, Statement,
+    ReturnStatement, SimpleQueryStatement, SortItem, Statement,
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
-use sqlparser::ast::{
-    BinaryOperator, Distinct, Expr as SqlExpr, GroupByExpr, Ident, JoinConstraint, JoinOperator,
-    LimitClause as SqlLimit, Offset, OrderBy, OrderByKind, OrderBySort, Query, Select,
-    SelectFlavor, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, Statement as SqlStatement,
-    TableWithJoins, Value as SqlValue,
-};
 
 use self::expr::Scope;
 use self::table::{Presence, Table};
 use crate::error::{Construct, SqlError};
-use crate::graph_table::GraphTables;
-
-/// `ident` as a name: folded to lower case unless quoted, as PostgreSQL folds it.
-fn name(ident: &Ident) -> String {
-    match ident.quote_style {
-        Some(_) => ident.value.clone(),
-        None => ident.value.to_ascii_lowercase(),
-    }
-}
+use crate::syntax::ast as sql;
 
 /// The GQL statement that means `statement`.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "sqlparser's statement enum covers every dialect; every statement but a query is refused"
-)]
 pub(crate) fn statement(
-    statement: &SqlStatement,
+    statement: &sql::Statement,
     schema: &dyn PropertySchema,
-    graph_tables: &GraphTables,
 ) -> Result<Statement, SqlError> {
     let parts = match statement {
-        SqlStatement::Query(query) => {
-            return Ok(Statement::Query(Box::new(self::query(
-                query,
-                schema,
-                graph_tables,
-            )?)));
+        sql::Statement::Query(query) => {
+            return Ok(Statement::Query(Box::new(self::query(query, schema)?)));
         }
-        SqlStatement::Insert(insert) => dml::insert(insert, schema)?,
-        SqlStatement::Update(update) => dml::update(update, schema, graph_tables)?,
-        SqlStatement::Delete(delete) => dml::delete(delete, schema, graph_tables)?,
-        other => return Err(SqlError::unsupported(Construct::Statement, other)),
+        sql::Statement::Insert(insert) => dml::insert(insert, schema)?,
+        sql::Statement::Update(update) => dml::update(update, schema)?,
+        sql::Statement::Delete(delete) => dml::delete(delete, schema)?,
     };
     Ok(Statement::Query(Box::new(linear(parts, None))))
 }
@@ -77,61 +53,44 @@ fn linear(parts: Vec<SimpleQueryStatement>, result: Option<ResultStatement>) -> 
 }
 
 /// A query: one `SELECT` with its `ORDER BY`, `LIMIT` and `OFFSET`.
-fn query(
-    query: &Query,
-    schema: &dyn PropertySchema,
-    graph_tables: &GraphTables,
-) -> Result<CompositeQueryExpr, SqlError> {
-    let Query {
-        with,
-        body,
-        order_by,
-        limit_clause,
-        fetch,
-        locks,
-        for_clause,
-        settings,
-        format_clause,
-        pipe_operators,
-    } = query;
-    if with.is_some() {
-        return Err(SqlError::unsupported(Construct::With, query));
-    }
-    if fetch.is_some()
-        || !locks.is_empty()
-        || for_clause.is_some()
-        || settings.is_some()
-        || format_clause.is_some()
-        || !pipe_operators.is_empty()
-    {
-        return Err(SqlError::unsupported(Construct::Clause, query));
-    }
-    let SetExpr::Select(select) = body.as_ref() else {
-        return Err(SqlError::unsupported(Construct::QueryBody, body));
-    };
-    let from = From::lower(&select.from, schema, graph_tables)?;
+fn query(query: &sql::Query, schema: &dyn PropertySchema) -> Result<CompositeQueryExpr, SqlError> {
+    let from = From::lower(&query.from, schema)?;
     let scope = Scope::new(&from.tables);
-    let selected = Selected::lower(select, scope)?;
-    let order_by = order_by
-        .as_ref()
-        .map(|order_by| selected.order_by(order_by, scope))
-        .transpose()?;
-    let (limit, offset) = limit_clause
-        .as_ref()
-        .map_or(Ok((None, None)), lower_limit)?;
-    let set_quantifier = match &select.distinct {
-        None => SetQuantifier::None,
-        Some(Distinct::All) => SetQuantifier::All,
-        Some(Distinct::Distinct) => SetQuantifier::Distinct,
-        Some(Distinct::On(_)) => return Err(SqlError::unsupported(Construct::DistinctOn, select)),
+    let selected = Selected::lower(&query.items, scope)?;
+    let order_by = if query.order_by.is_empty() {
+        None
+    } else {
+        Some(selected.order_by(&query.order_by, scope)?)
     };
-    let group_by = selected.group_by(select, scope)?;
-    let having = select
+    let constant = Scope::new(&[]);
+    let limit = query
+        .limit
+        .as_ref()
+        .map(|count| {
+            Ok::<_, SqlError>(LimitClause {
+                span: Span::DUMMY,
+                count: constant.expr(count)?,
+            })
+        })
+        .transpose()?;
+    let offset = query
+        .offset
+        .as_ref()
+        .map(|count| {
+            Ok::<_, SqlError>(OffsetClause {
+                span: Span::DUMMY,
+                skip_keyword: false,
+                count: constant.expr(count)?,
+            })
+        })
+        .transpose()?;
+    let group_by = selected.group_by(&query.group_by, scope)?;
+    let having = query
         .having
         .as_ref()
         .map(|having| scope.expr(having))
         .transpose()?;
-    let parts = from.into_parts(select)?;
+    let parts = from.into_parts(query)?;
     let body = ReturnBody::Items {
         items: selected.items,
         group_by,
@@ -144,7 +103,7 @@ fn query(
         parts,
         Some(ResultStatement::Return(Box::new(ReturnStatement {
             span: Span::DUMMY,
-            set_quantifier,
+            set_quantifier: query.quantifier,
             body,
         }))),
     ))
@@ -163,7 +122,7 @@ struct Joined<'q> {
     /// Whether its rows must match.
     presence: Presence,
     /// The `ON` condition.
-    on: Option<&'q SqlExpr>,
+    on: Option<&'q sql::Expr>,
 }
 
 /// Where each condition of `ON` and `WHERE` is checked.
@@ -175,58 +134,34 @@ struct Placed {
 }
 
 impl<'q> From<'q> {
-    /// The tables of `from`, refusing joins this front end does not lower.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser's join operators cover every dialect; all but inner, cross and left joins are refused"
-    )]
-    fn lower(
-        from: &'q [TableWithJoins],
-        schema: &dyn PropertySchema,
-        graph_tables: &GraphTables,
-    ) -> Result<Self, SqlError> {
+    /// The tables of `from`, refusing a graph table joined with another table.
+    fn lower(from: &'q [sql::FromItem], schema: &dyn PropertySchema) -> Result<Self, SqlError> {
         let mut lowered = Self {
             tables: Vec::new(),
             joins: Vec::new(),
         };
+        let mut graph_table = None;
         for item in from {
-            lowered.push(
-                Table::from_sql(&item.relation, schema, graph_tables)?,
-                Joined {
-                    presence: Presence::Required,
-                    on: None,
-                },
-            )?;
-            for join in &item.joins {
-                let (presence, constraint) = match &join.join_operator {
-                    JoinOperator::Join(constraint) | JoinOperator::Inner(constraint) => {
-                        (Presence::Required, constraint)
-                    }
-                    JoinOperator::CrossJoin(JoinConstraint::None) => {
-                        (Presence::Required, &JoinConstraint::None)
-                    }
-                    JoinOperator::Left(constraint) | JoinOperator::LeftOuter(constraint) => {
-                        (Presence::Optional, constraint)
-                    }
-                    _ => return Err(SqlError::unsupported(Construct::Join, join)),
-                };
-                let on = match (constraint, presence) {
-                    (JoinConstraint::On(on), _) => Some(on),
-                    (JoinConstraint::None, Presence::Required) => None,
-                    _ => return Err(SqlError::unsupported(Construct::Join, join)),
-                };
-                if join.global {
-                    return Err(SqlError::unsupported(Construct::Join, join));
+            let joined = std::iter::once((&item.first, Presence::Required, None)).chain(
+                item.joins.iter().map(|join| {
+                    let presence = match join.kind {
+                        sql::JoinKind::Inner => Presence::Required,
+                        sql::JoinKind::Left => Presence::Optional,
+                    };
+                    (&join.table, presence, join.on.as_ref())
+                }),
+            );
+            for (table, presence, on) in joined {
+                if matches!(table.source, sql::TableSource::Graph(_)) {
+                    graph_table = Some(table.at);
                 }
-                let table = Table::from_sql(&join.relation, schema, graph_tables)?;
-                lowered.push(table, Joined { presence, on })?;
+                lowered.push(Table::from_sql(table, schema)?, Joined { presence, on })?;
             }
         }
-        if lowered.tables.len() > 1 && lowered.tables.iter().any(Table::is_graph_table) {
-            return Err(SqlError::unsupported(
-                Construct::Join,
-                &"a GRAPH_TABLE joined with another table",
-            ));
+        if let Some(at) = graph_table
+            && lowered.tables.len() > 1
+        {
+            return Err(SqlError::unsupported(Construct::Join, at));
         }
         Ok(lowered)
     }
@@ -255,7 +190,7 @@ impl<'q> From<'q> {
     /// on its own, so a condition left until the end would not filter the tables it reads
     /// before the later ones are scanned. A `LEFT JOIN`'s `ON` stays with its `OPTIONAL MATCH`,
     /// where it decides only whether that table matched.
-    fn place(&self, filter: Option<&SqlExpr>) -> Result<Placed, SqlError> {
+    fn place(&self, filter: Option<&sql::Expr>) -> Result<Placed, SqlError> {
         let mut placed = Placed {
             at: self.tables.iter().map(|_| Vec::new()).collect(),
             after: Vec::new(),
@@ -278,7 +213,7 @@ impl<'q> From<'q> {
         if let Some(filter) = filter {
             let Some(last) = self.tables.len().checked_sub(1) else {
                 return Err(SqlError::NoTable {
-                    name: filter.to_string(),
+                    name: String::from("WHERE"),
                 });
             };
             let scope = Scope::new(&self.tables);
@@ -295,7 +230,7 @@ impl<'q> From<'q> {
     fn put(
         &self,
         placed: &mut Placed,
-        condition: &SqlExpr,
+        condition: &sql::Expr,
         lowered: Expr,
         last: usize,
     ) -> Result<(), SqlError> {
@@ -324,10 +259,10 @@ impl<'q> From<'q> {
     /// The statements that bind the rows of every table and keep those the `WHERE` of `select`
     /// accepts: one `MATCH` per table in order (`OPTIONAL MATCH` for a `LEFT JOIN`), each
     /// checking the conditions [`From::place`] gives it, then a `FILTER` for the rest.
-    fn into_parts(self, select: &Select) -> Result<Vec<SimpleQueryStatement>, SqlError> {
-        let placed = match self.place(select.selection.as_ref()) {
+    fn into_parts(self, query: &sql::Query) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+        let placed = match self.place(query.filter.as_ref()) {
             Err(SqlError::NoTable { .. }) if self.tables.is_empty() => {
-                return Err(SqlError::unsupported(Construct::Clause, select));
+                return Err(SqlError::unsupported(Construct::Clause, query.at));
             }
             other => other?,
         };
@@ -350,18 +285,13 @@ impl<'q> From<'q> {
 }
 
 /// The conditions `sql` joins with `AND`, in order.
-fn conjuncts(sql: &SqlExpr) -> Vec<&SqlExpr> {
-    if let SqlExpr::BinaryOp {
-        left,
-        op: BinaryOperator::And,
-        right,
-    } = sql
-    {
+fn conjuncts(condition: &sql::Expr) -> Vec<&sql::Expr> {
+    if let sql::ExprKind::Binary(left, sql::Operator::And, right) = &condition.kind {
         let mut found = conjuncts(left);
         found.extend(conjuncts(right));
         found
     } else {
-        vec![sql]
+        vec![condition]
     }
 }
 
@@ -379,45 +309,16 @@ struct Selected {
 }
 
 impl Selected {
-    /// The select list of `select`, after refusing the clauses this front end does not lower.
-    fn lower(select: &Select, scope: Scope<'_>) -> Result<Self, SqlError> {
-        let refused = select.select_modifiers.is_some()
-            || select.top.is_some()
-            || select.exclude.is_some()
-            || select.into.is_some()
-            || !select.lateral_views.is_empty()
-            || select.prewhere.is_some()
-            || !select.connect_by.is_empty()
-            || !select.cluster_by.is_empty()
-            || !select.distribute_by.is_empty()
-            || !select.sort_by.is_empty()
-            || !select.named_window.is_empty()
-            || select.qualify.is_some()
-            || select.value_table_mode.is_some()
-            || !select.optimizer_hints.is_empty()
-            || !matches!(select.flavor, SelectFlavor::Standard);
-        if refused {
-            return Err(SqlError::unsupported(Construct::Clause, select));
-        }
-        let mut items = Vec::new();
-        for item in &select.projection {
+    /// The select list `items`, each named as SQL names its column.
+    fn lower(items: &[sql::SelectItem], scope: Scope<'_>) -> Result<Self, SqlError> {
+        let mut lowered = Vec::new();
+        for item in items {
             match item {
-                SelectItem::UnnamedExpr(sql) => {
-                    let alias = column_name(sql);
-                    items.push(return_item(scope.expr(sql)?, alias));
+                sql::SelectItem::Expr { expr, alias } => {
+                    let alias = alias.clone().unwrap_or_else(|| column_name(expr));
+                    lowered.push(return_item(scope.expr(expr)?, alias));
                 }
-                SelectItem::ExprWithAlias { expr: sql, alias } => {
-                    items.push(return_item(scope.expr(sql)?, name(alias)));
-                }
-                SelectItem::Wildcard(options) => {
-                    if options.opt_ilike.is_some()
-                        || options.opt_exclude.is_some()
-                        || options.opt_except.is_some()
-                        || options.opt_replace.is_some()
-                        || options.opt_rename.is_some()
-                    {
-                        return Err(SqlError::unsupported(Construct::Clause, item));
-                    }
+                sql::SelectItem::Star => {
                     if scope.tables().is_empty() {
                         return Err(SqlError::NoTable {
                             name: String::from("*"),
@@ -425,30 +326,19 @@ impl Selected {
                     }
                     for table in scope.tables() {
                         for (expr, alias) in table.all_columns()? {
-                            items.push(return_item(expr, alias));
+                            lowered.push(return_item(expr, alias));
                         }
                     }
                 }
-                SelectItem::QualifiedWildcard(
-                    SelectItemQualifiedWildcardKind::ObjectName(object),
-                    _,
-                ) => {
-                    let qualifier = match object.0.as_slice() {
-                        [sqlparser::ast::ObjectNamePart::Identifier(ident)] => name(ident),
-                        _ => return Err(SqlError::unsupported(Construct::Expression, item)),
-                    };
-                    for (expr, alias) in scope.table(qualifier)?.all_columns()? {
-                        items.push(return_item(expr, alias));
+                sql::SelectItem::TableStar(qualifier) => {
+                    for (expr, alias) in scope.table(qualifier.clone())?.all_columns()? {
+                        lowered.push(return_item(expr, alias));
                     }
-                }
-                SelectItem::QualifiedWildcard(SelectItemQualifiedWildcardKind::Expr(_), _)
-                | SelectItem::ExprWithAliases { .. } => {
-                    return Err(SqlError::unsupported(Construct::Expression, item));
                 }
             }
         }
-        if let Some(duplicate) = items.iter().enumerate().find_map(|(index, item)| {
-            items
+        if let Some(duplicate) = lowered.iter().enumerate().find_map(|(index, item)| {
+            lowered
                 .get(..index)?
                 .iter()
                 .any(|earlier| earlier.alias == item.alias)
@@ -457,25 +347,26 @@ impl Selected {
         }) {
             return Err(SqlError::DuplicateColumn(duplicate));
         }
-        Ok(Self { items })
+        Ok(Self { items: lowered })
     }
 
-    /// The alias of the returned item that `sql` names or computes, if any.
+    /// The alias of the returned item that `key` names or computes, if any.
     ///
     /// A bare name matches an output column first, as `ORDER BY` and `GROUP BY` read it in
     /// PostgreSQL; any other expression matches a returned item that computes the same.
-    fn alias_of(&self, sql: &SqlExpr, scope: Scope<'_>) -> Result<Option<String>, SqlError> {
-        if let SqlExpr::Identifier(ident) = sql {
-            let wanted = name(ident);
-            if self
+    fn alias_of(&self, key: &sql::Expr, scope: Scope<'_>) -> Result<Option<String>, SqlError> {
+        if let sql::ExprKind::Column {
+            table: None,
+            column,
+        } = &key.kind
+            && self
                 .items
                 .iter()
-                .any(|item| item.alias.as_deref() == Some(wanted.as_str()))
-            {
-                return Ok(Some(wanted));
-            }
+                .any(|item| item.alias.as_deref() == Some(column.as_str()))
+        {
+            return Ok(Some(column.clone()));
         }
-        let lowered = scope.expr(sql)?;
+        let lowered = scope.expr(key)?;
         Ok(self
             .items
             .iter()
@@ -483,69 +374,41 @@ impl Selected {
             .and_then(|item| item.alias.clone()))
     }
 
-    /// The alias of the item at the 1-based `position` written in `sql`.
-    fn alias_at(&self, position: &str) -> Result<String, SqlError> {
-        position
-            .parse::<usize>()
+    /// The alias of the item at the 1-based `position`.
+    fn alias_at(&self, position: i64) -> Result<String, SqlError> {
+        usize::try_from(position)
             .ok()
             .and_then(|position| position.checked_sub(1))
             .and_then(|index| self.items.get(index))
             .and_then(|item| item.alias.clone())
-            .ok_or_else(|| SqlError::OrderPosition(position.to_owned()))
+            .ok_or_else(|| SqlError::OrderPosition(position.to_string()))
     }
 
     /// `ORDER BY`, reading output columns by name or position where it names them.
-    fn order_by(&self, order_by: &OrderBy, scope: Scope<'_>) -> Result<OrderByClause, SqlError> {
-        let OrderBy {
-            kind: OrderByKind::Expressions(keys),
-            interpolate: None,
-        } = order_by
-        else {
-            return Err(SqlError::unsupported(Construct::Clause, order_by));
-        };
+    fn order_by(
+        &self,
+        keys: &[sql::OrderKey],
+        scope: Scope<'_>,
+    ) -> Result<OrderByClause, SqlError> {
         let items = keys
             .iter()
             .map(|key| {
-                if key.with_fill.is_some() {
-                    return Err(SqlError::unsupported(Construct::Clause, key));
-                }
-                let position = if let SqlExpr::Value(value) = &key.expr
-                    && let SqlValue::Number(text, _) = &value.value
-                {
-                    Some(text.as_str())
+                let expr = if let sql::ExprKind::Literal(Value::Int64(position)) = &key.expr.kind {
+                    variable(self.alias_at(*position)?)
                 } else {
-                    None
-                };
-                let expr = match position {
-                    Some(position) => variable(self.alias_at(position)?),
-                    None => match self.alias_of(&key.expr, scope)? {
+                    match self.alias_of(&key.expr, scope)? {
                         Some(alias) => variable(alias),
                         None => scope.expr(&key.expr)?,
-                    },
-                };
-                let direction = match key.options.sort {
-                    None => None,
-                    Some(OrderBySort::Asc) => Some(SortDirection::Asc),
-                    Some(OrderBySort::Desc) => Some(SortDirection::Desc),
-                    Some(OrderBySort::Using(_)) => {
-                        return Err(SqlError::unsupported(Construct::Clause, key));
                     }
                 };
-                let null_order = key.options.nulls_first.map(|first| {
-                    if first {
-                        NullOrder::First
-                    } else {
-                        NullOrder::Last
-                    }
-                });
                 Ok(SortItem {
                     span: Span::DUMMY,
                     expr,
-                    direction,
-                    null_order,
+                    direction: key.direction,
+                    null_order: key.nulls,
                 })
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, SqlError>>()?;
         Ok(OrderByClause {
             span: Span::DUMMY,
             items,
@@ -555,15 +418,9 @@ impl Selected {
     /// `GROUP BY`, each key read as the returned item it names.
     fn group_by(
         &self,
-        select: &Select,
+        keys: &[sql::Expr],
         scope: Scope<'_>,
     ) -> Result<Option<GroupByClause>, SqlError> {
-        let GroupByExpr::Expressions(keys, modifiers) = &select.group_by else {
-            return Err(SqlError::unsupported(Construct::Clause, &select.group_by));
-        };
-        if !modifiers.is_empty() {
-            return Err(SqlError::unsupported(Construct::Clause, &select.group_by));
-        }
         if keys.is_empty() {
             return Ok(None);
         }
@@ -572,7 +429,7 @@ impl Selected {
             .map(|key| {
                 self.alias_of(key, scope)?
                     .map(variable)
-                    .ok_or_else(|| SqlError::UngroupedKey(key.to_string()))
+                    .ok_or(SqlError::UngroupedKey(key.at))
             })
             .collect::<Result<_, _>>()?;
         Ok(Some(GroupByClause {
@@ -584,26 +441,21 @@ impl Selected {
 
 /// The name SQL gives the column of an unaliased select item: a column keeps its name, a
 /// function call takes the function's name, and anything else is `?column?`, as in PostgreSQL.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "every expression form but the few PostgreSQL names is `?column?`"
-)]
-fn column_name(sql: &SqlExpr) -> String {
-    match sql {
-        SqlExpr::Identifier(ident) => name(ident),
-        SqlExpr::CompoundIdentifier(idents) => idents.last().map_or_else(unnamed, name),
-        SqlExpr::Function(function) => match function.name.0.last() {
-            Some(sqlparser::ast::ObjectNamePart::Identifier(ident)) => name(ident),
-            Some(sqlparser::ast::ObjectNamePart::Function(_)) | None => unnamed(),
-        },
-        SqlExpr::Nested(inner) => column_name(inner),
-        _ => unnamed(),
+fn column_name(expr: &sql::Expr) -> String {
+    match &expr.kind {
+        sql::ExprKind::Column { column, .. } => column.clone(),
+        sql::ExprKind::Function(function) => function.name.clone(),
+        sql::ExprKind::Paren(inner) => column_name(inner),
+        sql::ExprKind::Literal(_)
+        | sql::ExprKind::Parameter(_)
+        | sql::ExprKind::Not(_)
+        | sql::ExprKind::Unary(..)
+        | sql::ExprKind::Binary(..)
+        | sql::ExprKind::IsNull(..)
+        | sql::ExprKind::IsTruth(..)
+        | sql::ExprKind::InList(..)
+        | sql::ExprKind::Between { .. } => String::from("?column?"),
     }
-}
-
-/// PostgreSQL's name for a column it cannot name.
-fn unnamed() -> String {
-    String::from("?column?")
 }
 
 /// A returned item named `alias`.
@@ -618,43 +470,4 @@ fn return_item(expr: Expr, alias: String) -> ReturnItem {
 /// A reference to the output column `alias`.
 fn variable(alias: String) -> Expr {
     Expr::new(ExprKind::Variable(alias))
-}
-
-/// `LIMIT` and `OFFSET`.
-fn lower_limit(clause: &SqlLimit) -> Result<(Option<LimitClause>, Option<OffsetClause>), SqlError> {
-    let (count, skip) = match clause {
-        SqlLimit::LimitOffset {
-            limit,
-            offset,
-            limit_by,
-        } => {
-            if !limit_by.is_empty() {
-                return Err(SqlError::unsupported(Construct::Clause, clause));
-            }
-            (
-                limit.as_ref(),
-                offset.as_ref().map(|Offset { value, .. }| value),
-            )
-        }
-        SqlLimit::OffsetCommaLimit { offset, limit } => (Some(limit), Some(offset)),
-    };
-    let scope = Scope::new(&[]);
-    let limit = count
-        .map(|count| {
-            Ok::<_, SqlError>(LimitClause {
-                span: Span::DUMMY,
-                count: scope.expr(count)?,
-            })
-        })
-        .transpose()?;
-    let offset = skip
-        .map(|count| {
-            Ok::<_, SqlError>(OffsetClause {
-                span: Span::DUMMY,
-                skip_keyword: false,
-                count: scope.expr(count)?,
-            })
-        })
-        .transpose()?;
-    Ok((limit, offset))
 }

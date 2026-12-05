@@ -8,11 +8,9 @@ use leaph_gql::ast::{
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::LabelExpr;
-use sqlparser::ast::{ObjectName as SqlObjectName, ObjectNamePart, TableFactor};
 
-use super::name;
-use crate::error::{Construct, SqlError};
-use crate::graph_table::GraphTables;
+use crate::error::SqlError;
+use crate::syntax::ast as sql;
 
 /// A `FROM` item: a vertex label or a graph table, read by one name.
 pub(crate) struct Table {
@@ -66,67 +64,34 @@ enum Columns {
 impl Table {
     /// The table that `relation` names.
     pub(crate) fn from_sql(
-        relation: &TableFactor,
+        relation: &sql::TableRef,
         schema: &dyn PropertySchema,
-        graph_tables: &GraphTables,
     ) -> Result<Self, SqlError> {
-        if let TableFactor::Table {
-            name: object,
-            alias,
-            args,
-            ..
-        } = relation
-            && let Some(table) = graph_tables.named(object, args.as_ref())
-        {
-            let name = match alias {
-                None => String::from("graph_table"),
-                Some(alias) if alias.columns.is_empty() => name(&alias.name),
-                Some(_) => {
-                    return Err(SqlError::unsupported(Construct::TableFactor, relation));
-                }
-            };
-            return Ok(Self {
-                name,
+        match &relation.source {
+            sql::TableSource::Graph(table) => Ok(Self {
+                name: relation
+                    .alias
+                    .clone()
+                    .unwrap_or_else(|| String::from("graph_table")),
                 source: graph_source(table)?,
-            });
+            }),
+            sql::TableSource::Named { graph, label } => Ok(Self::label(
+                graph.clone(),
+                label.clone(),
+                relation.alias.clone(),
+                schema,
+            )),
         }
-        let TableFactor::Table {
-            name: object,
-            alias,
-            args: None,
-            with_hints,
-            version: None,
-            with_ordinality: false,
-            partitions,
-            json_path: None,
-            sample: None,
-            index_directives,
-            ..
-        } = relation
-        else {
-            return Err(SqlError::unsupported(Construct::TableFactor, relation));
-        };
-        if !with_hints.is_empty() || !partitions.is_empty() || !index_directives.is_empty() {
-            return Err(SqlError::unsupported(Construct::TableFactor, relation));
-        }
-        let alias = match alias {
-            None => None,
-            Some(alias) if alias.columns.is_empty() => Some(name(&alias.name)),
-            Some(_) => {
-                return Err(SqlError::unsupported(Construct::TableFactor, relation));
-            }
-        };
-        Self::label(object, alias, schema)
     }
 
-    /// The vertex label that `object` (`label` or `graph.label`) names, read by `alias` or else
+    /// The vertex label `label`, in `graph` when the query names one, read by `alias` or else
     /// by the label.
-    pub(crate) fn label(
-        object: &SqlObjectName,
+    fn label(
+        graph: Option<String>,
+        label: String,
         alias: Option<String>,
         schema: &dyn PropertySchema,
-    ) -> Result<Self, SqlError> {
-        let (graph, label) = graph_and_label(object)?;
+    ) -> Self {
         let name = alias.unwrap_or_else(|| label.clone());
         let declared: Vec<String> = schema
             .node_property_types(std::slice::from_ref(&label))
@@ -138,14 +103,14 @@ impl Table {
         } else {
             Columns::Declared(declared)
         };
-        Ok(Self {
+        Self {
             name,
             source: Source::Label {
                 label,
                 graph: graph.map(|graph| ObjectName { parts: vec![graph] }),
                 columns,
             },
-        })
+        }
     }
 
     /// The `INSERT` that adds one vertex per row, each row the properties to give it, inside
@@ -372,25 +337,4 @@ fn graph_source(table: &GraphTable) -> Result<Source, SqlError> {
         pattern: table.pattern.clone(),
         columns,
     })
-}
-
-/// The graph and label that `label` or `graph.label` names.
-fn graph_and_label(object: &SqlObjectName) -> Result<(Option<String>, String), SqlError> {
-    let parts = object
-        .0
-        .iter()
-        .map(|part| match part {
-            ObjectNamePart::Identifier(ident) => Ok(name(ident)),
-            ObjectNamePart::Function(_) => {
-                Err(SqlError::unsupported(Construct::TableFactor, object))
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    match <[String; 2]>::try_from(parts) {
-        Ok([graph, label]) => Ok((Some(graph), label)),
-        Err(parts) => match <[String; 1]>::try_from(parts) {
-            Ok([label]) => Ok((None, label)),
-            Err(_) => Err(SqlError::unsupported(Construct::TableFactor, object)),
-        },
-    }
 }

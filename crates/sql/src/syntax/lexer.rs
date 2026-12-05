@@ -1,0 +1,416 @@
+//! SQL text as tokens, as PostgreSQL reads them.
+//!
+//! Unquoted names fold to lower case; quoted names, strings and parameters keep their text. A
+//! character SQL gives no meaning becomes [`Kind::Other`], so that the GQL text inside a
+//! `GRAPH_TABLE ( … )` can be skipped over by counting parentheses; the parser refuses it
+//! anywhere else.
+
+use std::iter::Peekable;
+use std::str::CharIndices;
+
+use crate::error::{Location, SqlError};
+
+/// One token and where it is.
+#[derive(Clone, Debug)]
+pub(crate) struct Token {
+    /// What the token is.
+    pub(crate) kind: Kind,
+    /// Where it begins.
+    pub(crate) at: Location,
+    /// The byte offset at which it begins.
+    pub(crate) start: usize,
+}
+
+/// What a token is.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Kind {
+    /// An unquoted name or keyword, folded to lower case.
+    Word(String),
+    /// A `"quoted"` name, as written between the quotes.
+    Quoted(String),
+    /// A string literal, its escapes resolved.
+    Text(String),
+    /// A number, as written.
+    Number(String),
+    /// A parameter `$name` or `$1`, without the `$`.
+    Parameter(String),
+    /// A punctuation mark or operator SQL lowers.
+    Symbol(Symbol),
+    /// Any other character.
+    Other(char),
+    /// The end of the text.
+    End,
+}
+
+/// A punctuation mark or operator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Symbol {
+    /// `(`
+    Open,
+    /// `)`
+    Close,
+    /// `,`
+    Comma,
+    /// `.`
+    Dot,
+    /// `;`
+    Semicolon,
+    /// `*`
+    Star,
+    /// `+`
+    Plus,
+    /// `-`
+    Minus,
+    /// `/`
+    Slash,
+    /// `%`
+    Percent,
+    /// `=`
+    Eq,
+    /// `<>` or `!=`
+    NotEq,
+    /// `<`
+    Lt,
+    /// `<=`
+    LtEq,
+    /// `>`
+    Gt,
+    /// `>=`
+    GtEq,
+    /// `||`
+    Concat,
+    /// `::`
+    Cast,
+}
+
+/// The tokens of `sql`, ending with [`Kind::End`].
+pub(crate) fn tokens(sql: &str) -> Result<Vec<Token>, SqlError> {
+    let mut lexer = Lexer {
+        chars: sql.char_indices().peekable(),
+        at: Location::START,
+        len: sql.len(),
+    };
+    let mut tokens = Vec::new();
+    loop {
+        let token = lexer.token()?;
+        let end = matches!(token.kind, Kind::End);
+        tokens.push(token);
+        if end {
+            return Ok(tokens);
+        }
+    }
+}
+
+/// The state of reading one text.
+struct Lexer<'s> {
+    /// The characters not read yet.
+    chars: Peekable<CharIndices<'s>>,
+    /// The location of the next character.
+    at: Location,
+    /// The length of the text in bytes.
+    len: usize,
+}
+
+impl Lexer<'_> {
+    /// The next character, if any, moving past it.
+    fn bump(&mut self) -> Option<char> {
+        let (_, c) = self.chars.next()?;
+        self.at = self.at.after(c);
+        Some(c)
+    }
+
+    /// The next character, without moving past it.
+    fn peek(&mut self) -> Option<char> {
+        self.chars.peek().map(|&(_, c)| c)
+    }
+
+    /// The character after the next one.
+    fn peek_second(&self) -> Option<char> {
+        let mut ahead = self.chars.clone();
+        ahead.next();
+        ahead.next().map(|(_, c)| c)
+    }
+
+    /// Moves past the next character if it is `c`.
+    fn eat(&mut self, c: char) -> bool {
+        let found = self.peek() == Some(c);
+        if found {
+            self.bump();
+        }
+        found
+    }
+
+    /// The byte offset of the next character.
+    fn offset(&mut self) -> usize {
+        let len = self.len;
+        self.chars.peek().map_or(len, |&(offset, _)| offset)
+    }
+
+    /// A syntax error at `at`.
+    fn error(at: Location, expected: &'static str, found: &str) -> SqlError {
+        SqlError::Syntax {
+            at,
+            expected,
+            found: found.to_owned(),
+        }
+    }
+
+    /// Skips whitespace and comments.
+    fn skip(&mut self) -> Result<(), SqlError> {
+        loop {
+            match self.peek() {
+                Some(c) if c.is_whitespace() => {
+                    self.bump();
+                }
+                Some('-') if self.peek_second() == Some('-') => {
+                    while self.peek().is_some_and(|c| c != '\n') {
+                        self.bump();
+                    }
+                }
+                Some('/') if self.peek_second() == Some('*') => self.block_comment()?,
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    /// Skips a `/* … */` comment, which nests as in PostgreSQL.
+    fn block_comment(&mut self) -> Result<(), SqlError> {
+        let at = self.at;
+        self.bump();
+        self.bump();
+        let mut depth = 1_usize;
+        while depth > 0 {
+            match self.bump() {
+                None => return Err(Self::error(at, "the end of the comment", "the end")),
+                Some('*') if self.eat('/') => depth = depth.saturating_sub(1),
+                Some('/') if self.eat('*') => depth = depth.saturating_add(1),
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The next token.
+    fn token(&mut self) -> Result<Token, SqlError> {
+        self.skip()?;
+        let at = self.at;
+        let start = self.offset();
+        let Some(c) = self.bump() else {
+            return Ok(Token {
+                kind: Kind::End,
+                at,
+                start,
+            });
+        };
+        let kind = match c {
+            '\'' => Kind::Text(self.string(at, Escapes::Standard)?),
+            'e' | 'E' if self.peek() == Some('\'') => {
+                self.bump();
+                Kind::Text(self.string(at, Escapes::Backslash)?)
+            }
+            '"' => Kind::Quoted(self.quoted(at)?),
+            '$' => Kind::Parameter(self.parameter(at)?),
+            '0'..='9' => Kind::Number(self.number(c)),
+            '.' if self.peek().is_some_and(|c| c.is_ascii_digit()) => Kind::Number(self.number(c)),
+            c if c.is_alphabetic() || c == '_' => Kind::Word(self.word(c)),
+            c => self.symbol(c),
+        };
+        Ok(Token { kind, at, start })
+    }
+
+    /// The rest of a name beginning with `first`, folded to lower case.
+    fn word(&mut self, first: char) -> String {
+        let mut word = String::from(first.to_ascii_lowercase());
+        while let Some(c) = self
+            .peek()
+            .filter(|&c| c.is_alphanumeric() || c == '_' || c == '$')
+        {
+            self.bump();
+            word.push(c.to_ascii_lowercase());
+        }
+        word
+    }
+
+    /// The rest of a number beginning with `first`.
+    fn number(&mut self, first: char) -> String {
+        let mut text = String::from(first);
+        self.digits(&mut text);
+        if first != '.' && self.peek() == Some('.') {
+            self.bump();
+            text.push('.');
+            self.digits(&mut text);
+        }
+        if let Some(e) = self.peek().filter(|&c| c == 'e' || c == 'E') {
+            let second = self.peek_second();
+            let signed = matches!(second, Some('+' | '-'));
+            let exponent = if signed {
+                let mut ahead = self.chars.clone();
+                ahead.nth(2).is_some_and(|(_, c)| c.is_ascii_digit())
+            } else {
+                second.is_some_and(|c| c.is_ascii_digit())
+            };
+            if exponent {
+                self.bump();
+                text.push(e);
+                if let Some(sign) = second.filter(|_| signed) {
+                    self.bump();
+                    text.push(sign);
+                }
+                self.digits(&mut text);
+            }
+        }
+        text
+    }
+
+    /// Appends the decimal digits that come next to `text`.
+    fn digits(&mut self, text: &mut String) {
+        while let Some(c) = self.peek().filter(char::is_ascii_digit) {
+            self.bump();
+            text.push(c);
+        }
+    }
+
+    /// The text of a string whose opening quote, at `at`, has been read.
+    fn string(&mut self, at: Location, escapes: Escapes) -> Result<String, SqlError> {
+        let mut text = String::new();
+        loop {
+            match self.bump() {
+                None => return Err(Self::error(at, "the end of the string", "the end")),
+                Some('\'') if self.eat('\'') => text.push('\''),
+                Some('\'') => return Ok(text),
+                Some('\\') if matches!(escapes, Escapes::Backslash) => {
+                    let escaped = self
+                        .bump()
+                        .ok_or_else(|| Self::error(at, "the end of the string", "the end"))?;
+                    text.push(match escaped {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        'b' => '\u{8}',
+                        'f' => '\u{c}',
+                        other => other,
+                    });
+                }
+                Some(c) => text.push(c),
+            }
+        }
+    }
+
+    /// The text of a quoted name whose opening quote, at `at`, has been read.
+    fn quoted(&mut self, at: Location) -> Result<String, SqlError> {
+        let mut text = String::new();
+        loop {
+            match self.bump() {
+                None => return Err(Self::error(at, "the end of the quoted name", "the end")),
+                Some('"') if self.eat('"') => text.push('"'),
+                Some('"') if text.is_empty() => {
+                    return Err(Self::error(at, "a name between the quotes", "\"\""));
+                }
+                Some('"') => return Ok(text),
+                Some(c) => text.push(c),
+            }
+        }
+    }
+
+    /// The name of a parameter whose `$`, at `at`, has been read.
+    fn parameter(&mut self, at: Location) -> Result<String, SqlError> {
+        let mut name = String::new();
+        while let Some(c) = self.peek().filter(|&c| c.is_alphanumeric() || c == '_') {
+            self.bump();
+            name.push(c);
+        }
+        if name.is_empty() {
+            return Err(Self::error(at, "a parameter name after $", "$"));
+        }
+        Ok(name)
+    }
+
+    /// The symbol that begins with `c`.
+    fn symbol(&mut self, c: char) -> Kind {
+        let symbol = match c {
+            '(' => Symbol::Open,
+            ')' => Symbol::Close,
+            ',' => Symbol::Comma,
+            '.' => Symbol::Dot,
+            ';' => Symbol::Semicolon,
+            '*' => Symbol::Star,
+            '+' => Symbol::Plus,
+            '-' => Symbol::Minus,
+            '/' => Symbol::Slash,
+            '%' => Symbol::Percent,
+            '=' => Symbol::Eq,
+            '<' if self.eat('>') => Symbol::NotEq,
+            '<' if self.eat('=') => Symbol::LtEq,
+            '<' => Symbol::Lt,
+            '>' if self.eat('=') => Symbol::GtEq,
+            '>' => Symbol::Gt,
+            '!' if self.eat('=') => Symbol::NotEq,
+            '|' if self.eat('|') => Symbol::Concat,
+            ':' if self.eat(':') => Symbol::Cast,
+            other => return Kind::Other(other),
+        };
+        Kind::Symbol(symbol)
+    }
+}
+
+/// How a string literal escapes characters.
+#[derive(Clone, Copy)]
+enum Escapes {
+    /// Only `''`, as in standard SQL.
+    Standard,
+    /// `''` and backslash escapes, as in PostgreSQL's `E'…'`.
+    Backslash,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kind, Symbol, tokens};
+
+    fn kinds(sql: &str) -> Vec<Kind> {
+        tokens(sql)
+            .unwrap()
+            .into_iter()
+            .map(|token| token.kind)
+            .collect()
+    }
+
+    #[test]
+    fn reads_names_strings_numbers_and_symbols() {
+        assert_eq!(
+            kinds(
+                "SELECT \"Name\", 'it''s', E'a\\nb', 1.5e-3, .5, $id <> -- note\n x /* a /* b */ */"
+            ),
+            vec![
+                Kind::Word("select".to_owned()),
+                Kind::Quoted("Name".to_owned()),
+                Kind::Symbol(Symbol::Comma),
+                Kind::Text("it's".to_owned()),
+                Kind::Symbol(Symbol::Comma),
+                Kind::Text("a\nb".to_owned()),
+                Kind::Symbol(Symbol::Comma),
+                Kind::Number("1.5e-3".to_owned()),
+                Kind::Symbol(Symbol::Comma),
+                Kind::Number(".5".to_owned()),
+                Kind::Symbol(Symbol::Comma),
+                Kind::Parameter("id".to_owned()),
+                Kind::Symbol(Symbol::NotEq),
+                Kind::Word("x".to_owned()),
+                Kind::End,
+            ]
+        );
+    }
+
+    #[test]
+    fn locations_count_characters() {
+        let found = tokens("'é'\n  x").unwrap();
+        let x = found.get(1).unwrap();
+        assert_eq!((x.at.line(), x.at.column(), x.start), (2, 3, 7));
+    }
+
+    #[test]
+    fn unterminated_text_is_an_error() {
+        for sql in ["'open", "\"open", "/* open", "$"] {
+            assert!(tokens(sql).is_err(), "{sql}");
+        }
+    }
+}

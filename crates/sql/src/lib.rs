@@ -1,9 +1,10 @@
 //! SQL front end for the leaph planner.
 //!
 //! SQL and GQL are equal entry points to the same data: a vertex label reads as a table whose
-//! columns are the label's properties. This crate parses SQL with `sqlparser`, lowers it to the
-//! GQL AST of [`leaph_gql`], and hands that to [`leaph_gql_planner`], so both languages share one
-//! planner and every host executes one kind of plan.
+//! columns are the label's properties. This crate parses SQL (PostgreSQL's syntax, cut down to
+//! what it lowers), lowers it to the GQL AST of [`leaph_gql`], and hands that to
+//! [`leaph_gql_planner`], so both languages share one planner and every host executes one kind
+//! of plan.
 //!
 //! The host describes its labels through [`PropertySchema`], the same trait the GQL type checker
 //! reads.
@@ -46,18 +47,16 @@
 //! reads, since the planner plans each `MATCH` on its own.
 
 mod error;
-mod graph_table;
 mod lower;
+mod syntax;
 
-pub use error::{Construct, SqlError};
+pub use error::{Construct, Location, SqlError};
 
-use graph_table::GraphTables;
-use leaph_gql::ast::Statement;
+use leaph_gql::ast::{GqlProgram, Statement, StatementBlock, TransactionActivity};
+use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::PhysicalPlan;
 use leaph_gql_planner::stats::GraphStats;
-use sqlparser::dialect::PostgreSqlDialect;
-use sqlparser::parser::Parser;
 
 /// Lowers one SQL statement to the GQL statement that means the same.
 ///
@@ -67,17 +66,37 @@ use sqlparser::parser::Parser;
 /// other than one statement, and the lowering errors of [`SqlError`] for statements that parse
 /// but cannot be lowered.
 pub fn to_gql(sql: &str, schema: &dyn PropertySchema) -> Result<Statement, SqlError> {
-    let dialect = PostgreSqlDialect {};
-    let (tokens, graph_tables) = GraphTables::cut(&dialect, sql)?;
-    let statements = Parser::new(&dialect)
-        .with_tokens_with_locations(tokens)
-        .parse_statements()?;
-    match statements.as_slice() {
-        [statement] => lower::statement(statement, schema, &graph_tables),
-        others => Err(SqlError::StatementCount {
-            found: others.len(),
-        }),
+    let statements = syntax::statements(sql)?;
+    let found = statements.len();
+    match <[_; 1]>::try_from(statements) {
+        Ok([statement]) => lower::statement(&statement, schema),
+        Err(_) => Err(SqlError::StatementCount { found }),
     }
+}
+
+/// Lowers one SQL statement to a GQL program holding the statement, for a host whose GQL
+/// pipeline (authorization, validation, planning, execution) starts from a parsed program.
+///
+/// # Errors
+///
+/// Every error of [`to_gql`].
+pub fn to_program(sql: &str, schema: &dyn PropertySchema) -> Result<GqlProgram, SqlError> {
+    let statement = to_gql(sql, schema)?;
+    Ok(GqlProgram {
+        span: Span::DUMMY,
+        session_activity: Vec::new(),
+        transaction_activity: Some(TransactionActivity {
+            span: Span::DUMMY,
+            start: None,
+            body: Some(StatementBlock {
+                span: Span::DUMMY,
+                first: statement,
+                next: Vec::new(),
+            }),
+            end: None,
+        }),
+        doc_comments: Vec::new(),
+    })
 }
 
 /// Plans one SQL statement with the GQL planner.

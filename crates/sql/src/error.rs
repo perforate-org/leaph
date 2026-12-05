@@ -3,15 +3,21 @@
 use std::fmt;
 
 use leaph_gql_planner::PlannerError;
-use sqlparser::parser::ParserError;
 
 /// A SQL statement that could not be lowered or planned.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SqlError {
     /// The text is not SQL.
-    #[error("SQL syntax error: {0}")]
-    Syntax(#[from] ParserError),
+    #[error("SQL syntax error at {at}: expected {expected}, found {found}")]
+    Syntax {
+        /// Where the text stops being SQL.
+        at: Location,
+        /// What SQL has there.
+        expected: &'static str,
+        /// What the text has there.
+        found: String,
+    },
     /// The text holds no statement, or more than one.
     #[error("expected one SQL statement, found {found}")]
     StatementCount {
@@ -19,12 +25,12 @@ pub enum SqlError {
         found: usize,
     },
     /// The statement uses a construct this front end does not lower yet.
-    #[error("{construct} is not supported yet: {sql}")]
+    #[error("{construct} is not supported yet (at {at})")]
     Unsupported {
         /// What kind of construct it is.
         construct: Construct,
-        /// The construct as SQL.
-        sql: String,
+        /// Where the construct begins.
+        at: Location,
     },
     /// A column the table's label does not declare.
     #[error("table {table} has no column {column}")]
@@ -67,8 +73,8 @@ pub enum SqlError {
     #[error("number literal {0} is out of range")]
     Number(String),
     /// A `GROUP BY` key that the select list does not also return.
-    #[error("GROUP BY key {0} must also appear in the select list")]
-    UngroupedKey(String),
+    #[error("the GROUP BY key at {0} must also appear in the select list")]
+    UngroupedKey(Location),
     /// An `ORDER BY` position past the end of the select list.
     #[error("ORDER BY position {0} is not in the select list")]
     OrderPosition(String),
@@ -82,22 +88,63 @@ pub enum SqlError {
     /// Two columns of one graph table, or of one select list, with the same name.
     #[error("two columns are named {0}: name one with AS")]
     DuplicateColumn(String),
-    /// A tokenizer location that does not fall inside the SQL text; a bug, never the query's
-    /// fault.
-    #[error("internal error: a token location is outside the SQL text")]
-    Offset,
     /// The GQL planner rejected the lowered statement.
     #[error(transparent)]
     Plan(#[from] PlannerError),
 }
 
 impl SqlError {
-    /// An [`SqlError::Unsupported`] for `sql`.
-    pub(crate) fn unsupported(construct: Construct, sql: &impl fmt::Display) -> Self {
-        Self::Unsupported {
-            construct,
-            sql: sql.to_string(),
+    /// An [`SqlError::Unsupported`] for the construct beginning at `at`.
+    pub(crate) fn unsupported(construct: Construct, at: Location) -> Self {
+        Self::Unsupported { construct, at }
+    }
+}
+
+/// A place in SQL text: a 1-based line and a 1-based column counted in characters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Location {
+    /// The line, from 1.
+    line: u32,
+    /// The column in characters, from 1.
+    column: u32,
+}
+
+impl Location {
+    /// The start of the text.
+    pub(crate) const START: Self = Self { line: 1, column: 1 };
+
+    /// The line, from 1.
+    #[must_use]
+    pub fn line(self) -> u32 {
+        self.line
+    }
+
+    /// The column in characters, from 1.
+    #[must_use]
+    pub fn column(self) -> u32 {
+        self.column
+    }
+
+    /// The location after `c`.
+    pub(crate) fn after(self, c: char) -> Self {
+        if c == '\n' {
+            Self {
+                line: self.line.saturating_add(1),
+                column: 1,
+            }
+        } else {
+            Self {
+                line: self.line,
+                column: self.column.saturating_add(1),
+            }
         }
+    }
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}, column {}", self.line, self.column)
     }
 }
 
