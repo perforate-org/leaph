@@ -71,6 +71,10 @@ enum Source {
         graph: Option<ObjectName>,
         /// The properties the label declares, in the graph type's order.
         columns: Vec<String>,
+        /// The vertex its source binds to.
+        src: End,
+        /// The vertex its destination binds to.
+        dst: End,
     },
     /// One row per match of a `GRAPH_TABLE` pattern.
     Graph {
@@ -81,6 +85,22 @@ enum Source {
         /// The `COLUMNS`, each with its name and the expression over the pattern's variables
         /// that computes it.
         columns: Vec<(String, Expr)>,
+    },
+}
+
+/// The vertex an edge table binds one of its endpoints to.
+enum End {
+    /// A variable of its own, named by [`endpoint`], which nothing else reads.
+    Own,
+    /// The vertex of another table, which a join condition says it is (`p.id = l.src`): the
+    /// edge is then found from that vertex, or that vertex from the edge, instead of each table
+    /// being read on its own and the condition checked on every pair.
+    Joined {
+        /// The variable of that vertex.
+        variable: String,
+        /// The label the vertex must have, when it is a vertex table's row, so a `MATCH` that
+        /// binds it from the edge reads only the vertices that table has.
+        label: Option<String>,
     },
 }
 
@@ -110,6 +130,14 @@ impl Implicit {
             Self::Dst => "dst",
         }
     }
+}
+
+/// A vertex a table's row binds.
+pub(crate) enum Vertex {
+    /// A vertex table's row, which has the label.
+    Row(String),
+    /// An edge table's endpoint, bound to a variable of its own.
+    End,
 }
 
 /// What a column of an `INSERT` writes.
@@ -214,6 +242,8 @@ impl Table {
                     label: edge,
                     graph,
                     columns,
+                    src: End::Own,
+                    dst: End::Own,
                 }
             }
             (vertex, None) => {
@@ -407,14 +437,84 @@ impl Table {
 
     /// The value of an implicit column: the `ELEMENT_ID` of the element it reads.
     fn implicit_value(&self, implicit: Implicit) -> Expr {
-        let element = match implicit {
-            Implicit::Id => self.variable.clone(),
-            Implicit::Src => endpoint(&self.variable, Implicit::Src),
-            Implicit::Dst => endpoint(&self.variable, Implicit::Dst),
+        let element = match (implicit, &self.source) {
+            (Implicit::Src, Source::Edge { src: end, .. })
+            | (Implicit::Dst, Source::Edge { dst: end, .. }) => {
+                end_variable(&self.variable, implicit, end)
+            }
+            _ => self.variable.clone(),
         };
         Expr::new(ExprKind::ElementId(Box::new(Expr::new(
             ExprKind::Variable(element),
         ))))
+    }
+
+    /// The vertex this table's row binds to `variable`, if any: a declared vertex table's own
+    /// row, or an edge table's endpoint that binds a variable of its own.
+    pub(crate) fn vertex_named(&self, variable: &str) -> Option<Vertex> {
+        match &self.source {
+            Source::Label {
+                columns: Columns::Declared(_),
+                label,
+                ..
+            } => (self.variable == variable).then(|| Vertex::Row(label.clone())),
+            Source::Edge { src, dst, .. } => [(Implicit::Src, src), (Implicit::Dst, dst)]
+                .into_iter()
+                .find(|(end, bound)| {
+                    matches!(bound, End::Own) && endpoint(&self.variable, *end) == variable
+                })
+                .map(|_| Vertex::End),
+            Source::Label { .. } | Source::Graph { .. } => None,
+        }
+    }
+
+    /// Binds every endpoint of this edge table that binds `variable` to the vertex `onto`
+    /// instead, which has `label` when it is a vertex table's row.
+    pub(crate) fn join_ends(&mut self, variable: &str, onto: &str, label: Option<&String>) {
+        let edge = self.variable.as_str();
+        if let Source::Edge { src, dst, .. } = &mut self.source {
+            for (end, bound) in [(Implicit::Src, src), (Implicit::Dst, dst)] {
+                if end_variable(edge, end, bound) != variable {
+                    continue;
+                }
+                let kept = match bound {
+                    End::Joined { label, .. } => label.take(),
+                    End::Own => None,
+                };
+                *bound = End::Joined {
+                    variable: onto.to_owned(),
+                    label: label.cloned().or(kept),
+                };
+            }
+        }
+    }
+
+    /// Whether one of `earlier`, an edge table, already binds this vertex table's rows: its
+    /// endpoint joins this table's vertex and requires its label. This table's own `MATCH`
+    /// would then only check the label again.
+    pub(crate) fn is_bound_by(&self, earlier: &[Self]) -> bool {
+        let Source::Label {
+            columns: Columns::Declared(_),
+            ..
+        } = &self.source
+        else {
+            return false;
+        };
+        earlier.iter().any(|table| match &table.source {
+            Source::Edge { src, dst, .. } => [src, dst].into_iter().any(|end| {
+                matches!(end, End::Joined { variable, label: Some(_) } if *variable == self.variable)
+            }),
+            Source::Label { .. } | Source::Graph { .. } => false,
+        })
+    }
+
+    /// The graph the query names for this table, if any.
+    pub(crate) fn graph(&self) -> Option<&ObjectName> {
+        match &self.source {
+            Source::Label { graph, .. }
+            | Source::Edge { graph, .. }
+            | Source::Graph { graph, .. } => graph.as_ref(),
+        }
     }
 
     /// The properties a label declares, in the schema's order; an open label declares none.
@@ -575,9 +675,16 @@ impl Table {
             Source::Label { label, graph, .. } => {
                 (graph, label_pattern(self.variable, label, filter))
             }
-            Source::Edge { label, graph, .. } => {
-                (graph, edge_pattern(&self.variable, label, filter))
-            }
+            Source::Edge {
+                label,
+                graph,
+                src,
+                dst,
+                ..
+            } => (
+                graph,
+                edge_pattern(&self.variable, label, [src, dst], filter),
+            ),
             Source::Graph {
                 graph, mut pattern, ..
             } => {
@@ -657,21 +764,42 @@ fn endpoint(edge: &str, end: Implicit) -> String {
     format!("__{}_{edge}", end.name())
 }
 
-/// The pattern `(src)-[variable:label]->(dst) WHERE filter`, its endpoints named by
-/// [`endpoint`].
-fn edge_pattern(variable: &str, label: String, filter: Option<Expr>) -> GraphPattern {
-    let node = |end: Implicit| PathFactor {
-        span: Span::DUMMY,
-        primary: PathPrimary::Node(NodePattern {
+/// The variable an edge table binds its endpoint `end`, bound as `bound`, to.
+fn end_variable(edge: &str, end: Implicit, bound: &End) -> String {
+    match bound {
+        End::Own => endpoint(edge, end),
+        End::Joined { variable, .. } => variable.clone(),
+    }
+}
+
+/// The pattern `(src)-[variable:label]->(dst) WHERE filter`, its endpoints bound as `ends`
+/// says: to variables of their own, named by [`endpoint`], or to the vertices they join.
+fn edge_pattern(
+    variable: &str,
+    label: String,
+    ends: [End; 2],
+    filter: Option<Expr>,
+) -> GraphPattern {
+    let node = |end: Implicit, bound: End| {
+        let variable = end_variable(variable, end, &bound);
+        let label = match bound {
+            End::Joined { label, .. } => label.map(LabelExpr::Name),
+            End::Own => None,
+        };
+        PathFactor {
             span: Span::DUMMY,
-            variable: Some(endpoint(variable, end)),
-            is_or_colon: None,
-            label: None,
-            properties: Vec::new(),
-            where_clause: None,
-        }),
-        quantifier: None,
+            primary: PathPrimary::Node(NodePattern {
+                span: Span::DUMMY,
+                variable: Some(variable),
+                is_or_colon: label.as_ref().map(|_| IsOrColon::Colon),
+                label,
+                properties: Vec::new(),
+                where_clause: None,
+            }),
+            quantifier: None,
+        }
     };
+    let [src, dst] = ends;
     let edge = PathFactor {
         span: Span::DUMMY,
         primary: PathPrimary::Edge(EdgePattern {
@@ -691,7 +819,7 @@ fn edge_pattern(variable: &str, label: String, filter: Option<Expr>) -> GraphPat
         prefix: None,
         expr: PathPatternExpr::Term(PathTerm {
             span: Span::DUMMY,
-            factors: vec![node(Implicit::Src), edge, node(Implicit::Dst)],
+            factors: vec![node(Implicit::Src, src), edge, node(Implicit::Dst, dst)],
         }),
         extensions: Vec::new(),
     };

@@ -627,10 +627,51 @@ fn an_edge_label_reads_as_a_table_of_its_edges() {
     same_plan_in_places(
         "SELECT p.name, c.name AS city FROM lives_in l \
          JOIN person p ON p.id = l.src JOIN city c ON c.id = l.dst",
+        "MATCH (p:person)-[l:lives_in]->(c:city) RETURN p.name AS name, c.name AS city",
+    );
+}
+
+#[test]
+fn joined_endpoints_bind_the_vertices_they_equal() {
+    // The edge starts from the vertex bound before it.
+    same_plan_in_places(
+        "SELECT l.since FROM person p JOIN lives_in l ON l.src = p.id WHERE p.name = 'ann'",
+        "MATCH (p:person) WHERE p.name = 'ann' \
+         MATCH (p:person)-[l:lives_in]->(__dst_l) RETURN l.since AS since",
+    );
+    // A vertex table after the edge keeps its own conditions, checked on the vertex the edge
+    // bound.
+    same_plan_in_places(
+        "SELECT l.since FROM lives_in l, person p WHERE p.id = l.src AND p.name = 'ann'",
+        "MATCH (p:person)-[l:lives_in]->(__dst_l) FILTER WHERE p.name = 'ann' \
+         RETURN l.since AS since",
+    );
+    // A `LEFT JOIN`ed edge table expands from the vertex before it.
+    same_plan_in_places(
+        "SELECT p.name, l.since FROM person p LEFT JOIN lives_in l ON l.src = p.id",
+        "MATCH (p:person) OPTIONAL MATCH (p:person)-[l:lives_in]->(__dst_l) \
+         RETURN p.name AS name, l.since AS since",
+    );
+    // A `LEFT JOIN`ed vertex table may be missing, so the edge does not bind it.
+    same_plan_in_places(
+        "SELECT p.name FROM lives_in l LEFT JOIN person p ON p.id = l.src",
         "MATCH (__src_l)-[l:lives_in]->(__dst_l) \
-         MATCH (p:person) WHERE ELEMENT_ID(p) = ELEMENT_ID(__src_l) \
-         MATCH (c:city) WHERE ELEMENT_ID(c) = ELEMENT_ID(__dst_l) \
-         RETURN p.name AS name, c.name AS city",
+         OPTIONAL MATCH (p:person) WHERE ELEMENT_ID(p) = ELEMENT_ID(__src_l) \
+         RETURN p.name AS name",
+    );
+    // Endpoints equated with each other share a vertex, and move together when it joins a
+    // vertex table.
+    same_plan_in_places(
+        "SELECT c.name, b.dst FROM lives_in a JOIN lives_in b ON b.dst = a.dst \
+         JOIN city c ON c.id = a.dst",
+        "MATCH (__src_a)-[a:lives_in]->(c:city) MATCH (__src_b)-[b:lives_in]->(c:city) \
+         RETURN c.name AS name, ELEMENT_ID(c) AS dst",
+    );
+    // Two vertex tables stay two tables compared by id.
+    same_plan_in_places(
+        "SELECT p.name FROM person p JOIN person q ON q.id = p.id",
+        "MATCH (p:person) MATCH (q:person) WHERE ELEMENT_ID(q) = ELEMENT_ID(p) \
+         RETURN p.name AS name",
     );
 }
 

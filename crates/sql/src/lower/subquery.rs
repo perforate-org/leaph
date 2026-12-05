@@ -228,7 +228,7 @@ impl<'a> Subqueries<'a> {
             return Err(SqlError::unsupported(Construct::Subquery, query.at));
         }
         let nest = self.nest(&outer, n);
-        let from = From::lower(&query.from, nest)?;
+        let from = From::lower(query, nest)?;
         let single = match query.items.as_slice() {
             [sql::SelectItem::Expr { expr, .. }] => Some(expr),
             _ => None,
