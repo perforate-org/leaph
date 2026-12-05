@@ -7,7 +7,7 @@
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    BinaryOp, CmpOp, NullOrder, SetQuantifier, SortDirection, TruthValue, UnaryOp,
+    BinaryOp, CmpOp, NullOrder, SetQuantifier, SortDirection, TruthValue, UnaryOp, ValueType,
 };
 
 use super::ast::{
@@ -753,7 +753,9 @@ impl Parser<'_> {
                 let list = self.list(Self::expr)?;
                 self.expect_symbol(Symbol::Close, ")")?;
                 ExprKind::InList(Box::new(left), list, negation)
-            } else if self.is_any(&["like", "ilike", "similar"]) {
+            } else if self.is_any(&["like", "ilike"]) {
+                self.like(left, negation)?
+            } else if self.is_word(0, "similar") {
                 return Err(self.unsupported(Construct::Expression));
             } else {
                 return Ok(left);
@@ -801,8 +803,10 @@ impl Parser<'_> {
                 BinaryOp::Mul
             } else if self.eat_symbol(Symbol::Slash) {
                 BinaryOp::Div
-            } else if self.is_symbol(Symbol::Percent) {
-                return Err(self.unsupported(Construct::Expression));
+            } else if self.eat_symbol(Symbol::Percent) {
+                let right = self.unary()?;
+                left = binary(left, Operator::Modulo, right);
+                continue;
             } else {
                 return Ok(left);
             };
@@ -819,9 +823,13 @@ impl Parser<'_> {
         } else if self.eat_symbol(Symbol::Plus) {
             UnaryOp::Pos
         } else {
-            let primary = self.primary()?;
-            if self.is_symbol(Symbol::Cast) {
-                return Err(self.unsupported(Construct::Expression));
+            let mut primary = self.primary()?;
+            while self.eat_symbol(Symbol::Cast) {
+                let target = self.postfix_type()?;
+                primary = Expr {
+                    kind: ExprKind::Cast(Box::new(primary), target),
+                    at,
+                };
             }
             return Ok(primary);
         };
@@ -869,7 +877,20 @@ impl Parser<'_> {
                     ExprKind::Literal(Value::Bool(truth))
                 }
                 "exists" => return Err(self.unsupported(Construct::Subquery)),
-                "case" | "cast" | "array" | "row" => {
+                "case" => {
+                    self.bump();
+                    self.case()?
+                }
+                "cast" if matches!(self.kind(1), Kind::Symbol(Symbol::Open)) => {
+                    self.bump();
+                    self.bump();
+                    let inner = self.expr()?;
+                    self.expect("as")?;
+                    let target = self.cast_type()?;
+                    self.expect_symbol(Symbol::Close, ")")?;
+                    ExprKind::Cast(Box::new(inner), target)
+                }
+                "array" | "row" => {
                     return Err(self.unsupported(Construct::Expression));
                 }
                 "date" | "time" | "timestamp" | "interval"
@@ -884,6 +905,135 @@ impl Parser<'_> {
             Kind::Symbol(_) | Kind::End => return Err(self.error("an expression")),
         };
         Ok(Expr { kind, at })
+    }
+
+    /// `[NOT] LIKE | ILIKE pattern [ESCAPE escape]` after `left`.
+    #[cfg(feature = "cypher")]
+    fn like(&mut self, left: Expr, negation: Negation) -> Result<ExprKind, SqlError> {
+        use super::ast::LetterCase;
+        let case = if self.eat("ilike") {
+            LetterCase::Insensitive
+        } else {
+            self.bump();
+            LetterCase::Sensitive
+        };
+        let pattern = self.concat()?;
+        let escape = self.eat("escape").then(|| self.concat()).transpose()?;
+        Ok(ExprKind::Like {
+            expr: Box::new(left),
+            pattern: Box::new(pattern),
+            escape: escape.map(Box::new),
+            case,
+            negation,
+        })
+    }
+
+    /// `LIKE` without the `cypher` dialect, which alone gives GQL a `LIKE`: refused.
+    #[cfg(not(feature = "cypher"))]
+    fn like(&mut self, _left: Expr, _negation: Negation) -> Result<ExprKind, SqlError> {
+        Err(self.unsupported(Construct::Expression))
+    }
+
+    /// The rest of `CASE … END`, whose `CASE` has been read.
+    fn case(&mut self) -> Result<ExprKind, SqlError> {
+        let operand = if self.is_word(0, "when") {
+            None
+        } else {
+            Some(Box::new(self.expr()?))
+        };
+        let mut whens = Vec::new();
+        while self.eat("when") {
+            let condition = self.expr()?;
+            self.expect("then")?;
+            whens.push((condition, self.expr()?));
+        }
+        if whens.is_empty() {
+            return Err(self.error("when"));
+        }
+        let otherwise = self.eat("else").then(|| self.expr()).transpose()?;
+        self.expect("end")?;
+        Ok(ExprKind::Case {
+            operand,
+            whens,
+            otherwise: otherwise.map(Box::new),
+        })
+    }
+
+    /// The type of `CAST ( … AS <type> )`: every token up to the `)` that closes the cast.
+    fn cast_type(&mut self) -> Result<ValueType, SqlError> {
+        let first = self.next;
+        let mut depth = 0_usize;
+        while !matches!(self.kind(0), Kind::End) {
+            match self.kind(0) {
+                Kind::Symbol(Symbol::Open) => depth = depth.saturating_add(1),
+                Kind::Symbol(Symbol::Close) if depth == 0 => break,
+                Kind::Symbol(Symbol::Close) => depth = depth.saturating_sub(1),
+                Kind::Word(_)
+                | Kind::Quoted(_)
+                | Kind::Text(_)
+                | Kind::Number(_)
+                | Kind::Parameter(_)
+                | Kind::Symbol(_)
+                | Kind::Other(_)
+                | Kind::End => {}
+            }
+            self.bump();
+        }
+        self.value_type(first)
+    }
+
+    /// The type after `::`: a name, its `( … )` if any, and the words some type names take
+    /// (`double precision`, `timestamp with time zone`).
+    fn postfix_type(&mut self) -> Result<ValueType, SqlError> {
+        let first = self.next;
+        self.name()?;
+        if self.is_symbol(Symbol::Open) {
+            let mut depth = 0_usize;
+            loop {
+                match self.bump() {
+                    Kind::Symbol(Symbol::Open) => depth = depth.saturating_add(1),
+                    Kind::Symbol(Symbol::Close) => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    Kind::End => return Err(self.error(")")),
+                    Kind::Word(_)
+                    | Kind::Quoted(_)
+                    | Kind::Text(_)
+                    | Kind::Number(_)
+                    | Kind::Parameter(_)
+                    | Kind::Symbol(_)
+                    | Kind::Other(_) => {}
+                }
+            }
+        }
+        while self.is_any(&["precision", "varying", "with", "without", "time", "zone"]) {
+            self.bump();
+        }
+        self.value_type(first)
+    }
+
+    /// The value type written in the tokens from index `first` up to the next token.
+    fn value_type(&self, first: usize) -> Result<ValueType, SqlError> {
+        let at = self
+            .tokens
+            .get(first)
+            .map_or(Location::START, |token| token.at);
+        let start = |index: usize| self.tokens.get(index).map(|token| token.start);
+        let text = start(first)
+            .zip(start(self.next))
+            .and_then(|(from, to)| self.sql.get(from..to))
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .ok_or(SqlError::Syntax {
+                at,
+                expected: "a type",
+                found: describe(self.kind(0)),
+            })?;
+        leaph_gql::parser::parse_value_type(gql_type(text))
+            .map_err(|source| SqlError::Type { at, source })
     }
 
     /// A column `[table.]column` or a call `name(…)`, beginning at `at`.
@@ -973,6 +1123,27 @@ fn binary(left: Expr, op: Operator, right: Expr) -> Expr {
     Expr {
         kind: ExprKind::Binary(Box::new(left), op, Box::new(right)),
         at,
+    }
+}
+
+/// The GQL spelling of the PostgreSQL type `text`, where the two differ: PostgreSQL's `int8`
+/// is 64 bits where GQL's is 8, and `int` and `float` have PostgreSQL's widths.
+fn gql_type(text: &str) -> &str {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    match words.join(" ").as_str() {
+        "int2" | "smallint" => "INT16",
+        "int" | "int4" | "integer" => "INT32",
+        "int8" | "bigint" => "INT64",
+        "float4" | "real" => "FLOAT32",
+        "float" | "float8" | "double precision" => "FLOAT64",
+        "text" => "STRING",
+        "bytea" => "BYTES",
+        "timestamptz" => "TIMESTAMP WITH TIME ZONE",
+        "timetz" => "TIME WITH TIME ZONE",
+        _ => text,
     }
 }
 

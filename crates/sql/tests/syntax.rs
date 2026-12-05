@@ -117,17 +117,11 @@ fn operators_bind_as_in_postgresql() {
 fn unsupported_forms_are_refused_where_they_begin() {
     let cases = [
         (
-            "SELECT name FROM person WHERE name LIKE 'a%'",
+            "SELECT x FROM t WHERE x SIMILAR TO 'a'",
             Construct::Expression,
-            36,
+            25,
         ),
-        (
-            "SELECT CASE WHEN x THEN 1 END FROM t",
-            Construct::Expression,
-            8,
-        ),
-        ("SELECT x::INT FROM t", Construct::Expression, 9),
-        ("SELECT x % 2 FROM t", Construct::Expression, 10),
+        ("SELECT ARRAY[1] FROM t", Construct::Expression, 8),
         (
             "SELECT x FROM t WHERE EXISTS (SELECT 1)",
             Construct::Subquery,
@@ -195,4 +189,66 @@ fn escaped_strings_and_numbers() {
         refused("SELECT 99999999999999999999"),
         SqlError::Number(_)
     ));
+}
+
+#[cfg(not(feature = "cypher"))]
+#[test]
+fn like_needs_the_cypher_dialect() {
+    let err = refused("SELECT name FROM person WHERE name LIKE 'a%'");
+    assert!(
+        matches!(err, SqlError::Unsupported { construct: Construct::Expression, at } if at.column() == 36),
+        "{err}"
+    );
+}
+
+#[cfg(feature = "cypher")]
+#[test]
+fn like_lowers_to_the_string_predicate() {
+    use leaph_gql::ast::StringPredicateKind;
+    let expr = returned("SELECT name NOT ILIKE 'a!%%' ESCAPE '!' AS m FROM person");
+    assert!(
+        matches!(
+            expr.kind,
+            ExprKind::StringPredicate {
+                kind: StringPredicateKind::ILike,
+                negated: true,
+                escape: Some(_),
+                ..
+            }
+        ),
+        "{expr:?}"
+    );
+}
+
+#[test]
+fn case_cast_and_modulo() {
+    let expr = returned("SELECT CASE WHEN x > 1 THEN 'a' ELSE 'b' END FROM t");
+    assert!(
+        matches!(expr.kind, ExprKind::CaseSearched { ref when_clauses, else_clause: Some(_) } if when_clauses.len() == 1),
+        "{expr:?}"
+    );
+    let expr = returned("SELECT CASE x WHEN 1 THEN 'a' WHEN 2 THEN 'b' END AS c FROM t");
+    assert!(
+        matches!(expr.kind, ExprKind::CaseSimple { ref when_clauses, else_clause: None, .. } if when_clauses.len() == 2),
+        "{expr:?}"
+    );
+    assert_eq!(
+        lowered("SELECT CAST(x AS bigint) AS a, x::int8 AS b, CAST(x AS INT64) AS c FROM t")
+            .matches("INT64")
+            .count(),
+        3,
+    );
+    let expr = returned("SELECT x::double precision AS y FROM t");
+    assert!(matches!(expr.kind, ExprKind::Cast { .. }), "{expr:?}");
+    assert!(matches!(
+        refused("SELECT CAST(x AS nosuchtype) FROM t"),
+        SqlError::Type { .. }
+    ));
+    let expr = returned("SELECT x % 2 + mod(x, 3) AS m FROM t");
+    let ExprKind::BinaryOp { left, right, .. } = expr.kind else {
+        panic!()
+    };
+    assert!(matches!(left.kind, ExprKind::Mod(..)), "{left:?}");
+    assert!(matches!(right.kind, ExprKind::Mod(..)), "{right:?}");
+    lowered("SELECT abs(x), floor(x), power(x, 2), sqrt(x) FROM t");
 }

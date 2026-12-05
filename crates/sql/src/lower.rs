@@ -445,7 +445,8 @@ fn column_name(expr: &sql::Expr) -> String {
     match &expr.kind {
         sql::ExprKind::Column { column, .. } => column.clone(),
         sql::ExprKind::Function(function) => function.name.clone(),
-        sql::ExprKind::Paren(inner) => column_name(inner),
+        sql::ExprKind::Paren(inner) | sql::ExprKind::Cast(inner, _) => column_name(inner),
+        sql::ExprKind::Case { .. } => String::from("case"),
         sql::ExprKind::Literal(_)
         | sql::ExprKind::Parameter(_)
         | sql::ExprKind::Not(_)
@@ -455,6 +456,8 @@ fn column_name(expr: &sql::Expr) -> String {
         | sql::ExprKind::IsTruth(..)
         | sql::ExprKind::InList(..)
         | sql::ExprKind::Between { .. } => String::from("?column?"),
+        #[cfg(feature = "cypher")]
+        sql::ExprKind::Like { .. } => String::from("?column?"),
     }
 }
 

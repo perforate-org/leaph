@@ -13,6 +13,11 @@ leaph-gql = { workspace = true, features = ["gleaph", "sql-pgq"] }
 leaph-gql-planner.workspace = true
 thiserror.workspace = true
 
+[features]
+# Lowers `LIKE` and `ILIKE` to GQL's string predicate, which leaph-gql defines in its `cypher`
+# dialect; without it they are refused as unsupported.
+cypher = ["leaph-gql/cypher", "leaph-gql-planner/cypher"]
+
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
 
