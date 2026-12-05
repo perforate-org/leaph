@@ -8,20 +8,21 @@ mod table;
 
 use leaph_gql::ast::NullOrder;
 use leaph_gql::ast::{
-    CompositeQueryExpr, Expr, ExprKind, GroupByClause, LimitClause, LinearQueryStatement,
-    OffsetClause, OrderByClause, ResultStatement, ReturnBody, ReturnItem, ReturnStatement,
-    SetQuantifier, SortDirection, SortItem, Statement,
+    CompositeQueryExpr, Expr, ExprKind, FilterStatement, GroupByClause, LimitClause,
+    LinearQueryStatement, OffsetClause, OrderByClause, ResultStatement, ReturnBody, ReturnItem,
+    ReturnStatement, SetQuantifier, SimpleQueryStatement, SortDirection, SortItem, Statement,
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use sqlparser::ast::{
-    Distinct, Expr as SqlExpr, GroupByExpr, Ident, LimitClause as SqlLimit, Offset, OrderBy,
-    OrderByKind, OrderBySort, Query, Select, SelectFlavor, SelectItem,
-    SelectItemQualifiedWildcardKind, SetExpr, Statement as SqlStatement, Value as SqlValue,
+    BinaryOperator, Distinct, Expr as SqlExpr, GroupByExpr, Ident, JoinConstraint, JoinOperator,
+    LimitClause as SqlLimit, Offset, OrderBy, OrderByKind, OrderBySort, Query, Select,
+    SelectFlavor, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, Statement as SqlStatement,
+    TableWithJoins, Value as SqlValue,
 };
 
 use self::expr::Scope;
-use self::table::Table;
+use self::table::{Presence, Table};
 use crate::error::{Construct, SqlError};
 use crate::graph_table::GraphTables;
 
@@ -86,12 +87,8 @@ fn query(
     let SetExpr::Select(select) = body.as_ref() else {
         return Err(SqlError::unsupported(Construct::QueryBody, body));
     };
-    let table = match select.from.as_slice() {
-        [] => None,
-        [from] => Some(Table::from_sql(from, schema, graph_tables)?),
-        [_, _, ..] => return Err(SqlError::unsupported(Construct::Join, select)),
-    };
-    let scope = Scope::new(table.as_ref());
+    let from = From::lower(&select.from, schema, graph_tables)?;
+    let scope = Scope::new(&from.tables);
     let selected = Selected::lower(select, scope)?;
     let order_by = order_by
         .as_ref()
@@ -100,11 +97,6 @@ fn query(
     let (limit, offset) = limit_clause
         .as_ref()
         .map_or(Ok((None, None)), lower_limit)?;
-    let filter = select
-        .selection
-        .as_ref()
-        .map(|filter| scope.expr(filter))
-        .transpose()?;
     let set_quantifier = match &select.distinct {
         None => SetQuantifier::None,
         Some(Distinct::All) => SetQuantifier::All,
@@ -112,11 +104,7 @@ fn query(
         Some(Distinct::On(_)) => return Err(SqlError::unsupported(Construct::DistinctOn, select)),
     };
     let group_by = selected.group_by(select, scope)?;
-    let parts = match (table, filter) {
-        (Some(table), filter) => vec![table.into_match(filter)],
-        (None, None) => Vec::new(),
-        (None, Some(_)) => return Err(SqlError::unsupported(Construct::Clause, select)),
-    };
+    let parts = from.into_parts(select)?;
     let body = ReturnBody::Items {
         items: selected.items,
         group_by,
@@ -140,6 +128,228 @@ fn query(
         },
         rest: Vec::new(),
     })
+}
+
+/// The `FROM` list: its tables in order, each with the condition that joins it.
+struct From<'q> {
+    /// The tables, in the order they bind their rows.
+    tables: Vec<Table>,
+    /// How each table joins the ones before it, by index.
+    joins: Vec<Joined<'q>>,
+}
+
+/// How a table joins the tables before it.
+struct Joined<'q> {
+    /// Whether its rows must match.
+    presence: Presence,
+    /// The `ON` condition.
+    on: Option<&'q SqlExpr>,
+}
+
+/// Where each condition of `ON` and `WHERE` is checked.
+struct Placed {
+    /// The conditions each table's `MATCH` checks, by table index.
+    at: Vec<Vec<Expr>>,
+    /// The conditions checked after every table is bound.
+    after: Vec<Expr>,
+}
+
+impl<'q> From<'q> {
+    /// The tables of `from`, refusing joins this front end does not lower.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "sqlparser's join operators cover every dialect; all but inner, cross and left joins are refused"
+    )]
+    fn lower(
+        from: &'q [TableWithJoins],
+        schema: &dyn PropertySchema,
+        graph_tables: &GraphTables,
+    ) -> Result<Self, SqlError> {
+        let mut lowered = Self {
+            tables: Vec::new(),
+            joins: Vec::new(),
+        };
+        for item in from {
+            lowered.push(
+                Table::from_sql(&item.relation, schema, graph_tables)?,
+                Joined {
+                    presence: Presence::Required,
+                    on: None,
+                },
+            )?;
+            for join in &item.joins {
+                let (presence, constraint) = match &join.join_operator {
+                    JoinOperator::Join(constraint) | JoinOperator::Inner(constraint) => {
+                        (Presence::Required, constraint)
+                    }
+                    JoinOperator::CrossJoin(JoinConstraint::None) => {
+                        (Presence::Required, &JoinConstraint::None)
+                    }
+                    JoinOperator::Left(constraint) | JoinOperator::LeftOuter(constraint) => {
+                        (Presence::Optional, constraint)
+                    }
+                    _ => return Err(SqlError::unsupported(Construct::Join, join)),
+                };
+                let on = match (constraint, presence) {
+                    (JoinConstraint::On(on), _) => Some(on),
+                    (JoinConstraint::None, Presence::Required) => None,
+                    _ => return Err(SqlError::unsupported(Construct::Join, join)),
+                };
+                if join.global {
+                    return Err(SqlError::unsupported(Construct::Join, join));
+                }
+                let table = Table::from_sql(&join.relation, schema, graph_tables)?;
+                lowered.push(table, Joined { presence, on })?;
+            }
+        }
+        if lowered.tables.len() > 1 && lowered.tables.iter().any(Table::is_graph_table) {
+            return Err(SqlError::unsupported(
+                Construct::Join,
+                &"a GRAPH_TABLE joined with another table",
+            ));
+        }
+        Ok(lowered)
+    }
+
+    /// Adds `table`, joined as `joined` says.
+    fn push(&mut self, table: Table, joined: Joined<'q>) -> Result<(), SqlError> {
+        if self.tables.iter().any(|seen| seen.name() == table.name()) {
+            return Err(SqlError::DuplicateTable(table.name().to_owned()));
+        }
+        self.tables.push(table);
+        self.joins.push(joined);
+        Ok(())
+    }
+
+    /// The tables from the first through the one at `last`.
+    fn through(&self, last: usize) -> Result<&[Table], SqlError> {
+        self.tables.get(..=last).ok_or_else(|| SqlError::NoTable {
+            name: last.to_string(),
+        })
+    }
+
+    /// Where each condition of every `ON` and of `filter` is checked.
+    ///
+    /// A condition is checked by the first `MATCH` that is not optional and comes no earlier than
+    /// every table it reads, so rows are dropped as soon as they can be; GQL plans each `MATCH`
+    /// on its own, so a condition left until the end would not filter the tables it reads
+    /// before the later ones are scanned. A `LEFT JOIN`'s `ON` stays with its `OPTIONAL MATCH`,
+    /// where it decides only whether that table matched.
+    fn place(&self, filter: Option<&SqlExpr>) -> Result<Placed, SqlError> {
+        let mut placed = Placed {
+            at: self.tables.iter().map(|_| Vec::new()).collect(),
+            after: Vec::new(),
+        };
+        for (index, joined) in self.joins.iter().enumerate() {
+            let Some(on) = joined.on else { continue };
+            let scope = Scope::new(self.through(index)?);
+            for condition in conjuncts(on) {
+                let lowered = scope.expr(condition)?;
+                match joined.presence {
+                    Presence::Optional => {
+                        if let Some(at) = placed.at.get_mut(index) {
+                            at.push(lowered);
+                        }
+                    }
+                    Presence::Required => self.put(&mut placed, condition, lowered, index)?,
+                }
+            }
+        }
+        if let Some(filter) = filter {
+            let Some(last) = self.tables.len().checked_sub(1) else {
+                return Err(SqlError::NoTable {
+                    name: filter.to_string(),
+                });
+            };
+            let scope = Scope::new(&self.tables);
+            for condition in conjuncts(filter) {
+                let lowered = scope.expr(condition)?;
+                self.put(&mut placed, condition, lowered, last)?;
+            }
+        }
+        Ok(placed)
+    }
+
+    /// Puts `condition`, lowered as `lowered` over the tables through `last`, at the first
+    /// `MATCH` that may check it.
+    fn put(
+        &self,
+        placed: &mut Placed,
+        condition: &SqlExpr,
+        lowered: Expr,
+        last: usize,
+    ) -> Result<(), SqlError> {
+        let mut reads_through = last;
+        for earlier in 0..last {
+            let scope = Scope::new(self.through(earlier)?);
+            if scope.expr(condition).is_ok_and(|expr| expr == lowered) {
+                reads_through = earlier;
+                break;
+            }
+        }
+        let checker = self
+            .joins
+            .iter()
+            .enumerate()
+            .skip(reads_through)
+            .find(|(_, joined)| matches!(joined.presence, Presence::Required))
+            .and_then(|(index, _)| placed.at.get_mut(index));
+        match checker {
+            Some(at) => at.push(lowered),
+            None => placed.after.push(lowered),
+        }
+        Ok(())
+    }
+
+    /// The statements that bind the rows of every table and keep those the `WHERE` of `select`
+    /// accepts: one `MATCH` per table in order (`OPTIONAL MATCH` for a `LEFT JOIN`), each
+    /// checking the conditions [`From::place`] gives it, then a `FILTER` for the rest.
+    fn into_parts(self, select: &Select) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+        let placed = match self.place(select.selection.as_ref()) {
+            Err(SqlError::NoTable { .. }) if self.tables.is_empty() => {
+                return Err(SqlError::unsupported(Construct::Clause, select));
+            }
+            other => other?,
+        };
+        let mut parts: Vec<SimpleQueryStatement> = self
+            .tables
+            .into_iter()
+            .zip(self.joins)
+            .zip(placed.at)
+            .map(|((table, joined), conditions)| table.into_match(all(conditions), joined.presence))
+            .collect();
+        if let Some(condition) = all(placed.after) {
+            parts.push(SimpleQueryStatement::Filter(FilterStatement {
+                span: Span::DUMMY,
+                where_keyword: true,
+                condition,
+            }));
+        }
+        Ok(parts)
+    }
+}
+
+/// The conditions `sql` joins with `AND`, in order.
+fn conjuncts(sql: &SqlExpr) -> Vec<&SqlExpr> {
+    if let SqlExpr::BinaryOp {
+        left,
+        op: BinaryOperator::And,
+        right,
+    } = sql
+    {
+        let mut found = conjuncts(left);
+        found.extend(conjuncts(right));
+        found
+    } else {
+        vec![sql]
+    }
+}
+
+/// `conditions` joined with `AND` from the left, or `None` when there are none.
+fn all(conditions: Vec<Expr>) -> Option<Expr> {
+    conditions
+        .into_iter()
+        .reduce(|left, right| Expr::new(ExprKind::And(Box::new(left), Box::new(right))))
 }
 
 /// The select list, each item named as SQL names its column.
@@ -191,8 +401,15 @@ impl Selected {
                     {
                         return Err(SqlError::unsupported(Construct::Clause, item));
                     }
-                    for (expr, alias) in scope.table(None)?.all_columns()? {
-                        items.push(return_item(expr, alias));
+                    if scope.tables().is_empty() {
+                        return Err(SqlError::NoTable {
+                            name: String::from("*"),
+                        });
+                    }
+                    for table in scope.tables() {
+                        for (expr, alias) in table.all_columns()? {
+                            items.push(return_item(expr, alias));
+                        }
                     }
                 }
                 SelectItem::QualifiedWildcard(
@@ -203,7 +420,7 @@ impl Selected {
                         [sqlparser::ast::ObjectNamePart::Identifier(ident)] => name(ident),
                         _ => return Err(SqlError::unsupported(Construct::Expression, item)),
                     };
-                    for (expr, alias) in scope.table(Some(qualifier))?.all_columns()? {
+                    for (expr, alias) in scope.table(qualifier)?.all_columns()? {
                         items.push(return_item(expr, alias));
                     }
                 }
@@ -212,6 +429,16 @@ impl Selected {
                     return Err(SqlError::unsupported(Construct::Expression, item));
                 }
             }
+        }
+        if let Some(duplicate) = items.iter().enumerate().find_map(|(index, item)| {
+            items
+                .get(..index)?
+                .iter()
+                .any(|earlier| earlier.alias == item.alias)
+                .then(|| item.alias.clone())
+                .flatten()
+        }) {
+            return Err(SqlError::DuplicateColumn(duplicate));
         }
         Ok(Self { items })
     }
@@ -394,7 +621,7 @@ fn lower_limit(clause: &SqlLimit) -> Result<(Option<LimitClause>, Option<OffsetC
         }
         SqlLimit::OffsetCommaLimit { offset, limit } => (Some(limit), Some(offset)),
     };
-    let scope = Scope::new(None);
+    let scope = Scope::new(&[]);
     let limit = count
         .map(|count| {
             Ok::<_, SqlError>(LimitClause {

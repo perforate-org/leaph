@@ -172,7 +172,7 @@ fn star_over_an_undeclared_label_is_refused() {
 fn unsupported_constructs_are_refused() {
     let cases = [
         (
-            "SELECT a.name FROM person a JOIN person b ON a.name = b.name",
+            "SELECT a.name FROM person a FULL JOIN person b ON a.name = b.name",
             Construct::Join,
         ),
         (
@@ -215,4 +215,91 @@ fn one_statement_only() {
         matches!(err, SqlError::StatementCount { found: 2 }),
         "{err}"
     );
+}
+
+#[test]
+fn inner_join_checks_each_condition_as_early_as_it_can() {
+    same_plan(
+        "SELECT a.name, b.name AS friend FROM person a JOIN person b \
+         ON a.city = b.city AND a.email = $1 WHERE a.age > 30 AND b.age < a.age",
+        "MATCH (a:person) WHERE a.email = $1 AND a.age > 30 \
+         MATCH (b:person) WHERE a.city = b.city AND b.age < a.age \
+         RETURN a.name AS name, b.name AS friend",
+    );
+}
+
+#[test]
+fn comma_and_cross_join() {
+    let gql = "MATCH (a:person) MATCH (b:person) RETURN a.name AS x, b.age AS y";
+    same_plan(
+        "SELECT a.name AS x, b.age AS y FROM person a, person b",
+        gql,
+    );
+    same_plan(
+        "SELECT a.name AS x, b.age AS y FROM person a CROSS JOIN person b",
+        gql,
+    );
+}
+
+#[test]
+fn left_join_is_an_optional_match() {
+    same_plan(
+        "SELECT p.name, q.name AS older FROM person p LEFT JOIN person q ON q.age > p.age \
+         WHERE p.city = 'Tokyo'",
+        "MATCH (p:person) WHERE p.city = 'Tokyo' OPTIONAL MATCH (q:person) WHERE q.age > p.age \
+         RETURN p.name AS name, q.name AS older",
+    );
+    same_plan(
+        "SELECT p.name FROM person p LEFT JOIN person q ON q.age > p.age WHERE q.name IS NULL",
+        "MATCH (p:person) OPTIONAL MATCH (q:person) WHERE q.age > p.age \
+         FILTER WHERE q.name IS NULL RETURN p.name AS name",
+    );
+}
+
+#[test]
+fn join_names_must_be_unambiguous() {
+    let refused = |sql| leaph_sql::plan(sql, &People, None).unwrap_err();
+    let err = refused("SELECT name FROM person a, person b");
+    assert!(
+        matches!(err, SqlError::AmbiguousColumn(ref column) if column == "name"),
+        "{err}"
+    );
+    let err = refused("SELECT age FROM person, person");
+    assert!(
+        matches!(err, SqlError::DuplicateTable(ref table) if table == "person"),
+        "{err}"
+    );
+    let err = refused("SELECT a.name, b.name FROM person a, person b");
+    assert!(
+        matches!(err, SqlError::DuplicateColumn(ref column) if column == "name"),
+        "{err}"
+    );
+    let err = refused("SELECT a.age FROM person a JOIN person b ON a.age = c.age, person c");
+    assert!(
+        matches!(err, SqlError::NoTable { ref name } if name == "c"),
+        "{err}"
+    );
+}
+
+#[test]
+fn unlowered_joins_are_refused() {
+    for sql in [
+        "SELECT a.age FROM person a RIGHT JOIN person b ON a.age = b.age",
+        "SELECT a.age FROM person a JOIN person b USING (age)",
+        "SELECT a.age FROM person a NATURAL JOIN person b",
+        "SELECT a.age FROM person a LEFT JOIN person b",
+        "SELECT a.age FROM person a, GRAPH_TABLE (MATCH (n) COLUMNS (n.age AS x)) g",
+    ] {
+        let err = leaph_sql::plan(sql, &People, None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                SqlError::Unsupported {
+                    construct: Construct::Join,
+                    ..
+                }
+            ),
+            "{sql}: {err}"
+        );
+    }
 }

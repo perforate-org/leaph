@@ -14,25 +14,39 @@ use crate::error::{Construct, SqlError};
 /// The tables an expression may read columns from.
 #[derive(Clone, Copy)]
 pub(crate) struct Scope<'a> {
-    /// The one table in `FROM`, if any.
-    table: Option<&'a Table>,
+    /// The tables in `FROM` that are visible here, in order.
+    tables: &'a [Table],
 }
 
 impl<'a> Scope<'a> {
-    /// A scope over `table`.
-    pub(crate) fn new(table: Option<&'a Table>) -> Self {
-        Self { table }
+    /// A scope over `tables`.
+    pub(crate) fn new(tables: &'a [Table]) -> Self {
+        Self { tables }
     }
 
-    /// The table that `qualifier` names, or the only table when there is no qualifier.
-    pub(crate) fn table(self, qualifier: Option<String>) -> Result<&'a Table, SqlError> {
-        match (self.table, qualifier) {
-            (Some(table), None) => Ok(table),
-            (Some(table), Some(qualifier)) if table.name() == qualifier => Ok(table),
-            (None, None) => Err(SqlError::NoTable {
-                name: String::from("a column"),
-            }),
-            (Some(_) | None, Some(qualifier)) => Err(SqlError::NoTable { name: qualifier }),
+    /// The tables in scope, in order.
+    pub(crate) fn tables(self) -> &'a [Table] {
+        self.tables
+    }
+
+    /// The table that `qualifier` names.
+    pub(crate) fn table(self, qualifier: String) -> Result<&'a Table, SqlError> {
+        self.tables
+            .iter()
+            .find(|table| table.name() == qualifier)
+            .ok_or(SqlError::NoTable { name: qualifier })
+    }
+
+    /// The unqualified column `column`, read from the one table that can have it.
+    fn column(self, column: String) -> Result<Expr, SqlError> {
+        let mut candidates = self.tables.iter().filter(|table| table.may_have(&column));
+        match (candidates.next(), candidates.next()) {
+            (Some(table), None) => table.column(column),
+            (Some(_), Some(_)) => Err(SqlError::AmbiguousColumn(column)),
+            (None, _) => match self.tables {
+                [table] => table.column(column),
+                _ => Err(SqlError::NoTable { name: column }),
+            },
         }
     }
 
@@ -43,7 +57,7 @@ impl<'a> Scope<'a> {
     )]
     pub(crate) fn expr(self, sql: &SqlExpr) -> Result<Expr, SqlError> {
         let kind = match sql {
-            SqlExpr::Identifier(ident) => return self.table(None)?.column(name(ident)),
+            SqlExpr::Identifier(ident) => return self.column(name(ident)),
             SqlExpr::CompoundIdentifier(idents) => return self.compound(sql, idents),
             SqlExpr::Value(value) => match &value.value {
                 SqlValue::Placeholder(placeholder) => match placeholder.strip_prefix('$') {
@@ -129,7 +143,7 @@ impl<'a> Scope<'a> {
         let [qualifier, column] = idents else {
             return Err(SqlError::unsupported(Construct::Expression, sql));
         };
-        self.table(Some(name(qualifier)))?.column(name(column))
+        self.table(name(qualifier))?.column(name(column))
     }
 
     /// A binary operator.
