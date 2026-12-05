@@ -35,8 +35,9 @@
 //!
 //! What is lowered so far: one `SELECT` over labels (`graph.label` names the graph) joined by
 //! commas, `CROSS JOIN`, `[INNER] JOIN … ON` and `LEFT [OUTER] JOIN … ON`, or over one
-//! `GRAPH_TABLE ( [graph [,]] MATCH … COLUMNS ( … ) )`; with `WHERE`, `DISTINCT`, `GROUP BY` over selected expressions, the aggregates `count`, `sum`,
-//! `avg`, `min` and `max`, `ORDER BY`, `LIMIT` and `OFFSET`. Everything else is refused with
+//! `GRAPH_TABLE ( [graph [,]] MATCH … COLUMNS ( … ) )`; with `WHERE`, `DISTINCT`, `GROUP BY`
+//! over selected expressions, `HAVING`, the aggregates `count`, `sum`, `avg`, `min` and `max`,
+//! `ORDER BY`, `LIMIT` and `OFFSET`. Everything else is refused with
 //! [`SqlError::Unsupported`] rather than planned with a meaning SQL does not give it.
 //!
 //! Joined tables bind in order, one `MATCH` each (`OPTIONAL MATCH` for a `LEFT JOIN`), and each
