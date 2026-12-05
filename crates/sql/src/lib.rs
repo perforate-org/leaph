@@ -1,7 +1,11 @@
 //! SQL front end for the leaph planner.
 //!
 //! SQL and GQL are equal entry points to the same data: a vertex label reads as a table whose
-//! columns are the label's properties. This crate parses SQL (PostgreSQL's syntax, cut down to
+//! columns are the label's properties, and an edge label the graph type declares reads as a
+//! table of its edges. A declared vertex table also has the column `id`, and an edge table has
+//! `id`, `src` and `dst`, where `src` and `dst` are the `id` of the edge's endpoints; all three
+//! are `ELEMENT_ID`s, kept by the database, so they are read and never written. A vertex label
+//! with no declared columns reads `id` as a property, like any other column. This crate parses SQL (PostgreSQL's syntax, cut down to
 //! what it lowers), lowers it to the GQL AST of [`leaph_gql`], and hands that to
 //! [`leaph_gql_planner`], so both languages share one planner and every host executes one kind
 //! of plan.
@@ -46,7 +50,10 @@
 //! over selected expressions, `HAVING`, the aggregates `count`, `sum`, `avg`, `min` and `max`,
 //! `ORDER BY`, `LIMIT` and `OFFSET`; `CASE`, `CAST`, `LIKE` (with the `cypher` feature) and
 //! `EXISTS`, `IN` and scalar subqueries; and `INSERT … VALUES`, `UPDATE` and `DELETE` on one
-//! vertex label, where `DELETE` takes the label off and deletes only a vertex left with none.
+//! vertex label, where `DELETE` takes the label off and deletes only a vertex left with none, or
+//! on one edge label, where `INSERT` names each edge's endpoints in `src` and `dst` by the key
+//! of their label ([`PropertySchema::node_key`]) or else by their `id`, and fails unless every
+//! row's endpoints exist.
 //! `CREATE TABLE`, `CREATE EDGE TABLE`, `ALTER TABLE … ADD | DROP COLUMN` and `DROP TABLE` lower
 //! to a [`schema::SchemaChange`] for the host to apply (see [`lower`]).
 //! Everything else is refused with

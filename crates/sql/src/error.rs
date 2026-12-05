@@ -72,6 +72,21 @@ pub enum SqlError {
     /// `CREATE TABLE` of a table the graph type already declares.
     #[error("table {0} is already declared")]
     TableExists(String),
+    /// A write to a column every table of its kind has, which the database keeps.
+    #[error("column {column} of {table} is kept by the database and cannot be written")]
+    ImplicitColumnWrite {
+        /// The table, as the query names it.
+        table: String,
+        /// The column.
+        column: String,
+    },
+    /// An `INSERT` into an edge table that does not give both endpoints.
+    #[error("INSERT into edge table {0} must give src and dst")]
+    MissingEndpoint(String),
+    /// An edge label the graph type declares undirected, which has no source and destination
+    /// to show as `src` and `dst`.
+    #[error("edge label {0} is undirected, so it cannot be read as a table")]
+    UndirectedEdgeTable(String),
     /// A change aimed at a table that is not a vertex label.
     #[error("{0} is a graph table; only a vertex label can be changed")]
     NotLabel(String),

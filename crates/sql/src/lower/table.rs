@@ -1,18 +1,19 @@
-//! The table a `SELECT` reads: one vertex label seen as a table, or one `GRAPH_TABLE`.
+//! The table a `SELECT` reads: one vertex or edge label seen as a table, or one `GRAPH_TABLE`.
 
 use leaph_gql::ast::{
-    Expr, ExprKind, GraphPattern, GraphTable, InsertElement, InsertNodePattern, InsertPathPattern,
-    InsertStatement, IsOrColon, MatchStatement, NodePattern, ObjectName, PathFactor, PathPattern,
-    PathPatternExpr, PathPrimary, PathTerm, PropertySetting, SimpleQueryStatement,
+    CmpOp, EdgePattern, Expr, ExprKind, GraphPattern, GraphTable, InsertEdgePattern, InsertElement,
+    InsertNodePattern, InsertPathPattern, InsertStatement, IsOrColon, MatchStatement, NodePattern,
+    ObjectName, PathFactor, PathPattern, PathPatternExpr, PathPrimary, PathTerm, PropertySetting,
+    SimpleQueryStatement,
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
-use leaph_gql::types::LabelExpr;
+use leaph_gql::types::{EdgeDirection, LabelExpr};
 
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast as sql;
 
-/// A `FROM` item: a vertex label or a graph table, read by one name.
+/// A `FROM` item: a vertex label, an edge label or a graph table, read by one name.
 pub(crate) struct Table {
     /// The name the query reads it by: its alias, or else the label (`graph_table` for an
     /// unaliased graph table).
@@ -62,6 +63,15 @@ enum Source {
         /// The columns the label declares.
         columns: Columns,
     },
+    /// One row per edge with the label, which the graph type declares.
+    Edge {
+        /// The edge label.
+        label: String,
+        /// The graph that holds the label, when the query names one (`graph.label`).
+        graph: Option<ObjectName>,
+        /// The properties the label declares, in the graph type's order.
+        columns: Vec<String>,
+    },
     /// One row per match of a `GRAPH_TABLE` pattern.
     Graph {
         /// The graph the pattern matches against, when named.
@@ -72,6 +82,54 @@ enum Source {
         /// that computes it.
         columns: Vec<(String, Expr)>,
     },
+}
+
+/// A column a table has without declaring it: the vertex or edge `id`, and an edge's `src` and
+/// `dst`, which read the `id` of its endpoints.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Implicit {
+    /// The element's own `id`.
+    Id,
+    /// The `id` of an edge's source vertex.
+    Src,
+    /// The `id` of an edge's destination vertex.
+    Dst,
+}
+
+impl Implicit {
+    /// The columns every edge table has.
+    const EDGE: &[Self] = &[Self::Id, Self::Src, Self::Dst];
+    /// The columns every declared vertex table has.
+    const VERTEX: &[Self] = &[Self::Id];
+
+    /// The column's name.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Id => "id",
+            Self::Src => "src",
+            Self::Dst => "dst",
+        }
+    }
+}
+
+/// What a column of an `INSERT` writes.
+pub(crate) enum Written {
+    /// An edge's source vertex, named by its key or its `id`.
+    Src,
+    /// An edge's destination vertex, named by its key or its `id`.
+    Dst,
+    /// A property.
+    Property(String),
+}
+
+/// One row of an edge `INSERT`: the values naming its endpoints, and its properties.
+pub(crate) struct EdgeRow {
+    /// The value naming the source vertex.
+    pub(crate) src: Expr,
+    /// The value naming the destination vertex.
+    pub(crate) dst: Expr,
+    /// The properties to give the edge.
+    pub(crate) properties: Vec<PropertySetting>,
 }
 
 /// The columns of a label, as the schema knows them.
@@ -126,32 +184,61 @@ impl Table {
     ) -> Result<Self, SqlError> {
         let name = alias.unwrap_or_else(|| label.folded.clone());
         let variable = naming.variable(&name);
-        let label = one_of(
+        let graph = graph.map(|graph| ObjectName { parts: vec![graph] });
+        let vertex = one_of(
             schema
                 .node_labels()
                 .into_iter()
                 .filter(|known| label.names(known)),
             label,
-        )?
-        .unwrap_or_else(|| label.written.clone());
-        let declared: Vec<String> = schema
-            .node_property_types(std::slice::from_ref(&label))
-            .into_iter()
-            .map(|(property, _, _)| property)
-            .collect();
-        let columns = if declared.is_empty() {
-            Columns::Open
-        } else {
-            Columns::Declared(declared)
+        )?;
+        let edge = one_of(
+            schema
+                .edge_labels()
+                .into_iter()
+                .filter(|known| label.names(known)),
+            label,
+        )?;
+        let source = match (vertex, edge) {
+            (Some(_), Some(_)) => return Err(SqlError::AmbiguousName(label.written.clone())),
+            (None, Some(edge)) => {
+                if schema.edge_is_undirected(&edge) == Some(true) {
+                    return Err(SqlError::UndirectedEdgeTable(edge));
+                }
+                let columns = schema
+                    .edge_property_types(&edge)
+                    .into_iter()
+                    .map(|(property, _, _)| property)
+                    .collect();
+                Source::Edge {
+                    label: edge,
+                    graph,
+                    columns,
+                }
+            }
+            (vertex, None) => {
+                let label = vertex.unwrap_or_else(|| label.written.clone());
+                let declared: Vec<String> = schema
+                    .node_property_types(std::slice::from_ref(&label))
+                    .into_iter()
+                    .map(|(property, _, _)| property)
+                    .collect();
+                let columns = if declared.is_empty() {
+                    Columns::Open
+                } else {
+                    Columns::Declared(declared)
+                };
+                Source::Label {
+                    label,
+                    graph,
+                    columns,
+                }
+            }
         };
         Ok(Self {
             name,
             variable,
-            source: Source::Label {
-                label,
-                graph: graph.map(|graph| ObjectName { parts: vec![graph] }),
-                columns,
-            },
+            source,
         })
     }
 
@@ -184,14 +271,102 @@ impl Table {
         Ok(vec![in_graph(graph, insert)])
     }
 
-    /// The `MATCH` that binds the rows a vertex `UPDATE` or `DELETE` changes, followed by
-    /// `change`, which reads them by this table's variable and label.
+    /// Whether this table's rows are edges.
+    pub(crate) fn is_edge(&self) -> bool {
+        matches!(self.source, Source::Edge { .. })
+    }
+
+    /// What column `column` of an edge table writes: an endpoint or a property.
+    pub(crate) fn written(&self, column: &sql::Name) -> Result<Written, SqlError> {
+        match self.implicit_named(column) {
+            Some(Implicit::Src) => Ok(Written::Src),
+            Some(Implicit::Dst) => Ok(Written::Dst),
+            Some(Implicit::Id) | None => self.property(column).map(Written::Property),
+        }
+    }
+
+    /// The statements that insert one edge per row: one `OPTIONAL MATCH` binds every row's
+    /// endpoints, each by its key or its `id`, and one `INSERT` adds the edges between them.
+    ///
+    /// A value that names no vertex leaves its endpoint null, and the `INSERT` then fails, so
+    /// no row is inserted without its endpoints and none of the rows is inserted unless all
+    /// are.
+    pub(crate) fn into_edge_insert(
+        self,
+        rows: Vec<EdgeRow>,
+        schema: &dyn PropertySchema,
+    ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+        let Source::Edge { label, graph, .. } = self.source else {
+            return Err(SqlError::NotLabel(self.name));
+        };
+        let (from, to) = endpoint_labels(schema, &label);
+        let mut paths = Vec::with_capacity(rows.len().saturating_mul(2));
+        let mut conditions = Vec::with_capacity(paths.capacity());
+        let mut inserts = Vec::with_capacity(rows.len());
+        for (n, row) in rows.into_iter().enumerate() {
+            let src = format!("__src{n}");
+            let dst = format!("__dst{n}");
+            paths.push(node_path(&src, &from));
+            paths.push(node_path(&dst, &to));
+            conditions.push(names_vertex(schema, &src, &from, &row.src));
+            conditions.push(names_vertex(schema, &dst, &to, &row.dst));
+            let end = |variable: String| {
+                InsertElement::Node(InsertNodePattern {
+                    span: Span::DUMMY,
+                    variable: Some(variable),
+                    is_or_colon: None,
+                    labels: Vec::new(),
+                    properties: Vec::new(),
+                })
+            };
+            inserts.push(InsertPathPattern {
+                span: Span::DUMMY,
+                elements: vec![
+                    end(src),
+                    InsertElement::Edge(InsertEdgePattern {
+                        span: Span::DUMMY,
+                        direction: EdgeDirection::PointingRight,
+                        variable: None,
+                        is_or_colon: Some(IsOrColon::Colon),
+                        labels: vec![label.clone()],
+                        properties: row.properties,
+                    }),
+                    end(dst),
+                ],
+            });
+        }
+        let filter = conditions
+            .into_iter()
+            .reduce(|all, next| Expr::new(ExprKind::And(Box::new(all), Box::new(next))));
+        let matched = SimpleQueryStatement::Match(MatchStatement {
+            span: Span::DUMMY,
+            optional: true,
+            graph_name: None,
+            pattern: GraphPattern {
+                span: Span::DUMMY,
+                match_mode: None,
+                paths,
+                keep: None,
+                where_clause: filter,
+            },
+            yield_items: None,
+        });
+        let insert = SimpleQueryStatement::Insert(InsertStatement {
+            span: Span::DUMMY,
+            graph_name: None,
+            patterns: inserts,
+        });
+        Ok(vec![in_graph(graph, matched), insert])
+    }
+
+    /// The `MATCH` that binds the rows an `UPDATE` or `DELETE` changes, followed by `change`,
+    /// which reads them by this table's variable and label.
     pub(crate) fn into_change(
         self,
         filter: Option<Expr>,
         change: impl FnOnce(String, String) -> Vec<SimpleQueryStatement>,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
-        let Source::Label { label, .. } = &self.source else {
+        let (Source::Label { label, .. } | Source::Edge { label, .. }) = &self.source else {
             return Err(SqlError::NotLabel(self.name));
         };
         let changes = change(self.variable.clone(), label.clone());
@@ -205,19 +380,76 @@ impl Table {
         &self.name
     }
 
-    /// Whether this table can have a column named `column`: a label whose schema declares
-    /// nothing can have any.
-    pub(crate) fn may_have(&self, column: &sql::Name) -> bool {
+    /// The columns this table has without declaring them: none for a graph table, or for a
+    /// label whose schema declares nothing, where every name reads a property.
+    fn implicit(&self) -> &'static [Implicit] {
+        match &self.source {
+            Source::Label {
+                columns: Columns::Declared(_),
+                ..
+            } => Implicit::VERTEX,
+            Source::Edge { .. } => Implicit::EDGE,
+            Source::Label {
+                columns: Columns::Open,
+                ..
+            }
+            | Source::Graph { .. } => &[],
+        }
+    }
+
+    /// The implicit column `column` names, if any.
+    fn implicit_named(&self, column: &sql::Name) -> Option<Implicit> {
+        self.implicit()
+            .iter()
+            .copied()
+            .find(|implicit| column.names(implicit.name()))
+    }
+
+    /// The value of an implicit column: the `ELEMENT_ID` of the element it reads.
+    fn implicit_value(&self, implicit: Implicit) -> Expr {
+        let element = match implicit {
+            Implicit::Id => self.variable.clone(),
+            Implicit::Src => endpoint(&self.variable, Implicit::Src),
+            Implicit::Dst => endpoint(&self.variable, Implicit::Dst),
+        };
+        Expr::new(ExprKind::ElementId(Box::new(Expr::new(
+            ExprKind::Variable(element),
+        ))))
+    }
+
+    /// The properties a label declares, in the schema's order; an open label declares none.
+    fn declared(&self) -> Option<&[String]> {
         match &self.source {
             Source::Label {
                 columns: Columns::Declared(declared),
                 ..
-            } => declared.iter().any(|declared| column.names(declared)),
+            }
+            | Source::Edge {
+                columns: declared, ..
+            } => Some(declared),
+            Source::Label {
+                columns: Columns::Open,
+                ..
+            }
+            | Source::Graph { .. } => None,
+        }
+    }
+
+    /// Whether this table can have a column named `column`: a label whose schema declares
+    /// nothing can have any.
+    pub(crate) fn may_have(&self, column: &sql::Name) -> bool {
+        if self.implicit_named(column).is_some() {
+            return true;
+        }
+        match &self.source {
             Source::Label {
                 columns: Columns::Open,
                 ..
             } => true,
             Source::Graph { columns, .. } => columns.iter().any(|(name, _)| column.names(name)),
+            Source::Label { .. } | Source::Edge { .. } => self
+                .declared()
+                .is_some_and(|declared| declared.iter().any(|declared| column.names(declared))),
         }
     }
 
@@ -225,75 +457,110 @@ impl Table {
     ///
     /// A graph table's column is its `COLUMNS` expression itself, so the pattern's variables
     /// stay hidden from the query and the planner sees the properties the column reads. A
-    /// label's column is a property: one the schema declares by that name in any case, or, when
-    /// the schema declares none, the property named as written.
+    /// label's `id`, and an edge's `src` and `dst`, read element ids. Its other columns are
+    /// properties: one the schema declares by that name in any case, or, when the schema
+    /// declares none, the property named as written.
     pub(crate) fn column(&self, column: &sql::Name) -> Result<(Expr, String), SqlError> {
-        let unknown = || SqlError::UnknownColumn {
-            table: self.name.clone(),
-            column: column.written.clone(),
-        };
-        let property = |property: String| {
-            let read = Expr::new(ExprKind::PropertyAccess {
-                expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
-                property: property.clone(),
-            });
-            (read, property)
-        };
-        match &self.source {
-            Source::Label {
-                columns: Columns::Declared(declared),
-                ..
-            } => one_of(
-                declared
-                    .iter()
-                    .filter(|declared| column.names(declared))
-                    .cloned(),
-                column,
-            )?
-            .map(property)
-            .ok_or_else(unknown),
-            Source::Label {
-                columns: Columns::Open,
-                ..
-            } => Ok(property(column.written.clone())),
-            Source::Graph { columns, .. } => one_of(
+        if let Some(implicit) = self.implicit_named(column) {
+            return Ok((self.implicit_value(implicit), implicit.name().to_owned()));
+        }
+        let property = self.property(column)?;
+        if let Source::Graph { columns, .. } = &self.source {
+            return one_of(
                 columns
                     .iter()
                     .filter(|(name, _)| column.names(name))
                     .map(|(name, expr)| (expr.clone(), name.clone())),
                 column,
             )?
-            .ok_or_else(unknown),
+            .ok_or_else(|| self.unknown(column));
         }
+        let read = Expr::new(ExprKind::PropertyAccess {
+            expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
+            property: property.clone(),
+        });
+        Ok((read, property))
     }
 
-    /// Every column of this table with its name, in the schema's or the `COLUMNS` order
-    /// (`table.*`).
-    pub(crate) fn all_columns(&self) -> Result<Vec<(Expr, String)>, SqlError> {
+    /// The property that column `column` of a label reads and writes; the implicit columns
+    /// are kept by the database and are no property.
+    pub(crate) fn property(&self, column: &sql::Name) -> Result<String, SqlError> {
+        if let Some(implicit) = self.implicit_named(column) {
+            return Err(SqlError::ImplicitColumnWrite {
+                table: self.name.clone(),
+                column: implicit.name().to_owned(),
+            });
+        }
         match &self.source {
-            Source::Label {
-                columns: Columns::Declared(declared),
-                ..
-            } => Ok(declared
-                .iter()
-                .map(|column| {
-                    let read = Expr::new(ExprKind::PropertyAccess {
-                        expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
-                        property: column.clone(),
-                    });
-                    (read, column.clone())
-                })
-                .collect()),
             Source::Label {
                 columns: Columns::Open,
                 ..
-            } => Err(SqlError::NoColumns {
-                table: self.name.clone(),
-            }),
+            } => Ok(column.written.clone()),
+            Source::Graph { columns, .. } => one_of(
+                columns
+                    .iter()
+                    .filter(|(name, _)| column.names(name))
+                    .map(|(name, _)| name.clone()),
+                column,
+            )?
+            .ok_or_else(|| self.unknown(column)),
+            Source::Label { .. } | Source::Edge { .. } => one_of(
+                self.declared()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|declared| column.names(declared))
+                    .cloned(),
+                column,
+            )?
+            .ok_or_else(|| self.unknown(column)),
+        }
+    }
+
+    fn unknown(&self, column: &sql::Name) -> SqlError {
+        SqlError::UnknownColumn {
+            table: self.name.clone(),
+            column: column.written.clone(),
+        }
+    }
+
+    /// Every property a label declares, in the schema's order: what `INSERT` without a column
+    /// list writes.
+    pub(crate) fn properties(&self) -> Result<Vec<String>, SqlError> {
+        match &self.source {
+            Source::Graph { .. } => Err(SqlError::NotLabel(self.name.clone())),
+            Source::Label { .. } | Source::Edge { .. } => self
+                .declared()
+                .map(<[String]>::to_vec)
+                .ok_or_else(|| SqlError::NoColumns {
+                    table: self.name.clone(),
+                }),
+        }
+    }
+
+    /// Every column of this table with its name: the implicit ones, then the declared ones in
+    /// the schema's or the `COLUMNS` order (`table.*`).
+    pub(crate) fn all_columns(&self) -> Result<Vec<(Expr, String)>, SqlError> {
+        let implicit = self
+            .implicit()
+            .iter()
+            .map(|implicit| (self.implicit_value(*implicit), implicit.name().to_owned()));
+        match &self.source {
             Source::Graph { columns, .. } => Ok(columns
                 .iter()
                 .map(|(name, expr)| (expr.clone(), name.clone()))
                 .collect()),
+            Source::Label { .. } | Source::Edge { .. } => {
+                let declared = self.properties()?;
+                Ok(implicit
+                    .chain(declared.into_iter().map(|column| {
+                        let read = Expr::new(ExprKind::PropertyAccess {
+                            expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
+                            property: column.clone(),
+                        });
+                        (read, column)
+                    }))
+                    .collect())
+            }
         }
     }
 
@@ -307,6 +574,9 @@ impl Table {
         let (graph, pattern) = match self.source {
             Source::Label { label, graph, .. } => {
                 (graph, label_pattern(self.variable, label, filter))
+            }
+            Source::Edge { label, graph, .. } => {
+                (graph, edge_pattern(&self.variable, label, filter))
             }
             Source::Graph {
                 graph, mut pattern, ..
@@ -378,6 +648,149 @@ fn label_pattern(variable: String, label: String, filter: Option<Expr>) -> Graph
         paths: vec![path],
         keep: None,
         where_clause: filter,
+    }
+}
+
+/// The variable an edge table binds the endpoint `end` of its edge `edge` to: a name no SQL
+/// table is read by, so the query cannot see it except through `src` and `dst`.
+fn endpoint(edge: &str, end: Implicit) -> String {
+    format!("__{}_{edge}", end.name())
+}
+
+/// The pattern `(src)-[variable:label]->(dst) WHERE filter`, its endpoints named by
+/// [`endpoint`].
+fn edge_pattern(variable: &str, label: String, filter: Option<Expr>) -> GraphPattern {
+    let node = |end: Implicit| PathFactor {
+        span: Span::DUMMY,
+        primary: PathPrimary::Node(NodePattern {
+            span: Span::DUMMY,
+            variable: Some(endpoint(variable, end)),
+            is_or_colon: None,
+            label: None,
+            properties: Vec::new(),
+            where_clause: None,
+        }),
+        quantifier: None,
+    };
+    let edge = PathFactor {
+        span: Span::DUMMY,
+        primary: PathPrimary::Edge(EdgePattern {
+            span: Span::DUMMY,
+            direction: EdgeDirection::PointingRight,
+            variable: Some(variable.to_owned()),
+            is_or_colon: Some(IsOrColon::Colon),
+            label: Some(LabelExpr::Name(label)),
+            properties: Vec::new(),
+            where_clause: None,
+        }),
+        quantifier: None,
+    };
+    let path = PathPattern {
+        span: Span::DUMMY,
+        variable: None,
+        prefix: None,
+        expr: PathPatternExpr::Term(PathTerm {
+            span: Span::DUMMY,
+            factors: vec![node(Implicit::Src), edge, node(Implicit::Dst)],
+        }),
+        extensions: Vec::new(),
+    };
+    GraphPattern {
+        span: Span::DUMMY,
+        match_mode: None,
+        paths: vec![path],
+        keep: None,
+        where_clause: filter,
+    }
+}
+
+/// The labels an edge with `label` may start and end at, each once, as the graph type connects
+/// them.
+fn endpoint_labels(schema: &dyn PropertySchema, label: &str) -> (Vec<String>, Vec<String>) {
+    let mut from: Vec<String> = Vec::new();
+    let mut to: Vec<String> = Vec::new();
+    for (sources, destinations) in schema.edge_endpoint_types(label) {
+        for (side, labels) in [(&mut from, sources), (&mut to, destinations)] {
+            for label in labels {
+                if !side.contains(&label) {
+                    side.push(label);
+                }
+            }
+        }
+    }
+    (from, to)
+}
+
+/// The path `(variable:A|B|…)`, with no label when there are none.
+fn node_path(variable: &str, labels: &[String]) -> PathPattern {
+    let label = labels
+        .iter()
+        .map(|label| LabelExpr::Name(label.clone()))
+        .reduce(|all, next| LabelExpr::Or(Box::new(all), Box::new(next)));
+    PathPattern {
+        span: Span::DUMMY,
+        variable: None,
+        prefix: None,
+        expr: PathPatternExpr::Term(PathTerm {
+            span: Span::DUMMY,
+            factors: vec![PathFactor {
+                span: Span::DUMMY,
+                primary: PathPrimary::Node(NodePattern {
+                    span: Span::DUMMY,
+                    variable: Some(variable.to_owned()),
+                    is_or_colon: label.as_ref().map(|_| IsOrColon::Colon),
+                    label,
+                    properties: Vec::new(),
+                    where_clause: None,
+                }),
+                quantifier: None,
+            }],
+        }),
+        extensions: Vec::new(),
+    }
+}
+
+/// That the vertex bound to `variable`, which has one of `labels`, is the one `value` names:
+/// by the key of its label when the label has one, or else by its `id`.
+fn names_vertex(
+    schema: &dyn PropertySchema,
+    variable: &str,
+    labels: &[String],
+    value: &Expr,
+) -> Expr {
+    let vertex = || Box::new(Expr::new(ExprKind::Variable(variable.to_owned())));
+    let by = |label: Option<&String>| {
+        let key = label.and_then(|label| schema.node_key(label));
+        let left = match key {
+            Some(property) => Expr::new(ExprKind::PropertyAccess {
+                expr: vertex(),
+                property,
+            }),
+            None => Expr::new(ExprKind::ElementId(vertex())),
+        };
+        Expr::new(ExprKind::Compare {
+            left: Box::new(left),
+            op: CmpOp::Eq,
+            right: Box::new(value.clone()),
+        })
+    };
+    match labels {
+        [] => by(None),
+        [only] => by(Some(only)),
+        several => several
+            .iter()
+            .map(|label| {
+                Expr::new(ExprKind::Paren(Box::new(Expr::new(ExprKind::And(
+                    Box::new(Expr::new(ExprKind::IsLabeled {
+                        expr: vertex(),
+                        label: LabelExpr::Name(label.clone()),
+                        negated: false,
+                    })),
+                    Box::new(by(Some(label))),
+                )))))
+            })
+            .reduce(|all, next| Expr::new(ExprKind::Or(Box::new(all), Box::new(next))))
+            .unwrap_or_else(|| by(None)),
     }
 }
 

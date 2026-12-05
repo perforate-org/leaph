@@ -1954,6 +1954,24 @@ fn expand_edge_projection(plan: &PhysicalPlan) -> Option<Option<Vec<String>>> {
 }
 
 #[test]
+fn expand_edge_slot_keeps_full_edge_for_a_write_after_a_property_filter() {
+    // e.weight alone would project the edge to a record, but SET and DELETE change the
+    // stored edge, so the binding must stay the edge itself.
+    for query in [
+        "MATCH (a:X)-[e:R]->(b:Y) WHERE e.weight > 5 SET e.weight = 1",
+        "MATCH (a:X)-[e:R]->(b:Y) WHERE e.weight > 5 DELETE e",
+    ] {
+        let plan = plan_query(query);
+        assert_eq!(
+            expand_edge_projection(&plan),
+            Some(None),
+            "{query} must keep the full edge binding, ops={:?}",
+            plan.ops()
+        );
+    }
+}
+
+#[test]
 fn expand_edge_slot_keeps_full_edge_for_element_id_use_with_property_read() {
     // Mixed entity + property use of an edge variable: ELEMENT_ID(e) needs the
     // element identity while e.weight only reads a projected property.

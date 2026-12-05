@@ -22,6 +22,21 @@ pub trait PropertySchema {
         Vec::new()
     }
 
+    /// The property whose values identify a vertex with `label` (its primary key), if the
+    /// host keeps one: the SQL front end lets an edge row name its endpoints by it. The default
+    /// knows none, and endpoints are then named by their element id.
+    fn node_key(&self, _label: &str) -> Option<String> {
+        None
+    }
+
+    /// Every edge label the graph type declares.
+    ///
+    /// The SQL front end reads a table name that names one of these as an edge table. The
+    /// default knows none.
+    fn edge_labels(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Return property types for edges with the given label.
     fn edge_property_types(&self, label: &str) -> Vec<(String, ValueType, bool)>;
 
