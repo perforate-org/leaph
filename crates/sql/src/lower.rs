@@ -512,7 +512,7 @@ impl<'q> From<'q> {
             if bound {
                 parts.extend(condition.map(filter_statement));
             } else {
-                parts.push(table.into_match(condition, joined.presence));
+                parts.extend(table.into_match(condition, joined.presence));
             }
         }
         parts.extend(filtering.into_calls());

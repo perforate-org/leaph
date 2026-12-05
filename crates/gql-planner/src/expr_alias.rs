@@ -311,17 +311,36 @@ pub(crate) fn map_immediate_children_expr(
 
 /// Replace [`ExprKind::Variable`] references that name a `RETURN` / `SELECT` column alias with
 /// that column's expression (after recursively rewriting children).
+///
+/// A chain of aliases is followed to its end, but an alias is expanded at most once on any one
+/// chain: in `RETURN n AS n ORDER BY n` the column's expression is the variable `n`, which is
+/// left as it is rather than expanded again.
 pub(crate) fn substitute_return_aliases_in_expr(
     expr: &Expr,
     aliases: &BTreeMap<String, Expr>,
 ) -> Expr {
+    substitute_unexpanded(expr, aliases, &mut Vec::new())
+}
+
+/// [`substitute_return_aliases_in_expr`], with `expanding` the aliases the chain that reached
+/// `expr` has expanded.
+fn substitute_unexpanded<'a>(
+    expr: &Expr,
+    aliases: &'a BTreeMap<String, Expr>,
+    expanding: &mut Vec<&'a str>,
+) -> Expr {
     if let ExprKind::Variable(name) = &expr.kind {
-        if let Some(subst) = aliases.get(name) {
-            return substitute_return_aliases_in_expr(subst, aliases);
-        }
-        return expr.clone();
+        return match aliases.get_key_value(name) {
+            Some((alias, subst)) if !expanding.contains(&alias.as_str()) => {
+                expanding.push(alias);
+                let expanded = substitute_unexpanded(subst, aliases, expanding);
+                expanding.pop();
+                expanded
+            }
+            _ => expr.clone(),
+        };
     }
-    map_immediate_children_expr(expr, |c| substitute_return_aliases_in_expr(c, aliases))
+    map_immediate_children_expr(expr, |c| substitute_unexpanded(c, aliases, expanding))
 }
 
 #[cfg(test)]
@@ -329,6 +348,14 @@ mod tests {
     use super::*;
     use leaph_gql::Value;
     use leaph_gql::ast::{Expr, ExprKind};
+
+    #[test]
+    fn column_named_as_its_variable_is_put_in_once() {
+        let mut aliases = BTreeMap::new();
+        aliases.insert("n".to_string(), Expr::new(ExprKind::Variable("n".into())));
+        let key = Expr::new(ExprKind::Variable("n".into()));
+        assert_eq!(substitute_return_aliases_in_expr(&key, &aliases), key);
+    }
 
     #[test]
     fn rewrites_having_alias_variable_to_column_expression() {
