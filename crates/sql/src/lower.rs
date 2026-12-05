@@ -104,11 +104,16 @@ fn query(
         Some(Distinct::On(_)) => return Err(SqlError::unsupported(Construct::DistinctOn, select)),
     };
     let group_by = selected.group_by(select, scope)?;
+    let having = select
+        .having
+        .as_ref()
+        .map(|having| scope.expr(having))
+        .transpose()?;
     let parts = from.into_parts(select)?;
     let body = ReturnBody::Items {
         items: selected.items,
         group_by,
-        having: None,
+        having,
         order_by,
         limit,
         offset,
@@ -378,9 +383,6 @@ impl Selected {
             || !matches!(select.flavor, SelectFlavor::Standard);
         if refused {
             return Err(SqlError::unsupported(Construct::Clause, select));
-        }
-        if select.having.is_some() {
-            return Err(SqlError::unsupported(Construct::Having, select));
         }
         let mut items = Vec::new();
         for item in &select.projection {

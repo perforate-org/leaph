@@ -108,8 +108,6 @@ pub enum Construct {
     Clause,
     /// `DISTINCT ON`.
     DistinctOn,
-    /// `HAVING`.
-    Having,
     /// A subquery.
     Subquery,
     /// An expression form.
@@ -132,7 +130,6 @@ impl fmt::Display for Construct {
             Self::TableFactor => "this FROM item",
             Self::Clause => "this clause",
             Self::DistinctOn => "DISTINCT ON",
-            Self::Having => "HAVING",
             Self::Subquery => "a subquery",
             Self::Expression => "this expression",
             Self::Function => "this function",

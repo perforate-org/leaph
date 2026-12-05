@@ -186,10 +186,6 @@ fn unsupported_constructs_are_refused() {
         ),
         ("SELECT row_number() OVER () FROM person", Construct::Window),
         ("SELECT md5(name) FROM person", Construct::Function),
-        (
-            "SELECT city FROM person GROUP BY city HAVING count(*) > 1",
-            Construct::Having,
-        ),
         ("DELETE FROM person", Construct::Statement),
     ];
     for (sql, construct) in cases {
@@ -302,4 +298,14 @@ fn unlowered_joins_are_refused() {
             "{sql}: {err}"
         );
     }
+}
+
+#[test]
+fn having_filters_groups() {
+    same_plan(
+        "SELECT city, count(*) AS n FROM person GROUP BY city \
+         HAVING count(*) > 1 AND max(age) < 60 AND city <> 'Osaka'",
+        "MATCH (person:person) RETURN person.city AS city, count(*) AS n GROUP BY city \
+         HAVING count(*) > 1 AND max(person.age) < 60 AND person.city <> 'Osaka'",
+    );
 }
