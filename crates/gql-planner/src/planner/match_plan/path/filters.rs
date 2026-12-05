@@ -717,18 +717,20 @@ pub(super) fn emit_scan_for_node(
         ops,
         annotations,
     );
-    // A property index answers vertices of every label, so a labeled node anchored on one
-    // keeps its label as a filter (a node scan carries the label itself).
-    if let Some(label) = node_label
-        && matches!(
-            ops.get(scan_at),
-            Some(PlanOp::IndexScan { .. } | PlanOp::IndexIntersection { .. })
-        )
+    // A scan anchored on the node's one label checks it. A property index answers vertices of
+    // every label, and a label expression such as `A&B` or `!A` has no one label to scan on, so
+    // either keeps the label as a filter.
+    if let Some(expression) = node_label
+        && (label.is_none()
+            || matches!(
+                ops.get(scan_at),
+                Some(PlanOp::IndexScan { .. } | PlanOp::IndexIntersection { .. })
+            ))
     {
         ops.push(PlanOp::PropertyFilter {
             predicates: vec![Expr::new(ExprKind::IsLabeled {
                 expr: Box::new(Expr::var(var)),
-                label,
+                label: expression,
                 negated: false,
             })],
             stage: 0,

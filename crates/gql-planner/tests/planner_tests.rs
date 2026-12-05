@@ -9929,3 +9929,30 @@ fn index_anchored_text_topk_keeps_the_label_and_lowers_after_the_prefix() {
         assert_eq!(&**label, "Document");
     }
 }
+
+/// A node whose label is an expression rather than one name is scanned in full, so the label
+/// expression must stay as a filter on the scanned vertex.
+#[test]
+fn label_expressions_on_a_scanned_node_are_filtered() {
+    for query in [
+        "MATCH (a:A&C) RETURN a",
+        "MATCH (a:A|C) RETURN a",
+        "MATCH (a:!A) RETURN a",
+        "MATCH (a:A&C)-[e:E]->(b) RETURN b",
+    ] {
+        let plan = plan_query(query);
+        assert!(
+            plan.ops().iter().any(|op| matches!(
+                op,
+                PlanOp::PropertyFilter { predicates, .. }
+                    if predicates.iter().any(|p| matches!(
+                        p.kind,
+                        ExprKind::IsLabeled { ref label, negated: false, .. }
+                            if !matches!(label, LabelExpr::Name(_))
+                    ))
+            )),
+            "{query}: {}",
+            explain_plan(&plan)
+        );
+    }
+}
