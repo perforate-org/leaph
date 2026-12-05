@@ -34,6 +34,12 @@ pub enum SqlError {
         /// The column, as the query names it.
         column: String,
     },
+    /// An unqualified column that more than one table in scope can have.
+    #[error("column {0} is ambiguous: qualify it with its table")]
+    AmbiguousColumn(String),
+    /// Two tables in `FROM` read by the same name.
+    #[error("table name {0} is given more than once in FROM: give one an alias")]
+    DuplicateTable(String),
     /// A column or table qualifier with no table to read it from.
     #[error("no table in scope provides {name}")]
     NoTable {
@@ -62,8 +68,8 @@ pub enum SqlError {
     /// nor a property and that is not named with `AS`.
     #[error("graph table column {0} needs a name: write it with AS")]
     UnnamedColumn(usize),
-    /// Two columns of one graph table with the same name.
-    #[error("graph table has two columns named {0}")]
+    /// Two columns of one graph table, or of one select list, with the same name.
+    #[error("two columns are named {0}: name one with AS")]
     DuplicateColumn(String),
     /// A tokenizer location that does not fall inside the SQL text; a bug, never the query's
     /// fault.

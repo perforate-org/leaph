@@ -7,7 +7,7 @@ use leaph_gql::ast::{
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::LabelExpr;
-use sqlparser::ast::{ObjectName as SqlObjectName, ObjectNamePart, TableFactor, TableWithJoins};
+use sqlparser::ast::{ObjectName as SqlObjectName, ObjectNamePart, TableFactor};
 
 use super::name;
 use crate::error::{Construct, SqlError};
@@ -20,6 +20,15 @@ pub(crate) struct Table {
     name: String,
     /// Where its rows come from.
     source: Source,
+}
+
+/// Whether a table's rows must match for a result row to exist.
+#[derive(Clone, Copy)]
+pub(crate) enum Presence {
+    /// Every result row has one of this table's rows (`FROM`, inner and cross joins).
+    Required,
+    /// A result row without a matching row of this table has nulls for it (`LEFT JOIN`).
+    Optional,
 }
 
 /// Where a table's rows come from.
@@ -54,31 +63,25 @@ enum Columns {
 }
 
 impl Table {
-    /// The table that `from` names.
+    /// The table that `relation` names.
     pub(crate) fn from_sql(
-        from: &TableWithJoins,
+        relation: &TableFactor,
         schema: &dyn PropertySchema,
         graph_tables: &GraphTables,
     ) -> Result<Self, SqlError> {
-        if !from.joins.is_empty() {
-            return Err(SqlError::unsupported(Construct::Join, from));
-        }
         if let TableFactor::Table {
             name: object,
             alias,
             args,
             ..
-        } = &from.relation
+        } = relation
             && let Some(table) = graph_tables.named(object, args.as_ref())
         {
             let name = match alias {
                 None => String::from("graph_table"),
                 Some(alias) if alias.columns.is_empty() => name(&alias.name),
                 Some(_) => {
-                    return Err(SqlError::unsupported(
-                        Construct::TableFactor,
-                        &from.relation,
-                    ));
+                    return Err(SqlError::unsupported(Construct::TableFactor, relation));
                 }
             };
             return Ok(Self {
@@ -98,28 +101,19 @@ impl Table {
             sample: None,
             index_directives,
             ..
-        } = &from.relation
+        } = relation
         else {
-            return Err(SqlError::unsupported(
-                Construct::TableFactor,
-                &from.relation,
-            ));
+            return Err(SqlError::unsupported(Construct::TableFactor, relation));
         };
         if !with_hints.is_empty() || !partitions.is_empty() || !index_directives.is_empty() {
-            return Err(SqlError::unsupported(
-                Construct::TableFactor,
-                &from.relation,
-            ));
+            return Err(SqlError::unsupported(Construct::TableFactor, relation));
         }
         let (graph, label) = graph_and_label(object)?;
         let name = match alias {
             None => label.clone(),
             Some(alias) if alias.columns.is_empty() => name(&alias.name),
             Some(_) => {
-                return Err(SqlError::unsupported(
-                    Construct::TableFactor,
-                    &from.relation,
-                ));
+                return Err(SqlError::unsupported(Construct::TableFactor, relation));
             }
         };
         let declared: Vec<String> = schema
@@ -145,6 +139,27 @@ impl Table {
     /// The name the query reads this table by.
     pub(crate) fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Whether this table can have a column named `column`: a label whose schema declares
+    /// nothing can have any.
+    pub(crate) fn may_have(&self, column: &str) -> bool {
+        match &self.source {
+            Source::Label {
+                columns: Columns::Declared(declared),
+                ..
+            } => declared.iter().any(|declared| declared == column),
+            Source::Label {
+                columns: Columns::Open,
+                ..
+            } => true,
+            Source::Graph { columns, .. } => columns.iter().any(|(name, _)| name == column),
+        }
+    }
+
+    /// Whether this is a graph table, whose pattern binds variables of its own.
+    pub(crate) fn is_graph_table(&self) -> bool {
+        matches!(self.source, Source::Graph { .. })
     }
 
     /// The column `column` of this table.
@@ -198,8 +213,12 @@ impl Table {
     }
 
     /// The `MATCH` that binds this table's rows, filtered by `filter`, inside `USE graph` when
-    /// the query names the graph.
-    pub(crate) fn into_match(self, filter: Option<Expr>) -> SimpleQueryStatement {
+    /// the query names the graph; `OPTIONAL MATCH` when the rows are [`Presence::Optional`].
+    pub(crate) fn into_match(
+        self,
+        filter: Option<Expr>,
+        presence: Presence,
+    ) -> SimpleQueryStatement {
         let (graph, pattern) = match self.source {
             Source::Label { label, graph, .. } => (graph, label_pattern(self.name, label, filter)),
             Source::Graph {
@@ -211,7 +230,7 @@ impl Table {
         };
         let matched = SimpleQueryStatement::Match(MatchStatement {
             span: Span::DUMMY,
-            optional: false,
+            optional: matches!(presence, Presence::Optional),
             graph_name: None,
             pattern,
             yield_items: None,
