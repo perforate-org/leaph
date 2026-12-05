@@ -197,7 +197,7 @@ pub trait ExtensionValue: fmt::Debug + fmt::Display + Send + Sync {
         None
     }
 
-    /// Mix bytes into `hasher` for join-key bucketing ([`crate::value_join_hash::hash_value_for_join`];
+    /// Mix bytes into `hasher` for join-key bucketing ([`crate::join_hash::hash_value_for_join`];
     /// runs after the outer discriminant tag `53` for [`Value::Extension`]).
     ///
     /// **Contract:** If [`Self::eq_ext`] returns `true` for two extensions, this method must produce

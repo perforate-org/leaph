@@ -257,7 +257,7 @@ pub enum ValueType {
     Float16 { keyword: Keyword },
     /// FLOAT32 / FLOAT / REAL
     Float32 { keyword: Keyword },
-    /// FLOAT64 / DOUBLE [PRECISION]
+    /// `FLOAT64 / DOUBLE [PRECISION]`
     Float64 { keyword: Keyword },
     /// FLOAT128
     Float128,
@@ -312,7 +312,7 @@ pub enum ValueType {
     },
     /// PATH
     Path,
-    /// [RECORD] { fields... }
+    /// `[RECORD] { fields... }`
     Record {
         record_keyword: bool,
         #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
@@ -332,7 +332,7 @@ pub enum ValueType {
     Null,
 
     // — Reference types —
-    /// GRAPH / PROPERTY GRAPH / ANY [PROPERTY] GRAPH
+    /// `GRAPH / PROPERTY GRAPH / ANY [PROPERTY] GRAPH`
     GraphRef { keyword: Keyword },
     /// NODE / VERTEX / ANY NODE / ANY VERTEX (optionally typed)
     NodeRef {

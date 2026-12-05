@@ -648,15 +648,15 @@ pub enum PlanOp {
         hop_aux_binding: Option<Str>,
         /// When false, the executor skips binding the traversed `edge` variable.
         emit_edge_binding: bool,
-        /// When set with [`var_len`](Self::var_len), bind this node variable to the per-hop
+        /// When set with `var_len`, bind this node variable to the per-hop
         /// **near** endpoint list (GQL group variable from a quantified subpath).
         near_group_var: Option<Str>,
-        /// When set with [`var_len`](Self::var_len), bind this node variable to the per-hop
+        /// When set with `var_len`, bind this node variable to the per-hop
         /// **far** endpoint list (GQL group variable from a quantified subpath).
         far_group_var: Option<Str>,
-        /// When set with [`var_len`](Self::var_len), bind this path variable to the traversed path.
+        /// When set with `var_len`, bind this path variable to the traversed path.
         path_var: Option<Str>,
-        /// When false, the executor skips materializing [`path_var`](Self::path_var) (if present).
+        /// When false, the executor skips materializing `path_var` (if present).
         emit_path_binding: bool,
     },
 
@@ -707,7 +707,7 @@ pub enum PlanOp {
     },
     ///
     /// `edge` is set to the **last** hop’s edge along each emitted shortest path (or
-    /// [`Value::Null`] scalar binding when the path has length zero and `min_hops == 0`).
+    /// [`Value::Null`](leaph_gql::Value::Null) scalar binding when the path has length zero and `min_hops == 0`).
     ShortestPath {
         /// Variable of the path's start vertex.
         src: Str,
@@ -788,7 +788,7 @@ pub enum PlanOp {
         optional: bool,
     },
 
-    /// Inline procedure call: CALL { <sub-query> }.
+    /// Inline procedure call: `CALL { <sub-query> }`.
     InlineProcedureCall {
         /// Plan of the sub-query in braces.
         sub_plan: Box<PhysicalPlan>,
@@ -1751,7 +1751,7 @@ pub enum ShortestMode {
 }
 
 impl ShortestMode {
-    /// Hop-count / weighted k-shortest limit shared by [`ShortestK`] and [`ShortestKGroup`].
+    /// Hop-count / weighted k-shortest limit shared by [`Self::ShortestK`] and [`Self::ShortestKGroup`].
     #[must_use]
     pub fn shortest_k_limit(self) -> Option<u64> {
         match self {

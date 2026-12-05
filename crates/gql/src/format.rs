@@ -3,7 +3,7 @@
 //! Formatting is deliberately derived from the AST. Unsupported nodes return an
 //! error instead of being silently omitted or reconstructed with text heuristics.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use crate::Value;
 use crate::ast::*;
@@ -86,6 +86,13 @@ pub fn format_program(
     f.program(program)
 }
 
+/// Appends `args` to `out`.
+///
+/// `fmt::Write for String` never returns an error, so there is nothing to propagate.
+fn push_fmt(out: &mut String, args: fmt::Arguments<'_>) {
+    let _: fmt::Result = out.write_fmt(args);
+}
+
 fn validate_options(options: &FormatOptions) -> Result<(), FormatError> {
     if options.indentation.is_empty() {
         return Err(FormatError::InvalidOptions(
@@ -112,7 +119,7 @@ struct ResultClauses<'a> {
     offset: &'a Option<OffsetClause>,
 }
 
-impl<'a> Formatter<'a> {
+impl Formatter<'_> {
     fn kw(&self, s: &str) -> String {
         match self.options.keyword_case {
             KeywordCase::Upper => s.to_ascii_uppercase(),
@@ -310,11 +317,10 @@ impl<'a> Formatter<'a> {
             out.push_str(&self.kw("NEXT"));
             out.push(' ');
             if let Some(items) = &next.yield_items {
-                out.push_str(&format!(
-                    "{} {} ",
-                    self.kw("YIELD"),
-                    self.yield_items(items)?
-                ));
+                push_fmt(
+                    &mut out,
+                    format_args!("{} {} ", self.kw("YIELD"), self.yield_items(items)?),
+                );
             }
             out.push_str(&self.statement(&next.statement)?);
         }
@@ -481,7 +487,7 @@ impl<'a> Formatter<'a> {
         if let Some(principal) = &x.by_principal {
             out.push('\n');
             out.push_str(&self.kw("BY PRINCIPAL"));
-            out.push_str(&format!(" '{principal}'"));
+            push_fmt(&mut out, format_args!(" '{principal}'"));
         }
         Ok(out)
     }
@@ -588,18 +594,20 @@ impl<'a> Formatter<'a> {
                 } else {
                     String::new()
                 };
-                text.push_str(&format!("{} {}", self.kw("CALL"), self.name(&x.name)));
+                push_fmt(
+                    &mut text,
+                    format_args!("{} {}", self.kw("CALL"), self.name(&x.name)),
+                );
                 // An empty argument list is spelled without parentheses: the parser accepts both
                 // and the AST keeps no distinction.
                 if !x.args.is_empty() {
-                    text.push_str(&format!("({})", self.expr_list(&x.args)?));
+                    push_fmt(&mut text, format_args!("({})", self.expr_list(&x.args)?));
                 }
                 if let Some(items) = &x.yield_items {
-                    text.push_str(&format!(
-                        " {} {}",
-                        self.kw("YIELD"),
-                        self.yield_items(items)?
-                    ));
+                    push_fmt(
+                        &mut text,
+                        format_args!(" {} {}", self.kw("YIELD"), self.yield_items(items)?),
+                    );
                 }
                 Ok(text)
             }
@@ -626,9 +634,12 @@ impl<'a> Formatter<'a> {
                         .map(|variable| self.ident(variable))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    text.push_str(&format!(" ({scope})"));
+                    push_fmt(&mut text, format_args!(" ({scope})"));
                 }
-                text.push_str(&format!(" {{ {} }}", self.composite(&x.body)?));
+                push_fmt(
+                    &mut text,
+                    format_args!(" {{ {} }}", self.composite(&x.body)?),
+                );
                 Ok(text)
             }
             SimpleQueryStatement::Filter(x) => Ok(format!(
@@ -755,7 +766,7 @@ impl<'a> Formatter<'a> {
         }
         let mut s = format!("{} {}", prefix, self.pattern(&m.pattern)?);
         if let Some(g) = &m.graph_name {
-            s.push_str(&format!(" {} {}", self.kw("ON"), self.name(g)));
+            push_fmt(&mut s, format_args!(" {} {}", self.kw("ON"), self.name(g)));
         }
         s.push_str(&yield_suffix);
         Ok(s)
@@ -932,7 +943,7 @@ impl<'a> Formatter<'a> {
         } else if self.options.result_item_breaks == ItemBreakPolicy::Compact {
             let items_text = self.items_text(items)?;
             if head.len() + 1 + items_text.len() <= self.options.line_width {
-                lines.push(format!("{} {}", head, items_text));
+                lines.push(format!("{head} {items_text}"));
             } else {
                 lines.push(head);
                 self.append_items(&mut lines, items)?;
@@ -1045,7 +1056,10 @@ impl<'a> Formatter<'a> {
     fn pattern(&mut self, p: &GraphPattern) -> Result<String, FormatError> {
         let mut s = self.pattern_paths(p)?;
         if let Some(w) = &p.where_clause {
-            s.push_str(&format!(" {} {}", self.kw("WHERE"), self.expr(w)?));
+            push_fmt(
+                &mut s,
+                format_args!(" {} {}", self.kw("WHERE"), self.expr(w)?),
+            );
         }
         Ok(s)
     }
@@ -1063,11 +1077,10 @@ impl<'a> Formatter<'a> {
                 .join(", "),
         );
         if let Some(keep) = &p.keep {
-            text.push_str(&format!(
-                " {} {}",
-                self.kw("KEEP"),
-                self.path_prefix(&keep.prefix)?
-            ));
+            push_fmt(
+                &mut text,
+                format_args!(" {} {}", self.kw("KEEP"), self.path_prefix(&keep.prefix)?),
+            );
         }
         Ok(text)
     }
@@ -1100,7 +1113,7 @@ impl<'a> Formatter<'a> {
     fn path(&mut self, p: &PathPattern) -> Result<String, FormatError> {
         let mut text = String::new();
         if let Some(variable) = &p.variable {
-            text.push_str(&format!("{} = ", self.ident(variable)));
+            push_fmt(&mut text, format_args!("{} = ", self.ident(variable)));
         }
         if let Some(prefix) = &p.prefix {
             text.push_str(&self.path_prefix(prefix)?);
@@ -1108,12 +1121,15 @@ impl<'a> Formatter<'a> {
         }
         text.push_str(&self.path_expr(&p.expr)?);
         for extension in &p.extensions {
-            text.push_str(&format!(
-                " {} {} {}",
-                self.name(&extension.name),
-                self.kw("BY"),
-                self.expr(&extension.expr)?
-            ));
+            push_fmt(
+                &mut text,
+                format_args!(
+                    " {} {} {}",
+                    self.name(&extension.name),
+                    self.kw("BY"),
+                    self.expr(&extension.expr)?
+                ),
+            );
         }
         Ok(text)
     }
@@ -1268,7 +1284,7 @@ impl<'a> Formatter<'a> {
             } => {
                 let mut text = String::from("(");
                 if let Some(variable) = variable {
-                    text.push_str(&format!("{} = ", self.ident(variable)));
+                    push_fmt(&mut text, format_args!("{} = ", self.ident(variable)));
                 }
                 if let Some(mode) = mode {
                     text.push_str(&self.path_mode(*mode));
@@ -1277,11 +1293,10 @@ impl<'a> Formatter<'a> {
                 }
                 text.push_str(&self.path_expr(expr)?);
                 if let Some(where_clause) = where_clause {
-                    text.push_str(&format!(
-                        " {} {}",
-                        self.kw("WHERE"),
-                        self.expr(where_clause)?
-                    ));
+                    push_fmt(
+                        &mut text,
+                        format_args!(" {} {}", self.kw("WHERE"), self.expr(where_clause)?),
+                    );
                 }
                 text.push(')');
                 Ok(text)
@@ -1292,7 +1307,7 @@ impl<'a> Formatter<'a> {
                 PathQuantifier::Star => "*",
                 PathQuantifier::Plus => "+",
                 PathQuantifier::Optional => "?",
-                PathQuantifier::Fixed(n) => return Ok(format!("{}{{{n}}}", s)),
+                PathQuantifier::Fixed(n) => return Ok(format!("{s}{{{n}}}")),
                 PathQuantifier::Range { lower, upper } => {
                     return Ok(format!(
                         "{}{{{},{}}}",
@@ -1365,13 +1380,13 @@ impl<'a> Formatter<'a> {
             SimplifiedContents::DirectionOverride(direction, inner) => {
                 let value = self.simplified_contents(inner)?;
                 Ok(match direction {
-                    EdgeDirection::PointingRight => format!("{}>", value),
-                    EdgeDirection::PointingLeft => format!("<{}", value),
-                    EdgeDirection::LeftOrRight => format!("<{}>", value),
-                    EdgeDirection::Undirected => format!("~{}", value),
-                    EdgeDirection::LeftOrUndirected => format!("<~{}", value),
-                    EdgeDirection::UndirectedOrRight => format!("~{}>", value),
-                    EdgeDirection::AnyDirection => format!("-{}", value),
+                    EdgeDirection::PointingRight => format!("{value}>"),
+                    EdgeDirection::PointingLeft => format!("<{value}"),
+                    EdgeDirection::LeftOrRight => format!("<{value}>"),
+                    EdgeDirection::Undirected => format!("~{value}"),
+                    EdgeDirection::LeftOrUndirected => format!("<~{value}"),
+                    EdgeDirection::UndirectedOrRight => format!("~{value}>"),
+                    EdgeDirection::AnyDirection => format!("-{value}"),
                 })
             }
             SimplifiedContents::Group(inner) => {
@@ -1414,7 +1429,10 @@ impl<'a> Formatter<'a> {
             s.push('}');
         }
         if let Some(w) = &n.where_clause {
-            s.push_str(&format!(" {} {}", self.kw("WHERE"), self.expr(w)?));
+            push_fmt(
+                &mut s,
+                format_args!(" {} {}", self.kw("WHERE"), self.expr(w)?),
+            );
         }
         s.push(')');
         Ok(s)
@@ -1441,18 +1459,21 @@ impl<'a> Formatter<'a> {
                 x.push('}');
             }
             if let Some(w) = &e.where_clause {
-                x.push_str(&format!(" {} {}", self.kw("WHERE"), self.expr(w)?));
+                push_fmt(
+                    &mut x,
+                    format_args!(" {} {}", self.kw("WHERE"), self.expr(w)?),
+                );
             }
             x
         };
         Ok(match e.direction {
-            EdgeDirection::PointingRight => format!("-[{}]->", body),
-            EdgeDirection::PointingLeft => format!("<-[{}]-", body),
-            EdgeDirection::LeftOrRight => format!("<-[{}]->", body),
-            EdgeDirection::Undirected => format!("~[{}]~", body),
-            EdgeDirection::LeftOrUndirected => format!("<~[{}]~", body),
-            EdgeDirection::UndirectedOrRight => format!("~[{}]~>", body),
-            EdgeDirection::AnyDirection => format!("-[{}]-", body),
+            EdgeDirection::PointingRight => format!("-[{body}]->"),
+            EdgeDirection::PointingLeft => format!("<-[{body}]-"),
+            EdgeDirection::LeftOrRight => format!("<-[{body}]->"),
+            EdgeDirection::Undirected => format!("~[{body}]~"),
+            EdgeDirection::LeftOrUndirected => format!("<~[{body}]~"),
+            EdgeDirection::UndirectedOrRight => format!("~[{body}]~>"),
+            EdgeDirection::AnyDirection => format!("-[{body}]-"),
         })
     }
     fn label(&self, l: &LabelExpr) -> String {
@@ -1672,7 +1693,10 @@ impl<'a> Formatter<'a> {
                         self.expr_prec(pattern, 4)?
                     );
                     if let Some(escape) = escape {
-                        text.push_str(&format!(" {} {}", self.kw("ESCAPE"), self.expr(escape)?));
+                        push_fmt(
+                            &mut text,
+                            format_args!(" {} {}", self.kw("ESCAPE"), self.expr(escape)?),
+                        );
                     }
                     (text, 4)
                 }
@@ -1901,11 +1925,14 @@ impl<'a> Formatter<'a> {
                     AggregateFunc::PercentileCont => self.kw("PERCENTILE_CONT"),
                     AggregateFunc::PercentileDisc => self.kw("PERCENTILE_DISC"),
                 };
-                if matches!(func, AggregateFunc::CountStar) || expr.is_none() {
+                let Some(expr) = expr
+                    .as_ref()
+                    .filter(|_| !matches!(func, AggregateFunc::CountStar))
+                else {
                     return Ok(format!("{name}(*)"));
-                }
+                };
                 let mut args = Vec::new();
-                let first = self.expr(expr.as_ref().expect("checked above"))?;
+                let first = self.expr(expr)?;
                 args.push(if *distinct {
                     format!("{} {}", self.kw("DISTINCT"), first)
                 } else {
@@ -1923,18 +1950,24 @@ impl<'a> Formatter<'a> {
             } => {
                 let mut text = format!("{} {}", self.kw("CASE"), self.expr(operand)?);
                 for clause in when_clauses {
-                    text.push_str(&format!(
-                        " {} {} {} {}",
-                        self.kw("WHEN"),
-                        self.expr(&clause.condition)?,
-                        self.kw("THEN"),
-                        self.expr(&clause.result)?
-                    ));
+                    push_fmt(
+                        &mut text,
+                        format_args!(
+                            " {} {} {} {}",
+                            self.kw("WHEN"),
+                            self.expr(&clause.condition)?,
+                            self.kw("THEN"),
+                            self.expr(&clause.result)?
+                        ),
+                    );
                 }
                 if let Some(else_clause) = else_clause {
-                    text.push_str(&format!(" {} {}", self.kw("ELSE"), self.expr(else_clause)?));
+                    push_fmt(
+                        &mut text,
+                        format_args!(" {} {}", self.kw("ELSE"), self.expr(else_clause)?),
+                    );
                 }
-                text.push_str(&format!(" {}", self.kw("END")));
+                push_fmt(&mut text, format_args!(" {}", self.kw("END")));
                 (text, 10)
             }
             ExprKind::CaseSearched {
@@ -1943,18 +1976,24 @@ impl<'a> Formatter<'a> {
             } => {
                 let mut text = self.kw("CASE");
                 for clause in when_clauses {
-                    text.push_str(&format!(
-                        " {} {} {} {}",
-                        self.kw("WHEN"),
-                        self.expr(&clause.condition)?,
-                        self.kw("THEN"),
-                        self.expr(&clause.result)?
-                    ));
+                    push_fmt(
+                        &mut text,
+                        format_args!(
+                            " {} {} {} {}",
+                            self.kw("WHEN"),
+                            self.expr(&clause.condition)?,
+                            self.kw("THEN"),
+                            self.expr(&clause.result)?
+                        ),
+                    );
                 }
                 if let Some(else_clause) = else_clause {
-                    text.push_str(&format!(" {} {}", self.kw("ELSE"), self.expr(else_clause)?));
+                    push_fmt(
+                        &mut text,
+                        format_args!(" {} {}", self.kw("ELSE"), self.expr(else_clause)?),
+                    );
                 }
-                text.push_str(&format!(" {}", self.kw("END")));
+                push_fmt(&mut text, format_args!(" {}", self.kw("END")));
                 (text, 10)
             }
             ExprKind::ExistsSubquery(query) => (
@@ -2016,14 +2055,14 @@ impl<'a> Formatter<'a> {
             } => {
                 let mut text = self.binary_call("DURATION_BETWEEN", left, right)?;
                 if let Some(qualifier) = qualifier {
-                    text.push_str(&match qualifier {
-                        DurationQualifier::YearToMonth => {
-                            format!(" {} {}", self.kw("YEAR TO"), self.kw("MONTH"))
-                        }
-                        DurationQualifier::DayToSecond => {
-                            format!(" {} {}", self.kw("DAY TO"), self.kw("SECOND"))
-                        }
-                    });
+                    let (from, to) = match qualifier {
+                        DurationQualifier::YearToMonth => ("YEAR TO", "MONTH"),
+                        DurationQualifier::DayToSecond => ("DAY TO", "SECOND"),
+                    };
+                    push_fmt(
+                        &mut text,
+                        format_args!(" {} {}", self.kw(from), self.kw(to)),
+                    );
                 }
                 (text, 10)
             }
@@ -2060,7 +2099,7 @@ impl<'a> Formatter<'a> {
                     inner.push(' ');
                 }
                 if spec.is_some() || trim_char.is_some() {
-                    inner.push_str(&format!("{} ", self.kw("FROM")));
+                    push_fmt(&mut inner, format_args!("{} ", self.kw("FROM")));
                 }
                 inner.push_str(&self.expr(expr)?);
                 (format!("{}({})", self.kw("TRIM"), inner), 10)
@@ -2175,7 +2214,10 @@ impl<'a> Formatter<'a> {
     fn insert(&mut self, insert: &InsertStatement) -> Result<String, FormatError> {
         let mut text = self.kw("INSERT");
         if let Some(graph) = &insert.graph_name {
-            text.push_str(&format!(" {} {}", self.kw("INTO"), self.name(graph)));
+            push_fmt(
+                &mut text,
+                format_args!(" {} {}", self.kw("INTO"), self.name(graph)),
+            );
         }
         let patterns = insert
             .patterns
@@ -2401,13 +2443,16 @@ impl<'a> Formatter<'a> {
             text.push_str(&self.graph_type_spec(spec)?);
         }
         if let Some(copy_of) = &create.copy_of {
-            text.push_str(&format!(
-                " {} {} {} {}",
-                self.kw("AS"),
-                self.kw("COPY"),
-                self.kw("OF"),
-                self.name(copy_of)
-            ));
+            push_fmt(
+                &mut text,
+                format_args!(
+                    " {} {} {} {}",
+                    self.kw("AS"),
+                    self.kw("COPY"),
+                    self.kw("OF"),
+                    self.name(copy_of)
+                ),
+            );
         }
         Ok(text)
     }
@@ -2477,15 +2522,21 @@ impl<'a> Formatter<'a> {
                     text.push(' ');
                     text.push_str(&self.kw("AS"));
                 }
-                text.push_str(&format!(
-                    " {} {} {}",
-                    self.kw("COPY"),
-                    self.kw("OF"),
-                    self.name(reference)
-                ));
+                push_fmt(
+                    &mut text,
+                    format_args!(
+                        " {} {} {}",
+                        self.kw("COPY"),
+                        self.kw("OF"),
+                        self.name(reference)
+                    ),
+                );
             }
             GraphTypeSource::Like(graph) => {
-                text.push_str(&format!(" {} {}", self.kw("LIKE"), self.name(graph)));
+                push_fmt(
+                    &mut text,
+                    format_args!(" {} {}", self.kw("LIKE"), self.name(graph)),
+                );
             }
             GraphTypeSource::Nested {
                 as_keyword,
@@ -2562,7 +2613,10 @@ impl<'a> Formatter<'a> {
             text.push_str(&self.property_defs(&node.properties, false)?);
         }
         if let Some(alias) = &node.alias {
-            text.push_str(&format!(" {} {}", self.kw("AS"), self.ident(alias)));
+            push_fmt(
+                &mut text,
+                format_args!(" {} {}", self.kw("AS"), self.ident(alias)),
+            );
         }
         Ok(text)
     }
@@ -2605,25 +2659,31 @@ impl<'a> Formatter<'a> {
             text.push_str(&self.property_defs(&edge.properties, true)?);
         }
         if let Some(order) = &edge.storage_order {
-            text.push_str(&format!(
-                " {} {} {}",
-                self.kw("ORDER"),
-                self.kw("BY"),
-                self.ident(&order.key)
-            ));
+            push_fmt(
+                &mut text,
+                format_args!(
+                    " {} {} {}",
+                    self.kw("ORDER"),
+                    self.kw("BY"),
+                    self.ident(&order.key)
+                ),
+            );
         }
         let connector = match edge.direction {
             EdgeDirection::PointingLeft => "<-",
             EdgeDirection::Undirected => "~",
             _ => "->",
         };
-        text.push_str(&format!(
-            " {} ({}{}{})",
-            self.kw("CONNECTING"),
-            self.edge_endpoint(&edge.source),
-            connector,
-            self.edge_endpoint(&edge.destination)
-        ));
+        push_fmt(
+            &mut text,
+            format_args!(
+                " {} ({}{}{})",
+                self.kw("CONNECTING"),
+                self.edge_endpoint(&edge.source),
+                connector,
+                self.edge_endpoint(&edge.destination)
+            ),
+        );
         Ok(text)
     }
     /// Renders labels joined by `separator` (`&` for label sets, `|` for label expressions).
@@ -2693,14 +2753,17 @@ impl<'a> Formatter<'a> {
             self.value_type(&definition.value_type)?
         );
         if definition.not_null {
-            text.push_str(&format!(" {}", self.kw("NOT NULL")));
+            push_fmt(&mut text, format_args!(" {}", self.kw("NOT NULL")));
         }
         #[cfg(feature = "gleaph")]
         if definition.inline && allow_inline {
-            text.push_str(&format!(" {}", self.kw("INLINE")));
+            push_fmt(&mut text, format_args!(" {}", self.kw("INLINE")));
         }
         if let Some(default) = &definition.default_value {
-            text.push_str(&format!(" {} {}", self.kw("DEFAULT"), self.expr(default)?));
+            push_fmt(
+                &mut text,
+                format_args!(" {} {}", self.kw("DEFAULT"), self.expr(default)?),
+            );
         }
         Ok(text)
     }
@@ -3007,36 +3070,48 @@ impl<'a> Formatter<'a> {
                     &format!(" {} {}", self.kw("WEIGHT"), self.expr(weight)?),
                 );
             }
-            s.push_str(&format!(
-                "{}, {} {} {} {}",
-                self.options.indentation,
-                self.kw("TEXT INDEX"),
-                self.name(&text.index_name),
-                self.kw("FOR"),
-                self.expr(&text.query)?
-            ));
+            push_fmt(
+                &mut s,
+                format_args!(
+                    "{}, {} {} {} {}",
+                    self.options.indentation,
+                    self.kw("TEXT INDEX"),
+                    self.name(&text.index_name),
+                    self.kw("FOR"),
+                    self.expr(&text.query)?
+                ),
+            );
             if let Some(weight) = &text.weights.text {
-                s.push_str(&format!(" {} {}", self.kw("WEIGHT"), self.expr(weight)?));
+                push_fmt(
+                    &mut s,
+                    format_args!(" {} {}", self.kw("WEIGHT"), self.expr(weight)?),
+                );
             }
             s.push('\n');
         }
         if let Some(filter) = &spec.filter {
-            s.push_str(&format!(
-                "{}{} {}\n",
-                self.options.indentation,
-                self.kw("WHERE"),
-                self.expr(filter)?
-            ));
+            push_fmt(
+                &mut s,
+                format_args!(
+                    "{}{} {}\n",
+                    self.options.indentation,
+                    self.kw("WHERE"),
+                    self.expr(filter)?
+                ),
+            );
         }
-        s.push_str(&format!(
-            "{}{} {}\n) {} {}",
-            self.options.indentation,
-            self.kw("LIMIT"),
-            self.expr(&spec.limit)?,
-            self.kw(metric),
-            self.kw("AS")
-        ));
-        s.push_str(&format!(" {}", alias));
+        push_fmt(
+            &mut s,
+            format_args!(
+                "{}{} {}\n) {} {}",
+                self.options.indentation,
+                self.kw("LIMIT"),
+                self.expr(&spec.limit)?,
+                self.kw(metric),
+                self.kw("AS")
+            ),
+        );
+        push_fmt(&mut s, format_args!(" {alias}"));
         Ok(s)
     }
 
@@ -3080,7 +3155,7 @@ impl<'a> Formatter<'a> {
                         } else {
                             let list = properties
                                 .iter()
-                                .map(|p| p.as_str())
+                                .map(String::as_str)
                                 .collect::<Vec<_>>()
                                 .join(", ");
                             format!("{} {{{}}}", self.kw("READ"), list)
@@ -3181,46 +3256,48 @@ impl<'a> Formatter<'a> {
         let mut out = self.kw("WHERE");
         for (index, conjunct) in predicate.conjuncts.iter().enumerate() {
             if index > 0 {
-                out.push_str(&format!(" {}", self.kw("AND")));
+                push_fmt(&mut out, format_args!(" {}", self.kw("AND")));
             }
-            out.push_str(&format!(" {}", self.comparison_text(conjunct, &variable)?));
+            push_fmt(
+                &mut out,
+                format_args!(" {}", self.comparison_text(conjunct, &variable)?),
+            );
         }
         if let Some(chain) = chain {
             if !predicate.conjuncts.is_empty() {
-                out.push_str(&format!(" {}", self.kw("AND")));
+                push_fmt(&mut out, format_args!(" {}", self.kw("AND")));
             }
-            out.push_str(&format!(" {} {{ ", self.kw("EXISTS")));
-            out.push_str(&format!("({})", chain.source_variable));
+            push_fmt(&mut out, format_args!(" {} {{ ", self.kw("EXISTS")));
+            push_fmt(&mut out, format_args!("({})", chain.source_variable));
             for hop in &chain.hops {
                 match hop.direction {
-                    GrantChainDirection::Right => out.push_str(&format!(
-                        "-[:{}]->({}:{})",
-                        hop.edge_label, hop.variable, hop.label
-                    )),
-                    GrantChainDirection::Left => out.push_str(&format!(
-                        "<-[:{}]-({}:{})",
-                        hop.edge_label, hop.variable, hop.label
-                    )),
-                    GrantChainDirection::Undirected => out.push_str(&format!(
-                        "-[:{}]-({}:{})",
-                        hop.edge_label, hop.variable, hop.label
-                    )),
+                    GrantChainDirection::Right => push_fmt(
+                        &mut out,
+                        format_args!("-[:{}]->({}:{})", hop.edge_label, hop.variable, hop.label),
+                    ),
+                    GrantChainDirection::Left => push_fmt(
+                        &mut out,
+                        format_args!("<-[:{}]-({}:{})", hop.edge_label, hop.variable, hop.label),
+                    ),
+                    GrantChainDirection::Undirected => push_fmt(
+                        &mut out,
+                        format_args!("-[:{}]-({}:{})", hop.edge_label, hop.variable, hop.label),
+                    ),
                 }
             }
-            out.push_str(&format!(" {} ", self.kw("WHERE")));
+            push_fmt(&mut out, format_args!(" {} ", self.kw("WHERE")));
             let terminal_variable = chain
                 .hops
                 .last()
-                .map(|hop| hop.variable.as_str())
-                .unwrap_or(chain.source_variable.as_str());
+                .map_or(chain.source_variable.as_str(), |hop| hop.variable.as_str());
             for (index, conjunct) in chain.terminal_conjuncts.iter().enumerate() {
                 if index > 0 {
-                    out.push_str(&format!(" {}", self.kw("AND")));
+                    push_fmt(&mut out, format_args!(" {}", self.kw("AND")));
                 }
-                out.push_str(&format!(
-                    " {}",
-                    self.comparison_text(conjunct, terminal_variable)?
-                ));
+                push_fmt(
+                    &mut out,
+                    format_args!(" {}", self.comparison_text(conjunct, terminal_variable)?),
+                );
             }
             out.push_str(" }");
         }
@@ -3257,7 +3334,7 @@ impl<'a> Formatter<'a> {
 
 impl fmt::Display for KeywordCase {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}", self)
+        write!(f, "{self:?}")
     }
 }
 

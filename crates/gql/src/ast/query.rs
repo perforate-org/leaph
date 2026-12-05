@@ -289,7 +289,7 @@ pub enum SchemaReference {
 /// The class is **derived** from the statement's parts, never stored: storing it would duplicate a
 /// value the parts already determine and admit a `kind`/`parts` disagreement (ADR 0105).
 ///
-/// [`LinearKind::CatalogModifying`] is deliberately absent until `LinearPart::Catalog` exists; the
+/// `LinearKind::CatalogModifying` is deliberately absent until `LinearPart::Catalog` exists; the
 /// catalog-parts slice adds it together with the parts variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinearKind {
@@ -454,7 +454,7 @@ pub enum ResultStatement {
 
 // ──── MATCH (§14.1) ────
 
-/// MATCH [OPTIONAL] <`graph_pattern`> [ON <`graph_name`>]
+/// `MATCH [OPTIONAL] <graph_pattern> [ON <graph_name>]`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -1192,7 +1192,7 @@ pub struct GrantChain {
 
 // ──── FILTER (§14.2) ────
 
-/// FILTER [WHERE] <condition>
+/// `FILTER [WHERE] <condition>`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -1207,7 +1207,7 @@ pub struct FilterStatement {
 
 // ──── LET (§14.3) ────
 
-/// LET <bindings>
+/// `LET <bindings>`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -1234,7 +1234,7 @@ pub struct LetBinding {
 
 // ──── FOR (§14.4) ────
 
-/// FOR <variable> IN <list-expression> [WITH ORDINALITY <ordinal-var>]
+/// `FOR <variable> IN <list-expression> [WITH ORDINALITY <ordinal-var>]`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -1378,7 +1378,7 @@ pub enum ReturnBody {
     /// RETURN NO BINDINGS — explicit empty (cypher extension, not in GQL).
     #[cfg(feature = "cypher")]
     NoBindings,
-    /// RETURN <items>
+    /// `RETURN <items>`
     Items {
         items: Vec<ReturnItem>,
         group_by: Option<GroupByClause>,
@@ -1428,7 +1428,7 @@ pub struct ReturnItem {
 
 // ──── ORDER BY / LIMIT / OFFSET / GROUP BY ────
 
-/// ORDER BY <sort-items>
+/// `ORDER BY <sort-items>`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -1482,7 +1482,7 @@ pub enum NullOrder {
     Last,
 }
 
-/// LIMIT <count>
+/// `LIMIT <count>`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -1494,7 +1494,7 @@ pub struct LimitClause {
     pub count: Expr,
 }
 
-/// OFFSET <count> or SKIP <count>
+/// `OFFSET <count> or SKIP <count>`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -1508,7 +1508,7 @@ pub struct OffsetClause {
     pub count: Expr,
 }
 
-/// GROUP BY <items>
+/// `GROUP BY <items>`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -1524,8 +1524,8 @@ pub struct GroupByClause {
 // §15 — Call procedure
 // ════════════════════════════════════════════════════════════════════════════════
 
-/// CALL <procedure-name> ( <args> ) [YIELD <items>]
-/// or CALL { <inline-procedure-body> }
+/// `CALL <procedure-name> ( <args> ) [YIELD <items>]`
+/// or `CALL { <inline-procedure-body> }`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -1553,7 +1553,7 @@ pub enum InlineProcedureScope {
     Explicit(Vec<String>),
 }
 
-/// Inline procedure call: [OPTIONAL] CALL { <statements> }
+/// Inline procedure call: `[OPTIONAL] CALL { <statements> }`
 ///
 /// When `use_graph` is `Some`, this models the GQL rule
 /// `focusedNestedDataModifyingProcedureSpecification`:

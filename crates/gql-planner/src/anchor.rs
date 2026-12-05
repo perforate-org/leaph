@@ -405,7 +405,7 @@ pub(crate) fn string_prefix_pattern_scan_value(pattern: &Expr) -> Option<ScanVal
 ///
 /// `pub` (unlike its `pub(crate)` siblings) because the Graph crate's
 /// differential fuzz test ties this extraction to the executor matcher;
-/// planner-internal callers use [`extract_like_prefix_predicate`].
+/// planner-internal callers use `extract_like_prefix_predicate`.
 #[cfg(feature = "cypher")]
 #[must_use]
 pub fn like_literal_prefix(pattern: &str, escape: Option<char>) -> std::borrow::Cow<'_, str> {

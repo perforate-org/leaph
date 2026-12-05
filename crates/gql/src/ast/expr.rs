@@ -159,7 +159,7 @@ pub enum ExprKind {
     },
 
     // ── Normalization predicate (§20.11) ──
-    /// IS [NOT] <normal-form> NORMALIZED
+    /// `IS [NOT] <normal-form> NORMALIZED`
     IsNormalized {
         expr: Box<Expr>,
         form: NormalForm,
@@ -167,7 +167,7 @@ pub enum ExprKind {
     },
 
     // ── Truth-value test (§20.12) ──
-    /// IS [NOT] TRUE / FALSE / UNKNOWN
+    /// `IS [NOT] TRUE / FALSE / UNKNOWN`
     IsTruth {
         expr: Box<Expr>,
         value: TruthValue,
@@ -175,25 +175,25 @@ pub enum ExprKind {
     },
 
     // ── Graph predicates (§20.13) ──
-    /// IS LABELED <label-expr>
+    /// `IS LABELED <label-expr>`
     IsLabeled {
         expr: Box<Expr>,
         label: LabelExpr,
         negated: bool,
     },
-    /// IS [NOT] SOURCE OF <edge-expr>
+    /// `IS [NOT] SOURCE OF <edge-expr>`
     IsSourceOf {
         node: Box<Expr>,
         edge: Box<Expr>,
         negated: bool,
     },
-    /// IS [NOT] DESTINATION OF <edge-expr>
+    /// `IS [NOT] DESTINATION OF <edge-expr>`
     IsDestOf {
         node: Box<Expr>,
         edge: Box<Expr>,
         negated: bool,
     },
-    /// IS [NOT] TYPED <value-type>
+    /// `IS [NOT] TYPED <value-type>`
     IsTyped {
         expr: Box<Expr>,
         #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
@@ -210,21 +210,21 @@ pub enum ExprKind {
     PropertyExists { expr: Box<Expr>, property: String },
 
     // ── Existential subquery (§20.14) ──
-    /// EXISTS { <subquery> }
+    /// `EXISTS { <subquery> }`
     ExistsSubquery(
         #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))] Box<CompositeQueryExpr>,
     ),
-    /// EXISTS { <pattern> }
+    /// `EXISTS { <pattern> }`
     ExistsPattern(#[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))] Box<GraphPattern>),
 
     // ── Value subquery (§20.15) ──
-    /// VALUE { <subquery> }
+    /// `VALUE { <subquery> }`
     ValueSubquery(
         #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))] Box<CompositeQueryExpr>,
     ),
 
     // ── Let expression ──
-    /// LET <bindings> IN <expr>
+    /// `LET <bindings> IN <expr>`
     LetIn {
         bindings: Vec<LetBinding>,
         expr: Box<Expr>,
@@ -282,7 +282,7 @@ pub enum ExprKind {
     ListLiteral(Vec<Expr>),
     /// Keyworded list constructor: LIST[ expr, ... ] or ARRAY[ expr, ... ]
     ListConstructor { keyword: Keyword, items: Vec<Expr> },
-    /// List element access: expr[index] (Cypher extension)
+    /// List element access: `expr[index]` (Cypher extension)
     #[cfg(feature = "cypher")]
     ListIndex { list: Box<Expr>, index: Box<Expr> },
     /// List slice: expr[from..to] (Cypher extension)
@@ -354,7 +354,7 @@ pub enum ExprKind {
     // ── String functions (§20.26) ──
     /// NORMALIZE( expr, form )
     Normalize { expr: Box<Expr>, form: NormalForm },
-    /// TRIM( [spec] [char FROM] expr ) — string trim
+    /// `TRIM( [spec] [char FROM] expr )` — string trim
     Trim {
         spec: Option<TrimSpec>,
         trim_char: Option<Box<Expr>>,

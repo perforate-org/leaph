@@ -111,14 +111,14 @@ pub enum SessionCommand {
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
 )]
 pub enum SessionSetCommand {
-    /// SESSION SET SCHEMA <schema reference> (GQL §7.1 `sessionSetSchemaClause`)
+    /// `SESSION SET SCHEMA <schema reference>` (GQL §7.1 `sessionSetSchemaClause`)
     Schema(SchemaReference),
-    /// SESSION SET [PROPERTY] GRAPH <graph name>
+    /// `SESSION SET [PROPERTY] GRAPH <graph name>`
     Graph {
         property_keyword: bool,
         name: ObjectName,
     },
-    /// SESSION SET TIME ZONE <value>
+    /// `SESSION SET TIME ZONE <value>`
     TimeZone(Box<Expr>),
     /// `SESSION SET VALUE [IF NOT EXISTS] $name [TYPED|:: type] = <value>`
     Parameter {
@@ -157,23 +157,23 @@ pub enum SessionSetCommand {
 pub enum SessionResetCommand {
     /// SESSION RESET (no arguments — reset everything)
     All,
-    /// RESET [ALL] PARAMETERS
+    /// `RESET [ALL] PARAMETERS`
     AllParameters {
         /// Whether `ALL` was explicitly specified.
         all_keyword: bool,
     },
-    /// RESET [ALL] CHARACTERISTICS
+    /// `RESET [ALL] CHARACTERISTICS`
     AllCharacteristics {
         /// Whether `ALL` was explicitly specified.
         all_keyword: bool,
     },
     /// RESET SCHEMA
     Schema,
-    /// RESET [PROPERTY] GRAPH
+    /// `RESET [PROPERTY] GRAPH`
     Graph { property_keyword: bool },
     /// RESET TIME ZONE
     TimeZone,
-    /// RESET [PARAMETER] $name
+    /// `RESET [PARAMETER] $name`
     Parameter {
         parameter_keyword: bool,
         name: String,

@@ -28,7 +28,7 @@ pub struct ProgramModificationFlags {
 }
 
 impl ProgramModificationFlags {
-    /// [`requires_write_path`] programs may execute only under the host policy's write-capable
+    /// [`requires_write_path`](Self::requires_write_path) programs may execute only under the host policy's write-capable
     /// admission.
     #[must_use]
     pub fn requires_write_path(self) -> bool {

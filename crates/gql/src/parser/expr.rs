@@ -319,7 +319,7 @@ impl Parser<'_> {
                 let negated = self.eat_keyword("NOT");
                 self.expect_keyword("IN")?;
                 self.expect_token(&Token::LParen)?;
-                let list = self.comma_list(|p| p.parse_expr())?;
+                let list = self.comma_list(Parser::parse_expr)?;
                 self.expect_token(&Token::RParen)?;
                 lhs = Expr {
                     span: self.span_since(start),
