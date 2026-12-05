@@ -1,6 +1,7 @@
 //! SQL value expressions as GQL expressions.
 
-use leaph_gql::ast::{AggregateFunc, CmpOp, Expr, ExprKind};
+use leaph_gql::ast::{AggregateFunc, CmpOp, Expr, ExprKind, WhenClause};
+use leaph_gql::token::Span;
 
 use super::table::Table;
 use crate::error::{Construct, SqlError};
@@ -64,24 +65,7 @@ impl<'a> Scope<'a> {
                 op: *op,
                 expr: self.boxed(inner)?,
             },
-            sql::ExprKind::Binary(left, op, right) => {
-                let (left, right) = (self.boxed(left)?, self.boxed(right)?);
-                match op {
-                    sql::Operator::Arithmetic(op) => ExprKind::BinaryOp {
-                        left,
-                        op: *op,
-                        right,
-                    },
-                    sql::Operator::Compare(op) => ExprKind::Compare {
-                        left,
-                        op: *op,
-                        right,
-                    },
-                    sql::Operator::And => ExprKind::And(left, right),
-                    sql::Operator::Or => ExprKind::Or(left, right),
-                    sql::Operator::Concat => ExprKind::Concat(left, right),
-                }
-            }
+            sql::ExprKind::Binary(left, op, right) => self.binary(left, *op, right)?,
             sql::ExprKind::IsNull(inner, sql::Negation::Plain) => {
                 ExprKind::IsNull(self.boxed(inner)?)
             }
@@ -120,13 +104,103 @@ impl<'a> Scope<'a> {
                 }
             }
             sql::ExprKind::Function(function) => self.function(function, sql)?,
+            sql::ExprKind::Case {
+                operand,
+                whens,
+                otherwise,
+            } => self.case(operand.as_deref(), whens, otherwise.as_deref())?,
+            sql::ExprKind::Cast(inner, target) => ExprKind::Cast {
+                expr: self.boxed(inner)?,
+                target: target.clone(),
+            },
+            #[cfg(feature = "cypher")]
+            sql::ExprKind::Like {
+                expr,
+                pattern,
+                escape,
+                case,
+                negation,
+            } => self.like(expr, pattern, escape.as_deref(), *case, *negation)?,
         };
         Ok(Expr::new(kind))
+    }
+
+    /// `left op right`.
+    fn binary(
+        self,
+        left: &sql::Expr,
+        op: sql::Operator,
+        right: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
+        let (left, right) = (self.boxed(left)?, self.boxed(right)?);
+        Ok(match op {
+            sql::Operator::Arithmetic(op) => ExprKind::BinaryOp { left, op, right },
+            sql::Operator::Compare(op) => ExprKind::Compare { left, op, right },
+            sql::Operator::Modulo => ExprKind::Mod(left, right),
+            sql::Operator::And => ExprKind::And(left, right),
+            sql::Operator::Or => ExprKind::Or(left, right),
+            sql::Operator::Concat => ExprKind::Concat(left, right),
+        })
+    }
+
+    /// `CASE [operand] WHEN … THEN … [ELSE …] END`.
+    fn case(
+        self,
+        operand: Option<&sql::Expr>,
+        whens: &[(sql::Expr, sql::Expr)],
+        otherwise: Option<&sql::Expr>,
+    ) -> Result<ExprKind, SqlError> {
+        let when_clauses = whens
+            .iter()
+            .map(|(condition, result)| {
+                Ok(WhenClause {
+                    span: Span::DUMMY,
+                    condition: self.expr(condition)?,
+                    result: self.expr(result)?,
+                })
+            })
+            .collect::<Result<_, SqlError>>()?;
+        let else_clause = otherwise.map(|e| self.boxed(e)).transpose()?;
+        Ok(match operand {
+            Some(operand) => ExprKind::CaseSimple {
+                operand: self.boxed(operand)?,
+                when_clauses,
+                else_clause,
+            },
+            None => ExprKind::CaseSearched {
+                when_clauses,
+                else_clause,
+            },
+        })
     }
 
     /// `sql` lowered and boxed.
     fn boxed(self, sql: &sql::Expr) -> Result<Box<Expr>, SqlError> {
         self.expr(sql).map(Box::new)
+    }
+
+    /// `expr [NOT] LIKE | ILIKE pattern [ESCAPE escape]`: GQL's string predicate, which the
+    /// `cypher` dialect defines.
+    #[cfg(feature = "cypher")]
+    fn like(
+        self,
+        expr: &sql::Expr,
+        pattern: &sql::Expr,
+        escape: Option<&sql::Expr>,
+        case: sql::LetterCase,
+        negation: sql::Negation,
+    ) -> Result<ExprKind, SqlError> {
+        use leaph_gql::ast::StringPredicateKind;
+        Ok(ExprKind::StringPredicate {
+            expr: self.boxed(expr)?,
+            kind: match case {
+                sql::LetterCase::Sensitive => StringPredicateKind::Like,
+                sql::LetterCase::Insensitive => StringPredicateKind::ILike,
+            },
+            pattern: self.boxed(pattern)?,
+            negated: matches!(negation, sql::Negation::Negated),
+            escape: escape.map(|escape| self.boxed(escape)).transpose()?,
+        })
     }
 
     /// A function call: the aggregates and the scalar functions GQL has under the same name.
@@ -209,6 +283,10 @@ enum Scalar {
     Coalesce,
     /// `nullif(value, value)`
     NullIf,
+    /// A function of one number.
+    Unary(fn(Box<Expr>) -> ExprKind),
+    /// A function of two numbers.
+    Binary(fn(Box<Expr>, Box<Expr>) -> ExprKind),
 }
 
 impl Called {
@@ -224,6 +302,15 @@ impl Called {
             "lower" => Self::Scalar(Scalar::Lower),
             "coalesce" => Self::Scalar(Scalar::Coalesce),
             "nullif" => Self::Scalar(Scalar::NullIf),
+            "abs" => Self::Scalar(Scalar::Unary(ExprKind::Abs)),
+            "ceil" | "ceiling" => Self::Scalar(Scalar::Unary(ExprKind::Ceil)),
+            "floor" => Self::Scalar(Scalar::Unary(ExprKind::Floor)),
+            "sqrt" => Self::Scalar(Scalar::Unary(ExprKind::Sqrt)),
+            "exp" => Self::Scalar(Scalar::Unary(ExprKind::Exp)),
+            "ln" => Self::Scalar(Scalar::Unary(ExprKind::Ln)),
+            "log10" => Self::Scalar(Scalar::Unary(ExprKind::Log10)),
+            "mod" => Self::Scalar(Scalar::Binary(ExprKind::Mod)),
+            "power" | "pow" => Self::Scalar(Scalar::Binary(ExprKind::Power)),
             _ => return None,
         })
     }
@@ -235,7 +322,7 @@ impl Scalar {
         match self {
             Self::Coalesce if !values.is_empty() => Some(ExprKind::Coalesce(values)),
             Self::Coalesce => None,
-            Self::Upper | Self::Lower | Self::NullIf => {
+            Self::Upper | Self::Lower | Self::NullIf | Self::Unary(_) | Self::Binary(_) => {
                 let mut values = values.into_iter();
                 let first = Box::new(values.next()?);
                 let second = values.next();
@@ -245,6 +332,8 @@ impl Scalar {
                     (Self::NullIf, Some(second), None) => {
                         Some(ExprKind::NullIf(first, Box::new(second)))
                     }
+                    (Self::Unary(make), None, None) => Some(make(first)),
+                    (Self::Binary(make), Some(second), None) => Some(make(first, Box::new(second))),
                     _ => None,
                 }
             }

@@ -140,6 +140,18 @@ pub fn parse_graph_table(input: &str) -> Result<crate::ast::GraphTable, GqlError
     Ok(table)
 }
 
+/// Parses a value type on its own, such as the target of a SQL `CAST ( … AS <type> )`.
+#[cfg(feature = "sql-pgq")]
+pub fn parse_value_type(input: &str) -> Result<crate::ast::ValueType, GqlError> {
+    let tokens = lexer::tokenize(input)?;
+    let mut parser = Parser::new(&tokens);
+    let ty = parser.parse_value_type()?;
+    if !parser.at_end() {
+        return Err(parser.expected("end of input"));
+    }
+    Ok(ty)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -81,6 +81,14 @@ pub enum SqlError {
     /// The operand of a `GRAPH_TABLE ( … )` is not a graph pattern with columns.
     #[error("GRAPH_TABLE operand: {0}")]
     GraphTable(#[from] leaph_gql::GqlError),
+    /// The type of a `CAST` is not one GQL has.
+    #[error("type at {at}: {source}")]
+    Type {
+        /// Where the type begins.
+        at: Location,
+        /// Why GQL does not read it as a type.
+        source: leaph_gql::GqlError,
+    },
     /// A column of a graph table, by 1-based position, whose expression is neither a variable
     /// nor a property and that is not named with `AS`.
     #[error("graph table column {0} needs a name: write it with AS")]

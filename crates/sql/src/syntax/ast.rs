@@ -7,6 +7,7 @@
 use leaph_gql::Value;
 use leaph_gql::ast::{
     BinaryOp, CmpOp, GraphTable, NullOrder, SetQuantifier, SortDirection, TruthValue, UnaryOp,
+    ValueType,
 };
 
 use crate::error::Location;
@@ -198,6 +199,42 @@ pub(crate) enum ExprKind {
     },
     /// A function call.
     Function(Function),
+    /// `CASE [operand] WHEN … THEN … [ELSE …] END`
+    Case {
+        /// The operand of a simple `CASE`; `None` for a searched one.
+        operand: Option<Box<Expr>>,
+        /// Each `WHEN` and its `THEN`.
+        whens: Vec<(Expr, Expr)>,
+        /// `ELSE`.
+        otherwise: Option<Box<Expr>>,
+    },
+    /// `CAST(expr AS type)` or `expr::type`
+    Cast(Box<Expr>, ValueType),
+    /// `expr [NOT] LIKE | ILIKE pattern [ESCAPE escape]`, which GQL defines in its `cypher`
+    /// dialect.
+    #[cfg(feature = "cypher")]
+    Like {
+        /// The text matched.
+        expr: Box<Expr>,
+        /// The pattern.
+        pattern: Box<Expr>,
+        /// `ESCAPE`.
+        escape: Option<Box<Expr>>,
+        /// `LIKE` or `ILIKE`.
+        case: LetterCase,
+        /// `NOT LIKE` or not.
+        negation: Negation,
+    },
+}
+
+/// Whether a match tells upper from lower case.
+#[cfg(feature = "cypher")]
+#[derive(Clone, Copy)]
+pub(crate) enum LetterCase {
+    /// `LIKE`
+    Sensitive,
+    /// `ILIKE`
+    Insensitive,
 }
 
 /// A binary operator.
@@ -205,6 +242,8 @@ pub(crate) enum ExprKind {
 pub(crate) enum Operator {
     /// `+ - * /`
     Arithmetic(BinaryOp),
+    /// `%`
+    Modulo,
     /// `= <> < <= > >=`
     Compare(CmpOp),
     /// `AND`
