@@ -1,4 +1,4 @@
-//! `INSERT`, `UPDATE` and `DELETE` on a vertex label.
+//! `INSERT`, `UPDATE` and `DELETE` on a vertex or edge label.
 //!
 //! `INSERT INTO label (…) VALUES (…), …` inserts one vertex per row. `UPDATE label SET … WHERE …`
 //! matches the rows and sets their properties; with more than one assignment every value is
@@ -6,6 +6,10 @@
 //! WHERE …` takes the label off the rows' vertices, and deletes, with `NODETACH`, those left
 //! with no label, so a vertex that still has edges is refused rather than taking its edges with
 //! it.
+//!
+//! On an edge table, `INSERT` names each edge's endpoints in `src` and `dst`, by the key of
+//! their label or by their `id`; `UPDATE` sets the edges' properties; and `DELETE` deletes the
+//! edges.
 
 use leaph_gql::ast::{
     DeleteDetach, DeleteStatement, Expr, ExprKind, FilterStatement, IsOrColon, LetBinding,
@@ -17,7 +21,7 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::LabelExpr;
 
 use super::expr::Scope;
-use super::table::{Naming, Table};
+use super::table::{EdgeRow, Naming, Table, Written};
 use crate::error::SqlError;
 use crate::syntax::ast as sql;
 
@@ -27,6 +31,9 @@ pub(crate) fn insert(
     schema: &dyn PropertySchema,
 ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
     let table = Table::from_sql(&insert.table, schema, Naming::AsWritten)?;
+    if table.is_edge() {
+        return edge_insert(insert, table, schema);
+    }
     let columns: Vec<String> = if insert.columns.is_empty() {
         table.properties()?
     } else {
@@ -62,6 +69,71 @@ pub(crate) fn insert(
         })
         .collect::<Result<_, SqlError>>()?;
     table.into_insert(rows)
+}
+
+/// The statements of `INSERT INTO edge_label [(columns)] VALUES (…), …`: without a column list,
+/// the row gives `src`, `dst` and then the declared properties.
+fn edge_insert(
+    insert: &sql::Insert,
+    table: Table,
+    schema: &dyn PropertySchema,
+) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+    let columns: Vec<Written> = if insert.columns.is_empty() {
+        [Written::Src, Written::Dst]
+            .into_iter()
+            .chain(table.properties()?.into_iter().map(Written::Property))
+            .collect()
+    } else {
+        insert
+            .columns
+            .iter()
+            .map(|column| table.written(column))
+            .collect::<Result<_, SqlError>>()?
+    };
+    let names: Vec<String> = columns
+        .iter()
+        .map(|column| match column {
+            Written::Src => String::from("src"),
+            Written::Dst => String::from("dst"),
+            Written::Property(property) => property.clone(),
+        })
+        .collect();
+    unique(&names)?;
+    let scope = Scope::new(&[]);
+    let rows = insert
+        .rows
+        .iter()
+        .map(|row| {
+            if row.len() != columns.len() {
+                return Err(SqlError::InsertArity {
+                    columns: columns.len(),
+                    values: row.len(),
+                });
+            }
+            let (mut src, mut dst, mut properties) = (None, None, Vec::new());
+            for (column, value) in columns.iter().zip(row) {
+                let value = scope.expr(value)?;
+                match column {
+                    Written::Src => src = Some(value),
+                    Written::Dst => dst = Some(value),
+                    Written::Property(name) => properties.push(PropertySetting {
+                        span: Span::DUMMY,
+                        name: name.clone(),
+                        value,
+                    }),
+                }
+            }
+            let (Some(src), Some(dst)) = (src, dst) else {
+                return Err(SqlError::MissingEndpoint(table.name().to_owned()));
+            };
+            Ok(EdgeRow {
+                src,
+                dst,
+                properties,
+            })
+        })
+        .collect::<Result<_, SqlError>>()?;
+    table.into_edge_insert(rows, schema)
 }
 
 /// The statements of `UPDATE label SET column = value, … [WHERE …]`.
@@ -109,6 +181,15 @@ pub(crate) fn delete(
         .map(|filter| Scope::new(&tables).expr(filter))
         .transpose()?;
     let [table] = tables;
+    if table.is_edge() {
+        return table.into_change(filter, |variable, _| {
+            vec![SimpleQueryStatement::Delete(DeleteStatement {
+                span: Span::DUMMY,
+                detach: DeleteDetach::Unspecified,
+                items: vec![Expr::new(ExprKind::Variable(variable))],
+            })]
+        });
+    }
     table.into_change(filter, |variable, label| {
         let vertex = || Expr::new(ExprKind::Variable(variable.clone()));
         let unlabelled = Expr::new(ExprKind::IsLabeled {

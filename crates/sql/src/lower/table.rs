@@ -1,9 +1,9 @@
 //! The table a `SELECT` reads: one vertex or edge label seen as a table, or one `GRAPH_TABLE`.
 
 use leaph_gql::ast::{
-    EdgePattern, Expr, ExprKind, GraphPattern, GraphTable, InsertElement, InsertNodePattern,
-    InsertPathPattern, InsertStatement, IsOrColon, MatchStatement, NodePattern, ObjectName,
-    PathFactor, PathPattern, PathPatternExpr, PathPrimary, PathTerm, PropertySetting,
+    CmpOp, EdgePattern, Expr, ExprKind, GraphPattern, GraphTable, InsertEdgePattern, InsertElement,
+    InsertNodePattern, InsertPathPattern, InsertStatement, IsOrColon, MatchStatement, NodePattern,
+    ObjectName, PathFactor, PathPattern, PathPatternExpr, PathPrimary, PathTerm, PropertySetting,
     SimpleQueryStatement,
 };
 use leaph_gql::token::Span;
@@ -110,6 +110,26 @@ impl Implicit {
             Self::Dst => "dst",
         }
     }
+}
+
+/// What a column of an `INSERT` writes.
+pub(crate) enum Written {
+    /// An edge's source vertex, named by its key or its `id`.
+    Src,
+    /// An edge's destination vertex, named by its key or its `id`.
+    Dst,
+    /// A property.
+    Property(String),
+}
+
+/// One row of an edge `INSERT`: the values naming its endpoints, and its properties.
+pub(crate) struct EdgeRow {
+    /// The value naming the source vertex.
+    pub(crate) src: Expr,
+    /// The value naming the destination vertex.
+    pub(crate) dst: Expr,
+    /// The properties to give the edge.
+    pub(crate) properties: Vec<PropertySetting>,
 }
 
 /// The columns of a label, as the schema knows them.
@@ -229,7 +249,7 @@ impl Table {
         rows: Vec<Vec<PropertySetting>>,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
         let Source::Label { label, graph, .. } = self.source else {
-            return Err(self.not_vertex());
+            return Err(SqlError::NotLabel(self.name));
         };
         let insert = SimpleQueryStatement::Insert(InsertStatement {
             span: Span::DUMMY,
@@ -251,28 +271,108 @@ impl Table {
         Ok(vec![in_graph(graph, insert)])
     }
 
-    /// The `MATCH` that binds the rows a vertex `UPDATE` or `DELETE` changes, followed by
-    /// `change`, which reads them by this table's variable and label.
+    /// Whether this table's rows are edges.
+    pub(crate) fn is_edge(&self) -> bool {
+        matches!(self.source, Source::Edge { .. })
+    }
+
+    /// What column `column` of an edge table writes: an endpoint or a property.
+    pub(crate) fn written(&self, column: &sql::Name) -> Result<Written, SqlError> {
+        match self.implicit_named(column) {
+            Some(Implicit::Src) => Ok(Written::Src),
+            Some(Implicit::Dst) => Ok(Written::Dst),
+            Some(Implicit::Id) | None => self.property(column).map(Written::Property),
+        }
+    }
+
+    /// The statements that insert one edge per row: one `OPTIONAL MATCH` binds every row's
+    /// endpoints, each by its key or its `id`, and one `INSERT` adds the edges between them.
+    ///
+    /// A value that names no vertex leaves its endpoint null, and the `INSERT` then fails, so
+    /// no row is inserted without its endpoints and none of the rows is inserted unless all
+    /// are.
+    pub(crate) fn into_edge_insert(
+        self,
+        rows: Vec<EdgeRow>,
+        schema: &dyn PropertySchema,
+    ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+        let Source::Edge { label, graph, .. } = self.source else {
+            return Err(SqlError::NotLabel(self.name));
+        };
+        let (from, to) = endpoint_labels(schema, &label);
+        let mut paths = Vec::with_capacity(rows.len().saturating_mul(2));
+        let mut conditions = Vec::with_capacity(paths.capacity());
+        let mut inserts = Vec::with_capacity(rows.len());
+        for (n, row) in rows.into_iter().enumerate() {
+            let src = format!("__src{n}");
+            let dst = format!("__dst{n}");
+            paths.push(node_path(&src, &from));
+            paths.push(node_path(&dst, &to));
+            conditions.push(names_vertex(schema, &src, &from, &row.src));
+            conditions.push(names_vertex(schema, &dst, &to, &row.dst));
+            let end = |variable: String| {
+                InsertElement::Node(InsertNodePattern {
+                    span: Span::DUMMY,
+                    variable: Some(variable),
+                    is_or_colon: None,
+                    labels: Vec::new(),
+                    properties: Vec::new(),
+                })
+            };
+            inserts.push(InsertPathPattern {
+                span: Span::DUMMY,
+                elements: vec![
+                    end(src),
+                    InsertElement::Edge(InsertEdgePattern {
+                        span: Span::DUMMY,
+                        direction: EdgeDirection::PointingRight,
+                        variable: None,
+                        is_or_colon: Some(IsOrColon::Colon),
+                        labels: vec![label.clone()],
+                        properties: row.properties,
+                    }),
+                    end(dst),
+                ],
+            });
+        }
+        let filter = conditions
+            .into_iter()
+            .reduce(|all, next| Expr::new(ExprKind::And(Box::new(all), Box::new(next))));
+        let matched = SimpleQueryStatement::Match(MatchStatement {
+            span: Span::DUMMY,
+            optional: true,
+            graph_name: None,
+            pattern: GraphPattern {
+                span: Span::DUMMY,
+                match_mode: None,
+                paths,
+                keep: None,
+                where_clause: filter,
+            },
+            yield_items: None,
+        });
+        let insert = SimpleQueryStatement::Insert(InsertStatement {
+            span: Span::DUMMY,
+            graph_name: None,
+            patterns: inserts,
+        });
+        Ok(vec![in_graph(graph, matched), insert])
+    }
+
+    /// The `MATCH` that binds the rows an `UPDATE` or `DELETE` changes, followed by `change`,
+    /// which reads them by this table's variable and label.
     pub(crate) fn into_change(
         self,
         filter: Option<Expr>,
         change: impl FnOnce(String, String) -> Vec<SimpleQueryStatement>,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
-        let Source::Label { label, .. } = &self.source else {
-            return Err(self.not_vertex());
+        let (Source::Label { label, .. } | Source::Edge { label, .. }) = &self.source else {
+            return Err(SqlError::NotLabel(self.name));
         };
         let changes = change(self.variable.clone(), label.clone());
         let mut parts = vec![self.into_match(filter, Presence::Required)];
         parts.extend(changes);
         Ok(parts)
-    }
-
-    /// Why a vertex change cannot change this table.
-    fn not_vertex(&self) -> SqlError {
-        match &self.source {
-            Source::Edge { .. } => SqlError::EdgeTableWrite(self.name.clone()),
-            Source::Label { .. } | Source::Graph { .. } => SqlError::NotLabel(self.name.clone()),
-        }
     }
 
     /// The name the query reads this table by.
@@ -601,6 +701,96 @@ fn edge_pattern(variable: &str, label: String, filter: Option<Expr>) -> GraphPat
         paths: vec![path],
         keep: None,
         where_clause: filter,
+    }
+}
+
+/// The labels an edge with `label` may start and end at, each once, as the graph type connects
+/// them.
+fn endpoint_labels(schema: &dyn PropertySchema, label: &str) -> (Vec<String>, Vec<String>) {
+    let mut from: Vec<String> = Vec::new();
+    let mut to: Vec<String> = Vec::new();
+    for (sources, destinations) in schema.edge_endpoint_types(label) {
+        for (side, labels) in [(&mut from, sources), (&mut to, destinations)] {
+            for label in labels {
+                if !side.contains(&label) {
+                    side.push(label);
+                }
+            }
+        }
+    }
+    (from, to)
+}
+
+/// The path `(variable:A|B|…)`, with no label when there are none.
+fn node_path(variable: &str, labels: &[String]) -> PathPattern {
+    let label = labels
+        .iter()
+        .map(|label| LabelExpr::Name(label.clone()))
+        .reduce(|all, next| LabelExpr::Or(Box::new(all), Box::new(next)));
+    PathPattern {
+        span: Span::DUMMY,
+        variable: None,
+        prefix: None,
+        expr: PathPatternExpr::Term(PathTerm {
+            span: Span::DUMMY,
+            factors: vec![PathFactor {
+                span: Span::DUMMY,
+                primary: PathPrimary::Node(NodePattern {
+                    span: Span::DUMMY,
+                    variable: Some(variable.to_owned()),
+                    is_or_colon: label.as_ref().map(|_| IsOrColon::Colon),
+                    label,
+                    properties: Vec::new(),
+                    where_clause: None,
+                }),
+                quantifier: None,
+            }],
+        }),
+        extensions: Vec::new(),
+    }
+}
+
+/// That the vertex bound to `variable`, which has one of `labels`, is the one `value` names:
+/// by the key of its label when the label has one, or else by its `id`.
+fn names_vertex(
+    schema: &dyn PropertySchema,
+    variable: &str,
+    labels: &[String],
+    value: &Expr,
+) -> Expr {
+    let vertex = || Box::new(Expr::new(ExprKind::Variable(variable.to_owned())));
+    let by = |label: Option<&String>| {
+        let key = label.and_then(|label| schema.node_key(label));
+        let left = match key {
+            Some(property) => Expr::new(ExprKind::PropertyAccess {
+                expr: vertex(),
+                property,
+            }),
+            None => Expr::new(ExprKind::ElementId(vertex())),
+        };
+        Expr::new(ExprKind::Compare {
+            left: Box::new(left),
+            op: CmpOp::Eq,
+            right: Box::new(value.clone()),
+        })
+    };
+    match labels {
+        [] => by(None),
+        [only] => by(Some(only)),
+        several => several
+            .iter()
+            .map(|label| {
+                Expr::new(ExprKind::Paren(Box::new(Expr::new(ExprKind::And(
+                    Box::new(Expr::new(ExprKind::IsLabeled {
+                        expr: vertex(),
+                        label: LabelExpr::Name(label.clone()),
+                        negated: false,
+                    })),
+                    Box::new(by(Some(label))),
+                )))))
+            })
+            .reduce(|all, next| Expr::new(ExprKind::Or(Box::new(all), Box::new(next))))
+            .unwrap_or_else(|| by(None)),
     }
 }
 

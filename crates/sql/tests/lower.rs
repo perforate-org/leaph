@@ -43,7 +43,8 @@ impl PropertySchema for People {
     }
 }
 
-/// `person(name)`, `city(name)` and the edge label `lives_in(since)` from person to city.
+/// `person(name)` keyed by `name`, `city(name)` without a key, and the edge label
+/// `lives_in(since)` from person to city.
 struct Places;
 
 impl PropertySchema for Places {
@@ -67,6 +68,10 @@ impl PropertySchema for Places {
 
     fn edge_labels(&self) -> Vec<String> {
         vec!["lives_in".to_owned()]
+    }
+
+    fn node_key(&self, label: &str) -> Option<String> {
+        (label == "person").then(|| "name".to_owned())
     }
 
     fn edge_property_types(&self, label: &str) -> Vec<(String, ValueType, bool)> {
@@ -646,6 +651,56 @@ fn implicit_columns_are_kept_by_the_database() {
         "SELECT id FROM post",
         "MATCH (post:post) RETURN post.id AS id",
     );
-    let err = leaph_sql::plan("DELETE FROM lives_in", &Places, None).unwrap_err();
-    assert!(matches!(err, SqlError::EdgeTableWrite(_)), "{err}");
+    for sql in [
+        "UPDATE lives_in SET src = 'x'",
+        "INSERT INTO lives_in (id, src, dst) VALUES ('x', 'a', 'b')",
+    ] {
+        let err = leaph_sql::plan(sql, &Places, None).unwrap_err();
+        assert!(
+            matches!(err, SqlError::ImplicitColumnWrite { .. }),
+            "{sql}: {err}"
+        );
+    }
+}
+
+#[test]
+fn edge_rows_name_their_endpoints_by_key_or_id() {
+    // A person is named by its key, a city (which has none) by its id; every row's endpoints
+    // bind in one OPTIONAL MATCH, so a value that names no vertex fails the INSERT.
+    same_plan_in_places(
+        "INSERT INTO lives_in (src, dst, since) VALUES ('ann', $tokyo, 2020), ('bob', $nara, 2024)",
+        "OPTIONAL MATCH (__src0:person), (__dst0:city), (__src1:person), (__dst1:city) \
+         WHERE __src0.name = 'ann' AND ELEMENT_ID(__dst0) = $tokyo \
+         AND __src1.name = 'bob' AND ELEMENT_ID(__dst1) = $nara \
+         INSERT (__src0)-[:lives_in {since: 2020}]->(__dst0), \
+         (__src1)-[:lives_in {since: 2024}]->(__dst1)",
+    );
+    // Without a column list a row gives src, dst and the declared properties.
+    same_plan_in_places(
+        "INSERT INTO lives_in VALUES ('ann', $tokyo, 2020)",
+        "OPTIONAL MATCH (__src0:person), (__dst0:city) \
+         WHERE __src0.name = 'ann' AND ELEMENT_ID(__dst0) = $tokyo \
+         INSERT (__src0)-[:lives_in {since: 2020}]->(__dst0)",
+    );
+    let err = leaph_sql::plan(
+        "INSERT INTO lives_in (src, since) VALUES ('ann', 1)",
+        &Places,
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(err, SqlError::MissingEndpoint(_)), "{err}");
+}
+
+#[test]
+fn edge_rows_update_and_delete_the_edges() {
+    same_plan_in_places(
+        "UPDATE lives_in SET since = 2021 WHERE since = 2020",
+        "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) \
+         WHERE lives_in.since = 2020 SET lives_in.since = 2021",
+    );
+    same_plan_in_places(
+        "DELETE FROM lives_in WHERE src = $ann",
+        "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) \
+         WHERE ELEMENT_ID(__src_lives_in) = $ann DELETE lives_in",
+    );
 }

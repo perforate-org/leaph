@@ -58,6 +58,9 @@ pub struct GraphTypePropertySchema {
     node_properties: BTreeMap<String, Vec<PropertyTypeSpec>>,
     edge_undirected: BTreeMap<String, bool>,
     edge_endpoints: BTreeMap<String, Vec<EndpointLabelsPair>>,
+    /// The key property of each node label that has one; the graph type itself declares no
+    /// keys, so the host adds them with [`Self::with_node_key`].
+    node_keys: BTreeMap<String, String>,
     edge_properties: BTreeMap<String, Vec<PropertyTypeSpec>>,
     /// The single label-resolution map (ADR 0018): node type names, aliases, and declared
     /// runtime labels all resolve to the same runtime label set. Both schema-side constraint
@@ -68,6 +71,14 @@ pub struct GraphTypePropertySchema {
 }
 
 impl GraphTypePropertySchema {
+    /// This schema, with `property` as the key of node `label`
+    /// ([`PropertySchema::node_key`]).
+    #[must_use]
+    pub fn with_node_key(mut self, label: String, property: String) -> Self {
+        self.node_keys.insert(label, property);
+        self
+    }
+
     /// Build from a graph type definition. Fails if the same edge label key is both directed and undirected.
     pub fn try_from_definition(def: &GraphTypeDefinition) -> Result<Self, String> {
         let node_map = build_node_label_map(def);
@@ -247,6 +258,10 @@ impl PropertySchema for GraphTypePropertySchema {
 
     fn edge_labels(&self) -> Vec<String> {
         self.edge_properties.keys().cloned().collect()
+    }
+
+    fn node_key(&self, label: &str) -> Option<String> {
+        self.node_keys.get(label).cloned()
     }
 
     fn node_property_types(&self, labels: &[String]) -> Vec<PropertyTypeSpec> {

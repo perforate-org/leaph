@@ -80,9 +80,9 @@ pub enum SqlError {
         /// The column.
         column: String,
     },
-    /// A change to the rows of an edge table, which is not lowered yet.
-    #[error("{0} is an edge table; changing its rows is not supported yet")]
-    EdgeTableWrite(String),
+    /// An `INSERT` into an edge table that does not give both endpoints.
+    #[error("INSERT into edge table {0} must give src and dst")]
+    MissingEndpoint(String),
     /// An edge label the graph type declares undirected, which has no source and destination
     /// to show as `src` and `dst`.
     #[error("edge label {0} is undirected, so it cannot be read as a table")]
