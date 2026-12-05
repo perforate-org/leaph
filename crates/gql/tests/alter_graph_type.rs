@@ -91,7 +91,7 @@ fn an_alteration_needs_a_known_form() {
 fn formatting_is_stable() {
     use leaph_gql::format::{FormatOptions, format_program};
 
-    let source = "ALTER GRAPH TYPE social ADD (:Company { name STRING INLINE }), \
+    let source = "ALTER GRAPH social ADD (:Company { name STRING INLINE }), \
                   ALTER NODE TYPE Person ADD PROPERTY score INT64 NOT NULL DEFAULT 0, \
                   ALTER NODE TYPE Person ALTER PROPERTY age SET NOT NULL, \
                   DROP NODE TYPE City";
@@ -239,4 +239,20 @@ fn an_altered_definition_formats_to_source_that_parses_back() {
         format_graph_type_definition(&reparsed, &FormatOptions::default()).expect("format"),
         source
     );
+}
+
+#[test]
+fn alter_graph_changes_the_type_a_graph_has_of_its_own() {
+    use leaph_gql::ast::AlteredType;
+
+    let of_graph = program("ALTER GRAPH g ALTER NODE TYPE Person ADD PROPERTY age INT64");
+    let Statement::AlterGraphType(alter) = statement(&of_graph) else {
+        panic!("expected ALTER GRAPH");
+    };
+    assert!(matches!(&alter.target, AlteredType::OfGraph(name) if name.parts == ["g"]));
+    let named = program("ALTER GRAPH TYPE t DROP NODE TYPE Person");
+    let Statement::AlterGraphType(alter) = statement(&named) else {
+        panic!("expected ALTER GRAPH TYPE");
+    };
+    assert!(matches!(&alter.target, AlteredType::Named(name) if name.parts == ["t"]));
 }

@@ -2,7 +2,8 @@
 
 #[cfg(feature = "gleaph")]
 use crate::ast::{
-    AlterGraphTypeStatement, ElementKind, ElementTypeRef, GraphTypeAlteration, PropertyChange,
+    AlterGraphTypeStatement, AlteredType, ElementKind, ElementTypeRef, GraphTypeAlteration,
+    PropertyChange,
 };
 use crate::ast::{
     CreateGraphStatement, CreateGraphTypeStatement, CreateSchemaStatement, DropGraphStatement,
@@ -248,21 +249,26 @@ impl Parser<'_> {
 
     // ── ALTER GRAPH TYPE (Gleaph extension) ─────────────────────────────
 
-    /// Parses `ALTER GRAPH TYPE <name> <alteration> [, <alteration>]...`.
+    /// Parses `ALTER GRAPH TYPE <name> …` or `ALTER [PROPERTY] GRAPH <name> …`, each followed by
+    /// `<alteration> [, <alteration>]...`.
     #[cfg(feature = "gleaph")]
     pub(super) fn parse_alter_graph_type(&mut self) -> Result<Statement, GqlError> {
         let start = self.save();
         self.expect_keyword("ALTER")?;
+        let property = self.eat_keyword("PROPERTY");
         self.expect_keyword("GRAPH")?;
-        self.expect_keyword("TYPE")?;
-        let name = self.parse_object_name()?;
+        let target = if !property && self.eat_keyword("TYPE") {
+            AlteredType::Named(self.parse_object_name()?)
+        } else {
+            AlteredType::OfGraph(self.parse_object_name()?)
+        };
         let mut alterations = vec![self.parse_graph_type_alteration()?];
         while self.eat_token(&Token::Comma) {
             alterations.push(self.parse_graph_type_alteration()?);
         }
         Ok(Statement::AlterGraphType(AlterGraphTypeStatement {
             span: self.span_since(start),
-            name,
+            target,
             alterations,
         }))
     }

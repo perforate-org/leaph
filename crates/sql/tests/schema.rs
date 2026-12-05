@@ -373,3 +373,23 @@ fn ddl_statements_change_a_graph_type_one_difference_at_a_time() {
         0
     );
 }
+
+#[test]
+fn a_schema_change_is_an_alter_graph_program() {
+    use leaph_gql::ast::{AlteredType, ObjectName, Statement};
+
+    let empty = GraphTypeDefinition {
+        span: Span::DUMMY,
+        elements: Vec::new(),
+    };
+    let program = change_in("CREATE TABLE person (name text)", &NoSchema)
+        .to_program(ObjectName::simple("g"), &empty)
+        .unwrap();
+    let Statement::AlterGraphType(alter) =
+        &program.transaction_activity.unwrap().body.unwrap().first
+    else {
+        panic!("expected ALTER GRAPH");
+    };
+    assert!(matches!(&alter.target, AlteredType::OfGraph(name) if name.parts == ["g"]));
+    assert_eq!(alter.alterations.len(), 1);
+}
