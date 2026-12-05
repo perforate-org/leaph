@@ -1,0 +1,25 @@
+[package]
+name = "leaph-sql"
+description = "SQL front end that plans onto the leaph GQL planner"
+edition.workspace = true
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+leaph-gql = { workspace = true, features = ["gleaph"] }
+leaph-gql-planner.workspace = true
+sqlparser.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+criterion = { version = "0.8", features = ["html_reports"] }
+
+[[bench]]
+name = "point_query"
+harness = false
+
+[lints]
+workspace = true
