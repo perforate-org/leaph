@@ -51,7 +51,7 @@ fn reads_the_landing_page_query() {
 fn spells_edges_the_cypher_way() {
     same_plan(
         "MATCH (a:P)-->(b)<--(c)--(d) RETURN d",
-        "MATCH (a:P)->(b)<-(c)-(d) RETURN d",
+        "MATCH DIFFERENT EDGES (a:P)->(b)<-(c)-(d) RETURN d",
     );
     same_plan("MATCH (a:P)<-->(b) RETURN b", "MATCH (a:P)<->(b) RETURN b");
     same_plan(
@@ -64,24 +64,39 @@ fn spells_edges_the_cypher_way() {
 fn reads_variable_length_ranges() {
     same_plan(
         "MATCH (a:P)-[:K*1..3]->(b) RETURN b",
-        "MATCH (a:P)-[:K]->{1,3}(b) RETURN b",
+        "MATCH DIFFERENT EDGES (a:P)-[:K]->{1,3}(b) RETURN b",
     );
     same_plan(
         "MATCH (a:P)-[:K*]->(b) RETURN b",
-        "MATCH (a:P)-[:K]->{1,}(b) RETURN b",
+        "MATCH DIFFERENT EDGES (a:P)-[:K]->{1,}(b) RETURN b",
     );
     same_plan(
         "MATCH (a:P)-[:K*2]->(b) RETURN b",
-        "MATCH (a:P)-[:K]->{2}(b) RETURN b",
+        "MATCH DIFFERENT EDGES (a:P)-[:K]->{2}(b) RETURN b",
     );
     same_plan(
         "MATCH (a:P)-[:K*..4]->(b) RETURN b",
-        "MATCH (a:P)-[:K]->{1,4}(b) RETURN b",
+        "MATCH DIFFERENT EDGES (a:P)-[:K]->{1,4}(b) RETURN b",
     );
     same_plan(
         "MATCH (a:P)-[:K*0..]->(b) RETURN b",
-        "MATCH (a:P)-[:K]->{0,}(b) RETURN b",
+        "MATCH DIFFERENT EDGES (a:P)-[:K]->{0,}(b) RETURN b",
     );
+}
+
+#[test]
+fn never_binds_one_relationship_twice() {
+    same_plan(
+        "MATCH (a:P)-[r]->(b)-[s]->(c) RETURN c",
+        "MATCH DIFFERENT EDGES (a:P)-[r]->(b)-[s]->(c) RETURN c",
+    );
+    // A query may still ask for repeatable elements.
+    same_plan(
+        "MATCH REPEATABLE ELEMENTS (a:P)-[r]->(b)-[s]->(c) RETURN c",
+        "MATCH (a:P)-[r]->(b)-[s]->(c) RETURN c",
+    );
+    let plan = block(parse_cypher("MATCH (a:P)-[r]->(b)-[s]->(c) RETURN c").unwrap());
+    assert!(explain(&plan).contains("DistinctEdges(r, s)"));
 }
 
 #[test]

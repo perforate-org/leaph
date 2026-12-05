@@ -398,6 +398,9 @@ impl<'a> Decoder<'a> {
             PlanOpWire::KeepBindings { bindings } => PlanOp::KeepBindings {
                 bindings: vec_rc_str(bindings),
             },
+            PlanOpWire::DistinctEdges { edges } => PlanOp::DistinctEdges {
+                edges: vec_rc_str(edges),
+            },
             PlanOpWire::UseGraph {
                 graph_name,
                 sub_plan,

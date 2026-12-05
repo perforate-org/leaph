@@ -60,6 +60,12 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
         // A projection keeps the row count and only narrows the binding table.
         PlanOp::KeepBindings { .. } => (input_rows, input_rows),
 
+        // Disjointness reads the edge identities already bound and keeps most rows.
+        PlanOp::DistinctEdges { edges } => (
+            input_rows * stats::COST_FILTER_PER_ROW * edges.len() as f64,
+            input_rows,
+        ),
+
         PlanOp::IndexScan { .. } => {
             let rows = 10.0;
             (

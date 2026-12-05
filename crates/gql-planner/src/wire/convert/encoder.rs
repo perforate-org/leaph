@@ -380,6 +380,9 @@ impl Encoder {
             PlanOp::KeepBindings { bindings } => PlanOpWire::KeepBindings {
                 bindings: vec_str(bindings),
             },
+            PlanOp::DistinctEdges { edges } => PlanOpWire::DistinctEdges {
+                edges: vec_str(edges),
+            },
             PlanOp::UseGraph {
                 graph_name,
                 sub_plan,
