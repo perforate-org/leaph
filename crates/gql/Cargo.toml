@@ -1,0 +1,62 @@
+[package]
+name = "leaph-gql"
+description = "ISO/IEC 39075 (GQL) parser, AST, type checker and validator"
+edition.workspace = true
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+include = [
+    "/src",
+    "/Cargo.toml",
+    "/README.md",
+]
+
+[dependencies]
+leaph-gql-keywords.workspace = true
+leaph-gql-macros.workspace = true
+leaph-gql-value.workspace = true
+ethnum.workspace = true
+f256 = { workspace = true, optional = true }
+half.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+rapidhash.workspace = true
+rust_decimal.workspace = true
+thiserror.workspace = true
+rkyv = { workspace = true, optional = true }
+
+[features]
+default = ["cmp", "join_hash", "i256", "u256", "f16", "f128", "f256", "decimal"]
+ast-rkyv-no-span = ["dep:rkyv", "leaph-gql-value/rkyv"]
+cmp = ["leaph-gql-value/cmp"]
+# Cypher-compat dialect constructs (list index/slice, STARTS/ENDS WITH, CONTAINS,
+# NODES/EDGES/LABELS, VALUE/EXISTS subqueries, and the `[NOT] IN` predicate over
+# both the `[v1, v2]` list form and the sql-compat `(v1, v2)` paren form).
+cypher = []
+join_hash = ["leaph-gql-value/join_hash"]
+i256 = ["leaph-gql-value/i256"]
+u256 = ["leaph-gql-value/u256"]
+f16 = ["leaph-gql-value/f16"]
+sql-compat = []
+f128 = ["leaph-gql-value/f128"]
+f256 = ["dep:f256", "leaph-gql-value/f256"]
+# Gleaph-specific GQL dialect (e.g. `SEARCH ... VECTOR INDEX ...` and edge `INLINE`).
+# Non-default: standard-GQL consumers do not need to enable it.
+gleaph = ["leaph-gql-keywords/gleaph"]
+# AST-based query formatter. Does not imply `gleaph`; format-only consumers
+# may enable it alone. Gleaph syntax formatting requires both `format` and `gleaph`.
+format = []
+decimal = ["leaph-gql-value/decimal"]
+# Canonical text (JSON / NDJSON) (de)serialization of `Value`: external-tag single-key
+# objects, decimal strings for wide numerics, base64 `Bytes`, order-preserving `Record`
+# with duplicate-key rejection, and `Extension` rejected (fail-closed).
+serde = ["leaph-gql-value/serde"]
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

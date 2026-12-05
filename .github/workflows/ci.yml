@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # rust-toolchain.toml is the only toolchain definition (nightly: `f128` needs it).
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: No crate reaches an Internet Computer dependency
+        run: scripts/check-dependency-direction.sh
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Every target compiles and passes the workspace lints
+        run: cargo clippy --workspace --all-targets
+      # The default build does not see these feature surfaces; the formatter once rotted unseen.
+      # They compile here; their lints are not clean yet (tightened step by step, as in Gleaph).
+      - name: Non-default feature surfaces compile
+        run: |
+          cargo check -p leaph-gql --all-targets --features gleaph,format,cypher,sql-compat
+          cargo check -p leaph-gql-planner --all-targets --features cypher,sql-compat
+      - name: Non-default feature surfaces that are clean pass the workspace lints
+        run: |
+          cargo clippy -p leaph-gql --all-targets --features ast-rkyv-no-span
+          cargo clippy -p leaph-gql-keywords --all-targets --features gleaph
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Tests
+        run: cargo test --workspace
+      - name: Tests with the dialect and formatter features
+        run: cargo test -p leaph-gql --features gleaph,format,cypher,sql-compat

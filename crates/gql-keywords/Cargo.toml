@@ -1,0 +1,19 @@
+[package]
+name = "leaph-gql-keywords"
+edition.workspace = true
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "GQL reserved and prereserved keywords (ISO/IEC 39075) and Gleaph dialect names, for the parser and proc macros"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# Qualified names of the Gleaph dialect functions (`dialect`).
+gleaph = []
+
+[lints]
+workspace = true
