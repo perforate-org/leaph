@@ -387,3 +387,13 @@ fn malformed_changes_are_refused() {
         assert!(matches!(err, SqlError::Unsupported { .. }), "{sql}: {err}");
     }
 }
+
+#[test]
+fn program_holds_the_lowered_statement() {
+    let sql = "SELECT name FROM person WHERE age > 30";
+    let program = leaph_sql::to_program(sql, &People).unwrap();
+    let block = program.transaction_activity.unwrap().body.unwrap();
+    assert!(block.next.is_empty());
+    assert_eq!(block.first, leaph_sql::to_gql(sql, &People).unwrap());
+    assert!(program.session_activity.is_empty());
+}

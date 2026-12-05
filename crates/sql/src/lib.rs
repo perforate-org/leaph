@@ -52,7 +52,8 @@ mod lower;
 pub use error::{Construct, SqlError};
 
 use graph_table::GraphTables;
-use leaph_gql::ast::Statement;
+use leaph_gql::ast::{GqlProgram, Statement, StatementBlock, TransactionActivity};
+use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::PhysicalPlan;
 use leaph_gql_planner::stats::GraphStats;
@@ -78,6 +79,31 @@ pub fn to_gql(sql: &str, schema: &dyn PropertySchema) -> Result<Statement, SqlEr
             found: others.len(),
         }),
     }
+}
+
+/// Lowers one SQL statement to a GQL program holding the statement, for a host whose GQL
+/// pipeline (authorization, validation, planning, execution) starts from a parsed program.
+///
+/// # Errors
+///
+/// Every error of [`to_gql`].
+pub fn to_program(sql: &str, schema: &dyn PropertySchema) -> Result<GqlProgram, SqlError> {
+    let statement = to_gql(sql, schema)?;
+    Ok(GqlProgram {
+        span: Span::DUMMY,
+        session_activity: Vec::new(),
+        transaction_activity: Some(TransactionActivity {
+            span: Span::DUMMY,
+            start: None,
+            body: Some(StatementBlock {
+                span: Span::DUMMY,
+                first: statement,
+                next: Vec::new(),
+            }),
+            end: None,
+        }),
+        doc_comments: Vec::new(),
+    })
 }
 
 /// Plans one SQL statement with the GQL planner.
