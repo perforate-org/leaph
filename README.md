@@ -1,5 +1,38 @@
 # leaph
 
-The GQL (ISO/IEC 39075) language crates shared by Gleaph and Oleaph.
+The GQL (ISO/IEC 39075) language crates shared by [Gleaph](https://github.com/perforate-org/gleaph)
+and Oleaph. *leaph* is what the two names have in common.
 
-Licensed under either of Apache License, Version 2.0 or MIT license at your option.
+| Crate                | Path                  | What it owns                                                                 |
+| -------------------- | --------------------- | ---------------------------------------------------------------------------- |
+| `leaph-gql`          | `crates/gql`          | Lexer, parser, AST, type checker, validator and formatter                    |
+| `leaph-gql-value`    | `crates/gql-value`    | `Value` and its comparison, hashing and binary encoding                      |
+| `leaph-gql-planner`  | `crates/gql-planner`  | Cost-based planner from the AST to a physical plan                           |
+| `leaph-gql-keywords` | `crates/gql-keywords` | Reserved and prereserved keywords, and the Gleaph dialect's qualified names  |
+| `leaph-gql-macros`   | `crates/gql-macros`   | `gql_extension!`, which registers a host's extension types and functions     |
+
+`leaph-gql-keywords` and `leaph-gql-macros` are internal to `leaph-gql`; depend on `leaph-gql`.
+
+Execution is not here: each database runs plans against its own storage.
+
+## Using it
+
+The crates are not published yet. Depend on them by git revision:
+
+```toml
+leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "<commit>" }
+```
+
+The toolchain is pinned nightly in `rust-toolchain.toml` (the `f128` feature needs it).
+
+## Status
+
+What the parser accepts is recorded in [`docs/syntax-support.md`](docs/syntax-support.md), and pinned
+by `crates/gql/tests/syntax_conformance.rs`. "ADR NNNN" in comments refers to Gleaph's
+[design records](https://github.com/perforate-org/gleaph/tree/main/design/adr), where these crates
+were developed until they moved here.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT)
+at your option.

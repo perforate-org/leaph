@@ -1,0 +1,37 @@
+[package]
+name = "leaph-gql-planner"
+description = "Cost-based planner from GQL ASTs to physical plans"
+edition.workspace = true
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+leaph-gql = { workspace = true, features = ["gleaph"] }
+rapidhash.workspace = true
+rkyv = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+
+[features]
+default = ["plan-wire"]
+plan-wire = [
+    "dep:rkyv",
+    "dep:thiserror",
+    "leaph-gql/ast-rkyv-no-span",
+    "leaph-gql/f128",
+    "leaph-gql/f256",
+]
+cypher = ["leaph-gql/cypher"]
+sql-compat = ["leaph-gql/sql-compat"]
+
+[dev-dependencies]
+criterion = { version = "0.8", features = ["html_reports"] }
+
+[[bench]]
+name = "planner_bench"
+harness = false
+
+[lints]
+workspace = true

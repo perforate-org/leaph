@@ -1,0 +1,21 @@
+[package]
+name = "leaph-gql-macros"
+description = "Proc macros for registering host extensions with leaph-gql"
+edition.workspace = true
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+leaph-gql-keywords.workspace = true
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "3", features = ["full"] }
+
+[lints]
+workspace = true
