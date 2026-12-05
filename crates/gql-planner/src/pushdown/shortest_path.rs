@@ -174,6 +174,12 @@ fn update_live_before_op(op: &PlanOp, live: &mut LiveBindings) {
             }
         }
         PlanOp::Filter { condition } => add_expr_vars_to_live(condition, live),
+        // Edge-disjointness compares the edges these variables bind, so they stay bound.
+        PlanOp::DistinctEdges { edges } => {
+            for edge in edges {
+                live.insert(edge.to_string());
+            }
+        }
         PlanOp::Sort { order_by } | PlanOp::TopK { order_by, .. } => {
             for item in &order_by.items {
                 add_expr_vars_to_live(&item.expr, live);

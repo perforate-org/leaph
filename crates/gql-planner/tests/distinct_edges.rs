@@ -106,3 +106,26 @@ fn shapes_it_cannot_check_are_refused() {
             .contains("quantified parenthesized path")
     );
 }
+
+/// The edges the operator compares stay bound: the expands that bind them emit their edge
+/// even when nothing after the match reads it.
+#[test]
+fn compared_edges_stay_bound() {
+    let emitted: Vec<bool> = ops("MATCH DIFFERENT EDGES (a:P)-[r:K]->(b)-[s:K]->(c) RETURN a")
+        .iter()
+        .filter_map(|op| {
+            if let PlanOp::Expand {
+                emit_edge_binding, ..
+            }
+            | PlanOp::ExpandFilter {
+                emit_edge_binding, ..
+            } = op
+            {
+                Some(*emit_edge_binding)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(emitted, [true, true]);
+}
