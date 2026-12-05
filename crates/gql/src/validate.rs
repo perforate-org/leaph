@@ -120,7 +120,7 @@ fn validate_statement_with_scope(
         // The changes are checked against the stored type when they are applied
         // ([`alter_graph_type`]); here only the name.
         #[cfg(feature = "gleaph")]
-        Statement::AlterGraphType(alter) => validate_drop_name(&alter.name, "ALTER GRAPH TYPE"),
+        Statement::AlterGraphType(alter) => validate_drop_name(alter.target.name(), "ALTER GRAPH"),
 
         // — DML (§13) —
         Statement::Insert(ins) => validate_insert(ins),

@@ -119,8 +119,12 @@ pub fn to_gql(sql: &str, schema: &dyn PropertySchema) -> Result<Statement, SqlEr
 ///
 /// Every error of [`to_gql`].
 pub fn to_program(sql: &str, schema: &dyn PropertySchema) -> Result<GqlProgram, SqlError> {
-    let statement = to_gql(sql, schema)?;
-    Ok(GqlProgram {
+    to_gql(sql, schema).map(program)
+}
+
+/// A GQL program of one statement.
+pub(crate) fn program(statement: Statement) -> GqlProgram {
+    GqlProgram {
         span: Span::DUMMY,
         session_activity: Vec::new(),
         transaction_activity: Some(TransactionActivity {
@@ -134,7 +138,7 @@ pub fn to_program(sql: &str, schema: &dyn PropertySchema) -> Result<GqlProgram, 
             end: None,
         }),
         doc_comments: Vec::new(),
-    })
+    }
 }
 
 /// Plans one SQL statement with the GQL planner.

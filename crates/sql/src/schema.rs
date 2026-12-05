@@ -12,9 +12,9 @@
 //! beside them.
 
 use leaph_gql::ast::{
-    EdgeEndpoint, EdgeTypeDef, ElementKind, ElementTypeRef, Expr, GraphTypeAlteration,
-    GraphTypeDefinition, GraphTypeElement, KeyLabelSet, Keyword, NodeTypeDef, PropertyDef,
-    ValueType,
+    AlterGraphTypeStatement, AlteredType, EdgeEndpoint, EdgeTypeDef, ElementKind, ElementTypeRef,
+    Expr, GqlProgram, GraphTypeAlteration, GraphTypeDefinition, GraphTypeElement, KeyLabelSet,
+    Keyword, NodeTypeDef, ObjectName, PropertyDef, Statement, ValueType,
 };
 use leaph_gql::token::Span;
 use leaph_gql::types::EdgeDirection;
@@ -87,6 +87,30 @@ impl SchemaChange {
                 None => Err(SqlError::UnknownTable(drop.table.clone())),
             },
         }
+    }
+}
+
+impl SchemaChange {
+    /// This change as the GQL program `ALTER GRAPH <graph> …`, which changes the type `graph`
+    /// has of its own; `definition` is that type as it is now (empty for a graph without one).
+    /// A statement with nothing to do (`IF NOT EXISTS` of a declared table) gives an `ALTER`
+    /// with no changes.
+    ///
+    /// # Errors
+    ///
+    /// Every error of [`Self::alterations`].
+    pub fn to_program(
+        &self,
+        graph: ObjectName,
+        definition: &GraphTypeDefinition,
+    ) -> Result<GqlProgram, SqlError> {
+        Ok(crate::program(Statement::AlterGraphType(
+            AlterGraphTypeStatement {
+                span: Span::DUMMY,
+                target: AlteredType::OfGraph(graph),
+                alterations: self.alterations(definition)?,
+            },
+        )))
     }
 }
 

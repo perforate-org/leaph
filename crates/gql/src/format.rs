@@ -2587,12 +2587,13 @@ impl Formatter<'_> {
             .iter()
             .map(|alteration| self.graph_type_alteration(alteration))
             .collect::<Result<Vec<_>, FormatError>>()?;
-        Ok(format!(
-            "{} {} {}",
-            self.kw("ALTER GRAPH TYPE"),
-            self.name(&alter.name),
-            alterations.join(", ")
-        ))
+        let target = match &alter.target {
+            AlteredType::Named(name) => {
+                format!("{} {}", self.kw("ALTER GRAPH TYPE"), self.name(name))
+            }
+            AlteredType::OfGraph(name) => format!("{} {}", self.kw("ALTER GRAPH"), self.name(name)),
+        };
+        Ok(format!("{target} {}", alterations.join(", ")))
     }
     #[cfg(feature = "gleaph")]
     fn graph_type_alteration(

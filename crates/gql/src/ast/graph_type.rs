@@ -395,9 +395,9 @@ pub struct RecordFieldType {
 
 // ──── Graph type changes (Gleaph extension) ────
 
-/// `ALTER GRAPH TYPE <name> <alteration> [, <alteration>]...`: changes a graph type in place, one
-/// difference at a time, instead of replacing it whole. A Gleaph extension: ISO GQL has no
-/// statement that changes a graph type.
+/// `ALTER GRAPH TYPE <name> <alteration> [, <alteration>]...`, or `ALTER GRAPH <name> …` for the
+/// type a graph has of its own: changes a graph type in place, one difference at a time, instead
+/// of replacing it whole. A Gleaph extension: ISO GQL has no statement that changes a graph type.
 #[cfg(feature = "gleaph")]
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
@@ -407,9 +407,36 @@ pub struct RecordFieldType {
 pub struct AlterGraphTypeStatement {
     #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(with = rkyv::with::Skip))]
     pub span: Span,
-    pub name: ObjectName,
-    /// The changes, applied in order; never empty.
+    pub target: AlteredType,
+    /// The changes, applied in order. Parsed text has at least one; a statement built by a front
+    /// end (SQL `CREATE TABLE IF NOT EXISTS` of a declared table) may have none.
     pub alterations: Vec<GraphTypeAlteration>,
+}
+
+/// Which graph type an `ALTER` changes.
+#[cfg(feature = "gleaph")]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum AlteredType {
+    /// `ALTER GRAPH TYPE <name>`: a named type, and every graph bound to it.
+    Named(ObjectName),
+    /// `ALTER GRAPH <name>`: the type the graph has of its own. A graph with no type gets one; a
+    /// graph bound to a named type is refused, since other graphs may share that type.
+    OfGraph(ObjectName),
+}
+
+#[cfg(feature = "gleaph")]
+impl AlteredType {
+    /// The type or graph name.
+    #[must_use]
+    pub const fn name(&self) -> &ObjectName {
+        match self {
+            Self::Named(name) | Self::OfGraph(name) => name,
+        }
+    }
 }
 
 /// One change to a graph type.
