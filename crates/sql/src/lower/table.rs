@@ -4,7 +4,7 @@ use leaph_gql::ast::{
     CmpOp, EdgePattern, Expr, ExprKind, GraphPattern, GraphTable, InsertEdgePattern, InsertElement,
     InsertNodePattern, InsertPathPattern, InsertStatement, IsOrColon, MatchStatement, NodePattern,
     ObjectName, PathFactor, PathPattern, PathPatternExpr, PathPrimary, PathTerm, PropertySetting,
-    SetItem, SetStatement, SimpleQueryStatement,
+    SearchStatement, SetItem, SetStatement, SimpleQueryStatement,
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
@@ -82,6 +82,8 @@ enum Source {
         graph: Option<ObjectName>,
         /// The pattern, with its own `WHERE`.
         pattern: GraphPattern,
+        /// The `SEARCH` that ranks the pattern's matches, when the operand has one.
+        search: Option<Box<SearchStatement>>,
         /// The `COLUMNS`, each with its name and the expression over the pattern's variables
         /// that computes it.
         columns: Vec<(String, Expr)>,
@@ -479,7 +481,7 @@ impl Table {
             return Err(SqlError::NotLabel(self.name));
         };
         let changes = change(self.variable.clone(), label.clone());
-        let mut parts = vec![self.into_match(filter, Presence::Required)];
+        let mut parts = self.into_match(filter, Presence::Required);
         parts.extend(changes);
         Ok(parts)
     }
@@ -750,15 +752,20 @@ impl Table {
 
     /// The `MATCH` that binds this table's rows, filtered by `filter`, inside `USE graph` when
     /// the query names the graph; `OPTIONAL MATCH` when the rows are [`Presence::Optional`].
+    ///
+    /// A graph table with a `SEARCH` is its `MATCH`, then the `SEARCH`, then `filter` as a
+    /// `FILTER`: the filter may read the search's score, which only the `SEARCH` binds.
     pub(crate) fn into_match(
         self,
         filter: Option<Expr>,
         presence: Presence,
-    ) -> SimpleQueryStatement {
-        let (graph, pattern) = match self.source {
-            Source::Label { label, graph, .. } => {
-                (graph, label_pattern(self.variable, label, filter))
-            }
+    ) -> Vec<SimpleQueryStatement> {
+        let (graph, pattern, after) = match self.source {
+            Source::Label { label, graph, .. } => (
+                graph,
+                label_pattern(self.variable, label, filter),
+                Vec::new(),
+            ),
             Source::Edge {
                 label,
                 graph,
@@ -768,12 +775,26 @@ impl Table {
             } => (
                 graph,
                 edge_pattern(&self.variable, label, [src, dst], filter),
+                Vec::new(),
             ),
             Source::Graph {
-                graph, mut pattern, ..
+                graph,
+                mut pattern,
+                search: None,
+                ..
             } => {
                 pattern.where_clause = both(pattern.where_clause, filter);
-                (graph, pattern)
+                (graph, pattern, Vec::new())
+            }
+            Source::Graph {
+                graph,
+                pattern,
+                search: Some(search),
+                ..
+            } => {
+                let mut after = vec![SimpleQueryStatement::Search(*search)];
+                after.extend(filter.map(super::filter_statement));
+                (graph, pattern, after)
             }
         };
         let matched = SimpleQueryStatement::Match(MatchStatement {
@@ -783,7 +804,9 @@ impl Table {
             pattern,
             yield_items: None,
         });
-        in_graph(graph, matched)
+        let mut parts = vec![in_graph(graph, matched)];
+        parts.extend(after);
+        parts
     }
 }
 
@@ -1039,6 +1062,7 @@ fn graph_source(table: &GraphTable) -> Result<Source, SqlError> {
     Ok(Source::Graph {
         graph: table.graph.clone(),
         pattern: table.pattern.clone(),
+        search: table.search.clone().map(Box::new),
         columns,
     })
 }

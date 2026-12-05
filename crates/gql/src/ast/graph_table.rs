@@ -5,6 +5,8 @@ use crate::token::Span;
 use super::catalog::ObjectName;
 use super::pattern::GraphPattern;
 use super::query::ReturnItem;
+#[cfg(feature = "gleaph")]
+use super::query::SearchStatement;
 
 /// The operand of a SQL/PGQ `GRAPH_TABLE ( … )` table function:
 /// `[graph [,]] MATCH <graph pattern> COLUMNS ( <item> [AS <name>], … )`.
@@ -21,6 +23,11 @@ pub struct GraphTable {
     pub graph: Option<ObjectName>,
     /// The `MATCH` graph pattern, including its `WHERE`.
     pub pattern: GraphPattern,
+    /// The Gleaph `SEARCH` that ranks the pattern's matches, written between the pattern and
+    /// `COLUMNS` as it is written between `MATCH` and `RETURN` in GQL; its score is a variable
+    /// the columns may read.
+    #[cfg(feature = "gleaph")]
+    pub search: Option<SearchStatement>,
     /// The `COLUMNS` list, in order.
     pub columns: Vec<ReturnItem>,
 }

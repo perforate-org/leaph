@@ -64,6 +64,46 @@ fn only_outer_filter() {
 }
 
 #[test]
+fn search_ranks_the_matches() {
+    same_plan(
+        "SELECT document_id, title, similarity \
+         FROM GRAPH_TABLE (knowledge \
+           MATCH (t IS Team WHERE t.name = 'Platform')<-[IS BELONGS_TO]-(p IS Person) \
+                 -[IS OWNS]->(d IS Document WHERE d.is_public = TRUE) \
+           SEARCH d IN (VECTOR INDEX document_embedding FOR $query LIMIT 5) SCORE AS similarity \
+           COLUMNS (ELEMENT_ID(d) AS document_id, d.title AS title, similarity)) \
+         ORDER BY similarity DESC",
+        "USE knowledge \
+         MATCH (t IS Team WHERE t.name = 'Platform')<-[IS BELONGS_TO]-(p IS Person) \
+               -[IS OWNS]->(d IS Document WHERE d.is_public = TRUE) \
+         SEARCH d IN (VECTOR INDEX document_embedding FOR $query LIMIT 5) SCORE AS similarity \
+         RETURN ELEMENT_ID(d) AS document_id, d.title AS title, similarity \
+         ORDER BY similarity DESC",
+    );
+}
+
+#[test]
+fn search_is_hybrid_and_filtered_after_by_score() {
+    same_plan(
+        "SELECT title FROM GRAPH_TABLE (MATCH (d:doc) \
+           SEARCH d IN (VECTOR INDEX e FOR $v, TEXT INDEX body FOR $q WEIGHT 0.5 LIMIT 10) \
+           SCORE AS s COLUMNS (d.title AS title, s)) \
+         WHERE s > 0.01",
+        "MATCH (d:doc) \
+         SEARCH d IN (VECTOR INDEX e FOR $v, TEXT INDEX body FOR $q WEIGHT 0.5 LIMIT 10) \
+         SCORE AS s FILTER WHERE s > 0.01 RETURN d.title AS title",
+    );
+}
+
+#[test]
+fn ordered_by_a_column_named_as_its_variable() {
+    same_plan(
+        "SELECT n FROM GRAPH_TABLE (MATCH (n:doc) COLUMNS (n)) ORDER BY n",
+        "MATCH (n:doc) RETURN n AS n ORDER BY n",
+    );
+}
+
+#[test]
 fn text_and_comments_are_not_cut() {
     same_plan(
         "SELECT 'GRAPH_TABLE (' AS x -- GRAPH_TABLE (\n /* GRAPH_TABLE ( */",

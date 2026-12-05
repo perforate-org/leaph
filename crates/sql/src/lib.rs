@@ -46,7 +46,8 @@
 //!
 //! What is lowered so far: one `SELECT` over labels (`graph.label` names the graph) joined by
 //! commas, `CROSS JOIN`, `[INNER] JOIN … ON` and `LEFT [OUTER] JOIN … ON`, or over one
-//! `GRAPH_TABLE ( [graph [,]] MATCH … COLUMNS ( … ) )`; with `WHERE`, `DISTINCT`, `GROUP BY`
+//! `GRAPH_TABLE ( [graph [,]] MATCH … [SEARCH …] COLUMNS ( … ) )`, whose Gleaph `SEARCH` ranks
+//! the matches by a vector index, or a vector and a text index fused, as it does in GQL; with `WHERE`, `DISTINCT`, `GROUP BY`
 //! over selected expressions, `HAVING`, the aggregates `count`, `sum`, `avg`, `min` and `max`,
 //! `ORDER BY`, `LIMIT` and `OFFSET`; `CASE`, `CAST`, `LIKE` (with the `cypher` feature) and
 //! `EXISTS`, `IN` and scalar subqueries; and `INSERT … VALUES`, `UPDATE` and `DELETE` on one
