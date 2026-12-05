@@ -2,11 +2,12 @@
 //!
 //! This crate provides:
 //! - A [`Value`] type covering all GQL standard scalar and constructed types,
-//!   with an [`ExtensionValue`](value::ExtensionValue) trait for platform-specific extensions.
+//!   with an [`ExtensionValue`] trait for platform-specific extensions.
 //! - An ISO-8601 temporal parser/formatter ([`temporal`]).
-//! - Core types ([`types`]) including [`LabelExpr`], [`Int256`], [`Uint256`], [`Decimal`].
+//! - Core types ([`types`]) including [`LabelExpr`](types::LabelExpr), [`Int256`](types::Int256),
+//!   [`Uint256`](types::Uint256), [`Decimal`](types::Decimal).
 //! - Value comparison ([`value::cmp::compare_values`]) supporting cross-width integers.
-//! - [`ExtensionValue::hash_join_key`](value::ExtensionValue::hash_join_key) for join-bucket / DISTINCT-style hashing (not `std::hash::Hash` on [`Value`]).
+//! - [`ExtensionValue::hash_join_key`] for join-bucket / DISTINCT-style hashing (not `std::hash::Hash` on [`Value`]).
 //!
 //! # Feature flags
 //!
@@ -23,7 +24,7 @@
 //! - `f128` -- Enables `Value::Float128` using `std::f128` (requires nightly).
 //! - `f256` -- Enables `Value::Float256` using the `f256` crate (large; opt-in, not default).
 //! - `serde` -- Enables canonical text (JSON / NDJSON) (de)serialization of
-//!   [`Value`](value::Value) via the `serde` traits (external-tag single-key objects,
+//!   [`Value`] via the `serde` traits (external-tag single-key objects,
 //!   decimal strings for wide numerics, base64 `Bytes`, order-preserving `Record`,
 //!   `Extension` rejected).
 //! - `ast-rkyv-no-span` -- Derives `rkyv::Archive` / `Serialize` / `Deserialize` for AST types and related
@@ -33,8 +34,8 @@
 //!   storage boundary). Use [`rkyv_from_wire_bytes`] for wire-format subslices and any buffer
 //!   whose alignment is not guaranteed (copies on wasm32 when needed; native fast path when
 //!   aligned).
-//!   rkyv-deserialized [`Value::Extension`](value::Value::Extension) wire bytes need a registered
-//!   [`ExtensionBinaryDecode`](value::ExtensionBinaryDecode) — see [`try_install_global_rkyv_extension_binary_decode`].
+//!   rkyv-deserialized [`Value::Extension`] wire bytes need a registered
+//!   [`ExtensionBinaryDecode`] — see [`try_install_global_rkyv_extension_binary_decode`].
 
 #![expect(
     clippy::allow_attributes,

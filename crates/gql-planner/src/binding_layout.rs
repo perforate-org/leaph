@@ -1,4 +1,4 @@
-//! Execution-time variable layout: stable slot indices for [`PlanRow`] bindings.
+//! Execution-time variable layout: stable slot indices for the executor's row bindings.
 //!
 //! Derived from plan ops so the graph executor can store rows as dense vectors instead
 //! of `BTreeMap` when variables are known statically.

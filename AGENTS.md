@@ -32,9 +32,9 @@ crate is clean, so it is removed then and never comes back. Lints are not silenc
 cargo fmt --all --check
 scripts/check-dependency-direction.sh
 cargo clippy --workspace --all-targets
-cargo check -p leaph-gql --all-targets --features gleaph,format,cypher,sql-compat
-cargo check -p leaph-gql-planner --all-targets --features cypher,sql-compat
-cargo clippy -p leaph-gql --all-targets --features ast-rkyv-no-span
+cargo clippy --workspace --all-targets --all-features
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 cargo test --workspace
-cargo test -p leaph-gql --features gleaph,format,cypher,sql-compat
+cargo test --workspace --all-features
 ```

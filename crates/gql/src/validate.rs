@@ -54,7 +54,7 @@ pub fn validate_with_seed(program: &GqlProgram, seed: Option<&SessionGraphSeed>)
 /// Schema-aware validation for the transaction block routed to one logical graph (ADR 0013).
 ///
 /// Promotes graph-type constraint violations from [`type_check`] (edge direction, endpoint
-/// constraints) to validation errors. Open-world [`NoSchema`] produces no schema failures.
+/// constraints) to validation errors. Open-world [`NoSchema`](crate::type_check::NoSchema) produces no schema failures.
 pub fn validate_block_schema_with_seed(
     block: &StatementBlock,
     seed: Option<&SessionGraphSeed>,

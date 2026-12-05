@@ -18,7 +18,7 @@ pub enum OutputBindingKind {
     Edge,
     /// A path binding (from a path variable).
     Path,
-    /// Already a GQL [`Value`] after `Project` (expressions, literals, etc.).
+    /// Already a GQL [`Value`](leaph_gql::Value) after `Project` (expressions, literals, etc.).
     Scalar,
     /// Kind is not known statically; inspect the runtime binding.
     Dynamic,

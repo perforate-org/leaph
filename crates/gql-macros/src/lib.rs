@@ -4,7 +4,7 @@ use proc_macro::TokenStream;
 
 mod gql_extension_impl;
 
-/// Declares vendor GQL extensions: wire [`ExtensionValue`](::leaph_gql::value::ExtensionValue)
+/// Declares vendor GQL extensions: wire `leaph_gql::value::ExtensionValue`
 /// types, binary decode tables, optional expression intrinsics, and optional path extensions.
 ///
 /// See `leaph_gql::extensions` module documentation for the DSL.

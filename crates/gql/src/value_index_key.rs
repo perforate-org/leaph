@@ -1,7 +1,7 @@
-//! Sortable property-index key encoding for [`Value`](crate::Value).
+//! Sortable property-index key encoding for [`Value`].
 //!
-//! [`Value::Path`] keys use [`INDEX_KEY_PATH`] and order consistently with
-//! [`crate::value::cmp::compare_values`] (same rules as [`PathElement`](crate::types::PathElement) comparison).
+//! [`Value::Path`] keys use the `INDEX_KEY_PATH` tag and order consistently with
+//! [`crate::value::cmp::compare_values`] (same rules as [`crate::types::PathElement`] comparison).
 
 use crate::Value;
 use crate::numeric_order::{NumericOrderError, normalized_numeric_parts};

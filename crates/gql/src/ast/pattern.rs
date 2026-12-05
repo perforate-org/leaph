@@ -8,7 +8,7 @@ use super::query::{GroupOrGroups, IsOrColon, PathOrPaths};
 // §16 — Graph pattern
 // ════════════════════════════════════════════════════════════════════════════════
 
-/// A graph pattern: [match-mode] <path-patterns> [KEEP <clause>] [WHERE <cond>]
+/// A graph pattern: `[match-mode] <path-patterns> [KEEP <clause>] [WHERE <cond>]`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -137,7 +137,7 @@ pub struct PathPatternExtension {
     pub expr: Expr,
 }
 
-/// A path pattern: [<var> =] [<prefix>] <path-expr> [<extension>]*
+/// A path pattern: `[<var> =] [<prefix>] <path-expr> [<extension>]*`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -228,7 +228,7 @@ pub enum SearchPrefix {
         mode: Option<PathMode>,
         path_keyword: Option<PathOrPaths>,
     },
-    /// ANY [k] — any single path, or any k paths.
+    /// `ANY [k]` — any single path, or any k paths.
     Any {
         k: Option<PathCount>,
         mode: Option<PathMode>,
@@ -244,13 +244,13 @@ pub enum SearchPrefix {
         mode: Option<PathMode>,
         path_keyword: Option<PathOrPaths>,
     },
-    /// SHORTEST <k> — up to k shortest paths.
+    /// `SHORTEST <k>` — up to k shortest paths.
     ShortestK {
         k: PathCount,
         mode: Option<PathMode>,
         path_keyword: Option<PathOrPaths>,
     },
-    /// SHORTEST <k> GROUP — shortest paths grouped.
+    /// `SHORTEST <k> GROUP` — shortest paths grouped.
     ShortestKGroup {
         k: PathCount,
         mode: Option<PathMode>,

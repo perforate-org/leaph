@@ -92,7 +92,7 @@ pub struct ExplainAuthorizationStatement {
 // §12 — DDL statements
 // ════════════════════════════════════════════════════════════════════════════════
 
-/// CREATE SCHEMA [IF NOT EXISTS] <name>
+/// `CREATE SCHEMA [IF NOT EXISTS] <name>`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -105,7 +105,7 @@ pub struct CreateSchemaStatement {
     pub name: ObjectName,
 }
 
-/// DROP SCHEMA [IF EXISTS] <name>
+/// `DROP SCHEMA [IF EXISTS] <name>`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -118,7 +118,7 @@ pub struct DropSchemaStatement {
     pub name: ObjectName,
 }
 
-/// CREATE [PROPERTY] GRAPH [IF NOT EXISTS] [OR REPLACE] <name> ...
+/// `CREATE [PROPERTY] GRAPH [IF NOT EXISTS] [OR REPLACE] <name> ...`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -149,14 +149,14 @@ pub struct CreateGraphStatement {
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
 )]
 pub enum GraphTypeSpec {
-    /// ANY [PROPERTY] [GRAPH] — open graph type (accepts any schema).
+    /// `ANY [PROPERTY] [GRAPH]` — open graph type (accepts any schema).
     Any {
         property_keyword: bool,
         graph_keyword: bool,
     },
-    /// LIKE <graph-expression> — type derived from another graph.
+    /// `LIKE <graph-expression>` — type derived from another graph.
     Like(ObjectName),
-    /// TYPED <graph-type-name> / :: <graph-type-name>
+    /// `TYPED <graph-type-name> / :: <graph-type-name>`
     Typed {
         name: ObjectName,
         typed_keyword: bool,
@@ -165,7 +165,7 @@ pub enum GraphTypeSpec {
     Inline(GraphTypeDefinition),
 }
 
-/// DROP [PROPERTY] GRAPH [IF EXISTS] <name>
+/// `DROP [PROPERTY] GRAPH [IF EXISTS] <name>`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -179,7 +179,7 @@ pub struct DropGraphStatement {
     pub name: ObjectName,
 }
 
-/// CREATE [PROPERTY] GRAPH TYPE [IF NOT EXISTS] [OR REPLACE] <name> AS <definition>
+/// `CREATE [PROPERTY] GRAPH TYPE [IF NOT EXISTS] [OR REPLACE] <name> AS <definition>`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -245,7 +245,7 @@ impl CreateGraphTypeStatement {
     }
 }
 
-/// DROP [PROPERTY] GRAPH TYPE [IF EXISTS] <name>
+/// `DROP [PROPERTY] GRAPH TYPE [IF EXISTS] <name>`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -263,7 +263,7 @@ pub struct DropGraphTypeStatement {
 // §13 — Data modification statements
 // ════════════════════════════════════════════════════════════════════════════════
 
-/// INSERT <insert-graph-pattern>
+/// `INSERT <insert-graph-pattern>`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -423,7 +423,7 @@ pub enum RemoveItem {
     },
 }
 
-/// DELETE [DETACH | NODETACH] <variable-list>
+/// `DELETE [DETACH | NODETACH] <variable-list>`
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",

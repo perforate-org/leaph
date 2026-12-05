@@ -60,7 +60,7 @@ pub fn parse_local_time(s: &str) -> Option<u64> {
     parse_time(s)
 }
 
-/// Parse "YYYY-MM-DDTHH:MM:SS[.frac][Z|+HH:MM|-HH:MM]" -> (`unix_seconds`, `subsec_nanos`).
+/// Parse `YYYY-MM-DDTHH:MM:SS[.frac][Z|+HH:MM|-HH:MM]` -> (`unix_seconds`, `subsec_nanos`).
 ///
 /// Returns UTC-normalized seconds. For local datetimes (no timezone suffix),
 /// the result is treated as UTC.
@@ -106,7 +106,7 @@ pub fn parse_local_datetime(s: &str) -> Option<(i64, u32)> {
     Some((total_secs, subsec))
 }
 
-/// Parse "YYYY-MM-DDTHH:MM:SS[.frac][+HH:MM|-HH:MM|Z]" as a zoned datetime.
+/// Parse `YYYY-MM-DDTHH:MM:SS[.frac][+HH:MM|-HH:MM|Z]` as a zoned datetime.
 /// Returns (`unix_seconds_utc`, `subsec_nanos`, `tz_offset_seconds`).
 #[must_use]
 pub fn parse_zoned_datetime(s: &str) -> Option<(i64, u32, i32)> {
@@ -129,7 +129,7 @@ pub fn parse_zoned_datetime(s: &str) -> Option<(i64, u32, i32)> {
     Some((total_secs, subsec, offset_secs as i32))
 }
 
-/// Parse "HH:MM:SS[.frac][+HH:MM|-HH:MM|Z]" as a zoned time.
+/// Parse `HH:MM:SS[.frac][+HH:MM|-HH:MM|Z]` as a zoned time.
 /// Returns (`nanos_since_midnight_local`, `tz_offset_seconds`).
 #[must_use]
 pub fn parse_zoned_time(s: &str) -> Option<(u64, i32)> {
@@ -139,7 +139,7 @@ pub fn parse_zoned_time(s: &str) -> Option<(u64, i32)> {
     Some((nanos, offset_secs as i32))
 }
 
-/// Parse ISO-8601 duration "P[nY][nM][nD][T[nH][nM][nS]]" -> (months, nanos).
+/// Parse ISO-8601 duration `P[nY][nM][nD][T[nH][nM][nS]]` -> (months, nanos).
 #[must_use]
 pub fn parse_duration(s: &str) -> Option<(i32, i64)> {
     let b = s.as_bytes();
