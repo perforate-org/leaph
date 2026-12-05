@@ -1,0 +1,209 @@
+//! A Cypher query plans exactly as the GQL that means the same.
+
+#![cfg(feature = "opencypher")]
+#![expect(
+    clippy::unwrap_used,
+    reason = "the helpers fail the test that calls them by panicking"
+)]
+
+use leaph_gql::ast::StatementBlock;
+use leaph_gql::parser::{parse, parse_cypher};
+use leaph_gql_planner::{build_block_plan, explain_plan};
+
+fn block(program: leaph_gql::ast::GqlProgram) -> StatementBlock {
+    program.transaction_activity.unwrap().body.unwrap()
+}
+
+fn explain(block: &StatementBlock) -> String {
+    explain_plan(&build_block_plan(block, None).unwrap())
+}
+
+/// `cypher` plans exactly as `gql` does.
+fn same_plan(cypher: &str, gql: &str) {
+    let from_cypher = block(parse_cypher(cypher).unwrap());
+    let from_gql = block(parse(gql).unwrap());
+    assert_eq!(explain(&from_cypher), explain(&from_gql), "{cypher}");
+}
+
+/// `cypher` is refused with an error that says `why`.
+fn refused(cypher: &str, why: &str) {
+    let error = parse_cypher(cypher).unwrap_err().to_string();
+    assert!(error.contains(why), "{cypher}: {error}");
+}
+
+#[test]
+fn reads_the_landing_page_query() {
+    same_plan(
+        "MATCH (t:Team {name: 'Platform'})<-[:BELONGS_TO]-(p:Person)-[:OWNS]->(d:Document)
+         WHERE d.is_public = true
+         SEARCH d IN (VECTOR INDEX document_embedding FOR $query LIMIT 5) SCORE AS similarity
+         RETURN elementId(d) AS document_id, d.title AS title, similarity
+         ORDER BY similarity DESC",
+        "MATCH (t:Team {name: 'Platform'})<-[:BELONGS_TO]-(p:Person)-[:OWNS]->(d:Document)
+         WHERE d.is_public = TRUE
+         SEARCH d IN (VECTOR INDEX document_embedding FOR $query LIMIT 5) SCORE AS similarity
+         RETURN ELEMENT_ID(d) AS document_id, d.title AS title, similarity
+         ORDER BY similarity DESC",
+    );
+}
+
+#[test]
+fn spells_edges_the_cypher_way() {
+    same_plan(
+        "MATCH (a:P)-->(b)<--(c)--(d) RETURN d",
+        "MATCH (a:P)->(b)<-(c)-(d) RETURN d",
+    );
+    same_plan("MATCH (a:P)<-->(b) RETURN b", "MATCH (a:P)<->(b) RETURN b");
+    same_plan(
+        "MATCH (a:P)-[r:K|L]-(b) RETURN r",
+        "MATCH (a:P)-[r:K|L]-(b) RETURN r",
+    );
+}
+
+#[test]
+fn reads_variable_length_ranges() {
+    same_plan(
+        "MATCH (a:P)-[:K*1..3]->(b) RETURN b",
+        "MATCH (a:P)-[:K]->{1,3}(b) RETURN b",
+    );
+    same_plan(
+        "MATCH (a:P)-[:K*]->(b) RETURN b",
+        "MATCH (a:P)-[:K]->{1,}(b) RETURN b",
+    );
+    same_plan(
+        "MATCH (a:P)-[:K*2]->(b) RETURN b",
+        "MATCH (a:P)-[:K]->{2}(b) RETURN b",
+    );
+    same_plan(
+        "MATCH (a:P)-[:K*..4]->(b) RETURN b",
+        "MATCH (a:P)-[:K]->{1,4}(b) RETURN b",
+    );
+    same_plan(
+        "MATCH (a:P)-[:K*0..]->(b) RETURN b",
+        "MATCH (a:P)-[:K]->{0,}(b) RETURN b",
+    );
+}
+
+#[test]
+fn reads_shortest_paths() {
+    same_plan(
+        "MATCH p = shortestPath((a:P {name: 'a'})-[:K*]->(b:P {name: 'b'})) RETURN p",
+        "MATCH p = ANY SHORTEST (a:P {name: 'a'})-[:K]->{1,}(b:P {name: 'b'}) RETURN p",
+    );
+}
+
+#[test]
+fn joins_labels_with_colons() {
+    same_plan("MATCH (n:A:B) RETURN n", "MATCH (n:A&B) RETURN n");
+    same_plan(
+        "MATCH (n:A) WHERE n:B:C RETURN n",
+        "MATCH (n:A) WHERE n:B&C RETURN n",
+    );
+}
+
+#[test]
+fn reads_double_quoted_strings() {
+    same_plan(
+        r#"MATCH (n:P {name: "it's"}) RETURN n"#,
+        "MATCH (n:P {name: 'it''s'}) RETURN n",
+    );
+}
+
+#[test]
+fn chains_with_as_next() {
+    same_plan(
+        "MATCH (n:P) WITH n.city AS city, count(*) AS c WHERE c > 1
+         RETURN city, c ORDER BY c DESC SKIP 1 LIMIT 10",
+        "MATCH (n:P) RETURN n.city AS city, count(*) AS c
+         NEXT FILTER c > 1 RETURN city, c ORDER BY c DESC OFFSET 1 LIMIT 10",
+    );
+    same_plan(
+        "MATCH (n:P) WITH n MATCH (n)-[:K]->(m) RETURN m",
+        "MATCH (n:P) RETURN n NEXT MATCH (n)-[:K]->(m) RETURN m",
+    );
+}
+
+#[test]
+fn unwinds_as_for() {
+    same_plan(
+        "UNWIND [1, 2, 3] AS x RETURN x",
+        "FOR x IN [1, 2, 3] RETURN x",
+    );
+}
+
+#[test]
+fn joins_unions() {
+    same_plan(
+        "MATCH (n:P) RETURN n.a AS a UNION ALL MATCH (n:Q) RETURN n.a AS a",
+        "MATCH (n:P) RETURN n.a AS a UNION ALL MATCH (n:Q) RETURN n.a AS a",
+    );
+    same_plan(
+        "MATCH (n:P) RETURN n.a AS a UNION MATCH (n:Q) RETURN n.a AS a",
+        "MATCH (n:P) RETURN n.a AS a UNION MATCH (n:Q) RETURN n.a AS a",
+    );
+}
+
+#[test]
+fn renames_functions() {
+    same_plan(
+        "MATCH (n:P)-[r]->(m) RETURN toUpper(n.name) AS u, toLower(n.name) AS l, \
+         type(r) AS t, startNode(r) AS s, endNode(r) AS e, collect(m.name) AS names, \
+         toInteger(n.age) AS i, toString(n.age) AS s2, toFloat(n.age) AS f",
+        "MATCH (n:P)-[r]->(m) RETURN UPPER(n.name) AS u, LOWER(n.name) AS l, \
+         LABEL(r) AS t, SOURCE(r) AS s, DESTINATION(r) AS e, COLLECT_LIST(m.name) AS names, \
+         CAST(n.age AS INT) AS i, CAST(n.age AS STRING) AS s2, CAST(n.age AS FLOAT) AS f",
+    );
+}
+
+#[test]
+fn creates_as_insert() {
+    same_plan(
+        "MATCH (a:P {name: 'a'}), (b:P {name: 'b'}) CREATE (a)-[:K {w: 1}]->(b)",
+        "MATCH (a:P {name: 'a'}), (b:P {name: 'b'}) INSERT (a)-[:K {w: 1}]->(b)",
+    );
+    same_plan("CREATE (n:P:Q {name: 'a'})", "INSERT (n:P&Q {name: 'a'})");
+}
+
+#[test]
+fn sets_removes_and_deletes() {
+    same_plan(
+        "MATCH (n:P) SET n.a = 1, n += {b: 2, c: 'x'}, n:Q:R",
+        "MATCH (n:P) SET n.a = 1, n.b = 2, n.c = 'x', n:Q, n:R",
+    );
+    same_plan("MATCH (n:P) SET n = {a: 1}", "MATCH (n:P) SET n = {a: 1}");
+    same_plan(
+        "MATCH (n:P) REMOVE n.a, n:Q:R",
+        "MATCH (n:P) REMOVE n.a, n:Q, n:R",
+    );
+    same_plan("MATCH (n:P) DETACH DELETE n", "MATCH (n:P) DETACH DELETE n");
+    same_plan("MATCH (n:P) DELETE n", "MATCH (n:P) DELETE n");
+}
+
+#[test]
+fn refuses_what_it_does_not_read() {
+    refused("MERGE (n:P {name: 'a'})", "MERGE");
+    refused("CALL db.labels()", "CALL");
+    refused("MATCH (n) FOREACH (x IN [1] | SET n.a = x)", "FOREACH");
+    refused("MATCH (n) RETURN id(n)", "elementId");
+    refused("MATCH (n:P)", "must end with RETURN");
+    refused("MATCH (n:P) SET n += $map", "map literal");
+    refused(
+        "MATCH (n:P) WITH n RETURN n UNION MATCH (n:Q) RETURN n",
+        "WITH inside a UNION",
+    );
+    refused("MATCH (n:P*2) RETURN n", "not a node");
+}
+
+#[test]
+fn plans_a_create_that_returns() {
+    let program = parse_cypher("CREATE (n:P {name: 'a'}) RETURN n.name AS name").unwrap();
+    explain(&block(program));
+}
+
+#[test]
+fn keeps_line_and_block_comments() {
+    same_plan(
+        "// people\nMATCH (n:P) /* all of them */ RETURN n",
+        "MATCH (n:P) RETURN n",
+    );
+}

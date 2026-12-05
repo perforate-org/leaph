@@ -20,6 +20,8 @@ fn normalize_doc_comment_text(text: &str) -> String {
 }
 
 mod clause;
+#[cfg(feature = "opencypher")]
+mod cypher;
 mod ddl;
 pub(crate) mod expr;
 #[cfg(feature = "sql-pgq")]
@@ -30,6 +32,8 @@ mod session;
 mod statement;
 mod types;
 
+#[cfg(feature = "opencypher")]
+pub use cypher::parse_cypher;
 pub use helpers::{Parser, is_prereserved_keyword, is_reserved_keyword};
 
 /// The result of parsing with comment preservation.

@@ -36,6 +36,10 @@ cmp = ["leaph-gql-value/cmp"]
 # NODES/EDGES/LABELS, VALUE/EXISTS subqueries, and the `[NOT] IN` predicate over
 # both the `[v1, v2]` list form and the sql-compat `(v1, v2)` paren form).
 cypher = []
+# openCypher as a second source language: `parser::parse_cypher` reads a Cypher query into the
+# same GQL AST, so it plans exactly as the GQL that means the same. Implies `cypher`, whose
+# constructs Cypher shares.
+opencypher = ["cypher"]
 join_hash = ["leaph-gql-value/join_hash"]
 i256 = ["leaph-gql-value/i256"]
 u256 = ["leaph-gql-value/u256"]

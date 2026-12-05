@@ -33,6 +33,9 @@ struct ElementPatternParts {
     properties: Vec<PropertySetting>,
     /// Inline `WHERE` predicate.
     where_clause: Option<Box<Expr>>,
+    /// Cypher's variable-length range (`*1..3`), which Cypher writes inside an edge's brackets
+    /// where GQL quantifies the edge after them. Always `None` in GQL.
+    range: Option<PathQuantifier>,
 }
 
 impl Parser<'_> {
@@ -164,11 +167,18 @@ impl Parser<'_> {
         // Optional path variable declaration: `var =`
         let variable = self.try_parse_path_variable_decl();
 
-        // Optional prefix (path mode or search prefix).
-        let prefix = self.parse_path_pattern_prefix()?;
-
-        // The path pattern expression itself.
-        let expr = self.parse_path_pattern_expr()?;
+        let (prefix, expr) = if let Some(search) = self.eat_cypher_shortest_path() {
+            // Cypher's `shortestPath( … )` is GQL's `ANY SHORTEST …`.
+            let expr = self.parse_path_pattern_expr()?;
+            self.expect_token(&Token::RParen)?;
+            (Some(PathPatternPrefix::Search(search)), expr)
+        } else {
+            // Optional prefix (path mode or search prefix), then the path pattern expression.
+            (
+                self.parse_path_pattern_prefix()?,
+                self.parse_path_pattern_expr()?,
+            )
+        };
 
         let mut extensions = Vec::new();
         loop {
@@ -187,6 +197,30 @@ impl Parser<'_> {
             expr,
             extensions,
         })
+    }
+
+    /// Consumes Cypher's `shortestPath(` or `allShortestPaths(` and returns the GQL search prefix
+    /// that means the same.
+    fn eat_cypher_shortest_path(&mut self) -> Option<SearchPrefix> {
+        if !self.is_cypher() || self.peek_ahead(1) != Some(&Token::LParen) {
+            return None;
+        }
+        let search = if self.at_keyword("shortestPath") {
+            SearchPrefix::AnyShortest {
+                mode: None,
+                path_keyword: None,
+            }
+        } else if self.at_keyword("allShortestPaths") {
+            SearchPrefix::AllShortest {
+                mode: None,
+                path_keyword: None,
+            }
+        } else {
+            return None;
+        };
+        self.advance();
+        self.advance();
+        Some(search)
     }
 
     fn try_parse_path_pattern_extension_start(&mut self) -> bool {
@@ -470,6 +504,19 @@ impl Parser<'_> {
     /// Parses a path factor: pathPrimary [quantifier | '?']
     fn parse_path_factor(&mut self) -> Result<PathFactor, GqlError> {
         let start = self.save();
+        // A Cypher edge quantifies itself inside its brackets.
+        if self.is_cypher() && self.at_full_edge_start() {
+            let (edge, range) = self.parse_full_edge_pattern_with_range()?;
+            let quantifier = match range {
+                Some(range) => Some(range),
+                None => self.try_parse_quantifier()?,
+            };
+            return Ok(PathFactor {
+                span: self.span_since(start),
+                primary: PathPrimary::Edge(edge),
+                quantifier,
+            });
+        }
         let primary = self.parse_path_primary()?;
         let quantifier = self.try_parse_quantifier()?;
         Ok(PathFactor {
@@ -595,7 +642,11 @@ impl Parser<'_> {
             label,
             properties,
             where_clause,
+            range,
         } = self.parse_element_pattern_filler()?;
+        if range.is_some() {
+            return Err(self.error("a variable-length range quantifies a relationship, not a node"));
+        }
         self.expect_token(&Token::RParen)?;
 
         Ok(NodePattern {
@@ -625,6 +676,12 @@ impl Parser<'_> {
             (None, None)
         };
 
+        let range = if self.is_cypher() && self.at_token(&Token::Star) {
+            Some(self.parse_cypher_range()?)
+        } else {
+            None
+        };
+
         // Optional predicate: WHERE or {properties}.
         let mut properties = vec![];
         let mut where_clause = None;
@@ -641,7 +698,39 @@ impl Parser<'_> {
             label,
             properties,
             where_clause,
+            range,
         })
+    }
+
+    /// Parses Cypher's variable-length range after `*` into the GQL quantifier that means the
+    /// same: `*` is `{1,}`, `*n` is `{n}`, `*n..` is `{n,}`, `*..m` is `{1,m}` and `*n..m` is
+    /// `{n,m}`.
+    fn parse_cypher_range(&mut self) -> Result<PathQuantifier, GqlError> {
+        self.expect_token(&Token::Star)?;
+        let lower = self.try_unsigned_int()?;
+        if !self.eat_token(&Token::RangeDots) {
+            return Ok(lower.map_or(
+                PathQuantifier::Range {
+                    lower: 1,
+                    upper: None,
+                },
+                PathQuantifier::Fixed,
+            ));
+        }
+        let upper = self.try_unsigned_int()?;
+        Ok(PathQuantifier::Range {
+            lower: lower.unwrap_or(1),
+            upper,
+        })
+    }
+
+    /// Parses an unsigned integer when one is next.
+    fn try_unsigned_int(&mut self) -> Result<Option<u64>, GqlError> {
+        if matches!(self.peek(), Some(Token::Int(_))) {
+            self.expect_unsigned_int().map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     /// Tries to parse an element variable (non-reserved identifier).
@@ -732,6 +821,17 @@ impl Parser<'_> {
     /// Re-parses a full edge pattern, correctly resolving direction from
     /// the combination of opening and closing tokens.
     pub fn parse_full_edge_pattern(&mut self) -> Result<EdgePattern, GqlError> {
+        let (edge, range) = self.parse_full_edge_pattern_with_range()?;
+        if range.is_some() {
+            return Err(self.error("a variable-length range is not allowed here"));
+        }
+        Ok(edge)
+    }
+
+    /// Parses a full edge pattern with the Cypher variable-length range its brackets may hold.
+    fn parse_full_edge_pattern_with_range(
+        &mut self,
+    ) -> Result<(EdgePattern, Option<PathQuantifier>), GqlError> {
         let start = self.save();
         let opening = self.advance().clone();
         let ElementPatternParts {
@@ -740,12 +840,13 @@ impl Parser<'_> {
             label,
             properties,
             where_clause,
+            range,
         } = self.parse_element_pattern_filler()?;
 
         let closing = self.advance().clone();
         let direction = Self::resolve_edge_direction(&opening, &closing)?;
 
-        Ok(EdgePattern {
+        let edge = EdgePattern {
             span: self.span_since(start),
             direction,
             variable,
@@ -753,7 +854,8 @@ impl Parser<'_> {
             label,
             properties,
             where_clause,
-        })
+        };
+        Ok((edge, range))
     }
 
     /// Resolves the edge direction from the combination of opening and closing
@@ -837,11 +939,17 @@ impl Parser<'_> {
     /// Parses label AND: `a & b`
     fn parse_label_and(&mut self) -> Result<LabelExpr, GqlError> {
         let mut left = self.parse_label_not()?;
-        while self.eat_token(&Token::Ampersand) {
+        while self.eat_label_conjunction() {
             let right = self.parse_label_not()?;
             left = LabelExpr::And(Box::new(left), Box::new(right));
         }
         Ok(left)
+    }
+
+    /// Consumes the operator that joins two labels an element must both carry: `&`, which Cypher
+    /// also spells `:` (`:A:B`).
+    pub(crate) fn eat_label_conjunction(&mut self) -> bool {
+        self.eat_token(&Token::Ampersand) || (self.is_cypher() && self.eat_token(&Token::Colon))
     }
 
     /// Parses label NOT: `!a`
@@ -1016,7 +1124,7 @@ impl Parser<'_> {
     /// Parses a comma-separated or `&`-separated label list for INSERT.
     fn parse_insert_label_list(&mut self) -> Result<Vec<String>, GqlError> {
         let mut labels = vec![self.expect_ident()?];
-        while self.eat_token(&Token::Ampersand) {
+        while self.eat_label_conjunction() {
             labels.push(self.expect_ident()?);
         }
         Ok(labels)
