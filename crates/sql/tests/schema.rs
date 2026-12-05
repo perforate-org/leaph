@@ -1,0 +1,291 @@
+//! SQL DDL as changes to the graph's schema, and those changes as GQL graph types.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "the helpers fail the test that calls them by panicking"
+)]
+
+use leaph_gql::ast::{GraphTypeDefinition, ValueType};
+use leaph_gql::token::Span;
+use leaph_gql::type_check::{GraphTypePropertySchema, NoSchema, PropertySchema};
+use leaph_sql::schema::{
+    ColumnDefault, Generated, Mode, Nullability, OnDelete, OnExisting, OnMissing, SchemaChange,
+    Shape, Storage, Table, Uniqueness,
+};
+use leaph_sql::{Construct, Lowered, SqlError};
+
+/// The schema change `sql` makes, read against `schema`.
+fn change_in(sql: &str, schema: &dyn PropertySchema) -> SchemaChange {
+    let Lowered::Schema(change) = leaph_sql::lower(sql, schema).unwrap() else {
+        panic!("{sql} is not a schema change");
+    };
+    change
+}
+
+/// The table `sql` creates.
+fn created(sql: &str) -> Table {
+    let SchemaChange::CreateTable(table) = change_in(sql, &NoSchema) else {
+        panic!("{sql} creates no table");
+    };
+    table
+}
+
+/// The schema a graph type made of `tables` gives.
+fn schema_of(tables: &[Table]) -> GraphTypePropertySchema {
+    GraphTypePropertySchema::try_from_definition(&GraphTypeDefinition {
+        span: Span::DUMMY,
+        elements: tables.iter().flat_map(Table::graph_type_elements).collect(),
+    })
+    .unwrap()
+}
+
+/// The construct `sql` is refused for.
+fn refused(sql: &str) -> Construct {
+    match leaph_sql::lower(sql, &NoSchema) {
+        Err(SqlError::Unsupported { construct, .. }) => construct,
+        other => panic!("{sql}: expected Unsupported, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_vertex_table_declares_typed_columns_and_its_key() {
+    let table = created(
+        "CREATE TABLE Person (
+           email text PRIMARY KEY,
+           name text NOT NULL,
+           age int4 UNIQUE,
+           plan text DEFAULT 'free'
+         ) STRICT",
+    );
+    assert_eq!(table.name(), "person", "an unquoted name is stored folded");
+    assert_eq!(table.shape(), &Shape::Vertex);
+    assert_eq!(table.mode(), Mode::Strict);
+    assert_eq!(table.existing(), OnExisting::Refuse);
+    assert_eq!(table.primary_key(), Some("email"));
+    let columns = table.columns();
+    let names: Vec<&str> = columns
+        .iter()
+        .map(leaph_sql::schema::Column::name)
+        .collect();
+    assert_eq!(names, ["email", "name", "age", "plan"]);
+    let [email, name, age, plan] = columns else {
+        panic!("four columns");
+    };
+    assert_eq!(email.nullability(), Nullability::NotNull);
+    assert_eq!(email.uniqueness(), Uniqueness::Unique);
+    assert_eq!(name.nullability(), Nullability::NotNull);
+    assert_eq!(name.uniqueness(), Uniqueness::Shared);
+    assert!(matches!(age.value_type(), ValueType::Int32 { .. }));
+    assert_eq!(age.uniqueness(), Uniqueness::Unique);
+    assert!(matches!(plan.default(), Some(ColumnDefault::Value(_))));
+    assert_eq!(plan.storage(), Storage::Record);
+}
+
+#[test]
+fn a_table_level_primary_key_names_one_of_the_columns() {
+    let table = created(r#"CREATE TABLE IF NOT EXISTS "Tag" (name text, PRIMARY KEY (NAME))"#);
+    assert_eq!(table.name(), "Tag", "a quoted name keeps its case");
+    assert_eq!(table.existing(), OnExisting::Keep);
+    assert_eq!(table.primary_key(), Some("name"));
+    let [name] = table.columns() else {
+        panic!("one column");
+    };
+    assert_eq!(name.nullability(), Nullability::NotNull);
+    assert_eq!(name.uniqueness(), Uniqueness::Unique);
+}
+
+#[test]
+fn serial_and_random_uuid_defaults_are_generated_by_the_host() {
+    let table = created(
+        "CREATE TABLE ticket (n bigserial PRIMARY KEY, code text DEFAULT gen_random_uuid())",
+    );
+    let [number, code] = table.columns() else {
+        panic!("two columns");
+    };
+    assert!(matches!(number.value_type(), ValueType::Int64 { .. }));
+    assert_eq!(
+        number.default(),
+        Some(&ColumnDefault::Generated(Generated::Serial))
+    );
+    assert_eq!(
+        code.default(),
+        Some(&ColumnDefault::Generated(Generated::RandomUuid))
+    );
+}
+
+#[test]
+fn an_edge_table_declares_its_endpoints_and_inline_columns() {
+    let table = created(
+        "CREATE EDGE TABLE follows (
+           FROM person TO person,
+           FROM person TO company,
+           since date STORAGE INLINE NOT NULL,
+           note text
+         ) ON DELETE CASCADE",
+    );
+    let Shape::Edge(edge) = table.shape() else {
+        panic!("an edge table");
+    };
+    let pairs: Vec<(&str, &str)> = edge
+        .connections()
+        .iter()
+        .map(|connection| (connection.from(), connection.to()))
+        .collect();
+    assert_eq!(pairs, [("person", "person"), ("person", "company")]);
+    assert_eq!(edge.on_delete(), OnDelete::Cascade);
+    assert_eq!(table.mode(), Mode::Open);
+    let [since, note] = table.columns() else {
+        panic!("two columns");
+    };
+    assert_eq!(since.storage(), Storage::Inline);
+    assert_eq!(since.nullability(), Nullability::NotNull);
+    assert_eq!(note.storage(), Storage::Record);
+}
+
+#[test]
+fn tables_are_the_node_and_edge_types_of_a_graph_type() {
+    let person = created("CREATE TABLE person (name text NOT NULL, age int8)");
+    let company = created("CREATE TABLE company (name text)");
+    let follows = created(
+        "CREATE EDGE TABLE follows (FROM person TO person, FROM person TO company, since date)",
+    );
+    assert_eq!(
+        follows.graph_type_elements().len(),
+        2,
+        "one edge type per pair"
+    );
+    let schema = schema_of(&[person, company, follows]);
+    let mut labels = schema.node_labels();
+    labels.sort();
+    assert_eq!(labels, ["company", "person"]);
+    let person_columns: Vec<(String, bool)> = schema
+        .node_property_types(&["person".to_owned()])
+        .into_iter()
+        .map(|(name, _, required)| (name, required))
+        .collect();
+    assert_eq!(
+        person_columns,
+        [("name".to_owned(), true), ("age".to_owned(), false)]
+    );
+    let since: Vec<String> = schema
+        .edge_property_types("follows")
+        .into_iter()
+        .map(|(name, _, _)| name)
+        .collect();
+    assert_eq!(since, ["since"]);
+    let mut endpoints = schema.edge_endpoint_types("follows");
+    endpoints.sort();
+    assert_eq!(
+        endpoints,
+        [
+            (vec!["person".to_owned()], vec!["company".to_owned()]),
+            (vec!["person".to_owned()], vec!["person".to_owned()]),
+        ]
+    );
+
+    // The declared table reads as SQL reads any declared label.
+    let plan = leaph_sql::plan("SELECT * FROM Person WHERE age > 30", &schema, None).unwrap();
+    assert!(!plan.ops().is_empty());
+}
+
+#[test]
+fn names_of_declared_labels_and_columns_match_in_any_case() {
+    let schema = schema_of(&[
+        created(r#"CREATE TABLE "Person" ("firstName" text, age int4)"#),
+        created(r#"CREATE TABLE "Company" (name text)"#),
+    ]);
+    let SchemaChange::DropColumn(drop) =
+        change_in("ALTER TABLE person DROP COLUMN FIRSTNAME", &schema)
+    else {
+        panic!("not DropColumn");
+    };
+    assert_eq!(drop.table(), "Person");
+    assert_eq!(drop.column(), "firstName");
+    assert_eq!(drop.missing(), OnMissing::Refuse);
+    let SchemaChange::AddColumn(add) =
+        change_in("ALTER TABLE PERSON ADD COLUMN nick text NOT NULL", &schema)
+    else {
+        panic!("not AddColumn");
+    };
+    assert_eq!(add.table(), "Person");
+    assert_eq!(add.column().name(), "nick");
+    assert_eq!(add.column().nullability(), Nullability::NotNull);
+    let SchemaChange::CreateTable(table) =
+        change_in("CREATE EDGE TABLE works (FROM person TO company)", &schema)
+    else {
+        panic!("not CreateTable");
+    };
+    let Shape::Edge(edge) = table.shape() else {
+        panic!("an edge table");
+    };
+    let [connection] = edge.connections() else {
+        panic!("one pair");
+    };
+    assert_eq!((connection.from(), connection.to()), ("Person", "Company"));
+    let SchemaChange::DropTable(drop) = change_in("DROP TABLE IF EXISTS company", &schema) else {
+        panic!("not DropTable");
+    };
+    assert_eq!(drop.table(), "Company");
+    assert_eq!(drop.missing(), OnMissing::Ignore);
+}
+
+#[test]
+fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
+    assert_eq!(
+        refused("CREATE TABLE person (age int4 STORAGE INLINE)"),
+        Construct::VertexInline
+    );
+    assert_eq!(
+        refused("CREATE EDGE TABLE f (FROM a TO b, n int8 PRIMARY KEY)"),
+        Construct::EdgeKey
+    );
+    for sql in [
+        "CREATE TABLE p (a int4 PRIMARY KEY, b int4 PRIMARY KEY)",
+        "CREATE TABLE p (a int4, b int4, PRIMARY KEY (a, b))",
+        "CREATE TABLE p (a int4 CHECK (a > 0))",
+        "CREATE TABLE p (a int4 REFERENCES q (a))",
+        "CREATE TABLE p (a int4, CONSTRAINT one UNIQUE (a))",
+        "ALTER TABLE p ADD COLUMN a int4 PRIMARY KEY",
+    ] {
+        assert_eq!(refused(sql), Construct::Constraint, "{sql}");
+    }
+    assert_eq!(
+        refused("CREATE TABLE p (a int4) ON DELETE CASCADE"),
+        Construct::Clause
+    );
+    assert_eq!(refused("DROP TABLE p CASCADE"), Construct::Clause);
+    assert_eq!(refused("CREATE INDEX i ON p (a)"), Construct::Statement);
+}
+
+#[test]
+fn columns_every_table_has_and_repeated_columns_are_refused() {
+    assert!(matches!(
+        leaph_sql::lower("CREATE TABLE p (ID int8)", &NoSchema),
+        Err(SqlError::ImplicitColumn(name)) if name == "ID"
+    ));
+    assert!(matches!(
+        leaph_sql::lower("CREATE EDGE TABLE f (FROM a TO b, src int8)", &NoSchema),
+        Err(SqlError::ImplicitColumn(name)) if name == "src"
+    ));
+    assert!(matches!(
+        leaph_sql::lower(r#"CREATE TABLE p (a int4, "A" int4)"#, &NoSchema),
+        Err(SqlError::RedeclaredColumn(name)) if name == "A"
+    ));
+    assert!(matches!(
+        leaph_sql::lower("CREATE TABLE p (a int4, PRIMARY KEY (b))", &NoSchema),
+        Err(SqlError::UnknownColumn { column, .. }) if column == "b"
+    ));
+}
+
+#[test]
+fn a_query_entry_point_refuses_a_schema_change() {
+    assert!(matches!(
+        leaph_sql::to_gql("DROP TABLE p", &NoSchema),
+        Err(SqlError::SchemaStatement)
+    ));
+    assert!(matches!(
+        leaph_sql::lower("SELECT 1", &NoSchema),
+        Ok(Lowered::Gql(_))
+    ));
+}

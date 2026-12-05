@@ -57,6 +57,15 @@ pub enum SqlError {
         /// How many values the row holds.
         values: usize,
     },
+    /// A statement that changes the schema, given where a query or a change to data is read.
+    #[error("this statement changes the schema: read it with leaph_sql::lower")]
+    SchemaStatement,
+    /// A declared column with the name of a column every table of its kind has.
+    #[error("column {0} is part of every table of this kind and cannot be declared")]
+    ImplicitColumn(String),
+    /// Two declared columns of one table whose names differ at most in case.
+    #[error("column {0} is declared more than once")]
+    RedeclaredColumn(String),
     /// A change aimed at a table that is not a vertex label.
     #[error("{0} is a graph table; only a vertex label can be changed")]
     NotLabel(String),
@@ -187,6 +196,13 @@ pub enum Construct {
     Window,
     /// A literal form.
     Literal,
+    /// A table or column constraint other than `NOT NULL`, `PRIMARY KEY` on one column, `UNIQUE`,
+    /// `DEFAULT` and `STORAGE INLINE`.
+    Constraint,
+    /// `STORAGE INLINE` on a column of a vertex table.
+    VertexInline,
+    /// A primary key on an edge table, whose edges are identified by their `id`.
+    EdgeKey,
 }
 
 impl fmt::Display for Construct {
@@ -204,6 +220,9 @@ impl fmt::Display for Construct {
             Self::Function => "this function",
             Self::Window => "a window function",
             Self::Literal => "this literal",
+            Self::Constraint => "this constraint",
+            Self::VertexInline => "STORAGE INLINE on a vertex table",
+            Self::EdgeKey => "a primary key on an edge table",
         })
     }
 }

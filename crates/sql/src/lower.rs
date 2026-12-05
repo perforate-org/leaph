@@ -3,6 +3,7 @@
 //! A `SELECT` over a label becomes `MATCH (t:label) WHERE … RETURN … GROUP BY … ORDER BY …
 //! OFFSET … LIMIT …`, with every returned column named the way SQL names it.
 
+mod ddl;
 mod dml;
 mod expr;
 mod subquery;
@@ -23,6 +24,7 @@ use self::expr::Scope;
 use self::subquery::Subqueries;
 use self::table::{Naming, Presence, Table};
 use crate::error::{Construct, Location, SqlError};
+use crate::schema::SchemaChange;
 use crate::syntax::ast as sql;
 
 /// The GQL statement that means `statement`.
@@ -37,8 +39,27 @@ pub(crate) fn statement(
         sql::Statement::Insert(insert) => dml::insert(insert, schema)?,
         sql::Statement::Update(update) => dml::update(update, schema)?,
         sql::Statement::Delete(delete) => dml::delete(delete, schema)?,
+        sql::Statement::CreateTable(_)
+        | sql::Statement::AlterTable(_)
+        | sql::Statement::DropTable(_) => return Err(SqlError::SchemaStatement),
     };
     Ok(Statement::Query(Box::new(linear(parts, None))))
+}
+
+/// The schema change `statement` makes, or `None` for a statement that reads or writes data.
+pub(crate) fn schema_change(
+    statement: &sql::Statement,
+    schema: &dyn PropertySchema,
+) -> Result<Option<SchemaChange>, SqlError> {
+    match statement {
+        sql::Statement::CreateTable(create) => ddl::create_table(create, schema).map(Some),
+        sql::Statement::AlterTable(alter) => ddl::alter_table(alter, schema).map(Some),
+        sql::Statement::DropTable(drop) => ddl::drop_table(drop, schema).map(Some),
+        sql::Statement::Query(_)
+        | sql::Statement::Insert(_)
+        | sql::Statement::Update(_)
+        | sql::Statement::Delete(_) => Ok(None),
+    }
 }
 
 /// The composite query of one linear query: `parts`, then `result`.
