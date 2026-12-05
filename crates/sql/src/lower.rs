@@ -23,6 +23,7 @@ use sqlparser::ast::{
 use self::expr::Scope;
 use self::table::Table;
 use crate::error::{Construct, SqlError};
+use crate::graph_table::GraphTables;
 
 /// `ident` as a name: folded to lower case unless quoted, as PostgreSQL folds it.
 fn name(ident: &Ident) -> String {
@@ -40,15 +41,24 @@ fn name(ident: &Ident) -> String {
 pub(crate) fn statement(
     statement: &SqlStatement,
     schema: &dyn PropertySchema,
+    graph_tables: &GraphTables,
 ) -> Result<Statement, SqlError> {
     match statement {
-        SqlStatement::Query(query) => Ok(Statement::Query(Box::new(self::query(query, schema)?))),
+        SqlStatement::Query(query) => Ok(Statement::Query(Box::new(self::query(
+            query,
+            schema,
+            graph_tables,
+        )?))),
         other => Err(SqlError::unsupported(Construct::Statement, other)),
     }
 }
 
 /// A query: one `SELECT` with its `ORDER BY`, `LIMIT` and `OFFSET`.
-fn query(query: &Query, schema: &dyn PropertySchema) -> Result<CompositeQueryExpr, SqlError> {
+fn query(
+    query: &Query,
+    schema: &dyn PropertySchema,
+    graph_tables: &GraphTables,
+) -> Result<CompositeQueryExpr, SqlError> {
     let Query {
         with,
         body,
@@ -78,7 +88,7 @@ fn query(query: &Query, schema: &dyn PropertySchema) -> Result<CompositeQueryExp
     };
     let table = match select.from.as_slice() {
         [] => None,
-        [from] => Some(Table::from_sql(from, schema)?),
+        [from] => Some(Table::from_sql(from, schema, graph_tables)?),
         [_, _, ..] => return Err(SqlError::unsupported(Construct::Join, select)),
     };
     let scope = Scope::new(table.as_ref());

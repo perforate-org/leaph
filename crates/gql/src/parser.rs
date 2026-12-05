@@ -22,6 +22,8 @@ fn normalize_doc_comment_text(text: &str) -> String {
 mod clause;
 mod ddl;
 pub(crate) mod expr;
+#[cfg(feature = "sql-pgq")]
+mod graph_table;
 pub mod helpers;
 mod pattern;
 mod session;
@@ -121,6 +123,21 @@ pub fn parse_expr(input: &str) -> Result<crate::ast::Expr, GqlError> {
         return Err(parser.expected("end of input"));
     }
     Ok(expr)
+}
+
+/// Parses the operand of a SQL/PGQ `GRAPH_TABLE ( … )` table function, without the surrounding
+/// parentheses: `[graph [,]] MATCH <graph pattern> COLUMNS ( <item> [AS <name>], … )`.
+///
+/// Spans in the result are relative to `input`.
+#[cfg(feature = "sql-pgq")]
+pub fn parse_graph_table(input: &str) -> Result<crate::ast::GraphTable, GqlError> {
+    let tokens = lexer::tokenize(input)?;
+    let mut parser = Parser::new(&tokens);
+    let table = parser.parse_graph_table()?;
+    if !parser.at_end() {
+        return Err(parser.expected("end of input"));
+    }
+    Ok(table)
 }
 
 #[cfg(test)]

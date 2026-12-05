@@ -17,9 +17,12 @@ and Oleaph. *leaph* is what the two names have in common.
 Execution is not here: each database runs plans against its own storage.
 
 SQL and GQL are equal entry points to the same data. A vertex label reads as a table whose columns
-are its properties; `leaph-sql` parses SQL with `sqlparser` and lowers it to the GQL AST, so one
-planner serves both. On a point read (`benches/point_query.rs`) parsing, lowering and planning
-SQL takes about 16 µs against 12 µs for the same read written in GQL.
+are its properties, and a SQL/PGQ `GRAPH_TABLE ( … MATCH … COLUMNS ( … ) )` reads one row per
+match of a GQL pattern (its operand is parsed by `leaph-gql` with the `sql-pgq` feature).
+`leaph-sql` parses SQL with `sqlparser` and lowers it to the GQL AST, so one planner serves both.
+On a point read (`benches/point_query.rs`) parsing, lowering and planning SQL takes about 16 µs
+against 12 µs for the same read written in GQL; a one-hop `GRAPH_TABLE` read takes about 31 µs
+against 18 µs.
 
 ## Using it
 

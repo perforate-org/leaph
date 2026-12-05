@@ -1,8 +1,8 @@
-//! The table a `SELECT` reads: one vertex label, seen as a table.
+//! The table a `SELECT` reads: one vertex label seen as a table, or one `GRAPH_TABLE`.
 
 use leaph_gql::ast::{
-    Expr, ExprKind, GraphPattern, IsOrColon, MatchStatement, NodePattern, ObjectName, PathFactor,
-    PathPattern, PathPatternExpr, PathPrimary, PathTerm, SimpleQueryStatement,
+    Expr, ExprKind, GraphPattern, GraphTable, IsOrColon, MatchStatement, NodePattern, ObjectName,
+    PathFactor, PathPattern, PathPatternExpr, PathPrimary, PathTerm, SimpleQueryStatement,
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
@@ -11,17 +11,38 @@ use sqlparser::ast::{ObjectName as SqlObjectName, ObjectNamePart, TableFactor, T
 
 use super::name;
 use crate::error::{Construct, SqlError};
+use crate::graph_table::GraphTables;
 
-/// A vertex label read as a table.
+/// A `FROM` item: a vertex label or a graph table, read by one name.
 pub(crate) struct Table {
-    /// The name the query reads it by: its alias, or else the label.
+    /// The name the query reads it by: its alias, or else the label (`graph_table` for an
+    /// unaliased graph table).
     name: String,
-    /// The vertex label.
-    label: String,
-    /// The graph that holds the label, when the query names one (`graph.label`).
-    graph: Option<String>,
-    /// The columns the label declares.
-    columns: Columns,
+    /// Where its rows come from.
+    source: Source,
+}
+
+/// Where a table's rows come from.
+enum Source {
+    /// One row per vertex with the label.
+    Label {
+        /// The vertex label.
+        label: String,
+        /// The graph that holds the label, when the query names one (`graph.label`).
+        graph: Option<ObjectName>,
+        /// The columns the label declares.
+        columns: Columns,
+    },
+    /// One row per match of a `GRAPH_TABLE` pattern.
+    Graph {
+        /// The graph the pattern matches against, when named.
+        graph: Option<ObjectName>,
+        /// The pattern, with its own `WHERE`.
+        pattern: GraphPattern,
+        /// The `COLUMNS`, each with its name and the expression over the pattern's variables
+        /// that computes it.
+        columns: Vec<(String, Expr)>,
+    },
 }
 
 /// The columns of a label, as the schema knows them.
@@ -37,9 +58,33 @@ impl Table {
     pub(crate) fn from_sql(
         from: &TableWithJoins,
         schema: &dyn PropertySchema,
+        graph_tables: &GraphTables,
     ) -> Result<Self, SqlError> {
         if !from.joins.is_empty() {
             return Err(SqlError::unsupported(Construct::Join, from));
+        }
+        if let TableFactor::Table {
+            name: object,
+            alias,
+            args,
+            ..
+        } = &from.relation
+            && let Some(table) = graph_tables.named(object, args.as_ref())
+        {
+            let name = match alias {
+                None => String::from("graph_table"),
+                Some(alias) if alias.columns.is_empty() => name(&alias.name),
+                Some(_) => {
+                    return Err(SqlError::unsupported(
+                        Construct::TableFactor,
+                        &from.relation,
+                    ));
+                }
+            };
+            return Ok(Self {
+                name,
+                source: graph_source(table)?,
+            });
         }
         let TableFactor::Table {
             name: object,
@@ -89,9 +134,11 @@ impl Table {
         };
         Ok(Self {
             name,
-            label,
-            graph,
-            columns,
+            source: Source::Label {
+                label,
+                graph: graph.map(|graph| ObjectName { parts: vec![graph] }),
+                columns,
+            },
         })
     }
 
@@ -101,80 +148,149 @@ impl Table {
     }
 
     /// The column `column` of this table.
+    ///
+    /// A graph table's column is its `COLUMNS` expression itself, so the pattern's variables
+    /// stay hidden from the query and the planner sees the properties the column reads.
     pub(crate) fn column(&self, column: String) -> Result<Expr, SqlError> {
-        match &self.columns {
-            Columns::Declared(declared) if !declared.contains(&column) => {
-                Err(SqlError::UnknownColumn {
-                    table: self.name.clone(),
-                    column,
-                })
-            }
-            Columns::Declared(_) | Columns::Open => Ok(Expr::new(ExprKind::PropertyAccess {
+        let unknown = || SqlError::UnknownColumn {
+            table: self.name.clone(),
+            column: column.clone(),
+        };
+        match &self.source {
+            Source::Label {
+                columns: Columns::Declared(declared),
+                ..
+            } if !declared.contains(&column) => Err(unknown()),
+            Source::Label { .. } => Ok(Expr::new(ExprKind::PropertyAccess {
                 expr: Box::new(Expr::new(ExprKind::Variable(self.name.clone()))),
                 property: column,
             })),
+            Source::Graph { columns, .. } => columns
+                .iter()
+                .find(|(name, _)| *name == column)
+                .map(|(_, expr)| expr.clone())
+                .ok_or_else(unknown),
         }
     }
 
-    /// Every column of this table with its name, in the schema's order (`table.*`).
+    /// Every column of this table with its name, in the schema's or the `COLUMNS` order
+    /// (`table.*`).
     pub(crate) fn all_columns(&self) -> Result<Vec<(Expr, String)>, SqlError> {
-        let Columns::Declared(declared) = &self.columns else {
-            return Err(SqlError::NoColumns {
+        match &self.source {
+            Source::Label {
+                columns: Columns::Declared(declared),
+                ..
+            } => declared
+                .iter()
+                .map(|column| Ok((self.column(column.clone())?, column.clone())))
+                .collect(),
+            Source::Label {
+                columns: Columns::Open,
+                ..
+            } => Err(SqlError::NoColumns {
                 table: self.name.clone(),
-            });
-        };
-        declared
-            .iter()
-            .map(|column| Ok((self.column(column.clone())?, column.clone())))
-            .collect()
+            }),
+            Source::Graph { columns, .. } => Ok(columns
+                .iter()
+                .map(|(name, expr)| (expr.clone(), name.clone()))
+                .collect()),
+        }
     }
 
     /// The `MATCH` that binds this table's rows, filtered by `filter`, inside `USE graph` when
     /// the query names the graph.
     pub(crate) fn into_match(self, filter: Option<Expr>) -> SimpleQueryStatement {
-        let node = NodePattern {
-            span: Span::DUMMY,
-            variable: Some(self.name),
-            is_or_colon: Some(IsOrColon::Colon),
-            label: Some(LabelExpr::Name(self.label)),
-            properties: Vec::new(),
-            where_clause: None,
-        };
-        let path = PathPattern {
-            span: Span::DUMMY,
-            variable: None,
-            prefix: None,
-            expr: PathPatternExpr::Term(PathTerm {
-                span: Span::DUMMY,
-                factors: vec![PathFactor {
-                    span: Span::DUMMY,
-                    primary: PathPrimary::Node(node),
-                    quantifier: None,
-                }],
-            }),
-            extensions: Vec::new(),
+        let (graph, pattern) = match self.source {
+            Source::Label { label, graph, .. } => (graph, label_pattern(self.name, label, filter)),
+            Source::Graph {
+                graph, mut pattern, ..
+            } => {
+                pattern.where_clause = both(pattern.where_clause, filter);
+                (graph, pattern)
+            }
         };
         let matched = SimpleQueryStatement::Match(MatchStatement {
             span: Span::DUMMY,
             optional: false,
             graph_name: None,
-            pattern: GraphPattern {
-                span: Span::DUMMY,
-                match_mode: None,
-                paths: vec![path],
-                keep: None,
-                where_clause: filter,
-            },
+            pattern,
             yield_items: None,
         });
-        match self.graph {
+        match graph {
             None => matched,
             Some(graph) => SimpleQueryStatement::Focused {
-                graph: ObjectName { parts: vec![graph] },
+                graph,
                 body: Some(Box::new(matched)),
             },
         }
     }
+}
+
+/// The pattern `(name:label) WHERE filter`.
+fn label_pattern(name: String, label: String, filter: Option<Expr>) -> GraphPattern {
+    let node = NodePattern {
+        span: Span::DUMMY,
+        variable: Some(name),
+        is_or_colon: Some(IsOrColon::Colon),
+        label: Some(LabelExpr::Name(label)),
+        properties: Vec::new(),
+        where_clause: None,
+    };
+    let path = PathPattern {
+        span: Span::DUMMY,
+        variable: None,
+        prefix: None,
+        expr: PathPatternExpr::Term(PathTerm {
+            span: Span::DUMMY,
+            factors: vec![PathFactor {
+                span: Span::DUMMY,
+                primary: PathPrimary::Node(node),
+                quantifier: None,
+            }],
+        }),
+        extensions: Vec::new(),
+    };
+    GraphPattern {
+        span: Span::DUMMY,
+        match_mode: None,
+        paths: vec![path],
+        keep: None,
+        where_clause: filter,
+    }
+}
+
+/// `inner AND outer`, each parenthesised, or whichever of them there is.
+fn both(inner: Option<Expr>, outer: Option<Expr>) -> Option<Expr> {
+    match (inner, outer) {
+        (Some(inner), Some(outer)) => Some(Expr::new(ExprKind::And(
+            Box::new(Expr::new(ExprKind::Paren(Box::new(inner)))),
+            Box::new(Expr::new(ExprKind::Paren(Box::new(outer)))),
+        ))),
+        (Some(only), None) | (None, Some(only)) => Some(only),
+        (None, None) => None,
+    }
+}
+
+/// The source of a graph table: its columns named as SQL/PGQ names them.
+fn graph_source(table: &GraphTable) -> Result<Source, SqlError> {
+    let mut columns: Vec<(String, Expr)> = Vec::with_capacity(table.columns.len());
+    for (position, item) in (1_usize..).zip(&table.columns) {
+        let name = match (&item.alias, &item.expr.kind) {
+            (Some(alias), _) => alias.clone(),
+            (None, ExprKind::PropertyAccess { property, .. }) => property.clone(),
+            (None, ExprKind::Variable(variable)) => variable.clone(),
+            (None, _) => return Err(SqlError::UnnamedColumn(position)),
+        };
+        if columns.iter().any(|(seen, _)| *seen == name) {
+            return Err(SqlError::DuplicateColumn(name));
+        }
+        columns.push((name, item.expr.clone()));
+    }
+    Ok(Source::Graph {
+        graph: table.graph.clone(),
+        pattern: table.pattern.clone(),
+        columns,
+    })
 }
 
 /// The graph and label that `label` or `graph.label` names.
