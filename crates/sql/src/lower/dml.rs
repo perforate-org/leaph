@@ -1,9 +1,11 @@
 //! `INSERT`, `UPDATE` and `DELETE` on a vertex or edge label.
 //!
-//! `INSERT INTO label (…) VALUES (…), …` inserts one vertex per row. `UPDATE label SET … WHERE …`
+//! `INSERT INTO label (…) VALUES (…), …` inserts one vertex per row; when the columns include
+//! `id`, each row instead adds the label to the existing vertex with that `id`, which must not
+//! have it yet. `UPDATE label SET … WHERE …`
 //! matches the rows and sets their properties; with more than one assignment every value is
 //! first bound with `LET`, so each reads the row as it was, as SQL requires. `DELETE FROM label
-//! WHERE …` takes the label off the rows' vertices, and deletes, with `NODETACH`, those left
+//! WHERE …` takes the label and the values of its columns off the rows' vertices, and deletes, with `NODETACH`, those left
 //! with no label, so a vertex that still has edges is refused rather than taking its edges with
 //! it.
 //!
@@ -14,14 +16,14 @@
 use leaph_gql::ast::{
     DeleteDetach, DeleteStatement, Expr, ExprKind, FilterStatement, IsOrColon, LetBinding,
     LetStatement, PropertySetting, RemoveItem, RemoveStatement, SetItem, SetStatement,
-    SimpleQueryStatement,
+    SimpleQueryStatement, WhenClause,
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::LabelExpr;
 
 use super::expr::Scope;
-use super::table::{EdgeRow, Naming, Table, Written};
+use super::table::{EdgeRow, LabelRow, Naming, Table, Written};
 use crate::error::SqlError;
 use crate::syntax::ast as sql;
 
@@ -34,41 +36,70 @@ pub(crate) fn insert(
     if table.is_edge() {
         return edge_insert(insert, table, schema);
     }
-    let columns: Vec<String> = if insert.columns.is_empty() {
-        table.properties()?
+    let columns: Vec<Written> = if insert.columns.is_empty() {
+        table
+            .properties()?
+            .into_iter()
+            .map(Written::Property)
+            .collect()
     } else {
         insert
             .columns
             .iter()
-            .map(|column| table.property(column))
+            .map(|column| table.written(column))
             .collect::<Result<_, SqlError>>()?
     };
-    unique(&columns)?;
+    unique(&column_names(&columns))?;
+    let labelling = columns.iter().any(|column| matches!(column, Written::Id));
     let scope = Scope::new(&[]);
-    let rows = insert
-        .rows
-        .iter()
-        .map(|row| {
-            if row.len() != columns.len() {
-                return Err(SqlError::InsertArity {
-                    columns: columns.len(),
-                    values: row.len(),
-                });
+    let mut vertices = Vec::with_capacity(insert.rows.len());
+    let mut labelled = Vec::new();
+    for row in &insert.rows {
+        if row.len() != columns.len() {
+            return Err(SqlError::InsertArity {
+                columns: columns.len(),
+                values: row.len(),
+            });
+        }
+        let mut id = None;
+        let mut properties = Vec::with_capacity(row.len());
+        for (column, value) in columns.iter().zip(row) {
+            let value = scope.expr(value)?;
+            match column {
+                Written::Id => id = Some(value),
+                Written::Property(name) => properties.push(PropertySetting {
+                    span: Span::DUMMY,
+                    name: name.clone(),
+                    value,
+                }),
+                Written::Src | Written::Dst => {
+                    return Err(SqlError::NotLabel(table.name().to_owned()));
+                }
             }
-            columns
-                .iter()
-                .zip(row)
-                .map(|(column, value)| {
-                    Ok(PropertySetting {
-                        span: Span::DUMMY,
-                        name: column.clone(),
-                        value: scope.expr(value)?,
-                    })
-                })
-                .collect()
+        }
+        match id {
+            Some(id) => labelled.push(LabelRow { id, properties }),
+            None => vertices.push(properties),
+        }
+    }
+    if labelling {
+        table.into_label_insert(labelled)
+    } else {
+        table.into_insert(vertices)
+    }
+}
+
+/// The names `columns` are written by, as SQL names them.
+fn column_names(columns: &[Written]) -> Vec<String> {
+    columns
+        .iter()
+        .map(|column| match column {
+            Written::Id => String::from("id"),
+            Written::Src => String::from("src"),
+            Written::Dst => String::from("dst"),
+            Written::Property(property) => property.clone(),
         })
-        .collect::<Result<_, SqlError>>()?;
-    table.into_insert(rows)
+        .collect()
 }
 
 /// The statements of `INSERT INTO edge_label [(columns)] VALUES (…), …`: without a column list,
@@ -90,15 +121,7 @@ fn edge_insert(
             .map(|column| table.written(column))
             .collect::<Result<_, SqlError>>()?
     };
-    let names: Vec<String> = columns
-        .iter()
-        .map(|column| match column {
-            Written::Src => String::from("src"),
-            Written::Dst => String::from("dst"),
-            Written::Property(property) => property.clone(),
-        })
-        .collect();
-    unique(&names)?;
+    unique(&column_names(&columns))?;
     let scope = Scope::new(&[]);
     let rows = insert
         .rows
@@ -121,6 +144,12 @@ fn edge_insert(
                         name: name.clone(),
                         value,
                     }),
+                    Written::Id => {
+                        return Err(SqlError::ImplicitColumnWrite {
+                            table: table.name().to_owned(),
+                            column: String::from("id"),
+                        });
+                    }
                 }
             }
             let (Some(src), Some(dst)) = (src, dst) else {
@@ -169,7 +198,8 @@ pub(crate) fn update(
 ///
 /// A row leaves the table, not the graph: each vertex loses the label, and only a vertex left
 /// with no label, which no table shows any more, is deleted, and that only when no edge touches
-/// it (`NODETACH`). The vertex keeps its properties while another label shows it.
+/// it (`NODETACH`). The values of the columns the label declares go with it, unless another
+/// label the vertex keeps declares the same column; properties no label declares stay.
 pub(crate) fn delete(
     delete: &sql::Delete,
     schema: &dyn PropertySchema,
@@ -190,6 +220,7 @@ pub(crate) fn delete(
             })]
         });
     }
+    let declared = table.declared_properties();
     table.into_change(filter, |variable, label| {
         let vertex = || Expr::new(ExprKind::Variable(variable.clone()));
         let unlabelled = Expr::new(ExprKind::IsLabeled {
@@ -197,16 +228,32 @@ pub(crate) fn delete(
             label: LabelExpr::Wildcard,
             negated: true,
         });
-        vec![
-            SimpleQueryStatement::Remove(RemoveStatement {
+        let (kept, cleared) = owned_values(schema, &variable, &label, declared);
+        let mut removed: Vec<RemoveItem> = cleared
+            .into_iter()
+            .map(|property| RemoveItem::Property {
                 span: Span::DUMMY,
-                items: vec![RemoveItem::Label {
-                    span: Span::DUMMY,
-                    variable: variable.clone(),
-                    label,
-                    is_or_colon: IsOrColon::Colon,
-                }],
-            }),
+                variable: variable.clone(),
+                property,
+            })
+            .collect();
+        removed.push(RemoveItem::Label {
+            span: Span::DUMMY,
+            variable: variable.clone(),
+            label,
+            is_or_colon: IsOrColon::Colon,
+        });
+        let mut parts = vec![SimpleQueryStatement::Remove(RemoveStatement {
+            span: Span::DUMMY,
+            items: removed,
+        })];
+        if !kept.is_empty() {
+            parts.push(SimpleQueryStatement::Set(SetStatement {
+                span: Span::DUMMY,
+                items: kept,
+            }));
+        }
+        parts.extend([
             SimpleQueryStatement::Filter(FilterStatement {
                 span: Span::DUMMY,
                 where_keyword: false,
@@ -217,8 +264,73 @@ pub(crate) fn delete(
                 detach: DeleteDetach::NoDetach,
                 items: vec![vertex()],
             }),
-        ]
+        ]);
+        parts
     })
+}
+
+/// What happens to the values of `declared`, the columns `label` declares, when the vertex
+/// bound to `variable` loses the label: a column no other label declares is removed; one that
+/// other labels declare too keeps its value only while the vertex has one of them, so once the
+/// label is off it is set to itself or else to null (a `CASE` without `ELSE`).
+fn owned_values(
+    schema: &dyn PropertySchema,
+    variable: &str,
+    label: &str,
+    declared: Vec<String>,
+) -> (Vec<SetItem>, Vec<String>) {
+    let others: Vec<(String, Vec<String>)> = schema
+        .node_labels()
+        .into_iter()
+        .filter(|other| other != label)
+        .map(|other| {
+            let columns = schema
+                .node_property_types(std::slice::from_ref(&other))
+                .into_iter()
+                .map(|(column, _, _)| column)
+                .collect();
+            (other, columns)
+        })
+        .collect();
+    let mut kept = Vec::new();
+    let mut cleared = Vec::new();
+    for column in declared {
+        let sharing = others
+            .iter()
+            .filter(|(_, columns)| columns.contains(&column))
+            .map(|(other, _)| LabelExpr::Name(other.clone()))
+            .reduce(|all, next| LabelExpr::Or(Box::new(all), Box::new(next)));
+        let Some(sharing) = sharing else {
+            cleared.push(column);
+            continue;
+        };
+        let read = || {
+            Expr::new(ExprKind::PropertyAccess {
+                expr: Box::new(Expr::new(ExprKind::Variable(variable.to_owned()))),
+                property: column.clone(),
+            })
+        };
+        let still_shown = Expr::new(ExprKind::IsLabeled {
+            expr: Box::new(Expr::new(ExprKind::Variable(variable.to_owned()))),
+            label: sharing,
+            negated: false,
+        });
+        let value = Expr::new(ExprKind::CaseSearched {
+            when_clauses: vec![WhenClause {
+                span: Span::DUMMY,
+                condition: still_shown,
+                result: read(),
+            }],
+            else_clause: None,
+        });
+        kept.push(SetItem::Property {
+            span: Span::DUMMY,
+            variable: variable.to_owned(),
+            property: column.clone(),
+            value,
+        });
+    }
+    (kept, cleared)
 }
 
 /// `SET variable.column = value, …`; with more than one assignment, each value is bound with
