@@ -330,6 +330,8 @@ fn check_statement(env: &mut TypeEnv<'_>, stmt: &Statement) {
         // EXPLAIN AUTHORIZATION (ADR 0084) reads no query variables.
         #[cfg(feature = "gleaph")]
         Statement::ExplainAuthorization(_) => {}
+        #[cfg(feature = "gleaph")]
+        Statement::AlterGraphType(_) => {}
         Statement::CreateSchema(_)
         | Statement::DropSchema(_)
         | Statement::CreateGraph(_)

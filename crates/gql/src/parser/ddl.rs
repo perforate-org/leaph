@@ -1,5 +1,9 @@
 //! Catalog / DDL statement parsers (§12): CREATE/DROP SCHEMA, GRAPH, GRAPH TYPE.
 
+#[cfg(feature = "gleaph")]
+use crate::ast::{
+    AlterGraphTypeStatement, ElementKind, ElementTypeRef, GraphTypeAlteration, PropertyChange,
+};
 use crate::ast::{
     CreateGraphStatement, CreateGraphTypeStatement, CreateSchemaStatement, DropGraphStatement,
     DropGraphTypeStatement, DropSchemaStatement, EdgeEndpoint, EdgeTypeDef, GraphTypeDefinition,
@@ -240,6 +244,112 @@ impl Parser<'_> {
             if_exists,
             name,
         }))
+    }
+
+    // ── ALTER GRAPH TYPE (Gleaph extension) ─────────────────────────────
+
+    /// Parses `ALTER GRAPH TYPE <name> <alteration> [, <alteration>]...`.
+    #[cfg(feature = "gleaph")]
+    pub(super) fn parse_alter_graph_type(&mut self) -> Result<Statement, GqlError> {
+        let start = self.save();
+        self.expect_keyword("ALTER")?;
+        self.expect_keyword("GRAPH")?;
+        self.expect_keyword("TYPE")?;
+        let name = self.parse_object_name()?;
+        let mut alterations = vec![self.parse_graph_type_alteration()?];
+        while self.eat_token(&Token::Comma) {
+            alterations.push(self.parse_graph_type_alteration()?);
+        }
+        Ok(Statement::AlterGraphType(AlterGraphTypeStatement {
+            span: self.span_since(start),
+            name,
+            alterations,
+        }))
+    }
+
+    /// Parses one `ADD …`, `DROP …` or `ALTER … TYPE …` alteration.
+    #[cfg(feature = "gleaph")]
+    fn parse_graph_type_alteration(&mut self) -> Result<GraphTypeAlteration, GqlError> {
+        if self.eat_keyword("ADD") {
+            return Ok(GraphTypeAlteration::AddElement(
+                self.parse_graph_type_element()?,
+            ));
+        }
+        if self.eat_keyword("DROP") {
+            return Ok(GraphTypeAlteration::DropElement(
+                self.parse_element_type_ref()?,
+            ));
+        }
+        if !self.eat_keyword("ALTER") {
+            return Err(self.expected("'ADD', 'DROP' or 'ALTER'"));
+        }
+        let element = self.parse_element_type_ref()?;
+        if self.eat_keyword("ADD") {
+            self.expect_keyword("PROPERTY")?;
+            let property = self.parse_graph_type_property_def()?;
+            return Ok(GraphTypeAlteration::AddProperty { element, property });
+        }
+        if self.eat_keyword("DROP") {
+            self.expect_keyword("PROPERTY")?;
+            let property = self.expect_ident()?;
+            return Ok(GraphTypeAlteration::DropProperty { element, property });
+        }
+        self.expect_keyword("ALTER")?;
+        self.expect_keyword("PROPERTY")?;
+        let property = self.expect_ident()?;
+        let change = self.parse_property_change()?;
+        Ok(GraphTypeAlteration::AlterProperty {
+            element,
+            property,
+            change,
+        })
+    }
+
+    /// Parses `NODE TYPE <name>` or `EDGE TYPE <name>` (and their `VERTEX` and `RELATIONSHIP`
+    /// synonyms).
+    #[cfg(feature = "gleaph")]
+    fn parse_element_type_ref(&mut self) -> Result<ElementTypeRef, GqlError> {
+        let start = self.save();
+        let kind = if self.eat_keyword("NODE") || self.eat_keyword("VERTEX") {
+            ElementKind::Node
+        } else if self.eat_keyword("EDGE") || self.eat_keyword("RELATIONSHIP") {
+            ElementKind::Edge
+        } else {
+            return Err(self.expected("'NODE TYPE' or 'EDGE TYPE'"));
+        };
+        self.expect_keyword("TYPE")?;
+        let name = self.expect_ident()?;
+        Ok(ElementTypeRef {
+            span: self.span_since(start),
+            kind,
+            name,
+        })
+    }
+
+    /// Parses `SET DEFAULT <expr>`, `DROP DEFAULT`, `SET NOT NULL` or `DROP NOT NULL`.
+    #[cfg(feature = "gleaph")]
+    fn parse_property_change(&mut self) -> Result<PropertyChange, GqlError> {
+        let set = if self.eat_keyword("SET") {
+            true
+        } else if self.eat_keyword("DROP") {
+            false
+        } else {
+            return Err(self.expected("'SET' or 'DROP'"));
+        };
+        if self.eat_keyword("DEFAULT") {
+            return Ok(if set {
+                PropertyChange::SetDefault(self.parse_expr()?)
+            } else {
+                PropertyChange::DropDefault
+            });
+        }
+        self.expect_keyword("NOT")?;
+        self.expect_keyword("NULL")?;
+        Ok(if set {
+            PropertyChange::SetNotNull
+        } else {
+            PropertyChange::DropNotNull
+        })
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────
@@ -710,6 +820,14 @@ impl Parser<'_> {
         let inline = self.eat_keyword("INLINE");
         #[cfg(not(feature = "gleaph"))]
         let inline = false;
+        #[cfg(feature = "gleaph")]
+        let default_value = if self.eat_keyword("DEFAULT") {
+            Some(self.parse_expr()?)
+        } else {
+            None
+        };
+        #[cfg(not(feature = "gleaph"))]
+        let default_value = None;
         Ok(PropertyDef {
             span: self.span_since(start),
             name,
@@ -717,7 +835,7 @@ impl Parser<'_> {
             not_null,
             #[cfg(feature = "gleaph")]
             inline,
-            default_value: None,
+            default_value,
         })
     }
 

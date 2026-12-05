@@ -12,11 +12,14 @@
 //! beside them.
 
 use leaph_gql::ast::{
-    EdgeEndpoint, EdgeTypeDef, Expr, GraphTypeElement, KeyLabelSet, Keyword, NodeTypeDef,
-    PropertyDef, ValueType,
+    EdgeEndpoint, EdgeTypeDef, ElementKind, ElementTypeRef, Expr, GraphTypeAlteration,
+    GraphTypeDefinition, GraphTypeElement, KeyLabelSet, Keyword, NodeTypeDef, PropertyDef,
+    ValueType,
 };
 use leaph_gql::token::Span;
 use leaph_gql::types::EdgeDirection;
+
+use crate::SqlError;
 
 /// One change to a graph's schema.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +33,128 @@ pub enum SchemaChange {
     DropColumn(DropColumn),
     /// `DROP TABLE`: stop declaring a label, which the host refuses while any element has it.
     DropTable(DropTable),
+}
+
+impl SchemaChange {
+    /// The `ALTER GRAPH TYPE` changes that make `definition` declare what this statement does.
+    ///
+    /// A table is the node or edge types whose only key label is its name, matched without
+    /// regard to case as SQL reads unquoted names; a column is a declared property, matched the
+    /// same way. `IF NOT EXISTS` and `IF EXISTS` give no changes when there is nothing to do. The
+    /// host applies the result with [`leaph_gql::validate::alter_graph_type`], which also checks
+    /// that the graph type stays valid, and checks its data against the changes.
+    ///
+    /// # Errors
+    ///
+    /// [`SqlError::UnknownTable`], [`SqlError::UnknownColumn`] or [`SqlError::TableExists`] when
+    /// the statement names what `definition` does not declare, or declares already;
+    /// [`SqlError::AmbiguousName`] when a node type and an edge type both have the label.
+    pub fn alterations(
+        &self,
+        definition: &GraphTypeDefinition,
+    ) -> Result<Vec<GraphTypeAlteration>, SqlError> {
+        match self {
+            Self::CreateTable(table) => match declared(definition, &table.name)? {
+                None => Ok(table
+                    .graph_type_elements()
+                    .into_iter()
+                    .map(GraphTypeAlteration::AddElement)
+                    .collect()),
+                Some(_) if table.existing == OnExisting::Keep => Ok(Vec::new()),
+                Some(element) => Err(SqlError::TableExists(element.name)),
+            },
+            Self::AddColumn(add) => Ok(vec![GraphTypeAlteration::AddProperty {
+                element: table(definition, &add.table)?,
+                property: add.column.property(),
+            }]),
+            Self::DropColumn(drop) => {
+                let element = table(definition, &drop.table)?;
+                match declared_column(definition, &element, &drop.column) {
+                    Some(property) => Ok(vec![GraphTypeAlteration::DropProperty {
+                        element,
+                        property,
+                    }]),
+                    None if drop.missing == OnMissing::Ignore => Ok(Vec::new()),
+                    None => Err(SqlError::UnknownColumn {
+                        table: drop.table.clone(),
+                        column: drop.column.clone(),
+                    }),
+                }
+            }
+            Self::DropTable(drop) => match declared(definition, &drop.table)? {
+                Some(element) => Ok(vec![GraphTypeAlteration::DropElement(element)]),
+                None if drop.missing == OnMissing::Ignore => Ok(Vec::new()),
+                None => Err(SqlError::UnknownTable(drop.table.clone())),
+            },
+        }
+    }
+}
+
+/// The declared table named `name`, if any.
+fn table(definition: &GraphTypeDefinition, name: &str) -> Result<ElementTypeRef, SqlError> {
+    declared(definition, name)?.ok_or_else(|| SqlError::UnknownTable(name.to_owned()))
+}
+
+/// The node or edge types whose only key label is `name` without regard to case, named by the
+/// label as the graph type spells it.
+fn declared(
+    definition: &GraphTypeDefinition,
+    name: &str,
+) -> Result<Option<ElementTypeRef>, SqlError> {
+    let mut found: Option<ElementTypeRef> = None;
+    for element in &definition.elements {
+        let (kind, label_set) = match element {
+            GraphTypeElement::Node(node) => (ElementKind::Node, node.label_set.as_ref()),
+            GraphTypeElement::Edge(edge) => (ElementKind::Edge, edge.label_set.as_ref()),
+        };
+        let Some([label]) = label_set.map(|set| set.labels.as_slice()) else {
+            continue;
+        };
+        if !label.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        match &found {
+            Some(seen) if seen.kind != kind || &seen.name != label => {
+                return Err(SqlError::AmbiguousName(name.to_owned()));
+            }
+            Some(_) => {}
+            None => {
+                found = Some(ElementTypeRef {
+                    span: Span::DUMMY,
+                    kind,
+                    name: label.clone(),
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The property of `element` named `column` without regard to case, as the graph type spells it.
+fn declared_column(
+    definition: &GraphTypeDefinition,
+    element: &ElementTypeRef,
+    column: &str,
+) -> Option<String> {
+    definition
+        .elements
+        .iter()
+        .filter_map(|candidate| match (candidate, element.kind) {
+            (GraphTypeElement::Node(node), ElementKind::Node) => {
+                Some((node.label_set.as_ref(), &node.properties))
+            }
+            (GraphTypeElement::Edge(edge), ElementKind::Edge) => {
+                Some((edge.label_set.as_ref(), &edge.properties))
+            }
+            (GraphTypeElement::Node(_), ElementKind::Edge)
+            | (GraphTypeElement::Edge(_), ElementKind::Node) => None,
+        })
+        .filter(|(label_set, _)| {
+            matches!(label_set.map(|set| set.labels.as_slice()), Some([label]) if *label == element.name)
+        })
+        .flat_map(|(_, properties)| properties.iter())
+        .find(|property| property.name.eq_ignore_ascii_case(column))
+        .map(|property| property.name.clone())
 }
 
 /// A table: a vertex or edge label with its declared columns.

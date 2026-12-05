@@ -248,11 +248,11 @@ fn build_statement_plan_with_binding_kinds_and_options(
                 "CREATE/DROP GRAPH is handled by the Router ingress, not the plan builder".into(),
             ),
         ),
-        Statement::CreateGraphType(_) | Statement::DropGraphType(_) => {
-            Err(PlannerError::UnsupportedStatement(
-                "CREATE/DROP GRAPH TYPE is not implemented".into(),
-            ))
-        }
+        Statement::CreateGraphType(_)
+        | Statement::DropGraphType(_)
+        | Statement::AlterGraphType(_) => Err(PlannerError::UnsupportedStatement(
+            "CREATE/ALTER/DROP GRAPH TYPE is not implemented".into(),
+        )),
         Statement::ExplainAuthorization(_) => Err(PlannerError::UnsupportedStatement(
             "EXPLAIN AUTHORIZATION is handled by the Router ingress, not the plan builder".into(),
         )),
@@ -304,11 +304,11 @@ fn build_statement_plan_with_binding_kinds(
                 "CREATE/DROP GRAPH is handled by the Router ingress, not the plan builder".into(),
             ),
         ),
-        Statement::CreateGraphType(_) | Statement::DropGraphType(_) => {
-            Err(PlannerError::UnsupportedStatement(
-                "CREATE/DROP GRAPH TYPE is not implemented".into(),
-            ))
-        }
+        Statement::CreateGraphType(_)
+        | Statement::DropGraphType(_)
+        | Statement::AlterGraphType(_) => Err(PlannerError::UnsupportedStatement(
+            "CREATE/ALTER/DROP GRAPH TYPE is not implemented".into(),
+        )),
         Statement::ExplainAuthorization(_) => Err(PlannerError::UnsupportedStatement(
             "EXPLAIN AUTHORIZATION is handled by the Router ingress, not the plan builder".into(),
         )),

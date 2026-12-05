@@ -356,6 +356,8 @@ impl Formatter<'_> {
             Statement::DropGraph(drop) => self.drop_graph(drop),
             Statement::CreateGraphType(create) => self.create_graph_type(create),
             Statement::DropGraphType(drop) => self.drop_graph_type(drop),
+            #[cfg(feature = "gleaph")]
+            Statement::AlterGraphType(alter) => self.alter_graph_type(alter),
             Statement::Session(command) => self.session_command(command),
             #[cfg(feature = "gleaph")]
             Statement::ExplainAuthorization(x) => self.explain_authorization(x),
@@ -2561,6 +2563,81 @@ impl Formatter<'_> {
             self.if_exists(drop.if_exists),
             self.name(&drop.name)
         ))
+    }
+    #[cfg(feature = "gleaph")]
+    fn alter_graph_type(&mut self, alter: &AlterGraphTypeStatement) -> Result<String, FormatError> {
+        let alterations = alter
+            .alterations
+            .iter()
+            .map(|alteration| self.graph_type_alteration(alteration))
+            .collect::<Result<Vec<_>, FormatError>>()?;
+        Ok(format!(
+            "{} {} {}",
+            self.kw("ALTER GRAPH TYPE"),
+            self.name(&alter.name),
+            alterations.join(", ")
+        ))
+    }
+    #[cfg(feature = "gleaph")]
+    fn graph_type_alteration(
+        &mut self,
+        alteration: &GraphTypeAlteration,
+    ) -> Result<String, FormatError> {
+        Ok(match alteration {
+            GraphTypeAlteration::AddElement(element) => {
+                let element = match element {
+                    GraphTypeElement::Node(node) => self.node_type_def(node)?,
+                    GraphTypeElement::Edge(edge) => self.edge_type_def(edge)?,
+                };
+                format!("{} {element}", self.kw("ADD"))
+            }
+            GraphTypeAlteration::DropElement(element) => {
+                format!("{} {}", self.kw("DROP"), self.element_type_ref(element))
+            }
+            GraphTypeAlteration::AddProperty { element, property } => format!(
+                "{} {} {} {}",
+                self.kw("ALTER"),
+                self.element_type_ref(element),
+                self.kw("ADD PROPERTY"),
+                self.property_def(property)?
+            ),
+            GraphTypeAlteration::DropProperty { element, property } => format!(
+                "{} {} {} {}",
+                self.kw("ALTER"),
+                self.element_type_ref(element),
+                self.kw("DROP PROPERTY"),
+                self.ident(property)
+            ),
+            GraphTypeAlteration::AlterProperty {
+                element,
+                property,
+                change,
+            } => {
+                let change = match change {
+                    PropertyChange::SetDefault(value) => {
+                        format!("{} {}", self.kw("SET DEFAULT"), self.expr(value)?)
+                    }
+                    PropertyChange::DropDefault => self.kw("DROP DEFAULT"),
+                    PropertyChange::SetNotNull => self.kw("SET NOT NULL"),
+                    PropertyChange::DropNotNull => self.kw("DROP NOT NULL"),
+                };
+                format!(
+                    "{} {} {} {} {change}",
+                    self.kw("ALTER"),
+                    self.element_type_ref(element),
+                    self.kw("ALTER PROPERTY"),
+                    self.ident(property)
+                )
+            }
+        })
+    }
+    #[cfg(feature = "gleaph")]
+    fn element_type_ref(&self, element: &ElementTypeRef) -> String {
+        let kind = match element.kind {
+            ElementKind::Node => self.kw("NODE TYPE"),
+            ElementKind::Edge => self.kw("EDGE TYPE"),
+        };
+        format!("{kind} {}", self.ident(&element.name))
     }
     fn graph_type_definition(
         &mut self,

@@ -66,6 +66,12 @@ pub enum SqlError {
     /// Two declared columns of one table whose names differ at most in case.
     #[error("column {0} is declared more than once")]
     RedeclaredColumn(String),
+    /// A schema change aimed at a table the graph type does not declare.
+    #[error("no table {0} is declared")]
+    UnknownTable(String),
+    /// `CREATE TABLE` of a table the graph type already declares.
+    #[error("table {0} is already declared")]
+    TableExists(String),
     /// A change aimed at a table that is not a vertex label.
     #[error("{0} is a graph table; only a vertex label can be changed")]
     NotLabel(String),
