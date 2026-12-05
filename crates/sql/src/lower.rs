@@ -3,6 +3,7 @@
 //! A `SELECT` over a label becomes `MATCH (t:label) WHERE … RETURN … GROUP BY … ORDER BY …
 //! OFFSET … LIMIT …`, with every returned column named the way SQL names it.
 
+mod dml;
 mod expr;
 mod table;
 
@@ -44,13 +45,34 @@ pub(crate) fn statement(
     schema: &dyn PropertySchema,
     graph_tables: &GraphTables,
 ) -> Result<Statement, SqlError> {
-    match statement {
-        SqlStatement::Query(query) => Ok(Statement::Query(Box::new(self::query(
-            query,
-            schema,
-            graph_tables,
-        )?))),
-        other => Err(SqlError::unsupported(Construct::Statement, other)),
+    let parts = match statement {
+        SqlStatement::Query(query) => {
+            return Ok(Statement::Query(Box::new(self::query(
+                query,
+                schema,
+                graph_tables,
+            )?)));
+        }
+        SqlStatement::Insert(insert) => dml::insert(insert, schema)?,
+        SqlStatement::Update(update) => dml::update(update, schema, graph_tables)?,
+        SqlStatement::Delete(delete) => dml::delete(delete, schema, graph_tables)?,
+        other => return Err(SqlError::unsupported(Construct::Statement, other)),
+    };
+    Ok(Statement::Query(Box::new(linear(parts, None))))
+}
+
+/// The composite query of one linear query: `parts`, then `result`.
+fn linear(parts: Vec<SimpleQueryStatement>, result: Option<ResultStatement>) -> CompositeQueryExpr {
+    CompositeQueryExpr {
+        span: Span::DUMMY,
+        left: LinearQueryStatement {
+            span: Span::DUMMY,
+            at_schema: None,
+            prefix_bindings: Vec::new(),
+            parts,
+            result,
+        },
+        rest: Vec::new(),
     }
 }
 
@@ -118,21 +140,14 @@ fn query(
         limit,
         offset,
     };
-    Ok(CompositeQueryExpr {
-        span: Span::DUMMY,
-        left: LinearQueryStatement {
+    Ok(linear(
+        parts,
+        Some(ResultStatement::Return(Box::new(ReturnStatement {
             span: Span::DUMMY,
-            at_schema: None,
-            prefix_bindings: Vec::new(),
-            parts,
-            result: Some(ResultStatement::Return(Box::new(ReturnStatement {
-                span: Span::DUMMY,
-                set_quantifier,
-                body,
-            }))),
-        },
-        rest: Vec::new(),
-    })
+            set_quantifier,
+            body,
+        }))),
+    ))
 }
 
 /// The `FROM` list: its tables in order, each with the condition that joins it.

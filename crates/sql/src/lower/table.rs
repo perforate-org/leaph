@@ -1,8 +1,9 @@
 //! The table a `SELECT` reads: one vertex label seen as a table, or one `GRAPH_TABLE`.
 
 use leaph_gql::ast::{
-    Expr, ExprKind, GraphPattern, GraphTable, IsOrColon, MatchStatement, NodePattern, ObjectName,
-    PathFactor, PathPattern, PathPatternExpr, PathPrimary, PathTerm, SimpleQueryStatement,
+    Expr, ExprKind, GraphPattern, GraphTable, InsertElement, InsertNodePattern, InsertPathPattern,
+    InsertStatement, IsOrColon, MatchStatement, NodePattern, ObjectName, PathFactor, PathPattern,
+    PathPatternExpr, PathPrimary, PathTerm, PropertySetting, SimpleQueryStatement,
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
@@ -108,14 +109,25 @@ impl Table {
         if !with_hints.is_empty() || !partitions.is_empty() || !index_directives.is_empty() {
             return Err(SqlError::unsupported(Construct::TableFactor, relation));
         }
-        let (graph, label) = graph_and_label(object)?;
-        let name = match alias {
-            None => label.clone(),
-            Some(alias) if alias.columns.is_empty() => name(&alias.name),
+        let alias = match alias {
+            None => None,
+            Some(alias) if alias.columns.is_empty() => Some(name(&alias.name)),
             Some(_) => {
                 return Err(SqlError::unsupported(Construct::TableFactor, relation));
             }
         };
+        Self::label(object, alias, schema)
+    }
+
+    /// The vertex label that `object` (`label` or `graph.label`) names, read by `alias` or else
+    /// by the label.
+    pub(crate) fn label(
+        object: &SqlObjectName,
+        alias: Option<String>,
+        schema: &dyn PropertySchema,
+    ) -> Result<Self, SqlError> {
+        let (graph, label) = graph_and_label(object)?;
+        let name = alias.unwrap_or_else(|| label.clone());
         let declared: Vec<String> = schema
             .node_property_types(std::slice::from_ref(&label))
             .into_iter()
@@ -134,6 +146,51 @@ impl Table {
                 columns,
             },
         })
+    }
+
+    /// The `INSERT` that adds one vertex per row, each row the properties to give it, inside
+    /// `USE graph` when the statement names the graph.
+    pub(crate) fn into_insert(
+        self,
+        rows: Vec<Vec<PropertySetting>>,
+    ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+        let Source::Label { label, graph, .. } = self.source else {
+            return Err(SqlError::NotLabel(self.name));
+        };
+        let insert = SimpleQueryStatement::Insert(InsertStatement {
+            span: Span::DUMMY,
+            graph_name: None,
+            patterns: rows
+                .into_iter()
+                .map(|properties| InsertPathPattern {
+                    span: Span::DUMMY,
+                    elements: vec![InsertElement::Node(InsertNodePattern {
+                        span: Span::DUMMY,
+                        variable: None,
+                        is_or_colon: Some(IsOrColon::Colon),
+                        labels: vec![label.clone()],
+                        properties,
+                    })],
+                })
+                .collect(),
+        });
+        Ok(vec![in_graph(graph, insert)])
+    }
+
+    /// The `MATCH` that binds the rows a vertex `UPDATE` or `DELETE` changes, followed by
+    /// `change`, which reads them by this table's name.
+    pub(crate) fn into_change(
+        self,
+        filter: Option<Expr>,
+        change: impl FnOnce(String) -> Vec<SimpleQueryStatement>,
+    ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+        if self.is_graph_table() {
+            return Err(SqlError::NotLabel(self.name));
+        }
+        let changes = change(self.name.clone());
+        let mut parts = vec![self.into_match(filter, Presence::Required)];
+        parts.extend(changes);
+        Ok(parts)
     }
 
     /// The name the query reads this table by.
@@ -235,13 +292,18 @@ impl Table {
             pattern,
             yield_items: None,
         });
-        match graph {
-            None => matched,
-            Some(graph) => SimpleQueryStatement::Focused {
-                graph,
-                body: Some(Box::new(matched)),
-            },
-        }
+        in_graph(graph, matched)
+    }
+}
+
+/// `statement`, inside `USE graph` when there is a graph.
+fn in_graph(graph: Option<ObjectName>, statement: SimpleQueryStatement) -> SimpleQueryStatement {
+    match graph {
+        None => statement,
+        Some(graph) => SimpleQueryStatement::Focused {
+            graph,
+            body: Some(Box::new(statement)),
+        },
     }
 }
 

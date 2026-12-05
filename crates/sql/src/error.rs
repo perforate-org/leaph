@@ -40,6 +40,17 @@ pub enum SqlError {
     /// Two tables in `FROM` read by the same name.
     #[error("table name {0} is given more than once in FROM: give one an alias")]
     DuplicateTable(String),
+    /// An `INSERT` row with a different number of values than columns.
+    #[error("INSERT has {columns} columns but a row has {values} values")]
+    InsertArity {
+        /// How many columns the `INSERT` names or the label declares.
+        columns: usize,
+        /// How many values the row holds.
+        values: usize,
+    },
+    /// A change aimed at a table that is not a vertex label.
+    #[error("{0} is a graph table; only a vertex label can be changed")]
+    NotLabel(String),
     /// A column or table qualifier with no table to read it from.
     #[error("no table in scope provides {name}")]
     NoTable {
