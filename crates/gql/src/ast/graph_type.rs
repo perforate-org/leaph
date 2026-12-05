@@ -150,8 +150,9 @@ pub struct PropertyDef {
     #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
     pub value_type: ValueType,
     pub not_null: bool,
-    /// Gleaph's fixed-width edge storage modifier. This is meaningful only for
-    /// properties declared on an edge type; node properties must leave it false.
+    /// Gleaph's fixed-width storage modifier (`INLINE`): the value is kept beside the
+    /// element in the graph's own storage rather than with its other properties. Allowed on
+    /// node and edge properties; which types and how many a host stores inline is the host's.
     #[cfg(feature = "gleaph")]
     pub inline: bool,
     #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]

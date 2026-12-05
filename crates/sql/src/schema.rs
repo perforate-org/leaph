@@ -342,8 +342,8 @@ pub enum Storage {
     /// With the element's other properties (the default).
     #[default]
     Record,
-    /// In the graph's own adjacency storage, beside the edge: `STORAGE INLINE`, for a
-    /// fixed-width column of an edge table.
+    /// In the graph's own storage, beside the vertex or edge: `STORAGE INLINE`, for a
+    /// fixed-width column.
     Inline,
 }
 

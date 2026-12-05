@@ -199,8 +199,6 @@ pub enum Construct {
     /// A table or column constraint other than `NOT NULL`, `PRIMARY KEY` on one column, `UNIQUE`,
     /// `DEFAULT` and `STORAGE INLINE`.
     Constraint,
-    /// `STORAGE INLINE` on a column of a vertex table.
-    VertexInline,
     /// A primary key on an edge table, whose edges are identified by their `id`.
     EdgeKey,
 }
@@ -221,7 +219,6 @@ impl fmt::Display for Construct {
             Self::Window => "a window function",
             Self::Literal => "this literal",
             Self::Constraint => "this constraint",
-            Self::VertexInline => "STORAGE INLINE on a vertex table",
             Self::EdgeKey => "a primary key on an edge table",
         })
     }

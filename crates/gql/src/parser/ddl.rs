@@ -437,7 +437,7 @@ impl Parser<'_> {
             None
         };
         let properties = if self.at_token(&Token::LBrace) {
-            self.parse_graph_type_property_defs(false)?
+            self.parse_graph_type_property_defs()?
         } else {
             Vec::new()
         };
@@ -479,7 +479,7 @@ impl Parser<'_> {
             return Err(self.expected("LABEL(S) before ORDER BY"));
         }
         let properties = if self.at_token(&Token::LBrace) {
-            self.parse_graph_type_property_defs(true)?
+            self.parse_graph_type_property_defs()?
         } else {
             Vec::new()
         };
@@ -532,7 +532,7 @@ impl Parser<'_> {
             None
         };
         let properties = if self.at_token(&Token::LBrace) {
-            self.parse_graph_type_property_defs(false)?
+            self.parse_graph_type_property_defs()?
         } else {
             Vec::new()
         };
@@ -579,7 +579,7 @@ impl Parser<'_> {
             return Err(self.expected("LABEL(S) before ORDER BY"));
         }
         let properties = if self.at_token(&Token::LBrace) {
-            self.parse_graph_type_property_defs(true)?
+            self.parse_graph_type_property_defs()?
         } else {
             Vec::new()
         };
@@ -675,17 +675,14 @@ impl Parser<'_> {
         }))
     }
 
-    fn parse_graph_type_property_defs(
-        &mut self,
-        allow_inline: bool,
-    ) -> Result<Vec<PropertyDef>, GqlError> {
+    fn parse_graph_type_property_defs(&mut self) -> Result<Vec<PropertyDef>, GqlError> {
         self.expect_token(&Token::LBrace)?;
         let mut properties = Vec::new();
         if self.eat_token(&Token::RBrace) {
             return Ok(properties);
         }
         loop {
-            properties.push(self.parse_graph_type_property_def(allow_inline)?);
+            properties.push(self.parse_graph_type_property_def()?);
             if self.eat_token(&Token::Comma) {
                 continue;
             }
@@ -695,10 +692,7 @@ impl Parser<'_> {
         Ok(properties)
     }
 
-    fn parse_graph_type_property_def(
-        &mut self,
-        allow_inline: bool,
-    ) -> Result<PropertyDef, GqlError> {
+    fn parse_graph_type_property_def(&mut self) -> Result<PropertyDef, GqlError> {
         let start = self.save();
         let name = self.expect_ident()?;
         // GQL §18.6 propertyType: propertyName typed? propertyValueType, where
@@ -716,9 +710,6 @@ impl Parser<'_> {
         let inline = self.eat_keyword("INLINE");
         #[cfg(not(feature = "gleaph"))]
         let inline = false;
-        if inline && !allow_inline {
-            return Err(self.expected("edge property INLINE modifier"));
-        }
         Ok(PropertyDef {
             span: self.span_since(start),
             name,

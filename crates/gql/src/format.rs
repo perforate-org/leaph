@@ -2594,7 +2594,7 @@ impl Formatter<'_> {
             }
             if !node.properties.is_empty() {
                 text.push(' ');
-                text.push_str(&self.property_defs(&node.properties, false)?);
+                text.push_str(&self.property_defs(&node.properties)?);
             }
             text.push(')');
             return Ok(text);
@@ -2610,7 +2610,7 @@ impl Formatter<'_> {
         }
         if !node.properties.is_empty() {
             text.push(' ');
-            text.push_str(&self.property_defs(&node.properties, false)?);
+            text.push_str(&self.property_defs(&node.properties)?);
         }
         if let Some(alias) = &node.alias {
             push_fmt(
@@ -2629,7 +2629,7 @@ impl Formatter<'_> {
             }
             if !edge.properties.is_empty() {
                 filler.push(' ');
-                filler.push_str(&self.property_defs(&edge.properties, true)?);
+                filler.push_str(&self.property_defs(&edge.properties)?);
             }
             let source = self.endpoint_pattern(&edge.source);
             let destination = self.endpoint_pattern(&edge.destination);
@@ -2656,7 +2656,7 @@ impl Formatter<'_> {
         }
         if !edge.properties.is_empty() {
             text.push(' ');
-            text.push_str(&self.property_defs(&edge.properties, true)?);
+            text.push_str(&self.property_defs(&edge.properties)?);
         }
         if let Some(order) = &edge.storage_order {
             push_fmt(
@@ -2731,22 +2731,14 @@ impl Formatter<'_> {
                 .join("&")
         )
     }
-    fn property_defs(
-        &mut self,
-        definitions: &[PropertyDef],
-        allow_inline: bool,
-    ) -> Result<String, FormatError> {
+    fn property_defs(&mut self, definitions: &[PropertyDef]) -> Result<String, FormatError> {
         let rendered = definitions
             .iter()
-            .map(|definition| self.property_def(definition, allow_inline))
+            .map(|definition| self.property_def(definition))
             .collect::<Result<Vec<_>, FormatError>>()?;
         Ok(format!("{{{}}}", rendered.join(", ")))
     }
-    fn property_def(
-        &mut self,
-        definition: &PropertyDef,
-        allow_inline: bool,
-    ) -> Result<String, FormatError> {
+    fn property_def(&mut self, definition: &PropertyDef) -> Result<String, FormatError> {
         let mut text = format!(
             "{} {}",
             self.ident(&definition.name),
@@ -2756,7 +2748,7 @@ impl Formatter<'_> {
             push_fmt(&mut text, format_args!(" {}", self.kw("NOT NULL")));
         }
         #[cfg(feature = "gleaph")]
-        if definition.inline && allow_inline {
+        if definition.inline {
             push_fmt(&mut text, format_args!(" {}", self.kw("INLINE")));
         }
         if let Some(default) = &definition.default_value {

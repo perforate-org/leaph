@@ -45,7 +45,7 @@ sql-compat = []
 sql-pgq = []
 f128 = ["leaph-gql-value/f128"]
 f256 = ["dep:f256", "leaph-gql-value/f256"]
-# Gleaph-specific GQL dialect (e.g. `SEARCH ... VECTOR INDEX ...` and edge `INLINE`).
+# Gleaph-specific GQL dialect (e.g. `SEARCH ... VECTOR INDEX ...` and node and edge `INLINE`).
 # Non-default: standard-GQL consumers do not need to enable it.
 gleaph = ["leaph-gql-keywords/gleaph"]
 # AST-based query formatter. Does not imply `gleaph`; format-only consumers

@@ -83,6 +83,25 @@ fn a_vertex_table_declares_typed_columns_and_its_key() {
 }
 
 #[test]
+fn a_vertex_table_may_store_a_column_inline() {
+    let person = created("CREATE TABLE person (age int4 STORAGE INLINE, name text)");
+    let [age, _] = person.columns() else {
+        panic!("two columns");
+    };
+    assert_eq!(age.storage(), Storage::Inline);
+    let elements = person.graph_type_elements();
+    let [leaph_gql::ast::GraphTypeElement::Node(node)] = elements.as_slice() else {
+        panic!("one node type");
+    };
+    let inline: Vec<bool> = node
+        .properties
+        .iter()
+        .map(|property| property.inline)
+        .collect();
+    assert_eq!(inline, [true, false]);
+}
+
+#[test]
 fn a_table_level_primary_key_names_one_of_the_columns() {
     let table = created(r#"CREATE TABLE IF NOT EXISTS "Tag" (name text, PRIMARY KEY (NAME))"#);
     assert_eq!(table.name(), "Tag", "a quoted name keeps its case");
@@ -232,10 +251,6 @@ fn names_of_declared_labels_and_columns_match_in_any_case() {
 
 #[test]
 fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
-    assert_eq!(
-        refused("CREATE TABLE person (age int4 STORAGE INLINE)"),
-        Construct::VertexInline
-    );
     assert_eq!(
         refused("CREATE EDGE TABLE f (FROM a TO b, n int8 PRIMARY KEY)"),
         Construct::EdgeKey
