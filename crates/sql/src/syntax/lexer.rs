@@ -1,6 +1,7 @@
 //! SQL text as tokens, as PostgreSQL reads them.
 //!
-//! Unquoted names fold to lower case; quoted names, strings and parameters keep their text. A
+//! Unquoted names fold to lower case (the parser recovers their written spelling from the text
+//! where the catalog needs it); quoted names, strings and parameters keep their text. A
 //! character SQL gives no meaning becomes [`Kind::Other`], so that the GQL text inside a
 //! `GRAPH_TABLE ( … )` can be skipped over by counting parentheses; the parser refuses it
 //! anywhere else.

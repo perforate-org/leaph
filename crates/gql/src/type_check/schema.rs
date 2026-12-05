@@ -13,6 +13,15 @@ pub trait PropertySchema {
     /// Each tuple is `(property_name, value_type, required)`.
     fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)>;
 
+    /// Every node label the graph knows, declared or in use.
+    ///
+    /// A front end that reads names without regard to case (as the SQL front end reads
+    /// unquoted names) resolves them against this list. The default knows none, and such a
+    /// front end then takes a name as written.
+    fn node_labels(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Return property types for edges with the given label.
     fn edge_property_types(&self, label: &str) -> Vec<(String, ValueType, bool)>;
 

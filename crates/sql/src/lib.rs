@@ -9,6 +9,12 @@
 //! The host describes its labels through [`PropertySchema`], the same trait the GQL type checker
 //! reads.
 //!
+//! Names of labels and columns match the catalog without regard to ASCII case, quoted or not, so
+//! `FROM person` reads the label `Person`: a graph never holds two labels, or two declared
+//! columns of one label, that differ only in case (the host refuses them), and a name that
+//! matches more than one is [`SqlError::AmbiguousName`]. A name the catalog does not hold, such
+//! as a property no schema declares, is read as written. GQL itself keeps names as written.
+//!
 //! ```
 //! use leaph_gql::type_check::NoSchema;
 //!
@@ -38,8 +44,10 @@
 //! commas, `CROSS JOIN`, `[INNER] JOIN … ON` and `LEFT [OUTER] JOIN … ON`, or over one
 //! `GRAPH_TABLE ( [graph [,]] MATCH … COLUMNS ( … ) )`; with `WHERE`, `DISTINCT`, `GROUP BY`
 //! over selected expressions, `HAVING`, the aggregates `count`, `sum`, `avg`, `min` and `max`,
-//! `ORDER BY`, `LIMIT` and `OFFSET`; and `INSERT … VALUES`, `UPDATE` and `DELETE` on one vertex
-//! label. Everything else is refused with
+//! `ORDER BY`, `LIMIT` and `OFFSET`; `CASE`, `CAST`, `LIKE` (with the `cypher` feature) and
+//! `EXISTS`, `IN` and scalar subqueries; and `INSERT … VALUES`, `UPDATE` and `DELETE` on one
+//! vertex label, where `DELETE` takes the label off and deletes only a vertex left with none.
+//! Everything else is refused with
 //! [`SqlError::Unsupported`] rather than planned with a meaning SQL does not give it.
 //!
 //! Joined tables bind in order, one `MATCH` each (`OPTIONAL MATCH` for a `LEFT JOIN`), and each

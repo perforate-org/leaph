@@ -107,7 +107,7 @@ pub(crate) enum TableSource {
         /// The graph, when named.
         graph: Option<String>,
         /// The label.
-        label: String,
+        label: Name,
     },
     /// `GRAPH_TABLE ( … )`.
     Graph(Box<GraphTable>),
@@ -128,7 +128,7 @@ pub(crate) struct Insert {
     /// The table.
     pub(crate) table: TableRef,
     /// The columns named, if any.
-    pub(crate) columns: Vec<String>,
+    pub(crate) columns: Vec<Name>,
     /// The rows of values.
     pub(crate) rows: Vec<Vec<Expr>>,
 }
@@ -138,7 +138,7 @@ pub(crate) struct Update {
     /// The table.
     pub(crate) table: TableRef,
     /// Each column and the value it is set to.
-    pub(crate) assignments: Vec<(String, Expr)>,
+    pub(crate) assignments: Vec<(Name, Expr)>,
     /// `WHERE`.
     pub(crate) filter: Option<Expr>,
 }
@@ -228,6 +228,25 @@ impl Expr {
     }
 }
 
+/// A name the catalog resolves: a label or a column.
+///
+/// The catalog is matched without regard to ASCII case, since a graph never holds two labels
+/// (or two declared columns of a label) that differ only in case; a name the catalog does not
+/// hold, such as a property no schema declares, is read as written.
+pub(crate) struct Name {
+    /// The name as SQL reads it: folded to lower case unless quoted.
+    pub(crate) folded: String,
+    /// The name as written.
+    pub(crate) written: String,
+}
+
+impl Name {
+    /// Whether `catalog`, a name the graph holds, is this name.
+    pub(crate) fn names(&self, catalog: &str) -> bool {
+        self.folded.eq_ignore_ascii_case(catalog)
+    }
+}
+
 /// What a value expression is.
 pub(crate) enum ExprKind {
     /// `column` or `table.column`.
@@ -235,7 +254,7 @@ pub(crate) enum ExprKind {
         /// The table, when named.
         table: Option<String>,
         /// The column.
-        column: String,
+        column: Name,
     },
     /// A literal.
     Literal(Value),

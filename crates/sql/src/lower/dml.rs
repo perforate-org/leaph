@@ -3,15 +3,18 @@
 //! `INSERT INTO label (…) VALUES (…), …` inserts one vertex per row. `UPDATE label SET … WHERE …`
 //! matches the rows and sets their properties; with more than one assignment every value is
 //! first bound with `LET`, so each reads the row as it was, as SQL requires. `DELETE FROM label
-//! WHERE …` matches the rows and deletes them with `NODETACH`, so a vertex that still has edges
-//! is refused rather than taking its edges with it.
+//! WHERE …` takes the label off the rows' vertices, and deletes, with `NODETACH`, those left
+//! with no label, so a vertex that still has edges is refused rather than taking its edges with
+//! it.
 
 use leaph_gql::ast::{
-    DeleteDetach, DeleteStatement, Expr, ExprKind, LetBinding, LetStatement, PropertySetting,
-    SetItem, SetStatement, SimpleQueryStatement,
+    DeleteDetach, DeleteStatement, Expr, ExprKind, FilterStatement, IsOrColon, LetBinding,
+    LetStatement, PropertySetting, RemoveItem, RemoveStatement, SetItem, SetStatement,
+    SimpleQueryStatement,
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
+use leaph_gql::types::LabelExpr;
 
 use super::expr::Scope;
 use super::table::{Naming, Table};
@@ -24,17 +27,18 @@ pub(crate) fn insert(
     schema: &dyn PropertySchema,
 ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
     let table = Table::from_sql(&insert.table, schema, Naming::AsWritten)?;
-    let columns = if insert.columns.is_empty() {
+    let columns: Vec<String> = if insert.columns.is_empty() {
         table
             .all_columns()?
             .into_iter()
             .map(|(_, column)| column)
             .collect()
     } else {
-        for column in &insert.columns {
-            table.column(column.clone())?;
-        }
-        insert.columns.clone()
+        insert
+            .columns
+            .iter()
+            .map(|column| Ok(table.column(column)?.1))
+            .collect::<Result<_, SqlError>>()?
     };
     unique(&columns)?;
     let scope = Scope::new(&[]);
@@ -76,8 +80,7 @@ pub(crate) fn update(
         .iter()
         .map(|(column, value)| {
             let [table] = &tables;
-            table.column(column.clone())?;
-            Ok((column.clone(), scope.expr(value)?))
+            Ok((table.column(column)?.1, scope.expr(value)?))
         })
         .collect::<Result<Vec<_>, SqlError>>()?;
     let columns: Vec<String> = assignments
@@ -91,10 +94,14 @@ pub(crate) fn update(
         .map(|filter| scope.expr(filter))
         .transpose()?;
     let [table] = tables;
-    table.into_change(filter, |variable| set(&variable, assignments))
+    table.into_change(filter, |variable, _| set(&variable, assignments))
 }
 
 /// The statements of `DELETE FROM label [WHERE …]`.
+///
+/// A row leaves the table, not the graph: each vertex loses the label, and only a vertex left
+/// with no label, which no table shows any more, is deleted, and that only when no edge touches
+/// it (`NODETACH`). The vertex keeps its properties while another label shows it.
 pub(crate) fn delete(
     delete: &sql::Delete,
     schema: &dyn PropertySchema,
@@ -106,12 +113,34 @@ pub(crate) fn delete(
         .map(|filter| Scope::new(&tables).expr(filter))
         .transpose()?;
     let [table] = tables;
-    table.into_change(filter, |variable| {
-        vec![SimpleQueryStatement::Delete(DeleteStatement {
-            span: Span::DUMMY,
-            detach: DeleteDetach::NoDetach,
-            items: vec![Expr::new(ExprKind::Variable(variable))],
-        })]
+    table.into_change(filter, |variable, label| {
+        let vertex = || Expr::new(ExprKind::Variable(variable.clone()));
+        let unlabelled = Expr::new(ExprKind::IsLabeled {
+            expr: Box::new(vertex()),
+            label: LabelExpr::Wildcard,
+            negated: true,
+        });
+        vec![
+            SimpleQueryStatement::Remove(RemoveStatement {
+                span: Span::DUMMY,
+                items: vec![RemoveItem::Label {
+                    span: Span::DUMMY,
+                    variable: variable.clone(),
+                    label,
+                    is_or_colon: IsOrColon::Colon,
+                }],
+            }),
+            SimpleQueryStatement::Filter(FilterStatement {
+                span: Span::DUMMY,
+                where_keyword: false,
+                condition: unlabelled,
+            }),
+            SimpleQueryStatement::Delete(DeleteStatement {
+                span: Span::DUMMY,
+                detach: DeleteDetach::NoDetach,
+                items: vec![vertex()],
+            }),
+        ]
     })
 }
 

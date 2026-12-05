@@ -34,6 +34,35 @@ impl PropertySchema for People {
         }
     }
 
+    fn node_labels(&self) -> Vec<String> {
+        vec!["person".to_owned()]
+    }
+
+    fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+}
+
+/// `Person(firstName)` and the labels `Tag` and `TAG`, which differ only in case.
+struct Camel;
+
+impl PropertySchema for Camel {
+    fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        if labels == ["Person"] {
+            let text = ValueType::String {
+                min_length: None,
+                max_length: None,
+            };
+            vec![("firstName".to_owned(), text, false)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn node_labels(&self) -> Vec<String> {
+        ["Person", "Tag", "TAG"].map(str::to_owned).to_vec()
+    }
+
     fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
         Vec::new()
     }
@@ -61,11 +90,35 @@ fn columns_and_filter() {
 }
 
 #[test]
-fn unquoted_names_fold_to_lower_case() {
+fn catalog_names_match_in_any_case() {
     same_plan(
         "SELECT NAME FROM Person",
         "MATCH (person:person) RETURN person.name AS name",
     );
+    let camel = |sql: &str, gql: &str| {
+        let from_sql = leaph_sql::plan(sql, &Camel, None).unwrap();
+        assert_eq!(
+            explain_plan(&from_sql),
+            explain_plan(&gql_plan(gql, &Camel)),
+            "{sql}"
+        );
+    };
+    camel(
+        "SELECT firstname, P.FIRSTNAME AS again FROM person AS p WHERE \"firstName\" = 'a'",
+        "MATCH (p:Person) WHERE p.firstName = 'a' \
+         RETURN p.firstName AS firstName, p.firstName AS again",
+    );
+    camel(
+        "INSERT INTO PERSON (FirstName) VALUES ('a')",
+        "INSERT (:Person {firstName: 'a'})",
+    );
+    // A label the catalog does not hold, and its undeclared properties, are read as written.
+    camel(
+        "SELECT nickName FROM Post",
+        "MATCH (post:Post) RETURN post.nickName AS nickname",
+    );
+    let err = leaph_sql::plan("SELECT * FROM tag", &Camel, None).unwrap_err();
+    assert!(matches!(err, SqlError::AmbiguousName(_)), "{err}");
 }
 
 #[test]
@@ -340,10 +393,11 @@ fn update_sets_from_the_old_row() {
 }
 
 #[test]
-fn delete_refuses_vertices_with_edges() {
+fn delete_takes_the_label_off_and_deletes_unlabelled_vertices() {
     same_plan(
         "DELETE FROM person WHERE age < 18",
-        "MATCH (person:person) WHERE person.age < 18 NODETACH DELETE person",
+        "MATCH (person:person) WHERE person.age < 18 REMOVE person:person \
+         FILTER person IS NOT LABELED % NODETACH DELETE person",
     );
 }
 

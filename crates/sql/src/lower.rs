@@ -405,8 +405,13 @@ impl Selected {
         for item in items {
             match item {
                 sql::SelectItem::Expr { expr, alias } => {
-                    let alias = alias.clone().unwrap_or_else(|| column_name(expr));
-                    lowered.push(return_item(scope.expr(expr)?, alias));
+                    let (lowered_expr, name) =
+                        if let sql::ExprKind::Column { table, column } = &expr.kind {
+                            scope.column(table.as_ref(), column)?
+                        } else {
+                            (scope.expr(expr)?, column_name(expr))
+                        };
+                    lowered.push(return_item(lowered_expr, alias.clone().unwrap_or(name)));
                 }
                 sql::SelectItem::Star => {
                     if scope.tables().is_empty() {
@@ -463,9 +468,9 @@ impl Selected {
             && self
                 .items
                 .iter()
-                .any(|item| item.alias.as_deref() == Some(column.as_str()))
+                .any(|item| item.alias.as_deref() == Some(column.folded.as_str()))
         {
-            return Ok(Some(column.clone()));
+            return Ok(Some(column.folded.clone()));
         }
         let lowered = scope.expr(key)?;
         Ok(self
@@ -544,7 +549,7 @@ impl Selected {
 /// function call takes the function's name, and anything else is `?column?`, as in PostgreSQL.
 fn column_name(expr: &sql::Expr) -> String {
     match &expr.kind {
-        sql::ExprKind::Column { column, .. } => column.clone(),
+        sql::ExprKind::Column { column, .. } => column.folded.clone(),
         sql::ExprKind::Function(function) => function.name.clone(),
         sql::ExprKind::Paren(inner) | sql::ExprKind::Cast(inner, _) => column_name(inner),
         sql::ExprKind::Case { .. } => String::from("case"),
