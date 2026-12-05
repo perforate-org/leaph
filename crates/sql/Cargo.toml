@@ -20,6 +20,7 @@ cypher = ["leaph-gql/cypher", "leaph-gql-planner/cypher"]
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
+proptest = "1"
 
 [[bench]]
 name = "point_query"

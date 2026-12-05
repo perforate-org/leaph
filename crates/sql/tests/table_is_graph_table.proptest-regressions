@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc a92610a1ac6d9abed4ad186a1a857b56cd09b9b5f5d1a00671ef3760a2201863 # shrinks to query = Query { select: [(0, None)], filter: Some(And(And(And(Compare { column: 0, op: "=", value: 0 }, Null { column: 1, negation: true }), Compare { column: 0, op: "=", value: 0 }), Or(Null { column: 1, negation: false }, Compare { column: 0, op: "=", value: 0 }))), order: None, limit: None }
