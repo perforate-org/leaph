@@ -1,6 +1,6 @@
 use leaph_gql::ast::*;
 // Named explicitly: `crate::plan` has its own items of these names.
-use leaph_gql::ast::{InlineProcedureScope, SearchFusion, SearchOutputKind};
+use leaph_gql::ast::{InlineProcedureScope, SearchExpandHops, SearchFusion, SearchOutputKind};
 use leaph_gql::type_check::{BindingKind, PropertySchema};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -570,6 +570,18 @@ pub(super) fn plan_simple_statement(
                     }),
                     limit: spec.limit.clone(),
                     filter: spec.filter.clone(),
+                    expand: s.expand.as_deref().map(|expand| {
+                        Box::new(SearchExpandPlan {
+                            binding: Str::from(expand.binding.as_str()),
+                            label: Str::from(expand.label.as_str()),
+                            hops: match expand.hops {
+                                SearchExpandHops::One => crate::plan::SearchExpandHops::One,
+                                SearchExpandHops::Two => crate::plan::SearchExpandHops::Two,
+                            },
+                            limit: expand.limit.clone(),
+                            weights: expand.weights.clone(),
+                        })
+                    }),
                 },
             };
             let output_kind = match s.output.kind {

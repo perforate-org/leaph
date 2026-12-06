@@ -303,3 +303,33 @@ fn property_map_merge_roundtrips() {
         .collect::<Vec<_>>();
     assert_eq!(writes, [PropertyMapWrite::Merge, PropertyMapWrite::Replace]);
 }
+
+#[test]
+fn search_expand_plan_roundtrips() {
+    let gql = "MATCH (n:Entity) \
+         SEARCH n IN (VECTOR INDEX e FOR $q LIMIT 20) \
+         EXPAND TO (p:Paper) HOPS 2 LIMIT 50 WEIGHTS $w \
+         SCORE AS s \
+         RETURN p.title, s";
+    let program = parser::parse(gql).expect("parse");
+    let block = program
+        .transaction_activity
+        .expect("tx")
+        .body
+        .expect("body");
+    let plan = build_block_plan_with_schema(&block, Some(&NoStats), &NoSchema).expect("plan");
+    let blob = encode_block_plans(std::slice::from_ref(&plan), false).expect("encode");
+    let (_, decoded) = decode_plan_bundle(&blob).expect("decode");
+    let Some(PlanOp::Search { provider, .. }) = decoded[0]
+        .ops()
+        .iter()
+        .find(|op| matches!(op, PlanOp::Search { .. }))
+    else {
+        panic!("expected Search after decode");
+    };
+    let expand = provider.expand().expect("EXPAND survives the wire");
+    assert_eq!(expand.binding.as_ref(), "p");
+    assert_eq!(expand.label.as_ref(), "Paper");
+    assert_eq!(expand.hops, leaph_gql_planner::plan::SearchExpandHops::Two);
+    assert!(expand.weights.is_some());
+}

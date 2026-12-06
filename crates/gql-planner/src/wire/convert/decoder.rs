@@ -342,6 +342,7 @@ impl<'a> Decoder<'a> {
                         text,
                         limit,
                         filter,
+                        expand,
                     } => crate::plan::SearchProviderPlan::VectorIndex {
                         index_name: index_name.iter().map(|s| Str::from(s.as_str())).collect(),
                         query: self.expr(*query)?,
@@ -364,6 +365,20 @@ impl<'a> Decoder<'a> {
                         },
                         limit: self.expr(*limit)?,
                         filter: self.opt_expr(*filter)?,
+                        expand: match expand {
+                            Some(expand) => Some(Box::new(crate::plan::SearchExpandPlan {
+                                binding: rc_str(&expand.binding),
+                                label: rc_str(&expand.label),
+                                hops: match expand.hops {
+                                    1 => crate::plan::SearchExpandHops::One,
+                                    2 => crate::plan::SearchExpandHops::Two,
+                                    hops => return Err(format!("EXPAND HOPS {hops} out of range")),
+                                },
+                                limit: self.expr(expand.limit)?,
+                                weights: self.opt_expr(expand.weights)?,
+                            })),
+                            None => None,
+                        },
                     },
                 },
                 output: crate::plan::SearchOutputPlan {

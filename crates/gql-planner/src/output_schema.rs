@@ -229,7 +229,15 @@ fn register_binding_kinds(op: &PlanOp, kinds: &mut HashMap<String, OutputBinding
                 kinds.insert(binding.variable.clone(), OutputBindingKind::Scalar);
             }
         }
-        PlanOp::Search { output, .. } => {
+        PlanOp::Search {
+            binding,
+            provider,
+            output,
+        } => {
+            if let Some(expand) = provider.expand() {
+                kinds.remove(binding.as_ref());
+                kinds.insert(expand.binding.to_string(), OutputBindingKind::Vertex);
+            }
             kinds.insert(output.alias.to_string(), OutputBindingKind::Scalar);
         }
         PlanOp::HashJoin { left, right, .. } | PlanOp::CartesianProduct { left, right, .. } => {

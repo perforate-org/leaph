@@ -812,6 +812,12 @@ fn infer_value_subquery_type(env: &TypeEnv<'_>, cq: &CompositeQueryExpr) -> Type
             }
             #[cfg(feature = "gleaph")]
             SimpleQueryStatement::Search(s) => {
+                if let Some(expand) = s.expand.as_deref() {
+                    forked.bind(
+                        expand.binding.clone(),
+                        Type::Node(NodeTypeInfo::from_labels(vec![expand.label.clone()])),
+                    );
+                }
                 // The output alias is a scalar score/distance, represented as FLOAT64
                 // in the plan until metric-specific typing lands.
                 forked.bind(

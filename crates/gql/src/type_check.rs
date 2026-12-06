@@ -529,6 +529,15 @@ fn check_simple_query(env: &mut TypeEnv<'_>, sq: &SimpleQueryStatement) {
             if let Some(filter) = s.provider.filter() {
                 check_boolean_context(env, filter);
             }
+            if let Some(expand) = s.expand.as_deref() {
+                for operand in std::iter::once(&expand.limit).chain(expand.weights.as_ref()) {
+                    check_expr_constraints(env, operand);
+                }
+                env.bind(
+                    expand.binding.clone(),
+                    Type::Node(NodeTypeInfo::from_labels(vec![expand.label.clone()])),
+                );
+            }
             env.bind(
                 s.output.alias.clone(),
                 Type::Scalar(ValueType::Float64 {

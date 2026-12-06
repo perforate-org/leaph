@@ -272,6 +272,7 @@ pub enum SearchProviderWire {
         text: Option<TextRetrieverWire>,
         limit: u32,
         filter: Option<u32>,
+        expand: Option<SearchExpandWire>,
     },
 }
 
@@ -282,6 +283,15 @@ pub struct TextRetrieverWire {
     pub vector_weight: Option<u32>,
     pub text_weight: Option<u32>,
     pub fusion: Option<SearchFusionWire>,
+}
+
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct SearchExpandWire {
+    pub binding: String,
+    pub label: String,
+    pub hops: u8,
+    pub limit: u32,
+    pub weights: Option<u32>,
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]

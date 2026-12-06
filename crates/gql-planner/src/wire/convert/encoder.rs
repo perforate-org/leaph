@@ -319,6 +319,7 @@ impl Encoder {
                         text,
                         limit,
                         filter,
+                        expand,
                     } => SearchProviderWire::VectorIndex {
                         index_name: index_name.iter().map(ToString::to_string).collect(),
                         query: self.intern_expr(query)?,
@@ -349,6 +350,20 @@ impl Encoder {
                         },
                         limit: self.intern_expr(limit)?,
                         filter: filter.as_ref().map(|e| self.intern_expr(e)).transpose()?,
+                        expand: match expand {
+                            Some(expand) => Some(SearchExpandWire {
+                                binding: expand.binding.to_string(),
+                                label: expand.label.to_string(),
+                                hops: expand.hops.count(),
+                                limit: self.intern_expr(&expand.limit)?,
+                                weights: expand
+                                    .weights
+                                    .as_ref()
+                                    .map(|e| self.intern_expr(e))
+                                    .transpose()?,
+                            }),
+                            None => None,
+                        },
                     },
                 },
                 output: SearchOutputWire {

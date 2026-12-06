@@ -74,12 +74,13 @@ fn validate_linear_query(
                         s.binding
                     )));
                 }
-                for operand in s.provider.operands() {
+                for operand in s.operands() {
                     validate_expr(operand, &scope, &graph_scope)?;
                 }
                 if let Some(filter) = s.provider.filter() {
                     validate_expr(filter, &scope, &graph_scope)?;
                 }
+                validate_search_expand_scope(s, &mut scope)?;
                 scope.insert(s.output.alias.clone());
             }
             // GRANT/REVOKE introduce no bindings; their semantic validation is host-side
@@ -146,12 +147,13 @@ fn validate_linear_query(
                                     s.binding
                                 )));
                             }
-                            for operand in s.provider.operands() {
+                            for operand in s.operands() {
                                 validate_expr(operand, &scope, &graph_scope)?;
                             }
                             if let Some(filter) = s.provider.filter() {
                                 validate_expr(filter, &scope, &graph_scope)?;
                             }
+                            validate_search_expand_scope(s, &mut scope)?;
                             scope.insert(s.output.alias.clone());
                         }
                         SimpleQueryStatement::Insert(ins) => validate_insert(ins)?,
@@ -1480,6 +1482,25 @@ fn validate_path_quantifier(q: &Option<PathQuantifier>) -> VResult {
     {
         return Err(verr(&format!(
             "path quantifier lower bound ({lower}) exceeds upper bound ({upper})"
+        )));
+    }
+    Ok(())
+}
+
+/// `EXPAND` rebinds the rows: the hits' variable leaves scope and the reached vertices' enters.
+#[cfg(feature = "gleaph")]
+fn validate_search_expand_scope(
+    s: &SearchStatement,
+    scope: &mut RapidHashSet<String>,
+) -> Result<(), GqlError> {
+    let Some(expand) = s.expand.as_deref() else {
+        return Ok(());
+    };
+    scope.remove(&s.binding);
+    if !scope.insert(expand.binding.clone()) {
+        return Err(verr(&format!(
+            "EXPAND binding variable '{}' is already bound",
+            expand.binding
         )));
     }
     Ok(())
