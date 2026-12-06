@@ -9,8 +9,25 @@ use crate::pushdown;
 // Bushy Join Detection
 // ════════════════════════════════════════════════════════════════════════════════
 
-/// Detect independent MATCH groups by analyzing variable flow.
-/// Returns groups of part indices. If all parts are dependent, returns a single group.
+/// The number of leading parts a bushy join may plan as independent groups: the `MATCH` and
+/// `FOR` statements before the first statement of any other kind. Every later statement (a
+/// filter, a write, a call) reads the joined rows, so it is planned after the join instead of
+/// inside one of its branches.
+pub(super) fn join_prefix_len(parts: &[SimpleQueryStatement]) -> usize {
+    parts
+        .iter()
+        .position(|part| {
+            !matches!(
+                part,
+                SimpleQueryStatement::Match(_) | SimpleQueryStatement::For(_)
+            )
+        })
+        .unwrap_or(parts.len())
+}
+
+/// Detect independent groups among `parts` (a join prefix, see [`join_prefix_len`]) by the
+/// variables each binds or reads. Returns groups of part indices. If all parts are dependent,
+/// returns a single group.
 ///
 /// Uses a variable→part-index hash map for O(V + N) grouping instead of O(N²)
 /// pairwise comparison, where V = total variable count and N = number of parts.
@@ -23,12 +40,7 @@ pub(super) fn detect_independent_match_groups(parts: &[SimpleQueryStatement]) ->
         rapidhash::RapidHashMap::default();
 
     for (i, part) in parts.iter().enumerate() {
-        let mut vars = BTreeSet::new();
-        if let SimpleQueryStatement::Match(m) = part {
-            collect_pattern_variables(&m.pattern, &mut vars);
-        }
-
-        for var in vars {
+        for var in part_variables(part) {
             match var_first_part.entry(var) {
                 std::collections::hash_map::Entry::Occupied(e) => {
                     // Variable seen before: merge groups.
@@ -38,11 +50,6 @@ pub(super) fn detect_independent_match_groups(parts: &[SimpleQueryStatement]) ->
                     e.insert(i);
                 }
             }
-        }
-
-        // Non-MATCH parts are always dependent on the previous MATCH.
-        if !matches!(part, SimpleQueryStatement::Match(_)) && i > 0 {
-            uf.union(i - 1, i);
         }
     }
 
@@ -54,6 +61,24 @@ pub(super) fn detect_independent_match_groups(parts: &[SimpleQueryStatement]) ->
     }
 
     groups.into_values().collect()
+}
+
+/// The variables `part` binds or reads, as far as grouping needs them: a `MATCH`'s pattern
+/// variables and a `FOR`'s variables with those its list reads.
+fn part_variables(part: &SimpleQueryStatement) -> BTreeSet<String> {
+    let mut vars = BTreeSet::new();
+    match part {
+        SimpleQueryStatement::Match(m) => collect_pattern_variables(&m.pattern, &mut vars),
+        SimpleQueryStatement::For(f) => {
+            vars.insert(f.variable.clone());
+            if let Some(ordinality) = &f.ordinality {
+                vars.insert(ordinality.variable.clone());
+            }
+            vars.extend(pushdown::collect_variables(&f.list));
+        }
+        _ => {}
+    }
+    vars
 }
 
 /// Lightweight union-find with path compression and union by rank.
@@ -157,22 +182,25 @@ fn collect_path_expr_variables(expr: &PathPatternExpr, vars: &mut BTreeSet<Strin
     }
 }
 
-/// Build bushy join plan for independent MATCH groups.
+/// Build bushy join plan for independent MATCH groups. Each group starts from the names `vars`
+/// holds; on return `vars` holds every name a group bound, for the statements after the join.
 pub(super) fn plan_bushy_join(
     groups: &[Vec<usize>],
     parts: &[SimpleQueryStatement],
     inputs: PlanInputs<'_>,
+    vars: PlanVars<'_>,
     output: PlanOutput<'_>,
 ) -> Result<(), PlannerError> {
     let PlanOutput { ops, annotations } = output;
+    let mut joined_bound = BTreeSet::new();
+    let mut joined_optional = BTreeSet::new();
     let mut sub_plans: Vec<Vec<PlanOp>> = Vec::new();
     let mut sub_vars: Vec<BTreeSet<String>> = Vec::new();
 
     for group in groups {
         let mut group_ops = Vec::new();
-        let mut group_vars = BTreeSet::new();
-        let mut bound_node_vars = BTreeSet::new();
-        let mut optional_node_vars = BTreeSet::new();
+        let mut bound_node_vars = vars.bound.clone();
+        let mut optional_node_vars = vars.optional.clone();
 
         for &idx in group {
             super::match_plan::plan_simple_statement(
@@ -188,14 +216,20 @@ pub(super) fn plan_bushy_join(
                     annotations,
                 },
             )?;
-            if let SimpleQueryStatement::Match(m) = &parts[idx] {
-                collect_pattern_variables(&m.pattern, &mut group_vars);
-            }
         }
 
+        let group_vars = group
+            .iter()
+            .filter_map(|&idx| parts.get(idx))
+            .flat_map(part_variables)
+            .collect::<BTreeSet<_>>();
         sub_vars.push(group_vars);
         sub_plans.push(group_ops);
+        joined_bound.extend(bound_node_vars);
+        joined_optional.extend(optional_node_vars);
     }
+    vars.bound.extend(joined_bound);
+    vars.optional.extend(joined_optional);
 
     // Join sub-plans pairwise.
     let mut result_ops = sub_plans.remove(0);

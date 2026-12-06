@@ -725,8 +725,10 @@ fn build_plan_core(
     // Detect conditional index scan candidates from semantic analysis.
     let conditional_candidates = detect_conditional_candidates(&semantic, stats);
 
-    // Check for independent MATCH groups (bushy join opportunity).
-    let groups = detect_independent_match_groups(&query.parts);
+    // Check for independent MATCH groups among the leading MATCH and FOR statements (bushy join
+    // opportunity); the statements after them run on the joined rows.
+    let prefix_len = join_prefix_len(&query.parts);
+    let groups = detect_independent_match_groups(query.parts.get(..prefix_len).unwrap_or_default());
     // The planning inputs are fixed for the whole build; the entries take them as one value.
     let inputs = PlanInputs {
         stats,
@@ -736,36 +738,42 @@ fn build_plan_core(
         schema,
         options,
     };
-    if groups.len() > 1 {
+    let mut bound_node_vars = seeded.bound.clone();
+    let mut optional_node_vars = seeded.optional.clone();
+    let sequential_from = if groups.len() > 1 {
         // Bushy join: build sub-plans for each group, then join.
         plan_bushy_join(
             &groups,
             &query.parts,
             inputs,
+            PlanVars {
+                bound: &mut bound_node_vars,
+                optional: &mut optional_node_vars,
+            },
             PlanOutput {
                 ops: &mut ops,
                 annotations: &mut annotations,
             },
         )?;
+        prefix_len
     } else {
-        // Sequential: process all parts in order (default behavior).
-        let mut bound_node_vars = seeded.bound.clone();
-        let mut optional_node_vars = seeded.optional.clone();
-        for (stage, part) in query.parts.iter().enumerate() {
-            plan_simple_statement(
-                part,
-                stage,
-                inputs,
-                PlanVars {
-                    bound: &mut bound_node_vars,
-                    optional: &mut optional_node_vars,
-                },
-                PlanOutput {
-                    ops: &mut ops,
-                    annotations: &mut annotations,
-                },
-            )?;
-        }
+        0
+    };
+    // Sequential: process the remaining parts in order.
+    for (stage, part) in query.parts.iter().enumerate().skip(sequential_from) {
+        plan_simple_statement(
+            part,
+            stage,
+            inputs,
+            PlanVars {
+                bound: &mut bound_node_vars,
+                optional: &mut optional_node_vars,
+            },
+            PlanOutput {
+                ops: &mut ops,
+                annotations: &mut annotations,
+            },
+        )?;
     }
 
     // Process the result statement (RETURN / SELECT). The stage index is the next unused slot;
@@ -1158,7 +1166,7 @@ mod match_plan;
 mod optimize;
 
 use dml::plan_insert;
-use join::{detect_independent_match_groups, plan_bushy_join};
+use join::{detect_independent_match_groups, join_prefix_len, plan_bushy_join};
 use match_plan::{
     PlanInputs, PlanOutput, PlanVars, detect_conditional_candidates, plan_result_statement,
     plan_simple_statement,

@@ -288,3 +288,37 @@ fn session_statement_is_rejected_instead_of_planned_as_empty() {
         .expect_err("a session statement has no plan and must not succeed as an empty one");
     assert!(matches!(err, PlannerError::UnsupportedStatement(_)));
 }
+
+/// Statements after the leading `MATCH`/`FOR` run on the joined rows: a write that follows
+/// independent groups is planned after their product, never inside one of its branches,
+/// where the other group's variables are unbound.
+#[test]
+fn statements_after_independent_groups_follow_the_join() {
+    for query in [
+        "FOR x IN [1, 2] MATCH (a:P {n: 'a'}), (b:P {n: 'b'}) INSERT (a)-[:K {x: x}]->(b)",
+        "MATCH (a:P) MATCH (b:Q) INSERT (a)-[:K]->(b)",
+        "MATCH (a:P) MATCH (b:Q) SET a.v = b.v",
+        "MATCH (a:P) MATCH (b:Q) FOR y IN a.list FILTER y = b.v RETURN y",
+    ] {
+        let plan = build_block_plan(&parse_block(query), None).expect("plan should build");
+        let Some(PlanOp::CartesianProduct { left, right }) = plan.ops.first() else {
+            panic!(
+                "{query}: independent groups must start with a product: {:?}",
+                plan.ops
+            );
+        };
+        for branch in [left, right] {
+            assert!(
+                branch.iter().all(|op| matches!(
+                    op,
+                    PlanOp::NodeScan { .. }
+                        | PlanOp::PropertyFilter { .. }
+                        | PlanOp::For { .. }
+                        | PlanOp::CartesianProduct { .. }
+                )),
+                "{query}: a branch holds only its group's reads: {branch:?}"
+            );
+        }
+        assert!(plan.ops.len() > 1, "{query}: the rest follows the product");
+    }
+}
