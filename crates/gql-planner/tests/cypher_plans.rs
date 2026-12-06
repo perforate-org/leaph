@@ -9,7 +9,7 @@
 use leaph_gql::ast::{PropertyMapWrite, StatementBlock};
 use leaph_gql::parser::{parse, parse_cypher};
 use leaph_gql_planner::plan::{PlanOp, SetPlanItem};
-use leaph_gql_planner::{build_block_plan, explain_plan};
+use leaph_gql_planner::{PropertyNameUse, build_block_plan, explain_plan};
 
 fn block(program: leaph_gql::ast::GqlProgram) -> StatementBlock {
     program.transaction_activity.unwrap().body.unwrap()
@@ -310,6 +310,24 @@ fn reads_string_and_list_functions() {
         "MATCH (n:P) RETURN replace(n.s, 'a', 'b') AS r, split(n.s, ',') AS s,
          substring(n.s, 1, 2) AS u, reverse(n.l) AS v, keys(n) AS k, properties(n) AS p,
          range(0, 10, 2) AS g, head(n.l) AS h, last(n.l) AS l, tail(n.l) AS t",
+    );
+    let names = |query: &str| {
+        build_block_plan(&block(parse(query).unwrap()), None)
+            .unwrap()
+            .property_uses()
+            .names
+    };
+    assert_eq!(
+        names("MATCH (n:P) RETURN keys(n) AS k"),
+        PropertyNameUse::Every
+    );
+    assert_eq!(
+        names("MATCH (n:P) FILTER size(properties(n)) > 0 RETURN n.a AS a"),
+        PropertyNameUse::Every
+    );
+    assert_eq!(
+        names("MATCH (n:P) RETURN head(n.l) AS h"),
+        PropertyNameUse::Listed
     );
     let wrong = parse_cypher("MATCH (n:P) RETURN head(n.l, 1) AS h").unwrap();
     let error = leaph_gql::validate::validate(&wrong)

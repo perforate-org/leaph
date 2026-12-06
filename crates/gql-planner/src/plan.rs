@@ -181,11 +181,24 @@ pub enum PropertyUseIntent {
     CreateIfMissing,
 }
 
+/// Which property names a plan reads besides those it lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PropertyNameUse {
+    /// Only the names in [`PlanPropertyUses::properties`].
+    #[default]
+    Listed,
+    /// The names of whatever properties an element has: the plan calls `keys` or `properties`
+    /// (Cypher extension), so the host must be able to name every property.
+    Every,
+}
+
 /// Property names a plan references, each with its strongest use.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlanPropertyUses {
     /// Properties by top-level name; `CreateIfMissing` wins over `ReadExisting`.
     pub properties: BTreeMap<Str, PropertyUseIntent>,
+    /// Whether the plan also reads the names of properties it does not list.
+    pub names: PropertyNameUse,
 }
 
 impl PlanPropertyUses {
@@ -1317,6 +1330,15 @@ fn collect_read_properties_from_expr(expr: &Expr, uses: &mut PlanPropertyUses) {
             &Str::from(property.as_str()),
             PropertyUseIntent::ReadExisting,
         );
+    }
+    #[cfg(feature = "cypher")]
+    if let ExprKind::FunctionCall { name, distinct, .. } = &expr.kind
+        && matches!(
+            leaph_gql::ast::CypherFunction::of_call(name, *distinct),
+            Some(leaph_gql::ast::CypherFunction::Keys | leaph_gql::ast::CypherFunction::Properties)
+        )
+    {
+        uses.names = PropertyNameUse::Every;
     }
     crate::expr_children::for_each_immediate_child_expr(expr, |child| {
         collect_read_properties_from_expr(child, uses);
