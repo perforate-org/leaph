@@ -781,6 +781,16 @@ fn list_index_and_slice_render() {
 
 #[cfg(feature = "cypher")]
 #[test]
+fn merging_properties_renders_plus_equals() {
+    let formatted = round_trip("MATCH (n) SET n += $map, n = {a: 1}");
+    assert!(
+        formatted.contains("SET n += $map, n = {a: 1}"),
+        "{formatted}"
+    );
+}
+
+#[cfg(feature = "cypher")]
+#[test]
 fn merge_renders_its_actions() {
     let formatted = round_trip(
         "MATCH (a) MERGE (a)-[r:K]->(b:Q {id: 1}) ON CREATE SET r.n = 1 ON MATCH SET r.n = 2, b:R",

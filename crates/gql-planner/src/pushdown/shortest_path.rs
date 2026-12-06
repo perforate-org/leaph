@@ -369,7 +369,9 @@ fn update_live_before_op(op: &PlanOp, live: &mut LiveBindings) {
                         live.insert(variable.to_string());
                         add_expr_vars_to_live(value, live);
                     }
-                    crate::plan::SetPlanItem::AllProperties { variable, value } => {
+                    crate::plan::SetPlanItem::AllProperties {
+                        variable, value, ..
+                    } => {
                         live.insert(variable.to_string());
                         add_expr_vars_to_live(value, live);
                     }

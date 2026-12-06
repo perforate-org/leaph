@@ -925,6 +925,7 @@ fn check_set_items(env: &mut TypeEnv<'_>, items: &[SetItem]) {
                 span,
                 variable,
                 value,
+                ..
             } => {
                 check_expr_constraints(env, value);
                 check_dml_target(env, "SET", variable, *span);

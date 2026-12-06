@@ -12,7 +12,7 @@
 //! | `UNION [ALL]` | the same |
 //! | `CREATE pattern` | `INSERT pattern` |
 //! | `MERGE pattern [ON MATCH SET …] [ON CREATE SET …]` | the same (the `cypher` extension) |
-//! | `SET n.p = v`, `n = map`, `n += {…}`, `n:A:B` | `SET` items, one per property or label |
+//! | `SET n.p = v`, `n = map`, `n += map`, `n:A:B` | `SET` items (`+=` is the `cypher` extension) |
 //! | `REMOVE n.p`, `n:A:B` | `REMOVE` items, one per property or label |
 //! | `[DETACH] DELETE` | the same |
 //! | `SEARCH` (with the `gleaph` feature) | the same |
@@ -26,10 +26,10 @@
 mod functions;
 
 use crate::ast::{
-    CompositeQueryExpr, Expr, ExprKind, FilterStatement, ForStatement, GqlProgram, InsertStatement,
-    IsOrColon, LinearQueryStatement, MatchMode, MatchModeEdgeKeyword, NextStatement, RemoveItem,
-    RemoveStatement, ResultStatement, SetItem, SetOp, SetStatement, SimpleQueryStatement,
-    Statement, StatementBlock, TransactionActivity,
+    CompositeQueryExpr, FilterStatement, ForStatement, GqlProgram, InsertStatement, IsOrColon,
+    LinearQueryStatement, MatchMode, MatchModeEdgeKeyword, NextStatement, PropertyMapWrite,
+    RemoveItem, RemoveStatement, ResultStatement, SetItem, SetOp, SetStatement,
+    SimpleQueryStatement, Statement, StatementBlock, TransactionActivity,
 };
 use crate::error::GqlError;
 use crate::lexer::{self, Language};
@@ -303,8 +303,8 @@ impl Parser<'_> {
         }))
     }
 
-    /// Parses `SET item, …`, where `n += {k: v, …}` sets each listed property and `n:A:B` adds
-    /// each label.
+    /// Parses `SET item, …`, where `n += map` merges the map into the properties and `n:A:B`
+    /// adds each label.
     fn parse_cypher_set(&mut self) -> Result<SimpleQueryStatement, GqlError> {
         let start = self.save();
         self.expect_keyword("SET")?;
@@ -337,27 +337,18 @@ impl Parser<'_> {
                 property,
                 value,
             });
-        } else if self.eat_token(&Token::Eq) {
+        } else if let Some(write) = self
+            .eat_token(&Token::Eq)
+            .then_some(PropertyMapWrite::Replace)
+            .or_else(|| self.eat_merge_assign())
+        {
             let value = self.parse_expr()?;
             items.push(SetItem::AllProperties {
                 span: self.span_since(start),
                 variable,
                 value,
+                write,
             });
-        } else if self.at_token(&Token::Plus) && self.peek_ahead(1) == Some(&Token::Eq) {
-            self.advance();
-            self.advance();
-            let value = self.parse_expr()?;
-            for (property, value) in map_entries(value)
-                .ok_or_else(|| self.error("SET … += takes a map literal, such as {name: 'x'}"))?
-            {
-                items.push(SetItem::Property {
-                    span: self.span_since(start),
-                    variable: variable.clone(),
-                    property,
-                    value,
-                });
-            }
         } else if self.at_token(&Token::Colon) {
             for label in self.parse_cypher_labels()? {
                 items.push(SetItem::Label {
@@ -426,12 +417,4 @@ fn query(part: LinearQueryStatement) -> Statement {
         left: part,
         rest: Vec::new(),
     }))
-}
-
-/// The entries of a map literal, or `None` for any other expression.
-fn map_entries(expr: Expr) -> Option<Vec<(String, Expr)>> {
-    match expr.kind {
-        ExprKind::RecordLiteral(entries) | ExprKind::RecordConstructor(entries) => Some(entries),
-        _ => None,
-    }
 }

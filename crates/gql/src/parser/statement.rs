@@ -8,8 +8,8 @@ use crate::ast::{
     DeleteStatement, FilterStatement, ForOrdinality, ForStatement, GqlProgram, InlineProcedureCall,
     InlineProcedureScope, InsertStatement, IsOrColon, LetBinding, LetStatement,
     LinearQueryStatement, MatchStatement, NextStatement, ObjectName, ProcedureBindingDefinition,
-    ProcedureBindingInitializer, ProcedureBindingKind, RemoveItem, RemoveStatement,
-    ResultStatement, SchemaReference, SetItem, SetOp, SetQuantifier, SetStatement,
+    ProcedureBindingInitializer, ProcedureBindingKind, PropertyMapWrite, RemoveItem,
+    RemoveStatement, ResultStatement, SchemaReference, SetItem, SetOp, SetQuantifier, SetStatement,
     SimpleQueryStatement, Statement, StatementBlock, TransactionActivity, TransactionEnd,
     TypedPrefix,
 };
@@ -1588,11 +1588,23 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// Consumes `+=` (Cypher extension), which merges a map into an element's properties.
+    pub(super) fn eat_merge_assign(&mut self) -> Option<PropertyMapWrite> {
+        #[cfg(feature = "cypher")]
+        if self.at_token(&Token::Plus) && self.peek_ahead(1) == Some(&Token::Eq) {
+            self.advance();
+            self.advance();
+            return Some(PropertyMapWrite::Merge);
+        }
+        None
+    }
+
     /// Parses a single SET item.
     ///
-    /// There are three forms:
+    /// There are four forms:
     /// - `v.prop = expr` — set a property
     /// - `v = { key: val, ... }` — replace all properties
+    /// - `v += expr` — merge properties (Cypher extension, feature `cypher`)
     /// - `v :Label` or `v IS Label` — set a label
     fn parse_set_item(&mut self) -> Result<SetItem, GqlError> {
         let start = self.save();
@@ -1621,6 +1633,16 @@ impl Parser<'_> {
                 span: self.span_since(start),
                 variable,
                 value,
+                write: PropertyMapWrite::Replace,
+            })
+        } else if let Some(write) = self.eat_merge_assign() {
+            // v += expr  (Cypher extension: merge properties)
+            let value = self.parse_expr()?;
+            Ok(SetItem::AllProperties {
+                span: self.span_since(start),
+                variable,
+                value,
+                write,
             })
         } else if self.at_token(&Token::Colon) || self.at_keyword("IS") {
             // v :Label or v IS Label

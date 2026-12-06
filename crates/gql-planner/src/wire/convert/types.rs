@@ -302,6 +302,30 @@ pub enum SearchOutputKindWire {
     Distance,
 }
 
+#[derive(Clone, Copy, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub enum PropertyMapWriteWire {
+    Replace,
+    Merge,
+}
+
+impl From<leaph_gql::ast::PropertyMapWrite> for PropertyMapWriteWire {
+    fn from(write: leaph_gql::ast::PropertyMapWrite) -> Self {
+        match write {
+            leaph_gql::ast::PropertyMapWrite::Replace => Self::Replace,
+            leaph_gql::ast::PropertyMapWrite::Merge => Self::Merge,
+        }
+    }
+}
+
+impl From<PropertyMapWriteWire> for leaph_gql::ast::PropertyMapWrite {
+    fn from(write: PropertyMapWriteWire) -> Self {
+        match write {
+            PropertyMapWriteWire::Replace => Self::Replace,
+            PropertyMapWriteWire::Merge => Self::Merge,
+        }
+    }
+}
+
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub enum InlineProcedureScopeWire {
     ImplicitAll,
@@ -419,6 +443,7 @@ pub enum SetPlanItemWire {
     AllProperties {
         variable: String,
         value: u32,
+        write: PropertyMapWriteWire,
     },
     Label {
         variable: String,

@@ -2366,10 +2366,19 @@ impl Formatter<'_> {
                         self.expr(value)?
                     ),
                     SetItem::AllProperties {
-                        variable, value, ..
-                    } => {
-                        format!("{} = {}", self.ident(variable), self.expr(value)?)
-                    }
+                        variable,
+                        value,
+                        write,
+                        ..
+                    } => format!(
+                        "{} {} {}",
+                        self.ident(variable),
+                        match write {
+                            PropertyMapWrite::Replace => "=",
+                            PropertyMapWrite::Merge => "+=",
+                        },
+                        self.expr(value)?
+                    ),
                     SetItem::Label {
                         variable,
                         label,

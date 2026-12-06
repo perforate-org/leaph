@@ -4,7 +4,7 @@ use crate::types::EdgeDirection;
 use super::expr::Expr;
 use super::graph_type::GraphTypeDefinition;
 use super::program::SessionCommand;
-use super::query::{CompositeQueryExpr, IsOrColon};
+use super::query::{CompositeQueryExpr, IsOrColon, PropertyMapWrite};
 
 // ════════════════════════════════════════════════════════════════════════════════
 // §9 — Statements (top-level enum)
@@ -373,12 +373,14 @@ pub enum SetItem {
         property: String,
         value: Expr,
     },
-    /// SET v = expr  (replace all properties)
+    /// SET v = expr  (replace all properties), or `SET v += expr` (merge them)
     AllProperties {
         #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(with = rkyv::with::Skip))]
         span: Span,
         variable: String,
         value: Expr,
+        /// Whether the properties the value does not name are removed or kept.
+        write: PropertyMapWrite,
     },
     /// SET v :Label or SET v IS Label
     Label {

@@ -96,6 +96,20 @@ pub enum TypedPrefix {
     None,
 }
 
+/// How `SET v = map` treats the properties the map does not name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum PropertyMapWrite {
+    /// `SET v = map`: the map becomes the element's properties; the others are removed.
+    Replace,
+    /// `SET v += map` (Cypher extension): each property the map names is set as `SET v.k = x`
+    /// sets it, and the others are kept.
+    Merge,
+}
+
 /// How a label was introduced syntactically (GQL `isOrColon`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
