@@ -590,7 +590,10 @@ fn infer_cypher_function(_name: &str, _env: &TypeEnv<'_>, _args: &[Expr]) -> Typ
 /// These functions exist in Cypher (Neo4j) but are not part of the GQL standard.
 /// Users can still call arbitrary functions — unknown names fall through to `Type::Unknown`.
 #[cfg(feature = "cypher")]
-fn infer_cypher_function(name: &str, _env: &TypeEnv<'_>, _args: &[Expr]) -> Type {
+fn infer_cypher_function(name: &str, env: &TypeEnv<'_>, args: &[Expr]) -> Type {
+    if let Some(function) = CypherFunction::from_name(name) {
+        return infer_list_or_string_function(function, env, args);
+    }
     match name {
         "id" => Type::Scalar(ValueType::Int64 {
             keyword: Keyword::new("INT64"),
@@ -599,17 +602,12 @@ fn infer_cypher_function(name: &str, _env: &TypeEnv<'_>, _args: &[Expr]) -> Type
             min_length: None,
             max_length: None,
         }),
-        "labels" | "keys" => Type::TypedList(Box::new(Type::Scalar(ValueType::String {
+        "labels" => Type::TypedList(Box::new(Type::Scalar(ValueType::String {
             min_length: None,
             max_length: None,
         }))),
-        "properties" => Type::Unknown,
         "length" => Type::Scalar(ValueType::Int64 {
             keyword: Keyword::new("INT64"),
-        }),
-        "replace" | "reverse" => Type::Scalar(ValueType::String {
-            min_length: None,
-            max_length: None,
         }),
         "round" => Type::Scalar(ValueType::Int64 {
             keyword: Keyword::new("INT64"),
@@ -630,20 +628,52 @@ fn infer_cypher_function(name: &str, _env: &TypeEnv<'_>, _args: &[Expr]) -> Type
         "toboolean" => Type::Scalar(ValueType::Bool {
             keyword: Keyword::new("BOOL"),
         }),
-        "head" | "last" => Type::Unknown,
-        "tail" => Type::TypedList(Box::new(Type::Unknown)),
-        "range" => Type::TypedList(Box::new(Type::Scalar(ValueType::Int64 {
-            keyword: Keyword::new("INT64"),
-        }))),
-        "split" => Type::TypedList(Box::new(Type::Scalar(ValueType::String {
-            min_length: None,
-            max_length: None,
-        }))),
         "date" => Type::Scalar(ValueType::Date),
         "time" => Type::Scalar(ValueType::Time),
         "datetime" | "localdatetime" => Type::Scalar(ValueType::DateTime),
         "duration" => Type::Scalar(ValueType::Duration),
         _ => Type::Unknown,
+    }
+}
+
+/// The result type of a [`CypherFunction`].
+#[cfg(feature = "cypher")]
+fn infer_list_or_string_function(
+    function: CypherFunction,
+    env: &TypeEnv<'_>,
+    args: &[Expr],
+) -> Type {
+    let string = || {
+        Type::Scalar(ValueType::String {
+            min_length: None,
+            max_length: None,
+        })
+    };
+    let first = || {
+        args.first().map_or(Type::Unknown, |arg| {
+            unwrap_nonnull(&infer_expr(env, arg)).clone()
+        })
+    };
+    match function {
+        CypherFunction::Replace | CypherFunction::Substring => string(),
+        CypherFunction::Split | CypherFunction::Keys => Type::TypedList(Box::new(string())),
+        CypherFunction::Range => Type::TypedList(Box::new(Type::Scalar(ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        }))),
+        CypherFunction::Properties => Type::Unknown,
+        CypherFunction::Reverse => match first() {
+            list @ Type::TypedList(_) => list,
+            Type::Unknown => Type::Unknown,
+            _ => string(),
+        },
+        CypherFunction::Head | CypherFunction::Last => match first() {
+            Type::TypedList(element) => unwrap_nonnull(&element).clone(),
+            _ => Type::Unknown,
+        },
+        CypherFunction::Tail => match first() {
+            list @ Type::TypedList(_) => list,
+            _ => Type::TypedList(Box::new(Type::Unknown)),
+        },
     }
 }
 

@@ -299,3 +299,24 @@ fn reduce_binds_its_accumulator_and_element() {
     assert!(validate("MATCH (n:P) RETURN reduce(s = 0, x IN n.l | s + x) AS t").is_ok());
     assert!(validate("MATCH (n:P) RETURN reduce(s = x, x IN n.l | s + x) AS t").is_err());
 }
+
+/// Cypher's string and list functions keep their names, so a Cypher call plans as the GQL one.
+#[test]
+fn reads_string_and_list_functions() {
+    same_plan(
+        "MATCH (n:P) RETURN replace(n.s, 'a', 'b') AS r, split(n.s, ',') AS s,
+         substring(n.s, 1, 2) AS u, reverse(n.l) AS v, keys(n) AS k, properties(n) AS p,
+         range(0, 10, 2) AS g, head(n.l) AS h, last(n.l) AS l, tail(n.l) AS t",
+        "MATCH (n:P) RETURN replace(n.s, 'a', 'b') AS r, split(n.s, ',') AS s,
+         substring(n.s, 1, 2) AS u, reverse(n.l) AS v, keys(n) AS k, properties(n) AS p,
+         range(0, 10, 2) AS g, head(n.l) AS h, last(n.l) AS l, tail(n.l) AS t",
+    );
+    let wrong = parse_cypher("MATCH (n:P) RETURN head(n.l, 1) AS h").unwrap();
+    let error = leaph_gql::validate::validate(&wrong)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("head() takes 1 argument(s), got 2"),
+        "{error}"
+    );
+}
