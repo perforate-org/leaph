@@ -3,7 +3,7 @@
 use leaph_gql::parser;
 use leaph_gql::type_check::NoSchema;
 use leaph_gql_planner::NoStats;
-use leaph_gql_planner::plan::{InlineProcedureScope, PlanOp};
+use leaph_gql_planner::plan::{InlineProcedureScope, PlanOp, SearchFusion};
 use leaph_gql_planner::wire::{PLAN_WIRE_MAGIC, PLAN_WIRE_VERSION, encode_block_plans};
 use leaph_gql_planner::{build_block_plan_with_schema, wire::decode_plan_bundle};
 
@@ -207,6 +207,38 @@ fn hybrid_search_plan_roundtrips_its_text_index() {
         &text.query.kind,
         leaph_gql::ast::ExprKind::Parameter(name) if name == "$q"
     ));
+    assert_eq!(text.fusion, None, "no FUSE BY leaves the host's default");
+}
+
+#[test]
+fn hybrid_search_plan_roundtrips_its_fusion() {
+    for (clause, fusion) in [
+        ("FUSE BY RANK", SearchFusion::Rank),
+        ("FUSE BY SCORE", SearchFusion::Score),
+    ] {
+        let gql = format!(
+            "MATCH (d:Document) SEARCH d IN (VECTOR INDEX e FOR $vec, \
+             TEXT INDEX body FOR $q {clause} LIMIT 10) SCORE AS score RETURN d, score"
+        );
+        let program = parser::parse(&gql).expect("parse");
+        let block = program
+            .transaction_activity
+            .expect("tx")
+            .body
+            .expect("body");
+        let plan = build_block_plan_with_schema(&block, Some(&NoStats), &NoSchema).expect("plan");
+        let blob = encode_block_plans(std::slice::from_ref(&plan), false).expect("encode");
+        let (_, decoded) = decode_plan_bundle(&blob).expect("decode");
+        let Some(PlanOp::Search { provider, .. }) = decoded[0]
+            .ops()
+            .iter()
+            .find(|op| matches!(op, PlanOp::Search { .. }))
+        else {
+            panic!("expected Search after decode");
+        };
+        let text = provider.text().expect("hybrid search keeps its text index");
+        assert_eq!(text.fusion, Some(fusion), "{clause}");
+    }
 }
 
 #[test]

@@ -281,6 +281,13 @@ pub struct TextRetrieverWire {
     pub query: u32,
     pub vector_weight: Option<u32>,
     pub text_weight: Option<u32>,
+    pub fusion: Option<SearchFusionWire>,
+}
+
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub enum SearchFusionWire {
+    Rank,
+    Score,
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
