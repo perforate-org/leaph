@@ -1690,10 +1690,21 @@ pub struct TextRetrieverPlan {
     pub index_name: Vec<Str>,
     /// Expression giving the text query.
     pub query: Expr,
-    /// `WEIGHT` of the vector index's ranking; absent is 1.
+    /// `WEIGHT` of the vector index's ranking; absent is the host's default for the fusion.
     pub vector_weight: Option<Expr>,
-    /// `WEIGHT` of this index's ranking; absent is 1.
+    /// `WEIGHT` of this index's ranking; absent is the host's default for the fusion.
     pub text_weight: Option<Expr>,
+    /// `FUSE BY`: how the two rankings are fused; absent is the host's default.
+    pub fusion: Option<SearchFusion>,
+}
+
+/// How a hybrid search fuses its vector and TEXT rankings (`FUSE BY RANK | SCORE`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchFusion {
+    /// Reciprocal rank fusion of the rankings' positions.
+    Rank,
+    /// A weighted sum of the rankings' normalized scores.
+    Score,
 }
 
 impl SearchProviderPlan {

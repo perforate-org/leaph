@@ -355,6 +355,10 @@ impl<'a> Decoder<'a> {
                                 query: self.expr(text.query)?,
                                 vector_weight: self.opt_expr(text.vector_weight)?,
                                 text_weight: self.opt_expr(text.text_weight)?,
+                                fusion: text.fusion.as_ref().map(|fusion| match fusion {
+                                    SearchFusionWire::Rank => crate::plan::SearchFusion::Rank,
+                                    SearchFusionWire::Score => crate::plan::SearchFusion::Score,
+                                }),
                             })),
                             None => None,
                         },

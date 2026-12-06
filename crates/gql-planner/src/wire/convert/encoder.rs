@@ -340,6 +340,10 @@ impl Encoder {
                                     .as_ref()
                                     .map(|e| self.intern_expr(e))
                                     .transpose()?,
+                                fusion: text.fusion.map(|fusion| match fusion {
+                                    crate::plan::SearchFusion::Rank => SearchFusionWire::Rank,
+                                    crate::plan::SearchFusion::Score => SearchFusionWire::Score,
+                                }),
                             }),
                             None => None,
                         },

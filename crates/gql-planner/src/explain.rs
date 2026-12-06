@@ -631,8 +631,13 @@ fn format_op(op: &PlanOp) -> String {
                                 .map(|w| format!(", {label}={}", format_expr(w)))
                                 .unwrap_or_default()
                         };
+                        let fusion = match text.fusion {
+                            Some(SearchFusion::Rank) => ", FUSE BY RANK",
+                            Some(SearchFusion::Score) => ", FUSE BY SCORE",
+                            None => "",
+                        };
                         format!(
-                            ", TextIndex index={}, FOR={}{}{}",
+                            ", TextIndex index={}, FOR={}{}{}{fusion}",
                             text.index_name.join("."),
                             format_expr(&text.query),
                             weight("VECTOR WEIGHT", text.vector_weight.as_ref()),

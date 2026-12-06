@@ -658,9 +658,26 @@ pub struct TextRetrieverSpec {
     /// `WEIGHT w` after each index's `FOR`: how much each ranking counts in the fusion.
     #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
     pub weights: FusionWeights,
+    /// `FUSE BY RANK | SCORE` after the TEXT index: how the two rankings are fused; absent is
+    /// the host's default.
+    pub fusion: Option<SearchFusion>,
 }
 
-/// The `WEIGHT` of each index in a hybrid `SEARCH`; an absent weight is 1.
+/// How a hybrid `SEARCH` fuses its vector and TEXT rankings.
+#[cfg(feature = "gleaph")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum SearchFusion {
+    /// `FUSE BY RANK`: reciprocal rank fusion of the two rankings' positions.
+    Rank,
+    /// `FUSE BY SCORE`: a weighted sum of the two rankings' normalized scores.
+    Score,
+}
+
+/// The `WEIGHT` of each index in a hybrid `SEARCH`; an absent weight is the host's default.
 #[cfg(feature = "gleaph")]
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(

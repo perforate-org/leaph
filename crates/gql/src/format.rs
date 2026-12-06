@@ -3201,6 +3201,16 @@ impl Formatter<'_> {
                     format_args!(" {} {}", self.kw("WEIGHT"), self.expr(weight)?),
                 );
             }
+            if let Some(fusion) = text.fusion {
+                let by = match fusion {
+                    SearchFusion::Rank => "RANK",
+                    SearchFusion::Score => "SCORE",
+                };
+                push_fmt(
+                    &mut s,
+                    format_args!(" {} {}", self.kw("FUSE BY"), self.kw(by)),
+                );
+            }
             s.push('\n');
         }
         if let Some(filter) = &spec.filter {

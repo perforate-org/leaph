@@ -18,8 +18,9 @@ use crate::ast::{
     ExplainAuthorizationStatement, Expr, ExprKind, FusionWeights, GrantChain, GrantChainDirection,
     GrantChainHop, GrantComparison, GrantCondition, GrantConditionSelector, GrantDirection,
     GrantMetadataScope, GrantPredicate, GrantPrivilege, GrantResourceSelector, GrantStatement,
-    GrantSubjectLiteral, GrantTarget, GrantValueExpr, RevokeStatement, SearchOutputBinding,
-    SearchOutputKind, SearchProvider, SearchStatement, TextRetrieverSpec, VectorSearchSpec,
+    GrantSubjectLiteral, GrantTarget, GrantValueExpr, RevokeStatement, SearchFusion,
+    SearchOutputBinding, SearchOutputKind, SearchProvider, SearchStatement, TextRetrieverSpec,
+    VectorSearchSpec,
 };
 use crate::error::GqlError;
 use crate::parser::clause::OrderByAndPage;
@@ -949,7 +950,7 @@ impl Parser<'_> {
     /// SEARCH bindingVariable IN (
     ///   VECTOR INDEX objectName
     ///   FOR expr [WEIGHT expr]
-    ///   [, TEXT INDEX objectName FOR expr [WEIGHT expr]]
+    ///   [, TEXT INDEX objectName FOR expr [WEIGHT expr] [FUSE BY (RANK | SCORE)]]
     ///   [WHERE expr]
     ///   LIMIT expr
     /// ) (SCORE | DISTANCE) AS bindingVariable
@@ -987,6 +988,7 @@ impl Parser<'_> {
             self.expect_keyword("FOR")?;
             let query = self.parse_expr()?;
             let text_weight = self.parse_search_weight()?;
+            let fusion = self.parse_search_fusion()?;
             Some(Box::new(TextRetrieverSpec {
                 index_name,
                 query,
@@ -994,6 +996,7 @@ impl Parser<'_> {
                     vector: vector_weight,
                     text: text_weight,
                 },
+                fusion,
             }))
         } else if vector_weight.is_some() {
             return Err(self.expected(", TEXT INDEX (WEIGHT fuses two indexes)"));
@@ -1023,6 +1026,22 @@ impl Parser<'_> {
             self.parse_expr().map(Some)
         } else {
             Ok(None)
+        }
+    }
+
+    /// `FUSE BY (RANK | SCORE)` after a hybrid `SEARCH`'s TEXT index.
+    #[cfg(feature = "gleaph")]
+    fn parse_search_fusion(&mut self) -> Result<Option<SearchFusion>, GqlError> {
+        if !self.eat_keyword("FUSE") {
+            return Ok(None);
+        }
+        self.expect_keyword("BY")?;
+        if self.eat_keyword("RANK") {
+            Ok(Some(SearchFusion::Rank))
+        } else if self.eat_keyword("SCORE") {
+            Ok(Some(SearchFusion::Score))
+        } else {
+            Err(self.expected("RANK or SCORE after FUSE BY"))
         }
     }
 

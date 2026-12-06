@@ -1,6 +1,6 @@
 use leaph_gql::ast::*;
 // Named explicitly: `crate::plan` has its own items of these names.
-use leaph_gql::ast::{InlineProcedureScope, SearchOutputKind};
+use leaph_gql::ast::{InlineProcedureScope, SearchFusion, SearchOutputKind};
 use leaph_gql::type_check::{BindingKind, PropertySchema};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -562,6 +562,10 @@ pub(super) fn plan_simple_statement(
                             query: text.query.clone(),
                             vector_weight: text.weights.vector.clone(),
                             text_weight: text.weights.text.clone(),
+                            fusion: text.fusion.map(|fusion| match fusion {
+                                SearchFusion::Rank => crate::plan::SearchFusion::Rank,
+                                SearchFusion::Score => crate::plan::SearchFusion::Score,
+                            }),
                         })
                     }),
                     limit: spec.limit.clone(),
