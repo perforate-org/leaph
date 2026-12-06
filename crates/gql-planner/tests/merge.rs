@@ -9,6 +9,7 @@
 
 use leaph_gql::ast::StatementBlock;
 use leaph_gql::parser::{parse, parse_cypher};
+use leaph_gql_planner::stats::TableStats;
 use leaph_gql_planner::{build_block_plan, explain_plan};
 
 fn block(program: leaph_gql::ast::GqlProgram) -> StatementBlock {
@@ -65,4 +66,19 @@ fn a_bound_edge_cannot_be_merged() {
     .unwrap_err()
     .to_string();
     assert!(error.contains("already bound edge variable `r`"), "{error}");
+}
+
+/// Property indexes may lag the writes of earlier rows, so the matcher scans the label even
+/// where an index would serve a read.
+#[test]
+fn the_matcher_reads_without_indexes() {
+    let mut stats = TableStats::default();
+    stats.label_cardinality.insert("P".to_string(), 10_000);
+    stats.indexed_vertex_properties.insert("name".to_string());
+    let read = block(parse("MATCH (n:P {name: 'a'}) RETURN n").unwrap());
+    let read = explain_plan(&build_block_plan(&read, Some(&stats)).unwrap());
+    assert!(read.contains("IndexScan"), "{read}");
+    let merge = block(parse_cypher("MERGE (n:P {name: 'a'}) RETURN n").unwrap());
+    let merge = explain_plan(&build_block_plan(&merge, Some(&stats)).unwrap());
+    assert!(!merge.contains("IndexScan"), "{merge}");
 }

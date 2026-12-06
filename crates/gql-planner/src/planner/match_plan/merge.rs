@@ -12,9 +12,10 @@ use super::super::dml::{plan_insert, plan_set};
 use super::{PlanInputs, PlanOutput, PlanVars, path};
 use crate::plan::PlanOp;
 
-/// Plans `merge`: the pattern as an optional match's sub-plan finds the matches, the pattern as
-/// an insert of its elements the incoming row does not bind creates it, and each `ON` action's
-/// items become a `SetProperties`. Every variable of the pattern is bound afterwards.
+/// Plans `merge`: the pattern as an optional match's sub-plan, without index scans, finds the
+/// matches; the pattern as an insert of the elements the incoming row does not bind creates it;
+/// each `ON` action's items become a `SetProperties`. Every variable of the pattern is bound
+/// afterwards.
 pub(super) fn plan_merge(
     merge: &MergeStatement,
     stage: usize,
@@ -57,7 +58,13 @@ pub(super) fn plan_merge(
             yield_items: None,
         },
         stage,
-        inputs,
+        // Each row's matcher must see the writes of the rows before it, which a host may add
+        // to its property indexes only after the statement; so it reads the elements themselves.
+        PlanInputs {
+            stats: None,
+            conditional_candidates: &[],
+            ..inputs
+        },
         PlanVars {
             bound: &mut matched_bound,
             optional: &mut matched_optional,

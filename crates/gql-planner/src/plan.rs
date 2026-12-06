@@ -884,6 +884,7 @@ pub enum PlanOp {
     /// of the rows before it, so a pattern repeated across rows is inserted once.
     Merge {
         /// Binds every match of the pattern (read operators, as an optional match's sub-plan).
+        /// It uses no index scan, since an index may not yet hold the earlier rows' writes.
         matcher: Vec<PlanOp>,
         /// Run on each match: the `ON MATCH` items.
         on_match: Vec<PlanOp>,
