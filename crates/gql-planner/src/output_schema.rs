@@ -125,7 +125,7 @@ fn expression_label(expr: &Expr) -> String {
     }
 }
 
-fn infer_binding_kinds(ops: &[PlanOp]) -> HashMap<String, OutputBindingKind> {
+pub(crate) fn infer_binding_kinds(ops: &[PlanOp]) -> HashMap<String, OutputBindingKind> {
     let mut kinds = HashMap::new();
     for op in ops {
         register_binding_kinds(op, &mut kinds);
