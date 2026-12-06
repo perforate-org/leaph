@@ -59,6 +59,51 @@ impl Expr {
     }
 }
 
+/// How many elements of a list must satisfy a [`ExprKind::ListPredicate`] (Cypher extension).
+#[cfg(feature = "cypher")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum ListQuantifier {
+    /// `all(…)`: every element.
+    All,
+    /// `any(…)`: at least one element.
+    Any,
+    /// `none(…)`: no element.
+    None,
+    /// `single(…)`: exactly one element.
+    Single,
+}
+
+#[cfg(feature = "cypher")]
+impl ListQuantifier {
+    /// The quantifier a function name spells (`all`, `any`, `none`, `single`, any case).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            ("all", Self::All),
+            ("any", Self::Any),
+            ("none", Self::None),
+            ("single", Self::Single),
+        ]
+        .into_iter()
+        .find_map(|(spelled, quantifier)| name.eq_ignore_ascii_case(spelled).then_some(quantifier))
+    }
+
+    /// The function name, lower case.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Any => "any",
+            Self::None => "none",
+            Self::Single => "single",
+        }
+    }
+}
+
 /// A GQL expression covering all expression forms from §19–§20.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
@@ -291,6 +336,24 @@ pub enum ExprKind {
         list: Box<Expr>,
         from: Option<Box<Expr>>,
         to: Option<Box<Expr>>,
+    },
+    /// List comprehension: `[x IN list WHERE filter | project]` (Cypher extension). `variable`
+    /// is bound to each element of `list` in `filter` and `project` only.
+    #[cfg(feature = "cypher")]
+    ListComprehension {
+        variable: String,
+        list: Box<Expr>,
+        filter: Option<Box<Expr>>,
+        project: Option<Box<Expr>>,
+    },
+    /// List predicate: `all|any|none|single(x IN list WHERE predicate)` (Cypher extension).
+    /// `variable` is bound to each element of `list` in `predicate` only.
+    #[cfg(feature = "cypher")]
+    ListPredicate {
+        quantifier: ListQuantifier,
+        variable: String,
+        list: Box<Expr>,
+        predicate: Box<Expr>,
     },
     /// Record literal: { key: value, ... }
     RecordLiteral(Vec<(String, Expr)>),

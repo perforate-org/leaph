@@ -791,6 +791,23 @@ fn merging_properties_renders_plus_equals() {
 
 #[cfg(feature = "cypher")]
 #[test]
+fn list_comprehensions_and_predicates_render() {
+    let formatted = round_trip(
+        "MATCH (n) RETURN [x IN n.l WHERE x > 1 | x * 2] AS a, [x IN n.l] AS b, \
+         any(x IN n.l WHERE x = 1) AS c, single(y IN [1, 2] WHERE y > n.k) AS d",
+    );
+    for part in [
+        "[x IN n.l WHERE x > 1 | x * 2] AS a",
+        "[x IN n.l] AS b",
+        "any(x IN n.l WHERE x = 1) AS c",
+        "single(y IN [1, 2] WHERE y > n.k) AS d",
+    ] {
+        assert!(formatted.contains(part), "{part}: {formatted}");
+    }
+}
+
+#[cfg(feature = "cypher")]
+#[test]
 fn merge_renders_its_actions() {
     let formatted = round_trip(
         "MATCH (a) MERGE (a)-[r:K]->(b:Q {id: 1}) ON CREATE SET r.n = 1 ON MATCH SET r.n = 2, b:R",

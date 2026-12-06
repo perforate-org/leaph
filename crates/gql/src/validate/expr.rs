@@ -40,6 +40,15 @@ pub(super) fn introduce_variable(
     }
 }
 
+/// `scope` with `variable` bound too: the scope of a list comprehension's or list predicate's
+/// body.
+#[cfg(feature = "cypher")]
+fn scope_with(scope: &RapidHashSet<String>, variable: &str) -> RapidHashSet<String> {
+    let mut inner = scope.clone();
+    inner.insert(variable.to_owned());
+    inner
+}
+
 pub(super) fn validate_expr(
     expr: &Expr,
     scope: &RapidHashSet<String>,
@@ -238,6 +247,30 @@ pub(super) fn validate_expr(
             validate_expr(index, scope, graph_scope)
         }
 
+        #[cfg(feature = "cypher")]
+        ExprKind::ListComprehension {
+            variable,
+            list,
+            filter,
+            project,
+        } => {
+            validate_expr(list, scope, graph_scope)?;
+            let inner = scope_with(scope, variable);
+            for body in [filter, project].into_iter().flatten() {
+                validate_expr(body, &inner, graph_scope)?;
+            }
+            Ok(())
+        }
+        #[cfg(feature = "cypher")]
+        ExprKind::ListPredicate {
+            variable,
+            list,
+            predicate,
+            ..
+        } => {
+            validate_expr(list, scope, graph_scope)?;
+            validate_expr(predicate, &scope_with(scope, variable), graph_scope)
+        }
         #[cfg(feature = "cypher")]
         ExprKind::ListSlice { list, from, to } => {
             validate_expr(list, scope, graph_scope)?;

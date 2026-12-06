@@ -259,3 +259,24 @@ fn merging_properties_keeps_the_others() {
         [SetPlanItem::Property { .. }, SetPlanItem::Property { .. }]
     ));
 }
+
+/// A list comprehension or list predicate binds its element variable in its body only: the
+/// variable is not a row variable the plan must bind, and Cypher reads them as GQL does.
+#[test]
+fn list_comprehensions_bind_their_element_variable() {
+    same_plan(
+        "MATCH (n:P) WHERE any(x IN n.l WHERE x > 1) RETURN [x IN n.l WHERE x > 1 | x * 2] AS d",
+        "MATCH (n:P) WHERE any(x IN n.l WHERE x > 1) RETURN [x IN n.l WHERE x > 1 | x * 2] AS d",
+    );
+    let comprehension = leaph_gql::parser::parse_expr("[x IN $l WHERE x > y | x + z]").unwrap();
+    assert_eq!(
+        leaph_gql_planner::collect_expr_variables(&comprehension),
+        ["y", "z"]
+    );
+    let predicate = leaph_gql::parser::parse_expr("all(x IN x.l WHERE x > 1)").unwrap();
+    assert_eq!(leaph_gql_planner::collect_expr_variables(&predicate), ["x"]);
+    let validate = |query: &str| leaph_gql::validate::validate(&parse(query).unwrap());
+    assert!(validate("MATCH (n:P) RETURN [x IN n.l WHERE x > n.k | x] AS v").is_ok());
+    assert!(validate("MATCH (n:P) RETURN [x IN n.l | y] AS v").is_err());
+    assert!(validate("MATCH (n:P) RETURN all(x IN n.l WHERE x > 1) AS v, x AS w").is_err());
+}

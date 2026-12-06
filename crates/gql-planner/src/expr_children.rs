@@ -5,6 +5,31 @@
 
 use leaph_gql::ast::{Expr, ExprKind};
 
+/// The element variable a list comprehension or list predicate binds in its body (every child
+/// but [`element_list`]), or `None` for any other expression.
+#[cfg(feature = "cypher")]
+#[must_use]
+pub fn element_variable(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::ListComprehension { variable, .. } | ExprKind::ListPredicate { variable, .. } => {
+            Some(variable)
+        }
+        _ => None,
+    }
+}
+
+/// The list a list comprehension or list predicate iterates, read in the enclosing scope.
+#[cfg(feature = "cypher")]
+#[must_use]
+pub fn element_list(expr: &Expr) -> Option<&Expr> {
+    match &expr.kind {
+        ExprKind::ListComprehension { list, .. } | ExprKind::ListPredicate { list, .. } => {
+            Some(list)
+        }
+        _ => None,
+    }
+}
+
 /// Invoke `visit` on each direct child expression of `expr`.
 pub fn for_each_immediate_child_expr(expr: &Expr, mut visit: impl FnMut(&Expr)) {
     match &expr.kind {
@@ -229,6 +254,28 @@ pub fn for_each_immediate_child_expr(expr: &Expr, mut visit: impl FnMut(&Expr)) 
         ExprKind::ListIndex { list, index } => {
             visit(list);
             visit(index);
+        }
+        #[cfg(feature = "cypher")]
+        ExprKind::ListComprehension {
+            list,
+            filter,
+            project,
+            ..
+        } => {
+            visit(list);
+            if let Some(e) = filter {
+                visit(e);
+            }
+            if let Some(e) = project {
+                visit(e);
+            }
+        }
+        #[cfg(feature = "cypher")]
+        ExprKind::ListPredicate {
+            list, predicate, ..
+        } => {
+            visit(list);
+            visit(predicate);
         }
         #[cfg(feature = "cypher")]
         ExprKind::ListSlice { list, from, to } => {

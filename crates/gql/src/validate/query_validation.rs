@@ -1260,6 +1260,32 @@ pub(super) fn expr_is_group_compatible(expr: &Expr, group_items: &[Expr]) -> boo
                 && expr_is_group_compatible(index, group_items)
         }
         #[cfg(feature = "cypher")]
+        ExprKind::ListComprehension {
+            variable,
+            list,
+            filter,
+            project,
+        } => {
+            // The element variable is the body's own, not a row variable.
+            let inner = [group_items, &[Expr::var(variable)]].concat();
+            expr_is_group_compatible(list, group_items)
+                && [filter, project]
+                    .into_iter()
+                    .flatten()
+                    .all(|body| expr_is_group_compatible(body, &inner))
+        }
+        #[cfg(feature = "cypher")]
+        ExprKind::ListPredicate {
+            variable,
+            list,
+            predicate,
+            ..
+        } => {
+            let inner = [group_items, &[Expr::var(variable)]].concat();
+            expr_is_group_compatible(list, group_items)
+                && expr_is_group_compatible(predicate, &inner)
+        }
+        #[cfg(feature = "cypher")]
         ExprKind::ListSlice { list, from, to } => {
             expr_is_group_compatible(list, group_items)
                 && from

@@ -12,7 +12,7 @@ use crate::types::Decimal;
 
 use super::helpers::Parser;
 #[cfg(feature = "cypher")]
-use crate::ast::StringPredicateKind;
+use crate::ast::{ListQuantifier, StringPredicateKind};
 
 // ════════════════════════════════════════════════════════════════════════════════
 // Precedence levels (lowest → highest)
@@ -587,6 +587,33 @@ impl Parser<'_> {
                 Ok(Expr { span: self.span_since(start), kind: ExprKind::Paren(Box::new(expr)) })
             }
 
+            // ── List comprehension: [ x IN list WHERE filter | project ] (Cypher extension) ──
+            #[cfg(feature = "cypher")]
+            Some(Token::LBracket)
+                if matches!(self.peek_ahead(1), Some(Token::Ident(_) | Token::QuotedIdent(_)))
+                    && self.at_keyword_ahead(2, "IN") =>
+            {
+                self.advance(); // [
+                let variable = self.expect_ident()?;
+                self.expect_keyword("IN")?;
+                let list = Box::new(self.parse_expr()?);
+                let filter = if self.eat_keyword("WHERE") {
+                    Some(Box::new(self.parse_expr()?))
+                } else {
+                    None
+                };
+                let project = if self.eat_token(&Token::Pipe) {
+                    Some(Box::new(self.parse_expr()?))
+                } else {
+                    None
+                };
+                self.expect_token(&Token::RBracket)?;
+                Ok(Expr {
+                    span: self.span_since(start),
+                    kind: ExprKind::ListComprehension { variable, list, filter, project },
+                })
+            }
+
             // ── List literal: [ expr, ... ] ──────────────────────────────
             Some(Token::LBracket) => {
                 self.advance();
@@ -615,7 +642,57 @@ impl Parser<'_> {
     // Keyword-initiated or variable-reference primaries
     // ════════════════════════════════════════════════════════════════════════
 
+    /// The quantifier of a list predicate `all|any|none|single( x IN …` starting here (Cypher
+    /// extension), so `RETURN all(x IN …)` is not read as `RETURN ALL …`.
+    #[cfg(feature = "cypher")]
+    pub(super) fn at_list_predicate(&self) -> Option<ListQuantifier> {
+        let Some(Token::Ident(name)) = self.peek() else {
+            return None;
+        };
+        if self.peek_ahead(1) == Some(&Token::LParen)
+            && matches!(
+                self.peek_ahead(2),
+                Some(Token::Ident(_) | Token::QuotedIdent(_))
+            )
+            && self.at_keyword_ahead(3, "IN")
+        {
+            return ListQuantifier::from_name(name);
+        }
+        None
+    }
+
+    /// Whether the `ALL` here is a set quantifier, not the list predicate `all(x IN …)`.
+    pub(super) fn at_all_quantifier(&self) -> bool {
+        #[cfg(feature = "cypher")]
+        if self.at_list_predicate().is_some() {
+            return false;
+        }
+        self.at_keyword("ALL")
+    }
+
     fn parse_keyword_or_var_primary(&mut self, start: usize) -> Result<Expr, GqlError> {
+        // all|any|none|single( x IN list WHERE predicate ) (Cypher extension)
+        #[cfg(feature = "cypher")]
+        if let Some(quantifier) = self.at_list_predicate() {
+            self.advance(); // name
+            self.advance(); // (
+            let variable = self.expect_ident()?;
+            self.expect_keyword("IN")?;
+            let list = Box::new(self.parse_expr()?);
+            self.expect_keyword("WHERE")?;
+            let predicate = Box::new(self.parse_expr()?);
+            self.expect_token(&Token::RParen)?;
+            return Ok(Expr {
+                span: self.span_since(start),
+                kind: ExprKind::ListPredicate {
+                    quantifier,
+                    variable,
+                    list,
+                    predicate,
+                },
+            });
+        }
+
         // TRUE / FALSE / UNKNOWN
         if self.at_keyword("TRUE") {
             self.advance();
