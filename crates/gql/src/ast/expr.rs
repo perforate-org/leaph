@@ -355,6 +355,17 @@ pub enum ExprKind {
         list: Box<Expr>,
         predicate: Box<Expr>,
     },
+    /// `reduce(accumulator = init, variable IN list | step)` (Cypher extension): `step` runs once
+    /// per element with `accumulator` bound to the value so far and `variable` to the element;
+    /// both are bound in `step` only.
+    #[cfg(feature = "cypher")]
+    Reduce {
+        accumulator: String,
+        init: Box<Expr>,
+        variable: String,
+        list: Box<Expr>,
+        step: Box<Expr>,
+    },
     /// Record literal: { key: value, ... }
     RecordLiteral(Vec<(String, Expr)>),
     /// Keyworded record constructor: RECORD { key: value, ... }

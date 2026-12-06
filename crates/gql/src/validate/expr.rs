@@ -272,6 +272,19 @@ pub(super) fn validate_expr(
             validate_expr(predicate, &scope_with(scope, variable), graph_scope)
         }
         #[cfg(feature = "cypher")]
+        ExprKind::Reduce {
+            accumulator,
+            init,
+            variable,
+            list,
+            step,
+        } => {
+            validate_expr(init, scope, graph_scope)?;
+            validate_expr(list, scope, graph_scope)?;
+            let inner = scope_with(&scope_with(scope, accumulator), variable);
+            validate_expr(step, &inner, graph_scope)
+        }
+        #[cfg(feature = "cypher")]
         ExprKind::ListSlice { list, from, to } => {
             validate_expr(list, scope, graph_scope)?;
             if let Some(f) = from {

@@ -672,6 +672,39 @@ impl Parser<'_> {
 
     fn parse_keyword_or_var_primary(&mut self, start: usize) -> Result<Expr, GqlError> {
         // all|any|none|single( x IN list WHERE predicate ) (Cypher extension)
+        // reduce( acc = init, x IN list | step ) (Cypher extension)
+        #[cfg(feature = "cypher")]
+        if self.at_keyword("REDUCE")
+            && self.peek_ahead(1) == Some(&Token::LParen)
+            && matches!(
+                self.peek_ahead(2),
+                Some(Token::Ident(_) | Token::QuotedIdent(_))
+            )
+            && self.peek_ahead(3) == Some(&Token::Eq)
+        {
+            self.advance(); // reduce
+            self.advance(); // (
+            let accumulator = self.expect_ident()?;
+            self.expect_token(&Token::Eq)?;
+            let init = Box::new(self.parse_expr()?);
+            self.expect_token(&Token::Comma)?;
+            let variable = self.expect_ident()?;
+            self.expect_keyword("IN")?;
+            let list = Box::new(self.parse_expr()?);
+            self.expect_token(&Token::Pipe)?;
+            let step = Box::new(self.parse_expr()?);
+            self.expect_token(&Token::RParen)?;
+            return Ok(Expr {
+                span: self.span_since(start),
+                kind: ExprKind::Reduce {
+                    accumulator,
+                    init,
+                    variable,
+                    list,
+                    step,
+                },
+            });
+        }
         #[cfg(feature = "cypher")]
         if let Some(quantifier) = self.at_list_predicate() {
             self.advance(); // name

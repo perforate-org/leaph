@@ -2246,6 +2246,25 @@ impl Formatter<'_> {
                 10,
             ),
             #[cfg(feature = "cypher")]
+            ExprKind::Reduce {
+                accumulator,
+                init,
+                variable,
+                list,
+                step,
+            } => (
+                format!(
+                    "reduce({} = {}, {} {} {} | {})",
+                    self.ident(accumulator),
+                    self.expr(init)?,
+                    self.ident(variable),
+                    self.kw("IN"),
+                    self.expr(list)?,
+                    self.expr(step)?
+                ),
+                10,
+            ),
+            #[cfg(feature = "cypher")]
             ExprKind::ListSlice { list, from, to } => (
                 format!(
                     "{}[{}..{}]",

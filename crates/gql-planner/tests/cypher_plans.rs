@@ -280,3 +280,22 @@ fn list_comprehensions_bind_their_element_variable() {
     assert!(validate("MATCH (n:P) RETURN [x IN n.l | y] AS v").is_err());
     assert!(validate("MATCH (n:P) RETURN all(x IN n.l WHERE x > 1) AS v, x AS w").is_err());
 }
+
+/// `reduce` binds its accumulator and element in its step only; its initial value and list are
+/// read in the enclosing scope.
+#[test]
+fn reduce_binds_its_accumulator_and_element() {
+    same_plan(
+        "MATCH (n:P) RETURN reduce(acc = 0, x IN n.l | acc + x) AS t",
+        "MATCH (n:P) RETURN reduce(acc = 0, x IN n.l | acc + x) AS t",
+    );
+    let reduce =
+        leaph_gql::parser::parse_expr("reduce(acc = a, x IN acc.l | acc + x * k)").unwrap();
+    assert_eq!(
+        leaph_gql_planner::collect_expr_variables(&reduce),
+        ["a", "acc", "k"]
+    );
+    let validate = |query: &str| leaph_gql::validate::validate(&parse(query).unwrap());
+    assert!(validate("MATCH (n:P) RETURN reduce(s = 0, x IN n.l | s + x) AS t").is_ok());
+    assert!(validate("MATCH (n:P) RETURN reduce(s = x, x IN n.l | s + x) AS t").is_err());
+}

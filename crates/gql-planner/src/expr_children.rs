@@ -5,28 +5,47 @@
 
 use leaph_gql::ast::{Expr, ExprKind};
 
-/// The element variable a list comprehension or list predicate binds in its body (every child
-/// but [`element_list`]), or `None` for any other expression.
+/// The variables a list comprehension, list predicate or `reduce` binds in its body, and the
+/// children read in the enclosing scope (the list, and `reduce`'s initial value). Every other
+/// child is the body, where the variables are bound. `None` for any other expression.
 #[cfg(feature = "cypher")]
 #[must_use]
-pub fn element_variable(expr: &Expr) -> Option<&str> {
+pub fn element_scope(expr: &Expr) -> Option<ElementScope<'_>> {
     match &expr.kind {
-        ExprKind::ListComprehension { variable, .. } | ExprKind::ListPredicate { variable, .. } => {
-            Some(variable)
-        }
+        ExprKind::ListComprehension { variable, list, .. }
+        | ExprKind::ListPredicate { variable, list, .. } => Some(ElementScope {
+            variables: vec![variable],
+            outer: vec![list],
+        }),
+        ExprKind::Reduce {
+            accumulator,
+            init,
+            variable,
+            list,
+            ..
+        } => Some(ElementScope {
+            variables: vec![accumulator, variable],
+            outer: vec![init, list],
+        }),
         _ => None,
     }
 }
 
-/// The list a list comprehension or list predicate iterates, read in the enclosing scope.
+/// See [`element_scope`].
 #[cfg(feature = "cypher")]
-#[must_use]
-pub fn element_list(expr: &Expr) -> Option<&Expr> {
-    match &expr.kind {
-        ExprKind::ListComprehension { list, .. } | ExprKind::ListPredicate { list, .. } => {
-            Some(list)
-        }
-        _ => None,
+pub struct ElementScope<'a> {
+    /// The variables the body binds.
+    pub variables: Vec<&'a str>,
+    /// The children read in the enclosing scope.
+    pub outer: Vec<&'a Expr>,
+}
+
+#[cfg(feature = "cypher")]
+impl ElementScope<'_> {
+    /// Whether `child` is read in the enclosing scope rather than in the body.
+    #[must_use]
+    pub fn is_outer(&self, child: &Expr) -> bool {
+        self.outer.iter().any(|outer| std::ptr::eq(*outer, child))
     }
 }
 
@@ -276,6 +295,14 @@ pub fn for_each_immediate_child_expr(expr: &Expr, mut visit: impl FnMut(&Expr)) 
         } => {
             visit(list);
             visit(predicate);
+        }
+        #[cfg(feature = "cypher")]
+        ExprKind::Reduce {
+            init, list, step, ..
+        } => {
+            visit(init);
+            visit(list);
+            visit(step);
         }
         #[cfg(feature = "cypher")]
         ExprKind::ListSlice { list, from, to } => {

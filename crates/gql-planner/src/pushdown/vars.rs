@@ -23,14 +23,13 @@ fn collect_free_variables(expr: &leaph_gql::ast::Expr, f: &mut dyn FnMut(&str)) 
         f(v);
     }
     #[cfg(feature = "cypher")]
-    if let Some(variable) = crate::expr_children::element_variable(expr) {
-        let list = crate::expr_children::element_list(expr);
+    if let Some(scope) = crate::expr_children::element_scope(expr) {
         for_each_immediate_child_expr(expr, |child| {
-            if list.is_some_and(|list| std::ptr::eq(list, child)) {
+            if scope.is_outer(child) {
                 collect_free_variables(child, f);
             } else {
                 collect_free_variables(child, &mut |v| {
-                    if v != variable {
+                    if !scope.variables.contains(&v) {
                         f(v);
                     }
                 });

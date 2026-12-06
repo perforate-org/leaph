@@ -791,6 +791,16 @@ fn merging_properties_renders_plus_equals() {
 
 #[cfg(feature = "cypher")]
 #[test]
+fn reduce_renders() {
+    let formatted = round_trip("MATCH (n) RETURN reduce(acc = 0, x IN n.l | acc + x * n.k) AS t");
+    assert!(
+        formatted.contains("reduce(acc = 0, x IN n.l | acc + x * n.k) AS t"),
+        "{formatted}"
+    );
+}
+
+#[cfg(feature = "cypher")]
+#[test]
 fn list_comprehensions_and_predicates_render() {
     let formatted = round_trip(
         "MATCH (n) RETURN [x IN n.l WHERE x > 1 | x * 2] AS a, [x IN n.l] AS b, \
