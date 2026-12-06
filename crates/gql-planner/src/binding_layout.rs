@@ -279,7 +279,12 @@ fn register_op_bindings(op: &PlanOp, layout: &mut BindingLayout) {
         | PlanOp::DeleteEdge { variable } => {
             layout.insert_name(variable.clone());
         }
-        PlanOp::Search { output, .. } => {
+        PlanOp::Search {
+            provider, output, ..
+        } => {
+            if let Some(expand) = provider.expand() {
+                layout.insert_name(expand.binding.clone());
+            }
             layout.insert_name(output.alias.clone());
         }
         PlanOp::Filter { .. }

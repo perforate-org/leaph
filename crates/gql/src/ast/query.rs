@@ -534,7 +534,92 @@ pub struct SearchStatement {
     pub binding: String,
     #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
     pub provider: SearchProvider,
+    /// `EXPAND TO (p:Label) HOPS n LIMIT k [WEIGHTS w]`: the hits seed a walk over the graph and
+    /// the rows bind the reached vertices instead of the hits.
+    #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
+    pub expand: Option<Box<SearchExpand>>,
     pub output: SearchOutputBinding,
+}
+
+/// `EXPAND TO (binding:Label) HOPS n LIMIT k [WEIGHTS w]` after a `SEARCH`'s provider: the hits
+/// become seeds, vertices of `label` within `hops` edges of them are scored by the seeds' scores
+/// and the graph around them, and the best `limit` are bound to `binding`.
+#[cfg(feature = "gleaph")]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    rkyv(
+        serialize_bounds(
+            __S: rkyv::ser::Writer + rkyv::ser::Allocator,
+            __S::Error: rkyv::rancor::Source,
+        ),
+        deserialize_bounds(__D::Error: rkyv::rancor::Source),
+        bytecheck(bounds(
+            __C: rkyv::validation::ArchiveContext,
+            __C::Error: rkyv::rancor::Source,
+        )),
+    )
+)]
+pub struct SearchExpand {
+    /// Node variable bound to each reached vertex.
+    pub binding: String,
+    /// The one label the reached vertices must carry.
+    pub label: String,
+    /// How many edges from a seed the walk may go.
+    pub hops: SearchExpandHops,
+    /// The number of reached vertices kept.
+    #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
+    pub limit: Expr,
+    /// `WEIGHTS w`: the scoring weights, overriding the index's.
+    #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
+    pub weights: Option<Expr>,
+}
+
+/// How far `EXPAND` walks from its seeds.
+#[cfg(feature = "gleaph")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum SearchExpandHops {
+    /// `HOPS 1`: the seeds' neighbours.
+    One,
+    /// `HOPS 2`: the seeds' neighbours and theirs.
+    Two,
+}
+
+#[cfg(feature = "gleaph")]
+impl SearchExpandHops {
+    /// The number of hops.
+    #[must_use]
+    pub const fn count(self) -> u8 {
+        match self {
+            Self::One => 1,
+            Self::Two => 2,
+        }
+    }
+}
+
+#[cfg(feature = "gleaph")]
+impl SearchStatement {
+    /// Every operand evaluated once per search: the provider's and the expansion's limit and
+    /// weights.
+    pub fn operands(&self) -> impl Iterator<Item = &Expr> {
+        let expand = self.expand.as_deref();
+        self.provider.operands().chain(
+            [
+                expand.map(|expand| &expand.limit),
+                expand.and_then(|expand| expand.weights.as_ref()),
+            ]
+            .into_iter()
+            .flatten(),
+        )
+    }
 }
 
 /// Search provider in a `SEARCH` clause.

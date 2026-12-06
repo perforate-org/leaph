@@ -18,9 +18,9 @@ use crate::ast::{
     ExplainAuthorizationStatement, Expr, ExprKind, FusionWeights, GrantChain, GrantChainDirection,
     GrantChainHop, GrantComparison, GrantCondition, GrantConditionSelector, GrantDirection,
     GrantMetadataScope, GrantPredicate, GrantPrivilege, GrantResourceSelector, GrantStatement,
-    GrantSubjectLiteral, GrantTarget, GrantValueExpr, RevokeStatement, SearchFusion,
-    SearchOutputBinding, SearchOutputKind, SearchProvider, SearchStatement, TextRetrieverSpec,
-    VectorSearchSpec,
+    GrantSubjectLiteral, GrantTarget, GrantValueExpr, RevokeStatement, SearchExpand,
+    SearchExpandHops, SearchFusion, SearchOutputBinding, SearchOutputKind, SearchProvider,
+    SearchStatement, TextRetrieverSpec, VectorSearchSpec,
 };
 use crate::error::GqlError;
 use crate::parser::clause::OrderByAndPage;
@@ -954,7 +954,9 @@ impl Parser<'_> {
     ///   [, TEXT INDEX objectName FOR expr [WEIGHT expr] [FUSE BY (RANK | SCORE)]]
     ///   [WHERE expr]
     ///   LIMIT expr
-    /// ) (SCORE | DISTANCE) AS bindingVariable
+    /// )
+    /// [EXPAND TO (bindingVariable : labelName) HOPS (1 | 2) LIMIT expr [WEIGHTS expr]]
+    /// (SCORE | DISTANCE) AS bindingVariable
     /// ```
     #[cfg(feature = "gleaph")]
     pub fn parse_search_statement(&mut self) -> Result<SearchStatement, GqlError> {
@@ -965,13 +967,50 @@ impl Parser<'_> {
         self.expect_token(&Token::LParen)?;
         let provider = self.parse_search_provider()?;
         self.expect_token(&Token::RParen)?;
+        let expand = self.parse_search_expand()?.map(Box::new);
         let output = self.parse_search_output_binding()?;
         Ok(SearchStatement {
             span: self.span_since(start),
             binding,
             provider,
+            expand,
             output,
         })
+    }
+
+    /// `EXPAND TO (binding:Label) HOPS (1 | 2) LIMIT expr [WEIGHTS expr]` after a `SEARCH`'s
+    /// provider.
+    #[cfg(feature = "gleaph")]
+    fn parse_search_expand(&mut self) -> Result<Option<SearchExpand>, GqlError> {
+        if !self.eat_keyword("EXPAND") {
+            return Ok(None);
+        }
+        self.expect_keyword("TO")?;
+        self.expect_token(&Token::LParen)?;
+        let binding = self.expect_ident()?.clone();
+        self.expect_token(&Token::Colon)?;
+        let label = self.expect_ident()?.clone();
+        self.expect_token(&Token::RParen)?;
+        self.expect_keyword("HOPS")?;
+        let hops = match self.expect_unsigned_int()? {
+            1 => SearchExpandHops::One,
+            2 => SearchExpandHops::Two,
+            _ => return Err(self.expected("HOPS 1 or HOPS 2")),
+        };
+        self.expect_keyword("LIMIT")?;
+        let limit = self.parse_expr()?;
+        let weights = if self.eat_keyword("WEIGHTS") {
+            Some(self.parse_expr()?)
+        } else {
+            None
+        };
+        Ok(Some(SearchExpand {
+            binding,
+            label,
+            hops,
+            limit,
+            weights,
+        }))
     }
 
     #[cfg(feature = "gleaph")]
@@ -2471,6 +2510,51 @@ mod search_parser_tests {
             Some(ExprKind::Parameter(v)) if v == "$w"
         ));
         assert_eq!(stmt.provider.operands().count(), 5);
+    }
+
+    #[test]
+    fn parse_search_expand_binds_the_reached_vertices() {
+        let input = "MATCH (n:Entity) \
+             SEARCH n IN (VECTOR INDEX e FOR $q, TEXT INDEX t FOR $q LIMIT 20) \
+             EXPAND TO (p:Paper) HOPS 2 LIMIT 50 WEIGHTS $w \
+             SCORE AS s RETURN p.title, s";
+        let part = first_simple_query_part(input);
+        let SimpleQueryStatement::Search(stmt) = part else {
+            panic!("expected Search, got {part:?}");
+        };
+        let expand = stmt.expand.as_deref().expect("EXPAND parsed");
+        assert_eq!(expand.binding, "p");
+        assert_eq!(expand.label, "Paper");
+        assert_eq!(expand.hops, SearchExpandHops::Two);
+        assert!(matches!(
+            expand.limit.kind,
+            ExprKind::Literal(crate::Value::Int64(50))
+        ));
+        assert!(matches!(
+            expand.weights.as_ref().map(|w| &w.kind),
+            Some(ExprKind::Parameter(v)) if v == "$w"
+        ));
+        assert_eq!(stmt.output.alias, "s");
+        // query, text query, limit, expansion limit and weights
+        assert_eq!(stmt.operands().count(), 5);
+    }
+
+    #[test]
+    fn parse_search_expand_admits_one_or_two_hops() {
+        for hops in ["0", "3"] {
+            let input = format!(
+                "MATCH (n:Entity) SEARCH n IN (VECTOR INDEX e FOR $q LIMIT 20) \
+                 EXPAND TO (p:Paper) HOPS {hops} LIMIT 50 SCORE AS s RETURN p"
+            );
+            assert!(parser::parse(&input).is_err(), "HOPS {hops} accepted");
+        }
+    }
+
+    #[test]
+    fn parse_search_expand_needs_one_label() {
+        let input = "MATCH (n:Entity) SEARCH n IN (VECTOR INDEX e FOR $q LIMIT 20) \
+             EXPAND TO (p) HOPS 1 LIMIT 50 SCORE AS s RETURN p";
+        assert!(parser::parse(input).is_err());
     }
 
     #[test]

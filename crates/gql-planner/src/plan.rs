@@ -1733,7 +1733,46 @@ pub enum SearchProviderPlan {
         limit: Expr,
         /// Optional `WHERE` predicate restricting the hits.
         filter: Option<Expr>,
+        /// `EXPAND TO`: the hits seed a walk and the rows bind the vertices it reaches.
+        expand: Option<Box<SearchExpandPlan>>,
     },
+}
+
+/// `EXPAND TO (binding:label) HOPS hops LIMIT limit [WEIGHTS weights]` of a search: the hits
+/// become seeds, vertices of `label` within `hops` edges of them are scored by the seeds' scores
+/// and the graph around them, and the best `limit` are bound to `binding` in place of the hits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchExpandPlan {
+    /// Node variable bound to each reached vertex; the searched variable leaves scope.
+    pub binding: Str,
+    /// The label every reached vertex carries.
+    pub label: Str,
+    /// How many edges from a seed the walk may go.
+    pub hops: SearchExpandHops,
+    /// Expression giving the number of reached vertices kept.
+    pub limit: Expr,
+    /// `WEIGHTS`: the scoring weights, overriding the index's; absent is the index's.
+    pub weights: Option<Expr>,
+}
+
+/// How far `EXPAND` walks from its seeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchExpandHops {
+    /// The seeds' neighbours.
+    One,
+    /// The seeds' neighbours and theirs.
+    Two,
+}
+
+impl SearchExpandHops {
+    /// The number of hops.
+    #[must_use]
+    pub const fn count(self) -> u8 {
+        match self {
+            Self::One => 1,
+            Self::Two => 2,
+        }
+    }
 }
 
 /// `TEXT INDEX name FOR query` of a hybrid search: the Router fuses its ranking with the
@@ -1794,16 +1833,28 @@ impl SearchProviderPlan {
         }
     }
 
+    /// The `EXPAND TO` walk from the hits.
+    #[must_use]
+    pub fn expand(&self) -> Option<&SearchExpandPlan> {
+        match self {
+            Self::VectorIndex { expand, .. } => expand.as_deref(),
+        }
+    }
+
     /// Every operand evaluated once per search rather than per row: the vector query, the text
-    /// query and the weights of a hybrid search, and the limit. The filter is not one of them.
+    /// query and the weights of a hybrid search, the limit, and the expansion's limit and
+    /// weights. The filter is not one of them.
     pub fn operands(&self) -> impl Iterator<Item = &Expr> {
         let text = self.text();
+        let expand = self.expand();
         [
             Some(self.query()),
             text.map(|text| &text.query),
             text.and_then(|text| text.vector_weight.as_ref()),
             text.and_then(|text| text.text_weight.as_ref()),
             Some(self.limit()),
+            expand.map(|expand| &expand.limit),
+            expand.and_then(|expand| expand.weights.as_ref()),
         ]
         .into_iter()
         .flatten()

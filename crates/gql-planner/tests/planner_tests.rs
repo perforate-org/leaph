@@ -287,8 +287,10 @@ fn test_search_vector_score_as_emits_plan_op() {
             text,
             limit,
             filter,
+            expand,
         } => {
             assert!(text.is_none());
+            assert!(expand.is_none());
             assert_eq!(
                 index_name.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
                 vec!["document_embedding"]
@@ -10084,4 +10086,48 @@ fn whole_element_values_read_every_property_name() {
     ] {
         assert_eq!(names(query), PropertyNameUse::Listed, "{query}");
     }
+}
+
+#[test]
+fn search_expand_binds_the_reached_vertex_for_the_rest_of_the_query() {
+    let plan = plan_query(
+        "MATCH (n:Entity) \
+         SEARCH n IN (VECTOR INDEX e FOR $q LIMIT 20) \
+         EXPAND TO (p:Paper) HOPS 2 LIMIT 50 \
+         SCORE AS s \
+         RETURN p.title AS title, s",
+    );
+    let Some(PlanOp::Search { provider, .. }) = plan
+        .ops()
+        .iter()
+        .find(|op| matches!(op, PlanOp::Search { .. }))
+    else {
+        panic!("expected PlanOp::Search");
+    };
+    let expand = provider.expand().expect("EXPAND lowered");
+    assert_eq!(expand.binding.as_ref(), "p");
+    assert_eq!(expand.label.as_ref(), "Paper");
+    assert_eq!(expand.hops, leaph_gql_planner::plan::SearchExpandHops::Two);
+    assert_eq!(provider.operands().count(), 3);
+}
+
+#[test]
+fn search_expand_takes_the_searched_variable_out_of_scope() {
+    let input = "MATCH (n:Entity) \
+         SEARCH n IN (VECTOR INDEX e FOR $q LIMIT 20) \
+         EXPAND TO (p:Paper) HOPS 1 LIMIT 50 \
+         SCORE AS s \
+         RETURN n";
+    let program = parser::parse(input).expect("parses");
+    assert!(
+        leaph_gql::validate::validate(&program).is_err(),
+        "n is out of scope after EXPAND"
+    );
+    let reached = "MATCH (n:Entity) \
+         SEARCH n IN (VECTOR INDEX e FOR $q LIMIT 20) \
+         EXPAND TO (p:Paper) HOPS 1 LIMIT 50 \
+         SCORE AS s \
+         RETURN p, s";
+    leaph_gql::validate::validate(&parser::parse(reached).expect("parses"))
+        .expect("p and s are in scope after EXPAND");
 }

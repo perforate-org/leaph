@@ -621,6 +621,7 @@ fn format_op(op: &PlanOp) -> String {
                     text,
                     limit,
                     filter,
+                    ..
                 } => (
                     "VectorIndex",
                     index_name.join("."),
@@ -653,8 +654,25 @@ fn format_op(op: &PlanOp) -> String {
                 SearchOutputKind::Distance => "DISTANCE",
             };
             let filter_str = filter.map(|f| format!(", WHERE {f}")).unwrap_or_default();
+            let expand_str = provider
+                .expand()
+                .map(|expand| {
+                    let weights = expand
+                        .weights
+                        .as_ref()
+                        .map(|w| format!(", WEIGHTS={}", format_expr(w)))
+                        .unwrap_or_default();
+                    format!(
+                        " EXPAND TO ({}:{}) HOPS {} LIMIT={}{weights}",
+                        expand.binding,
+                        expand.label,
+                        expand.hops.count(),
+                        format_expr(&expand.limit),
+                    )
+                })
+                .unwrap_or_default();
             format!(
-                "Search({}, {} index={}, FOR={}{}, LIMIT={}{}) {} AS {}",
+                "Search({}, {} index={}, FOR={}{}, LIMIT={}{}){} {} AS {}",
                 binding,
                 provider_name,
                 index_name,
@@ -662,6 +680,7 @@ fn format_op(op: &PlanOp) -> String {
                 text.unwrap_or_default(),
                 limit,
                 filter_str,
+                expand_str,
                 kind,
                 output.alias
             )

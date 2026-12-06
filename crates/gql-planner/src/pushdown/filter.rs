@@ -165,7 +165,12 @@ fn produced_vars_by_position(ops: &[PlanOp]) -> ProducedVars {
                     current.insert(ord.to_string());
                 }
             }
-            PlanOp::Search { output, .. } => {
+            PlanOp::Search {
+                provider, output, ..
+            } => {
+                if let Some(expand) = provider.expand() {
+                    current.insert(expand.binding.to_string());
+                }
                 current.insert(output.alias.to_string());
             }
             PlanOp::InsertVertex {

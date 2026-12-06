@@ -3297,15 +3297,37 @@ impl Formatter<'_> {
         push_fmt(
             &mut s,
             format_args!(
-                "{}{} {}\n) {} {}",
+                "{}{} {}\n)",
                 self.options.indentation,
                 self.kw("LIMIT"),
                 self.expr(&spec.limit)?,
-                self.kw(metric),
-                self.kw("AS")
             ),
         );
-        push_fmt(&mut s, format_args!(" {alias}"));
+        if let Some(expand) = &x.expand {
+            push_fmt(
+                &mut s,
+                format_args!(
+                    " {} ({}:{}) {} {} {} {}",
+                    self.kw("EXPAND TO"),
+                    expand.binding,
+                    expand.label,
+                    self.kw("HOPS"),
+                    expand.hops.count(),
+                    self.kw("LIMIT"),
+                    self.expr(&expand.limit)?,
+                ),
+            );
+            if let Some(weights) = &expand.weights {
+                push_fmt(
+                    &mut s,
+                    format_args!(" {} {}", self.kw("WEIGHTS"), self.expr(weights)?),
+                );
+            }
+        }
+        push_fmt(
+            &mut s,
+            format_args!(" {} {} {alias}", self.kw(metric), self.kw("AS")),
+        );
         Ok(s)
     }
 
