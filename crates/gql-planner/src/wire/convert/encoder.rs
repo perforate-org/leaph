@@ -599,9 +599,14 @@ impl Encoder {
                 property: property.to_string(),
                 value: self.intern_expr(value)?,
             },
-            SetPlanItem::AllProperties { variable, value } => SetPlanItemWire::AllProperties {
+            SetPlanItem::AllProperties {
+                variable,
+                value,
+                write,
+            } => SetPlanItemWire::AllProperties {
                 variable: variable.to_string(),
                 value: self.intern_expr(value)?,
+                write: (*write).into(),
             },
             SetPlanItem::Label { variable, label } => SetPlanItemWire::Label {
                 variable: variable.to_string(),

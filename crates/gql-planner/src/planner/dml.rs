@@ -137,42 +137,64 @@ pub(super) fn plan_set(
     ops: &mut Vec<PlanOp>,
     _annotations: &mut PlanAnnotations,
 ) {
-    let mut items: Vec<SetPlanItem> = set_stmt
-        .items
-        .iter()
-        .map(|item| match item {
-            SetItem::Property {
-                span: _,
-                variable,
-                property,
-                value,
-            } => SetPlanItem::Property {
-                variable: variable.clone().into(),
-                property: property.clone().into(),
-                value: value.clone(),
-            },
-            SetItem::AllProperties {
-                span: _,
-                variable,
-                value,
-            } => SetPlanItem::AllProperties {
-                variable: variable.clone().into(),
-                value: value.clone(),
-            },
-            SetItem::Label {
-                span: _,
-                variable,
-                label,
-                ..
-            } => SetPlanItem::Label {
-                variable: variable.clone().into(),
-                label: label.clone().into(),
-            },
-        })
-        .collect();
+    let mut items: Vec<SetPlanItem> = set_stmt.items.iter().flat_map(set_plan_items).collect();
     items.extend(label_defaults(&items, schema));
 
     ops.push(PlanOp::SetProperties { items });
+}
+
+/// The plan items of one SET item. Merging a map literal (`v += {k: x}`) sets each property it
+/// names, so the write names its properties as `v.k = x` does; merging any other map value
+/// stays one item.
+fn set_plan_items(item: &SetItem) -> Vec<SetPlanItem> {
+    if let SetItem::AllProperties {
+        variable,
+        value,
+        write: PropertyMapWrite::Merge,
+        ..
+    } = item
+        && let ExprKind::RecordLiteral(entries) | ExprKind::RecordConstructor(entries) = &value.kind
+    {
+        return entries
+            .iter()
+            .map(|(property, value)| SetPlanItem::Property {
+                variable: variable.clone().into(),
+                property: property.clone().into(),
+                value: value.clone(),
+            })
+            .collect();
+    }
+    vec![match item {
+        SetItem::Property {
+            span: _,
+            variable,
+            property,
+            value,
+        } => SetPlanItem::Property {
+            variable: variable.clone().into(),
+            property: property.clone().into(),
+            value: value.clone(),
+        },
+        SetItem::AllProperties {
+            span: _,
+            variable,
+            value,
+            write,
+        } => SetPlanItem::AllProperties {
+            variable: variable.clone().into(),
+            value: value.clone(),
+            write: *write,
+        },
+        SetItem::Label {
+            span: _,
+            variable,
+            label,
+            ..
+        } => SetPlanItem::Label {
+            variable: variable.clone().into(),
+            label: label.clone().into(),
+        },
+    }]
 }
 
 /// For each label the items add to a vertex, its declared defaults of the properties the items

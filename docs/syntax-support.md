@@ -49,6 +49,10 @@ Silent semantic degradation is not a class: a parsed clause either changes the p
   `ON MATCH SET <items>` and `ON CREATE SET <items>` actions. The pattern binds its variables as a
   `MATCH` in `DIFFERENT EDGES` mode would; each incoming row sees the writes of the rows before it,
   so a pattern repeated across rows is inserted once.
+- The `cypher` feature adds the `SET v += <map>` item, which merges a map into the properties:
+  the properties it names are set, the others are kept. A map literal plans as one `SET v.k = x`
+  per property; any other map value (a parameter, a record) plans as one `AllProperties` item
+  with `PropertyMapWrite::Merge`.
 
 ## Cypher
 
@@ -65,7 +69,7 @@ not a comment. Function names GQL spells differently are renamed (`toUpper`, `co
   match of the pattern, or inserts the elements the row does not bind when nothing matches. A
   bound edge variable cannot be merged.
 - **Refused at parse:** `CALL`, `FOREACH`, `LOAD CSV`, `USE`, `id()` (use `elementId()`),
-  `SET n += <anything but a map literal>`, and `WITH` inside a `UNION` branch.
+  and `WITH` inside a `UNION` branch.
 - **Relationship uniqueness:** a Cypher `MATCH` never binds one relationship twice, so it is
   planned in `DIFFERENT EDGES` mode: a `DistinctEdges` step drops rows that bind one edge to two
   edge variables (variable-length groups included). Paths under `shortestPath(…)` are not checked.

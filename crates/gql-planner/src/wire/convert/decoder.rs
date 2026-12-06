@@ -619,9 +619,14 @@ impl<'a> Decoder<'a> {
                 property: rc_str(property),
                 value: self.expr(*value)?,
             },
-            SetPlanItemWire::AllProperties { variable, value } => SetPlanItem::AllProperties {
+            SetPlanItemWire::AllProperties {
+                variable,
+                value,
+                write,
+            } => SetPlanItem::AllProperties {
                 variable: rc_str(variable),
                 value: self.expr(*value)?,
+                write: (*write).into(),
             },
             SetPlanItemWire::Label { variable, label } => SetPlanItem::Label {
                 variable: rc_str(variable),

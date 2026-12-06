@@ -20,7 +20,7 @@ use std::ops::Deref;
 use std::rc::Rc;
 
 pub use leaph_gql::ast::CmpOp;
-use leaph_gql::ast::{AggregateFunc, Expr, ExprKind, LetBinding, OrderByClause};
+use leaph_gql::ast::{AggregateFunc, Expr, ExprKind, LetBinding, OrderByClause, PropertyMapWrite};
 pub use leaph_gql::type_check::DmlDiagnostic as PlannerDiagnostic;
 pub use leaph_gql::type_check::TypeDiagnostic;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
@@ -1572,12 +1572,14 @@ pub enum SetPlanItem {
         /// Expression giving the new value.
         value: Expr,
     },
-    /// SET v = expr (replace all properties)
+    /// SET v = expr (replace all properties), or SET v += expr (merge them)
     AllProperties {
         /// Bound variable whose properties are replaced.
         variable: Str,
         /// Record expression giving the new properties.
         value: Expr,
+        /// Whether the properties the value does not name are removed or kept.
+        write: PropertyMapWrite,
     },
     /// SET v IS Label
     Label {

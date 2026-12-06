@@ -270,3 +270,36 @@ fn for_with_offset_roundtrips() {
     };
     assert!(*offset_keyword);
 }
+
+#[test]
+fn property_map_merge_roundtrips() {
+    use leaph_gql::ast::{Expr, PropertyMapWrite};
+    use leaph_gql_planner::plan::SetPlanItem;
+
+    let set = |write| PlanOp::SetProperties {
+        items: vec![SetPlanItem::AllProperties {
+            variable: "n".into(),
+            value: Expr::var("m"),
+            write,
+        }],
+    };
+    let plan = leaph_gql_planner::PhysicalPlan::from_ops(vec![
+        set(PropertyMapWrite::Merge),
+        set(PropertyMapWrite::Replace),
+    ]);
+    let blob = encode_block_plans(std::slice::from_ref(&plan), true).expect("encode");
+    let (_, decoded) = decode_plan_bundle(&blob).expect("decode");
+    let writes = decoded[0]
+        .ops()
+        .iter()
+        .filter_map(|op| {
+            if let PlanOp::SetProperties { items } = op
+                && let [SetPlanItem::AllProperties { write, .. }] = items.as_slice()
+            {
+                return Some(*write);
+            }
+            None
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(writes, [PropertyMapWrite::Merge, PropertyMapWrite::Replace]);
+}

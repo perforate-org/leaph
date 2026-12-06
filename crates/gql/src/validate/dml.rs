@@ -37,15 +37,21 @@ pub(super) fn validate_set_vars(
                 validate_expr(value, scope, graph_scope)?;
             }
             SetItem::AllProperties {
-                variable, value, ..
+                variable,
+                value,
+                write,
+                ..
             } => {
                 // ISO/IEC 39075:2024 13.3: a `<set all properties item>` is
                 // `= <left brace> [ <property key value pair list> ] <right brace>`, i.e. a property
-                // map literal, not an arbitrary value expression.
-                if !matches!(
-                    value.kind,
-                    ExprKind::RecordLiteral(_) | ExprKind::RecordConstructor(_)
-                ) {
+                // map literal, not an arbitrary value expression. The Cypher `+=` merge takes any
+                // map value, such as a parameter.
+                if *write == PropertyMapWrite::Replace
+                    && !matches!(
+                        value.kind,
+                        ExprKind::RecordLiteral(_) | ExprKind::RecordConstructor(_)
+                    )
+                {
                     return Err(verr(
                         "SET: replacing all properties requires a property map '{ … }' after '='",
                     ));

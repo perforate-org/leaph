@@ -6,8 +6,9 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
-use leaph_gql::ast::StatementBlock;
+use leaph_gql::ast::{PropertyMapWrite, StatementBlock};
 use leaph_gql::parser::{parse, parse_cypher};
+use leaph_gql_planner::plan::{PlanOp, SetPlanItem};
 use leaph_gql_planner::{build_block_plan, explain_plan};
 
 fn block(program: leaph_gql::ast::GqlProgram) -> StatementBlock {
@@ -186,6 +187,8 @@ fn sets_removes_and_deletes() {
         "MATCH (n:P) SET n.a = 1, n.b = 2, n.c = 'x', n:Q, n:R",
     );
     same_plan("MATCH (n:P) SET n = {a: 1}", "MATCH (n:P) SET n = {a: 1}");
+    same_plan("MATCH (n:P) SET n += $map", "MATCH (n:P) SET n += $map");
+    same_plan("MATCH (n:P) SET n += {b: 2}", "MATCH (n:P) SET n += {b: 2}");
     same_plan(
         "MATCH (n:P) REMOVE n.a, n:Q:R",
         "MATCH (n:P) REMOVE n.a, n:Q, n:R",
@@ -200,7 +203,6 @@ fn refuses_what_it_does_not_read() {
     refused("MATCH (n) FOREACH (x IN [1] | SET n.a = x)", "FOREACH");
     refused("MATCH (n) RETURN id(n)", "elementId");
     refused("MATCH (n:P)", "must end with RETURN");
-    refused("MATCH (n:P) SET n += $map", "map literal");
     refused(
         "MATCH (n:P) WITH n RETURN n UNION MATCH (n:Q) RETURN n",
         "WITH inside a UNION",
@@ -220,4 +222,40 @@ fn keeps_line_and_block_comments() {
         "// people\nMATCH (n:P) /* all of them */ RETURN n",
         "MATCH (n:P) RETURN n",
     );
+}
+
+/// `SET v += map` merges a map value into the properties: a map literal sets each property it
+/// names, any other map value stays one item that keeps the properties it does not name.
+#[test]
+fn merging_properties_keeps_the_others() {
+    let ops = |query: &str| {
+        let plan = build_block_plan(&block(parse(query).unwrap()), None).unwrap();
+        plan.ops()
+            .iter()
+            .find_map(|op| {
+                if let PlanOp::SetProperties { items } = op {
+                    return Some(items.clone());
+                }
+                None
+            })
+            .unwrap()
+    };
+    assert!(matches!(
+        ops("MATCH (n:P) SET n += $map").as_slice(),
+        [SetPlanItem::AllProperties {
+            write: PropertyMapWrite::Merge,
+            ..
+        }]
+    ));
+    assert!(matches!(
+        ops("MATCH (n:P) SET n = {a: 1}").as_slice(),
+        [SetPlanItem::AllProperties {
+            write: PropertyMapWrite::Replace,
+            ..
+        }]
+    ));
+    assert!(matches!(
+        ops("MATCH (n:P) SET n += {a: 1, b: 2}").as_slice(),
+        [SetPlanItem::Property { .. }, SetPlanItem::Property { .. }]
+    ));
 }
