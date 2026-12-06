@@ -45,6 +45,10 @@ Silent semantic degradation is not a class: a parsed clause either changes the p
   definition; the host checks its data against them.
 - In the `gleaph` dialect a property definition may end in `INLINE` (node or edge) and
   `DEFAULT <expr>`.
+- The `cypher` feature adds Cypher's `MERGE <insert path pattern>` with any number of
+  `ON MATCH SET <items>` and `ON CREATE SET <items>` actions. The pattern binds its variables as a
+  `MATCH` in `DIFFERENT EDGES` mode would; each incoming row sees the writes of the rows before it,
+  so a pattern repeated across rows is inserted once.
 
 ## Cypher
 
@@ -56,7 +60,11 @@ reads as it does in GQL. Inside patterns `:A:B` is `:A&B`, `-[*1..3]->` is `-[]-
 not a comment. Function names GQL spells differently are renamed (`toUpper`, `collect`,
 `elementId`, `type`, `startNode`, `toInteger` and the other conversions).
 
-- **Refused at parse:** `MERGE`, `CALL`, `FOREACH`, `LOAD CSV`, `USE`, `id()` (use `elementId()`),
+- **`MERGE`:** `MERGE pattern [ON MATCH SET …] [ON CREATE SET …]` reads into the same statement
+  as GQL's `cypher` extension (below) and plans to a `Merge` step: for each row it binds every
+  match of the pattern, or inserts the elements the row does not bind when nothing matches. A
+  bound edge variable cannot be merged.
+- **Refused at parse:** `CALL`, `FOREACH`, `LOAD CSV`, `USE`, `id()` (use `elementId()`),
   `SET n += <anything but a map literal>`, and `WITH` inside a `UNION` branch.
 - **Relationship uniqueness:** a Cypher `MATCH` never binds one relationship twice, so it is
   planned in `DIFFERENT EDGES` mode: a `DistinctEdges` step drops rows that bind one edge to two

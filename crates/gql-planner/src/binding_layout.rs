@@ -195,6 +195,15 @@ fn register_op_bindings(op: &PlanOp, layout: &mut BindingLayout) {
         PlanOp::OptionalMatch { sub_plan } => {
             register_subplan_bindings(sub_plan, layout);
         }
+        PlanOp::Merge {
+            matcher,
+            on_match,
+            on_create,
+        } => {
+            register_subplan_bindings(matcher, layout);
+            register_subplan_bindings(on_match, layout);
+            register_subplan_bindings(on_create, layout);
+        }
         PlanOp::SemiApply { source, .. } => {
             // Semi-apply emits input rows unchanged, so chain bindings never surface
             // in row layout. The source variable is already registered by its

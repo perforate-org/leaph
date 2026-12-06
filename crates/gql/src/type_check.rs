@@ -564,6 +564,8 @@ fn check_simple_query(env: &mut TypeEnv<'_>, sq: &SimpleQueryStatement) {
         SimpleQueryStatement::Set(s) => check_set(env, s),
         SimpleQueryStatement::Remove(r) => check_remove(env, r),
         SimpleQueryStatement::Delete(d) => check_delete(env, d),
+        #[cfg(feature = "cypher")]
+        SimpleQueryStatement::Merge(m) => check_merge(env, m),
         SimpleQueryStatement::OrderBy(ob) => {
             for item in &ob.items {
                 check_expr_constraints(env, &item.expr);
@@ -831,40 +833,60 @@ fn inline_procedure_body_type_env<'a>(
 
 fn check_insert(env: &mut TypeEnv<'_>, ins: &InsertStatement) {
     for path_pattern in &ins.patterns {
-        check_insert_path_schema_edge_direction(env, path_pattern);
-        for element in &path_pattern.elements {
-            match element {
-                InsertElement::Node(node) => {
-                    let schema_props = if node.labels.is_empty() {
-                        Vec::new()
-                    } else {
-                        env.schema.node_property_types(&node.labels)
-                    };
-                    for prop in &node.properties {
-                        check_expr_constraints(env, &prop.value);
-                        check_property_assignment(env, &schema_props, &prop.name, &prop.value);
-                    }
-                    check_required_properties(env, &schema_props, &node.properties, node.span);
+        check_insert_path(env, path_pattern);
+    }
+}
+
+fn check_insert_path(env: &mut TypeEnv<'_>, path_pattern: &InsertPathPattern) {
+    check_insert_path_schema_edge_direction(env, path_pattern);
+    for element in &path_pattern.elements {
+        match element {
+            InsertElement::Node(node) => {
+                let schema_props = if node.labels.is_empty() {
+                    Vec::new()
+                } else {
+                    env.schema.node_property_types(&node.labels)
+                };
+                for prop in &node.properties {
+                    check_expr_constraints(env, &prop.value);
+                    check_property_assignment(env, &schema_props, &prop.name, &prop.value);
                 }
-                InsertElement::Edge(edge) => {
-                    let schema_props = if let Some(label) = edge.labels.first() {
-                        env.schema.edge_property_types(label)
-                    } else {
-                        Vec::new()
-                    };
-                    for prop in &edge.properties {
-                        check_expr_constraints(env, &prop.value);
-                        check_property_assignment(env, &schema_props, &prop.name, &prop.value);
-                    }
-                    check_required_properties(env, &schema_props, &edge.properties, edge.span);
+                check_required_properties(env, &schema_props, &node.properties, node.span);
+            }
+            InsertElement::Edge(edge) => {
+                let schema_props = if let Some(label) = edge.labels.first() {
+                    env.schema.edge_property_types(label)
+                } else {
+                    Vec::new()
+                };
+                for prop in &edge.properties {
+                    check_expr_constraints(env, &prop.value);
+                    check_property_assignment(env, &schema_props, &prop.name, &prop.value);
                 }
+                check_required_properties(env, &schema_props, &edge.properties, edge.span);
             }
         }
     }
 }
 
 fn check_set(env: &mut TypeEnv<'_>, s: &SetStatement) {
-    for item in &s.items {
+    check_set_items(env, &s.items);
+}
+
+/// `MERGE` binds its pattern's variables as a `MATCH` would, checks the pattern's property
+/// values as an `INSERT` would, then checks the `ON MATCH` and `ON CREATE` items.
+#[cfg(feature = "cypher")]
+fn check_merge(env: &mut TypeEnv<'_>, merge: &MergeStatement) {
+    let pattern = merge.match_pattern();
+    build_env_from_graph_pattern(env, &pattern, false);
+    check_graph_pattern_schema_edge_direction(env, &pattern);
+    check_insert_path(env, &merge.pattern);
+    check_set_items(env, &merge.on_match);
+    check_set_items(env, &merge.on_create);
+}
+
+fn check_set_items(env: &mut TypeEnv<'_>, items: &[SetItem]) {
+    for item in items {
         match item {
             SetItem::Property {
                 span,

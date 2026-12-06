@@ -393,6 +393,14 @@ pub fn op_mentions_text_score(op: &PlanOp) -> bool {
         }
         PlanOp::SetOperation { right, .. } => right.ops.iter().any(op_mentions_text_score),
         PlanOp::OptionalMatch { sub_plan } => sub_plan.iter().any(op_mentions_text_score),
+        PlanOp::Merge {
+            matcher,
+            on_match,
+            on_create,
+        } => [matcher, on_match, on_create]
+            .into_iter()
+            .flatten()
+            .any(op_mentions_text_score),
         PlanOp::SemiApply {
             terminal_predicates,
             sub_plan,
@@ -424,6 +432,7 @@ pub fn contains_text_scan(ops: &[PlanOp]) -> bool {
         PlanOp::OptionalMatch { sub_plan } | PlanOp::SemiApply { sub_plan, .. } => {
             contains_text_scan(sub_plan)
         }
+        PlanOp::Merge { matcher, .. } => contains_text_scan(matcher),
         PlanOp::InlineProcedureCall { sub_plan, .. } => contains_text_scan(&sub_plan.ops),
         PlanOp::UseGraph {
             sub_plan: Some(sp), ..

@@ -196,7 +196,6 @@ fn sets_removes_and_deletes() {
 
 #[test]
 fn refuses_what_it_does_not_read() {
-    refused("MERGE (n:P {name: 'a'})", "MERGE");
     refused("CALL db.labels()", "CALL");
     refused("MATCH (n) FOREACH (x IN [1] | SET n.a = x)", "FOREACH");
     refused("MATCH (n) RETURN id(n)", "elementId");

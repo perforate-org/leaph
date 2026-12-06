@@ -592,6 +592,10 @@ pub(super) fn plan_simple_statement(
             super::dml::plan_set(set_stmt, binding_kinds, inputs.schema, ops, annotations);
             Ok(())
         }
+        #[cfg(feature = "cypher")]
+        SimpleQueryStatement::Merge(merge) => {
+            merge::plan_merge(merge, stage, inputs, vars, PlanOutput { ops, annotations })
+        }
         SimpleQueryStatement::Remove(remove_stmt) => {
             super::dml::plan_remove(remove_stmt, binding_kinds, ops, annotations);
             Ok(())
@@ -819,6 +823,8 @@ fn object_name_parts(name: &ObjectName) -> Vec<Str> {
         .collect()
 }
 
+#[cfg(feature = "cypher")]
+mod merge;
 mod path;
 mod result;
 

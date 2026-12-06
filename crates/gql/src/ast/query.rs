@@ -5,6 +5,8 @@ use super::catalog::{DeleteStatement, InsertStatement, ObjectName, RemoveStateme
 use super::expr::CmpOp;
 use super::expr::Expr;
 use super::graph_type::ValueType;
+#[cfg(feature = "cypher")]
+use super::merge::MergeStatement;
 use super::pattern::GraphPattern;
 #[cfg(feature = "gleaph")]
 use crate::Value;
@@ -419,6 +421,9 @@ pub enum SimpleQueryStatement {
     Set(SetStatement),
     Remove(RemoveStatement),
     Delete(DeleteStatement),
+    /// `MERGE` (Cypher extension).
+    #[cfg(feature = "cypher")]
+    Merge(MergeStatement),
 }
 
 impl SimpleQueryStatement {
@@ -431,6 +436,8 @@ impl SimpleQueryStatement {
     pub fn is_data_modification(&self) -> bool {
         match self {
             Self::Insert(_) | Self::Set(_) | Self::Remove(_) | Self::Delete(_) => true,
+            #[cfg(feature = "cypher")]
+            Self::Merge(_) => true,
             Self::Focused { body, .. } => body
                 .as_deref()
                 .is_some_and(SimpleQueryStatement::is_data_modification),

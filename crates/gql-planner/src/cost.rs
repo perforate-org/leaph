@@ -220,6 +220,17 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
             )
         }
 
+        // Each row runs the matcher, then either its match actions or the inserts.
+        PlanOp::Merge {
+            matcher,
+            on_match,
+            on_create,
+        } => (
+            input_rows
+                * (estimate_cost(matcher, stats)
+                    + estimate_cost(on_match, stats).max(estimate_cost(on_create, stats))),
+            input_rows,
+        ),
         PlanOp::OptionalMatch { sub_plan } => {
             let sub_cost = estimate_cost(sub_plan, stats);
             // OPTIONAL MATCH preserves all input rows (left-outer-join).

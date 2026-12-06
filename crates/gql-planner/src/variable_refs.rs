@@ -47,6 +47,17 @@ fn add_expr_vars(expr: &Expr, out: &mut BTreeSet<String>) {
     });
 }
 
+fn set_item_vars(items: &[SetItem], out: &mut BTreeSet<String>) {
+    for it in items {
+        match it {
+            SetItem::Property { value, .. } | SetItem::AllProperties { value, .. } => {
+                add_expr_vars(value, out);
+            }
+            SetItem::Label { .. } => {}
+        }
+    }
+}
+
 fn simple_statement_vars(stmt: &SimpleQueryStatement, out: &mut BTreeSet<String>) {
     match stmt {
         SimpleQueryStatement::Match(m) => {
@@ -112,15 +123,14 @@ fn simple_statement_vars(stmt: &SimpleQueryStatement, out: &mut BTreeSet<String>
                 }
             }
         }
-        SimpleQueryStatement::Set(s) => {
-            for it in &s.items {
-                match it {
-                    SetItem::Property { value, .. } | SetItem::AllProperties { value, .. } => {
-                        add_expr_vars(value, out);
-                    }
-                    SetItem::Label { .. } => {}
-                }
+        SimpleQueryStatement::Set(s) => set_item_vars(&s.items, out),
+        #[cfg(feature = "cypher")]
+        SimpleQueryStatement::Merge(m) => {
+            for path in &m.match_pattern().paths {
+                path_pattern_expr_vars(&path.expr, out);
             }
+            set_item_vars(&m.on_match, out);
+            set_item_vars(&m.on_create, out);
         }
         SimpleQueryStatement::Remove(_) => {}
         SimpleQueryStatement::Delete(d) => {
