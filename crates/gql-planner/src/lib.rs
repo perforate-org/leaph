@@ -89,8 +89,8 @@ pub use path_extensions::{
 };
 pub use plan::{
     EdgeLabelRef, LabelUseIntent, NodeLabelRef, PhysicalPlan, PlanAnnotations, PlanDiagnostics,
-    PlanLabelUses, PlanOp, PlanPropertyUses, PlanSummary, PropertyUseIntent, ShortestPathCost,
-    UseGraphPushdownInfo, plan_contains_search,
+    PlanLabelUses, PlanOp, PlanPropertyUses, PlanSummary, PropertyNameUse, PropertyUseIntent,
+    ShortestPathCost, UseGraphPushdownInfo, plan_contains_search,
 };
 pub use planner::{
     PlanBuildOutput, PlannerError, analyze_remote_use_graph_pushdown, build_block_plan,

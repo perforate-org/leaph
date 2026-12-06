@@ -1,6 +1,8 @@
 use crate::Value;
 use crate::token::Span;
 use crate::types::LabelExpr;
+#[cfg(feature = "cypher")]
+use core::ops::RangeInclusive;
 
 use super::catalog::ObjectName;
 use super::graph_type::ValueType;
@@ -100,6 +102,99 @@ impl ListQuantifier {
             Self::Any => "any",
             Self::None => "none",
             Self::Single => "single",
+        }
+    }
+}
+
+/// A string or list function taken from Cypher (Cypher extension), named by an unqualified
+/// [`ExprKind::FunctionCall`]. The host evaluates it; leaph checks its argument count.
+#[cfg(feature = "cypher")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CypherFunction {
+    /// `replace(original, search, replacement)`: every `search` in `original` replaced.
+    Replace,
+    /// `split(original, delimiter)`: the parts of `original` between delimiters.
+    Split,
+    /// `substring(original, start [, length])`: characters from `start`, counted from 0.
+    Substring,
+    /// `reverse(string_or_list)`: characters or elements in reverse order.
+    Reverse,
+    /// `keys(element_or_record)`: the property or field names.
+    Keys,
+    /// `properties(element_or_record)`: the properties as a record.
+    Properties,
+    /// `range(start, end [, step])`: the integers from `start` to `end` inclusive.
+    Range,
+    /// `head(list)`: the first element, or null.
+    Head,
+    /// `last(list)`: the last element, or null.
+    Last,
+    /// `tail(list)`: every element but the first.
+    Tail,
+}
+
+#[cfg(feature = "cypher")]
+impl CypherFunction {
+    const ALL: [Self; 10] = [
+        Self::Replace,
+        Self::Split,
+        Self::Substring,
+        Self::Reverse,
+        Self::Keys,
+        Self::Properties,
+        Self::Range,
+        Self::Head,
+        Self::Last,
+        Self::Tail,
+    ];
+
+    /// The function a name spells (any case).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|function| name.eq_ignore_ascii_case(function.name()))
+    }
+
+    /// The function a call names: an unqualified name without `DISTINCT`.
+    #[must_use]
+    pub fn of_call(name: &ObjectName, distinct: bool) -> Option<Self> {
+        match (name.parts.as_slice(), distinct) {
+            ([single], false) => Self::from_name(single),
+            _ => None,
+        }
+    }
+
+    /// The function name, lower case.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Replace => "replace",
+            Self::Split => "split",
+            Self::Substring => "substring",
+            Self::Reverse => "reverse",
+            Self::Keys => "keys",
+            Self::Properties => "properties",
+            Self::Range => "range",
+            Self::Head => "head",
+            Self::Last => "last",
+            Self::Tail => "tail",
+        }
+    }
+
+    /// The fewest and the most arguments the function takes.
+    #[must_use]
+    pub fn arity(self) -> RangeInclusive<usize> {
+        match self {
+            Self::Reverse
+            | Self::Keys
+            | Self::Properties
+            | Self::Head
+            | Self::Last
+            | Self::Tail => 1..=1,
+            Self::Split => 2..=2,
+            Self::Replace => 3..=3,
+            Self::Substring | Self::Range => 2..=3,
         }
     }
 }

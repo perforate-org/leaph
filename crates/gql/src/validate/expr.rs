@@ -350,7 +350,16 @@ pub(super) fn validate_expr(
             Ok(())
         }
 
-        ExprKind::FunctionCall { args, .. } => {
+        ExprKind::FunctionCall {
+            #[cfg(feature = "cypher")]
+            name,
+            #[cfg(feature = "cypher")]
+            distinct,
+            args,
+            ..
+        } => {
+            #[cfg(feature = "cypher")]
+            check_cypher_function_arity(name, *distinct, args)?;
             for arg in args {
                 validate_expr(arg, scope, graph_scope)?;
             }
@@ -378,4 +387,26 @@ pub(super) fn validate_expr(
 
         ExprKind::PropertyExists { expr, .. } => validate_expr(expr, scope, graph_scope),
     }
+}
+
+/// Refuses a call to a [`CypherFunction`] with the wrong number of arguments.
+#[cfg(feature = "cypher")]
+fn check_cypher_function_arity(name: &ObjectName, distinct: bool, args: &[Expr]) -> VResult {
+    let Some(function) = CypherFunction::of_call(name, distinct) else {
+        return Ok(());
+    };
+    let arity = function.arity();
+    if arity.contains(&args.len()) {
+        return Ok(());
+    }
+    let expected = if arity.start() == arity.end() {
+        arity.start().to_string()
+    } else {
+        format!("{} to {}", arity.start(), arity.end())
+    };
+    Err(verr(&format!(
+        "{}() takes {expected} argument(s), got {}",
+        function.name(),
+        args.len()
+    )))
 }

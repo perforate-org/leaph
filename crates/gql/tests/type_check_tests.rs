@@ -2216,3 +2216,59 @@ fn numeric_promotion_matches_runtime() {
         Some(ValueType::Int16 { .. })
     ));
 }
+
+#[test]
+#[cfg(feature = "cypher")]
+fn infers_cypher_list_and_string_functions() {
+    let program = parser::parse(
+        "RETURN head([1, 2]) AS h, reverse([1]) AS rl, reverse('ab') AS rs, tail([1]) AS t, \
+         split('a,b', ',') AS sp, range(1, 3) AS r",
+    )
+    .expect("parse");
+    validate(&program).expect("validate");
+    let block = program
+        .transaction_activity
+        .as_ref()
+        .and_then(|activity| activity.body.as_ref())
+        .expect("statement block");
+    let columns = infer_statement_block_output_types_with_schema(block, &NoSchema);
+    let shown: Vec<String> = columns
+        .iter()
+        .map(|(name, ty)| format!("{name}: {ty:?}"))
+        .collect();
+    let int = r#"Scalar(Int64 { keyword: Keyword("INT64") })"#;
+    let string = "Scalar(String { min_length: None, max_length: None })";
+    assert_eq!(
+        shown,
+        [
+            format!("h: {int}"),
+            format!("rl: TypedList({int})"),
+            format!("rs: {string}"),
+            format!("t: TypedList({int})"),
+            format!("sp: TypedList({string})"),
+            format!("r: TypedList({int})"),
+        ]
+    );
+}
+
+#[test]
+#[cfg(feature = "cypher")]
+fn refuses_cypher_functions_with_the_wrong_arity() {
+    let check = |query: &str| validate(&parser::parse(query).expect("parse"));
+    assert!(check("RETURN substring('abc', 1) AS s, substring('abc', 1, 1) AS t").is_ok());
+    let error = check("RETURN replace('abc', 'b') AS s")
+        .expect_err("two arguments")
+        .to_string();
+    assert!(
+        error.contains("replace() takes 3 argument(s), got 2"),
+        "{error}"
+    );
+    let error = check("RETURN RANGE(1) AS s")
+        .expect_err("one argument")
+        .to_string();
+    assert!(
+        error.contains("range() takes 2 to 3 argument(s), got 1"),
+        "{error}"
+    );
+    assert!(check("RETURN my.head(1, 2) AS s").is_ok());
+}
