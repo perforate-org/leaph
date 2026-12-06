@@ -10051,3 +10051,37 @@ fn a_label_added_by_set_writes_its_defaults_where_unset() {
         "a property the statement sets takes its value; another keeps a value it has"
     );
 }
+
+/// A plan that hands over a vertex, edge or path whole needs every property name; one that only
+/// reads named properties, or uses a scalar variable whole, lists its names.
+#[test]
+fn whole_element_values_read_every_property_name() {
+    use leaph_gql_planner::PropertyNameUse;
+    let names = |query: &str| {
+        let program = parser::parse(query).expect("parse");
+        let block = program
+            .transaction_activity
+            .and_then(|activity| activity.body)
+            .expect("statement block");
+        build_block_plan(&block, None)
+            .expect("plan")
+            .property_uses()
+            .names
+    };
+    for query in [
+        "MATCH (n:P) RETURN n",
+        "MATCH (n:P)-[e:K]->(m) RETURN e",
+        "MATCH p = (n:P)-[:K]->{1,2}(m) RETURN p",
+        "MATCH (n:P) RETURN collect_list(n) AS l",
+        "MATCH (n:P) LET x = n RETURN x",
+    ] {
+        assert_eq!(names(query), PropertyNameUse::Every, "{query}");
+    }
+    for query in [
+        "MATCH (n:P) RETURN n.name AS name",
+        "MATCH (n:P) FILTER n.age > 3 RETURN n.name AS name",
+        "LET x = 1 RETURN x",
+    ] {
+        assert_eq!(names(query), PropertyNameUse::Listed, "{query}");
+    }
+}

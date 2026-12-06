@@ -14,7 +14,7 @@
 //! joins, `OPTIONAL MATCH`, `USE GRAPH`, etc.) is graph-mutating. Executors use it to decide whether a
 //! terminal `GraphWrite::flush` is needed after the plan.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Deref;
 use std::rc::Rc;
@@ -187,8 +187,9 @@ pub enum PropertyNameUse {
     /// Only the names in [`PlanPropertyUses::properties`].
     #[default]
     Listed,
-    /// The names of whatever properties an element has: the plan calls `keys` or `properties`
-    /// (Cypher extension), so the host must be able to name every property.
+    /// The names of whatever properties an element has: the plan uses a vertex, edge or path
+    /// as a whole value (`RETURN n`, `collect(n)`, `keys(n)`), so the host must be able to name
+    /// every property it hands over.
     Every,
 }
 
@@ -204,6 +205,20 @@ pub struct PlanPropertyUses {
 impl PlanPropertyUses {
     fn add_property(&mut self, name: &Str, intent: PropertyUseIntent) {
         merge_property_intent(&mut self.properties, name.clone(), intent);
+    }
+}
+
+/// [`PlanPropertyUses`] while a plan is walked, with the variables a row expression uses as a
+/// whole value (not as the subject of a property read).
+#[derive(Default)]
+struct PropertyUseCollector {
+    uses: PlanPropertyUses,
+    whole_values: BTreeSet<String>,
+}
+
+impl PropertyUseCollector {
+    fn add_property(&mut self, name: &Str, intent: PropertyUseIntent) {
+        self.uses.add_property(name, intent);
     }
 }
 
@@ -421,8 +436,23 @@ impl PhysicalPlan {
     /// Collect property names referenced by this plan.
     #[must_use]
     pub fn property_uses(&self) -> PlanPropertyUses {
-        let mut uses = PlanPropertyUses::default();
-        collect_property_uses_in_ops(&self.ops, &mut uses);
+        let mut collector = PropertyUseCollector::default();
+        collect_property_uses_in_ops(&self.ops, &mut collector);
+        let PropertyUseCollector {
+            mut uses,
+            whole_values,
+        } = collector;
+        // A variable a plan binds as a vertex, edge or path, or whose kind is not known here,
+        // hands over its properties under their names when used whole.
+        let kinds = crate::output_schema::infer_binding_kinds(&self.ops);
+        if whole_values.iter().any(|variable| {
+            !matches!(
+                kinds.get(variable),
+                Some(crate::output_schema::OutputBindingKind::Scalar)
+            )
+        }) {
+            uses.names = PropertyNameUse::Every;
+        }
         uses
     }
 }
@@ -1304,7 +1334,7 @@ fn collect_label_uses_in_ops(ops: &[PlanOp], uses: &mut PlanLabelUses) {
     }
 }
 
-fn collect_property_names_from_expr(expr: &Expr, uses: &mut PlanPropertyUses) {
+fn collect_property_names_from_expr(expr: &Expr, uses: &mut PropertyUseCollector) {
     match &expr.kind {
         ExprKind::RecordLiteral(fields) | ExprKind::RecordConstructor(fields) => {
             for (name, _) in fields {
@@ -1316,7 +1346,7 @@ fn collect_property_names_from_expr(expr: &Expr, uses: &mut PlanPropertyUses) {
     }
 }
 
-fn collect_read_properties_from_expr(expr: &Expr, uses: &mut PlanPropertyUses) {
+fn collect_read_properties_from_expr(expr: &Expr, uses: &mut PropertyUseCollector) {
     // Only the property whose immediate base is a graph variable is a graph property.
     // Nested suffixes such as e.stats.score refer to fields of a returned record and
     // must not be interned as graph properties.
@@ -1331,21 +1361,21 @@ fn collect_read_properties_from_expr(expr: &Expr, uses: &mut PlanPropertyUses) {
             PropertyUseIntent::ReadExisting,
         );
     }
-    #[cfg(feature = "cypher")]
-    if let ExprKind::FunctionCall { name, distinct, .. } = &expr.kind
-        && matches!(
-            leaph_gql::ast::CypherFunction::of_call(name, *distinct),
-            Some(leaph_gql::ast::CypherFunction::Keys | leaph_gql::ast::CypherFunction::Properties)
-        )
+    if let ExprKind::Variable(variable) = &expr.kind {
+        uses.whole_values.insert(variable.clone());
+    }
+    if let ExprKind::PropertyAccess { expr: base, .. } | ExprKind::PropertyExists { expr: base, .. } =
+        &expr.kind
+        && matches!(base.kind, ExprKind::Variable(_))
     {
-        uses.names = PropertyNameUse::Every;
+        return;
     }
     crate::expr_children::for_each_immediate_child_expr(expr, |child| {
         collect_read_properties_from_expr(child, uses);
     });
 }
 
-fn add_property_projection(uses: &mut PlanPropertyUses, projection: Option<&[Str]>) {
+fn add_property_projection(uses: &mut PropertyUseCollector, projection: Option<&[Str]>) {
     if let Some(properties) = projection {
         for name in properties {
             uses.add_property(name, PropertyUseIntent::ReadExisting);
@@ -1353,7 +1383,7 @@ fn add_property_projection(uses: &mut PlanPropertyUses, projection: Option<&[Str
     }
 }
 
-fn collect_property_uses_in_ops(ops: &[PlanOp], uses: &mut PlanPropertyUses) {
+fn collect_property_uses_in_ops(ops: &[PlanOp], uses: &mut PropertyUseCollector) {
     for op in ops {
         match op {
             PlanOp::NodeScan {
