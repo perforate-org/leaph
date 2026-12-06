@@ -120,6 +120,13 @@ fn first_unfused_gleaph_vector_expr_in_op(op: &PlanOp) -> Option<String> {
             }),
         PlanOp::SetOperation { right, .. } => first_unfused_gleaph_vector_expr_in_ops(&right.ops),
         PlanOp::OptionalMatch { sub_plan } => first_unfused_gleaph_vector_expr_in_ops(sub_plan),
+        PlanOp::Merge {
+            matcher,
+            on_match,
+            on_create,
+        } => first_unfused_gleaph_vector_expr_in_ops(matcher)
+            .or_else(|| first_unfused_gleaph_vector_expr_in_ops(on_match))
+            .or_else(|| first_unfused_gleaph_vector_expr_in_ops(on_create)),
         PlanOp::SemiApply {
             terminal_predicates,
             sub_plan,

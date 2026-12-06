@@ -458,6 +458,15 @@ impl<'a> Decoder<'a> {
             PlanOpWire::OptionalMatch { sub_plan } => PlanOp::OptionalMatch {
                 sub_plan: self.decode_ops(sub_plan)?,
             },
+            PlanOpWire::Merge {
+                matcher,
+                on_match,
+                on_create,
+            } => PlanOp::Merge {
+                matcher: self.decode_ops(matcher)?,
+                on_match: self.decode_ops(on_match)?,
+                on_create: self.decode_ops(on_create)?,
+            },
             PlanOpWire::SemiApply {
                 source,
                 hops,

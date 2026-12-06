@@ -1,6 +1,8 @@
 //! Statement-level parsers: program, composite query, linear query, and
 //! individual statement parsers (MATCH, INSERT, SET, REMOVE, DELETE, etc.).
 
+#[cfg(feature = "cypher")]
+use crate::ast::MergeStatement;
 use crate::ast::{
     BindingTypeAnnotation, CallProcedureStatement, CompositeQueryExpr, DeleteDetach,
     DeleteStatement, FilterStatement, ForOrdinality, ForStatement, GqlProgram, InlineProcedureCall,
@@ -871,6 +873,12 @@ impl Parser<'_> {
         if self.at_keyword("SET") {
             return Ok(Some(SimpleQueryStatement::Set(self.parse_set_statement()?)));
         }
+        #[cfg(feature = "cypher")]
+        if self.at_keyword("MERGE") {
+            return Ok(Some(SimpleQueryStatement::Merge(
+                self.parse_merge_statement()?,
+            )));
+        }
         if self.at_keyword("REMOVE") {
             return Ok(Some(SimpleQueryStatement::Remove(
                 self.parse_remove_statement()?,
@@ -1516,6 +1524,49 @@ impl Parser<'_> {
             span: self.span_since(start),
             items,
         })
+    }
+
+    /// Parses `MERGE <insert path pattern>` followed by any number of `ON MATCH SET …` and
+    /// `ON CREATE SET …` actions (Cypher extension). In Cypher mode the items are Cypher's.
+    #[cfg(feature = "cypher")]
+    pub fn parse_merge_statement(&mut self) -> Result<MergeStatement, GqlError> {
+        let start = self.save();
+        self.expect_keyword("MERGE")?;
+        let pattern = self.parse_insert_path_pattern()?;
+        let mut on_match = Vec::new();
+        let mut on_create = Vec::new();
+        while self.at_keyword("ON") {
+            self.advance();
+            let items = if self.eat_keyword("MATCH") {
+                &mut on_match
+            } else {
+                self.expect_keyword("CREATE")?;
+                &mut on_create
+            };
+            self.expect_keyword("SET")?;
+            loop {
+                self.parse_merge_set_item(items)?;
+                if !self.eat_token(&Token::Comma) {
+                    break;
+                }
+            }
+        }
+        Ok(MergeStatement {
+            span: self.span_since(start),
+            pattern,
+            on_match,
+            on_create,
+        })
+    }
+
+    #[cfg(feature = "cypher")]
+    fn parse_merge_set_item(&mut self, items: &mut Vec<SetItem>) -> Result<(), GqlError> {
+        #[cfg(feature = "opencypher")]
+        if self.is_cypher() {
+            return self.parse_cypher_set_item(items);
+        }
+        items.push(self.parse_set_item()?);
+        Ok(())
     }
 
     /// Parses a single SET item.

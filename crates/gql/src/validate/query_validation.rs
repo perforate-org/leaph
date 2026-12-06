@@ -169,6 +169,13 @@ fn validate_linear_query(
             SimpleQueryStatement::Set(set) => validate_set_vars(&set.items, &scope, &graph_scope)?,
             SimpleQueryStatement::Remove(rem) => validate_remove_vars(&rem.items, &scope)?,
             SimpleQueryStatement::Delete(del) => validate_delete_vars(del, &scope, &graph_scope)?,
+            // MERGE binds its pattern's variables as a MATCH would; its SET items read them.
+            #[cfg(feature = "cypher")]
+            SimpleQueryStatement::Merge(merge) => {
+                collect_pattern_bindings(&merge.match_pattern(), &mut scope)?;
+                validate_set_vars(&merge.on_match, &scope, &graph_scope)?;
+                validate_set_vars(&merge.on_create, &scope, &graph_scope)?;
+            }
         }
     }
 
@@ -756,6 +763,10 @@ fn collect_linear_query_scopes(
             | SimpleQueryStatement::Set(_)
             | SimpleQueryStatement::Remove(_)
             | SimpleQueryStatement::Delete(_) => {}
+            #[cfg(feature = "cypher")]
+            SimpleQueryStatement::Merge(merge) => {
+                let _ = collect_pattern_bindings(&merge.match_pattern(), scope);
+            }
         }
     }
     Ok(())
@@ -879,6 +890,10 @@ fn collect_linear_query_scopes_with_order(
             | SimpleQueryStatement::Set(_)
             | SimpleQueryStatement::Remove(_)
             | SimpleQueryStatement::Delete(_) => {}
+            #[cfg(feature = "cypher")]
+            SimpleQueryStatement::Merge(merge) => {
+                collect_pattern_bindings_with_order(&merge.match_pattern(), scope, order)?;
+            }
         }
     }
     Ok(())

@@ -726,6 +726,20 @@ fn format_op(op: &PlanOp) -> String {
             format!("OptionalMatch [{}]", sub_ops.join(" -> "))
         }
 
+        PlanOp::Merge {
+            matcher,
+            on_match,
+            on_create,
+        } => {
+            let list = |ops: &[PlanOp]| ops.iter().map(format_op).collect::<Vec<_>>().join(" -> ");
+            format!(
+                "Merge [{}] OnMatch [{}] OnCreate [{}]",
+                list(matcher),
+                list(on_match),
+                list(on_create)
+            )
+        }
+
         PlanOp::SemiApply {
             source,
             hops,

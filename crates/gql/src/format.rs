@@ -734,6 +734,8 @@ impl Formatter<'_> {
             SimpleQueryStatement::Set(x) => self.set(x),
             SimpleQueryStatement::Remove(x) => self.remove(x),
             SimpleQueryStatement::Delete(x) => self.delete(x),
+            #[cfg(feature = "cypher")]
+            SimpleQueryStatement::Merge(x) => self.merge(x),
             SimpleQueryStatement::Focused { graph, body } => {
                 let mut text = format!("{} {}", self.kw("USE"), self.name(graph));
                 if let Some(body) = body {
@@ -2321,8 +2323,34 @@ impl Formatter<'_> {
         }
     }
     fn set(&mut self, set: &SetStatement) -> Result<String, FormatError> {
-        let items = set
-            .items
+        let items = self.set_items(&set.items)?;
+        Ok(format!("{} {items}", self.kw("SET")))
+    }
+    #[cfg(feature = "cypher")]
+    fn merge(&mut self, merge: &MergeStatement) -> Result<String, FormatError> {
+        let mut text = format!(
+            "{} {}",
+            self.kw("MERGE"),
+            self.insert_path_pattern(&merge.pattern)?
+        );
+        for (event, items) in [("MATCH", &merge.on_match), ("CREATE", &merge.on_create)] {
+            if !items.is_empty() {
+                let items = self.set_items(items)?;
+                push_fmt(
+                    &mut text,
+                    format_args!(
+                        " {} {} {} {items}",
+                        self.kw("ON"),
+                        self.kw(event),
+                        self.kw("SET")
+                    ),
+                );
+            }
+        }
+        Ok(text)
+    }
+    fn set_items(&mut self, items: &[SetItem]) -> Result<String, FormatError> {
+        let items = items
             .iter()
             .map(|item| {
                 Ok(match item {
@@ -2360,7 +2388,7 @@ impl Formatter<'_> {
             })
             .collect::<Result<Vec<_>, FormatError>>()?
             .join(", ");
-        Ok(format!("{} {items}", self.kw("SET")))
+        Ok(items)
     }
     fn remove(&mut self, remove: &RemoveStatement) -> Result<String, FormatError> {
         let items = remove

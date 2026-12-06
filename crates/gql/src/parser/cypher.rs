@@ -11,6 +11,7 @@
 //! | `RETURN [DISTINCT] items [ORDER BY] [SKIP] [LIMIT]` | the same |
 //! | `UNION [ALL]` | the same |
 //! | `CREATE pattern` | `INSERT pattern` |
+//! | `MERGE pattern [ON MATCH SET …] [ON CREATE SET …]` | the same (the `cypher` extension) |
 //! | `SET n.p = v`, `n = map`, `n += {…}`, `n:A:B` | `SET` items, one per property or label |
 //! | `REMOVE n.p`, `n:A:B` | `REMOVE` items, one per property or label |
 //! | `[DETACH] DELETE` | the same |
@@ -41,7 +42,7 @@ use super::helpers::Parser;
 /// # Errors
 ///
 /// [`GqlError::Parse`] when `input` is not a Cypher query this crate reads, including the
-/// Cypher constructs it refuses (such as `MERGE` and `CALL`).
+/// Cypher constructs it refuses (such as `CALL` and `FOREACH`).
 pub fn parse_cypher(input: &str) -> Result<GqlProgram, GqlError> {
     let tokens = functions::rewrite(lexer::tokenize_cypher(input)?)?;
     let mut parser = Parser::with_language(&tokens, Language::Cypher);
@@ -71,7 +72,6 @@ enum Refused {
     Call,
     Foreach,
     LoadCsv,
-    Merge,
     Use,
 }
 
@@ -82,7 +82,6 @@ impl Refused {
             ("CALL", Self::Call),
             ("FOREACH", Self::Foreach),
             ("LOAD", Self::LoadCsv),
-            ("MERGE", Self::Merge),
             ("USE", Self::Use),
         ]
         .into_iter()
@@ -95,7 +94,6 @@ impl Refused {
             Self::Call => "CALL (procedures and subqueries)",
             Self::Foreach => "FOREACH",
             Self::LoadCsv => "LOAD CSV",
-            Self::Merge => "MERGE",
             Self::Use => "USE",
         }
     }
@@ -271,6 +269,11 @@ impl Parser<'_> {
                 patterns,
             })));
         }
+        if self.at_keyword("MERGE") {
+            return Ok(Some(SimpleQueryStatement::Merge(
+                self.parse_merge_statement()?,
+            )));
+        }
         if self.at_keyword("SET") {
             return self.parse_cypher_set().map(Some);
         }
@@ -318,7 +321,10 @@ impl Parser<'_> {
         }))
     }
 
-    fn parse_cypher_set_item(&mut self, items: &mut Vec<SetItem>) -> Result<(), GqlError> {
+    pub(super) fn parse_cypher_set_item(
+        &mut self,
+        items: &mut Vec<SetItem>,
+    ) -> Result<(), GqlError> {
         let start = self.save();
         let variable = self.expect_ident()?;
         if self.eat_token(&Token::Dot) {

@@ -779,6 +779,20 @@ fn list_index_and_slice_render() {
     );
 }
 
+#[cfg(feature = "cypher")]
+#[test]
+fn merge_renders_its_actions() {
+    let formatted = round_trip(
+        "MATCH (a) MERGE (a)-[r:K]->(b:Q {id: 1}) ON CREATE SET r.n = 1 ON MATCH SET r.n = 2, b:R",
+    );
+    assert!(
+        formatted.contains(
+            "MERGE (a)-[r:K]->(b:Q {id: 1}) ON MATCH SET r.n = 2, b:R ON CREATE SET r.n = 1"
+        ),
+        "{formatted}"
+    );
+}
+
 #[test]
 fn length_bounded_types_render() {
     assert_eq!(

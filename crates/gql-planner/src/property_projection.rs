@@ -81,6 +81,15 @@ fn collect_search_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTreeSet<Stri
             }
             match op {
                 PlanOp::OptionalMatch { sub_plan } => scan(sub_plan, out),
+                PlanOp::Merge {
+                    matcher,
+                    on_match,
+                    on_create,
+                } => {
+                    scan(matcher, out);
+                    scan(on_match, out);
+                    scan(on_create, out);
+                }
                 PlanOp::HashJoin { left, right, .. }
                 | PlanOp::CartesianProduct { left, right, .. } => {
                     scan(left, out);
@@ -153,6 +162,15 @@ fn collect_text_barrier_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTreeSe
             }
             match op {
                 PlanOp::OptionalMatch { sub_plan } => scan(sub_plan, out),
+                PlanOp::Merge {
+                    matcher,
+                    on_match,
+                    on_create,
+                } => {
+                    scan(matcher, out);
+                    scan(on_match, out);
+                    scan(on_create, out);
+                }
                 PlanOp::HashJoin { left, right, .. }
                 | PlanOp::CartesianProduct { left, right, .. } => {
                     scan(left, out);
@@ -214,6 +232,15 @@ fn collect_traversal_source_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTr
                     out.insert(variable.to_string());
                 }
                 PlanOp::OptionalMatch { sub_plan } => scan(sub_plan, out),
+                PlanOp::Merge {
+                    matcher,
+                    on_match,
+                    on_create,
+                } => {
+                    scan(matcher, out);
+                    scan(on_match, out);
+                    scan(on_create, out);
+                }
                 PlanOp::HashJoin { left, right, .. }
                 | PlanOp::CartesianProduct { left, right, .. } => {
                     scan(left, out);
@@ -809,6 +836,15 @@ fn collect_exprs_from_op_deep<'a>(op: &'a PlanOp, out: &mut Vec<&'a Expr>) {
         }
         PlanOp::OptionalMatch { sub_plan } => {
             collect_exprs_from_ops_slice(sub_plan, out);
+        }
+        PlanOp::Merge {
+            matcher,
+            on_match,
+            on_create,
+        } => {
+            collect_exprs_from_ops_slice(matcher, out);
+            collect_exprs_from_ops_slice(on_match, out);
+            collect_exprs_from_ops_slice(on_create, out);
         }
         PlanOp::UseGraph {
             sub_plan: Some(sp), ..

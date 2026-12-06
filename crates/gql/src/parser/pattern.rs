@@ -1057,7 +1057,7 @@ impl Parser<'_> {
     }
 
     /// Parses an insert path pattern: `nodePattern (edgePattern nodePattern)*`
-    fn parse_insert_path_pattern(&mut self) -> Result<InsertPathPattern, GqlError> {
+    pub(super) fn parse_insert_path_pattern(&mut self) -> Result<InsertPathPattern, GqlError> {
         let start = self.save();
         let mut elements = vec![];
 

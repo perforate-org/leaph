@@ -474,6 +474,7 @@ fn ops_contain_search(ops: &[PlanOp]) -> bool {
         }
         PlanOp::SetOperation { right, .. } => ops_contain_search(&right.ops),
         PlanOp::OptionalMatch { sub_plan } => ops_contain_search(sub_plan),
+        PlanOp::Merge { matcher, .. } => ops_contain_search(matcher),
         PlanOp::SemiApply { sub_plan, .. } => ops_contain_search(sub_plan),
         PlanOp::InlineProcedureCall { sub_plan, .. } => ops_contain_search(&sub_plan.ops),
         PlanOp::UseGraph {
@@ -874,6 +875,23 @@ pub enum PlanOp {
         sub_plan: Vec<PlanOp>,
     },
 
+    /// `MERGE` (Cypher extension): match a pattern, or insert it when nothing matches.
+    ///
+    /// For each input row, `matcher` runs with that row's bindings visible. When it yields rows,
+    /// `on_match` runs on each and they are the output; when it yields none, `on_create` runs
+    /// once on the input row (inserting the pattern's unbound elements, then the `ON CREATE`
+    /// items) and that row is the output. Rows are processed in order and each sees the writes
+    /// of the rows before it, so a pattern repeated across rows is inserted once.
+    Merge {
+        /// Binds every match of the pattern (read operators, as an optional match's sub-plan).
+        /// It uses no index scan, since an index may not yet hold the earlier rows' writes.
+        matcher: Vec<PlanOp>,
+        /// Run on each match: the `ON MATCH` items.
+        on_match: Vec<PlanOp>,
+        /// Run when nothing matches: the inserts, then the `ON CREATE` items.
+        on_create: Vec<PlanOp>,
+    },
+
     /// Correlated semi-join filter ([ADR 0082]). For each input row the sub-plan
     /// runs once with that row's bindings visible (correlation on `source`); the
     /// input row is kept iff the sub-plan yields ≥ 1 match and is emitted unchanged —
@@ -1030,6 +1048,7 @@ impl PlanOp {
                 | Self::DeleteVertex { .. }
                 | Self::DetachDeleteVertex { .. }
                 | Self::DeleteEdge { .. }
+                | Self::Merge { .. }
         )
     }
 }
@@ -1218,6 +1237,15 @@ fn collect_label_uses_in_ops(ops: &[PlanOp], uses: &mut PlanLabelUses) {
                 collect_label_uses_in_ops(&right.ops, uses);
             }
             PlanOp::OptionalMatch { sub_plan } => collect_label_uses_in_ops(sub_plan, uses),
+            PlanOp::Merge {
+                matcher,
+                on_match,
+                on_create,
+            } => {
+                collect_label_uses_in_ops(matcher, uses);
+                collect_label_uses_in_ops(on_match, uses);
+                collect_label_uses_in_ops(on_create, uses);
+            }
             PlanOp::SemiApply { hops, sub_plan, .. } => {
                 // The declarative chain is the shape contract; the executable lowering
                 // repeats it (single construction site). Both register identically.
@@ -1411,6 +1439,15 @@ fn collect_property_uses_in_ops(ops: &[PlanOp], uses: &mut PlanPropertyUses) {
                 collect_property_uses_in_ops(&right.ops, uses);
             }
             PlanOp::OptionalMatch { sub_plan } => collect_property_uses_in_ops(sub_plan, uses),
+            PlanOp::Merge {
+                matcher,
+                on_match,
+                on_create,
+            } => {
+                collect_property_uses_in_ops(matcher, uses);
+                collect_property_uses_in_ops(on_match, uses);
+                collect_property_uses_in_ops(on_create, uses);
+            }
             PlanOp::SemiApply { sub_plan, .. } => {
                 for_each_row_expr(op, |expr| collect_read_properties_from_expr(expr, uses));
                 collect_property_uses_in_ops(sub_plan, uses);

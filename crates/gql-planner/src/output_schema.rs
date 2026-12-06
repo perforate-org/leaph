@@ -239,6 +239,12 @@ fn register_binding_kinds(op: &PlanOp, kinds: &mut HashMap<String, OutputBinding
         PlanOp::OptionalMatch { sub_plan, .. } => {
             kinds.extend(infer_binding_kinds(sub_plan));
         }
+        PlanOp::Merge {
+            matcher, on_create, ..
+        } => {
+            kinds.extend(infer_binding_kinds(matcher));
+            kinds.extend(infer_binding_kinds(on_create));
+        }
         PlanOp::UseGraph {
             sub_plan: Some(sub_plan),
             ..

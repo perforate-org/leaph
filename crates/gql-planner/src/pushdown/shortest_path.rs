@@ -56,6 +56,12 @@ fn prune_shortest_path_bindings_in_ops(ops: &mut [PlanOp], live: &mut LiveBindin
                 sub_plan: Some(sub_plan),
                 ..
             } => prune_shortest_path_bindings_in_ops(sub_plan, live),
+            // A merge binds every element of its pattern and its actions read them, so its
+            // matcher emits every binding, and what it reads before it stays live.
+            PlanOp::Merge { matcher, .. } => {
+                prune_shortest_path_bindings_in_ops(matcher, &mut LiveBindings::all());
+                *live = LiveBindings::all();
+            }
             PlanOp::OptionalMatch { sub_plan } => {
                 let after_optional = live.clone();
                 let mut sub_live = live.clone();

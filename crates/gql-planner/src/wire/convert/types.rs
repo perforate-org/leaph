@@ -193,6 +193,14 @@ pub enum PlanOpWire {
         #[rkyv(omit_bounds)]
         sub_plan: Vec<PlanOpWire>,
     },
+    Merge {
+        #[rkyv(omit_bounds)]
+        matcher: Vec<PlanOpWire>,
+        #[rkyv(omit_bounds)]
+        on_match: Vec<PlanOpWire>,
+        #[rkyv(omit_bounds)]
+        on_create: Vec<PlanOpWire>,
+    },
     SemiApply {
         source: String,
         #[rkyv(omit_bounds)]

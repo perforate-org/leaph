@@ -437,6 +437,15 @@ impl Encoder {
             PlanOp::OptionalMatch { sub_plan } => PlanOpWire::OptionalMatch {
                 sub_plan: self.encode_ops(sub_plan)?,
             },
+            PlanOp::Merge {
+                matcher,
+                on_match,
+                on_create,
+            } => PlanOpWire::Merge {
+                matcher: self.encode_ops(matcher)?,
+                on_match: self.encode_ops(on_match)?,
+                on_create: self.encode_ops(on_create)?,
+            },
             PlanOp::SemiApply {
                 source,
                 hops,

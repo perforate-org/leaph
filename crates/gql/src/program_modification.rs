@@ -138,6 +138,10 @@ fn walk_simple_part(part: &SimpleQueryStatement, flags: &mut ProgramModification
         | SimpleQueryStatement::Delete(_) => {
             flags.has_data_modification = true;
         }
+        #[cfg(feature = "cypher")]
+        SimpleQueryStatement::Merge(_) => {
+            flags.has_data_modification = true;
+        }
         SimpleQueryStatement::CallProcedure(_) => {
             flags.has_call_procedure = true;
         }
