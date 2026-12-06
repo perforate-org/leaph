@@ -54,6 +54,14 @@ Silent semantic degradation is not a class: a parsed clause either changes the p
   per property; any other map value (a parameter, a record) plans as one `AllProperties` item
   with `PropertyMapWrite::Merge`.
 
+- The `cypher` feature adds list comprehensions `[x IN list WHERE filter | project]` (both parts
+  optional) and the list predicates `all|any|none|single(x IN list WHERE predicate)`. The element
+  variable is bound in the body only: it is not a row variable, and it hides a row variable of
+  the same name there. In this feature `[x IN list]` is a comprehension, not a one-element list
+  holding `x IN list`, and `RETURN all(x IN …)` is the predicate, not `RETURN ALL`.
+- The `cypher` feature adds `reduce(acc = init, x IN list | step)`: `step` runs once per element
+  with `acc` bound to the value so far and `x` to the element, both in `step` only.
+
 ## Cypher
 
 With the `opencypher` feature, `parser::parse_cypher` reads openCypher into the GQL AST. The table

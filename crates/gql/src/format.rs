@@ -2204,6 +2204,67 @@ impl Formatter<'_> {
                 10,
             ),
             #[cfg(feature = "cypher")]
+            ExprKind::ListComprehension {
+                variable,
+                list,
+                filter,
+                project,
+            } => {
+                let mut text = format!(
+                    "[{} {} {}",
+                    self.ident(variable),
+                    self.kw("IN"),
+                    self.expr(list)?
+                );
+                if let Some(filter) = filter {
+                    let filter = self.expr(filter)?;
+                    let _ = write!(text, " {} {filter}", self.kw("WHERE"));
+                }
+                if let Some(project) = project {
+                    let project = self.expr(project)?;
+                    let _ = write!(text, " | {project}");
+                }
+                text.push(']');
+                (text, 10)
+            }
+            #[cfg(feature = "cypher")]
+            ExprKind::ListPredicate {
+                quantifier,
+                variable,
+                list,
+                predicate,
+            } => (
+                format!(
+                    "{}({} {} {} {} {})",
+                    quantifier.name(),
+                    self.ident(variable),
+                    self.kw("IN"),
+                    self.expr(list)?,
+                    self.kw("WHERE"),
+                    self.expr(predicate)?
+                ),
+                10,
+            ),
+            #[cfg(feature = "cypher")]
+            ExprKind::Reduce {
+                accumulator,
+                init,
+                variable,
+                list,
+                step,
+            } => (
+                format!(
+                    "reduce({} = {}, {} {} {} | {})",
+                    self.ident(accumulator),
+                    self.expr(init)?,
+                    self.ident(variable),
+                    self.kw("IN"),
+                    self.expr(list)?,
+                    self.expr(step)?
+                ),
+                10,
+            ),
+            #[cfg(feature = "cypher")]
             ExprKind::ListSlice { list, from, to } => (
                 format!(
                     "{}[{}..{}]",

@@ -120,6 +120,19 @@ pub(crate) fn infer_expr(env: &TypeEnv<'_>, expr: &Expr) -> Type {
         },
         #[cfg(feature = "cypher")]
         ExprKind::ListSlice { list, .. } => infer_expr(env, list),
+        // The element variable is not in the environment, so the body's type is not inferred.
+        #[cfg(feature = "cypher")]
+        ExprKind::ListComprehension { list, project, .. } => match project {
+            Some(_) => Type::TypedList(Box::new(Type::Unknown)),
+            None => infer_expr(env, list),
+        },
+        // The step may change the accumulator's type, so the result is not inferred.
+        #[cfg(feature = "cypher")]
+        ExprKind::Reduce { .. } => Type::Unknown,
+        #[cfg(feature = "cypher")]
+        ExprKind::ListPredicate { .. } => Type::Scalar(ValueType::Bool {
+            keyword: Keyword::new("BOOL"),
+        }),
 
         // Record literal
         ExprKind::RecordLiteral(fields) | ExprKind::RecordConstructor(fields) => {

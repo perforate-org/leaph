@@ -174,7 +174,8 @@ impl Parser<'_> {
         // Optional set quantifier: DISTINCT or ALL.
         let set_quantifier = if self.eat_keyword("DISTINCT") {
             SetQuantifier::Distinct
-        } else if self.eat_keyword("ALL") {
+        } else if self.at_all_quantifier() {
+            self.advance();
             SetQuantifier::All
         } else {
             SetQuantifier::None

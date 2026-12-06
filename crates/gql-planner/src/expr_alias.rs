@@ -283,6 +283,44 @@ pub(crate) fn map_immediate_children_expr(
             index: Box::new(map_child(index)),
         },
         #[cfg(feature = "cypher")]
+        ExprKind::ListComprehension {
+            variable,
+            list,
+            filter,
+            project,
+        } => ExprKind::ListComprehension {
+            variable: variable.clone(),
+            list: Box::new(map_child(list)),
+            filter: filter.as_ref().map(|e| Box::new(map_child(e))),
+            project: project.as_ref().map(|e| Box::new(map_child(e))),
+        },
+        #[cfg(feature = "cypher")]
+        ExprKind::ListPredicate {
+            quantifier,
+            variable,
+            list,
+            predicate,
+        } => ExprKind::ListPredicate {
+            quantifier: *quantifier,
+            variable: variable.clone(),
+            list: Box::new(map_child(list)),
+            predicate: Box::new(map_child(predicate)),
+        },
+        #[cfg(feature = "cypher")]
+        ExprKind::Reduce {
+            accumulator,
+            init,
+            variable,
+            list,
+            step,
+        } => ExprKind::Reduce {
+            accumulator: accumulator.clone(),
+            init: Box::new(map_child(init)),
+            variable: variable.clone(),
+            list: Box::new(map_child(list)),
+            step: Box::new(map_child(step)),
+        },
+        #[cfg(feature = "cypher")]
         ExprKind::ListSlice { list, from, to } => ExprKind::ListSlice {
             list: Box::new(map_child(list)),
             from: from.as_ref().map(|e| Box::new(map_child(e.as_ref()))),
@@ -339,6 +377,25 @@ fn substitute_unexpanded<'a>(
             }
             _ => expr.clone(),
         };
+    }
+    // The element variable of a list comprehension or predicate hides an alias of the same name
+    // in its body.
+    #[cfg(feature = "cypher")]
+    if let Some(scope) = crate::expr_children::element_scope(expr)
+        && scope
+            .variables
+            .iter()
+            .any(|variable| aliases.contains_key(*variable))
+    {
+        let mut inner = aliases.clone();
+        inner.retain(|alias, _| !scope.variables.contains(&alias.as_str()));
+        return map_immediate_children_expr(expr, |child| {
+            if scope.is_outer(child) {
+                substitute_unexpanded(child, aliases, expanding)
+            } else {
+                substitute_return_aliases_in_expr(child, &inner)
+            }
+        });
     }
     map_immediate_children_expr(expr, |c| substitute_unexpanded(c, aliases, expanding))
 }

@@ -12,12 +12,32 @@ pub fn collect_variables(expr: &leaph_gql::ast::Expr) -> Vec<String> {
     vars
 }
 
-/// Walk expression tree and call `f` with each variable reference (zero-copy).
+/// Walk expression tree and call `f` with each variable reference (zero-copy). The element
+/// variable of a list comprehension or list predicate is its body's own, not a reference.
 pub fn collect_variables_ref(expr: &leaph_gql::ast::Expr, f: &mut impl FnMut(&str)) {
+    collect_free_variables(expr, f);
+}
+
+fn collect_free_variables(expr: &leaph_gql::ast::Expr, f: &mut dyn FnMut(&str)) {
     if let ExprKind::Variable(v) = &expr.kind {
         f(v);
     }
-    for_each_immediate_child_expr(expr, |child| collect_variables_ref(child, f));
+    #[cfg(feature = "cypher")]
+    if let Some(scope) = crate::expr_children::element_scope(expr) {
+        for_each_immediate_child_expr(expr, |child| {
+            if scope.is_outer(child) {
+                collect_free_variables(child, f);
+            } else {
+                collect_free_variables(child, &mut |v| {
+                    if !scope.variables.contains(&v) {
+                        f(v);
+                    }
+                });
+            }
+        });
+        return;
+    }
+    for_each_immediate_child_expr(expr, |child| collect_free_variables(child, f));
 }
 
 /// Check if all variables in an expression equal a specific variable.

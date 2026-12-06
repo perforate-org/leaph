@@ -5,6 +5,50 @@
 
 use leaph_gql::ast::{Expr, ExprKind};
 
+/// The variables a list comprehension, list predicate or `reduce` binds in its body, and the
+/// children read in the enclosing scope (the list, and `reduce`'s initial value). Every other
+/// child is the body, where the variables are bound. `None` for any other expression.
+#[cfg(feature = "cypher")]
+#[must_use]
+pub fn element_scope(expr: &Expr) -> Option<ElementScope<'_>> {
+    match &expr.kind {
+        ExprKind::ListComprehension { variable, list, .. }
+        | ExprKind::ListPredicate { variable, list, .. } => Some(ElementScope {
+            variables: vec![variable],
+            outer: vec![list],
+        }),
+        ExprKind::Reduce {
+            accumulator,
+            init,
+            variable,
+            list,
+            ..
+        } => Some(ElementScope {
+            variables: vec![accumulator, variable],
+            outer: vec![init, list],
+        }),
+        _ => None,
+    }
+}
+
+/// See [`element_scope`].
+#[cfg(feature = "cypher")]
+pub struct ElementScope<'a> {
+    /// The variables the body binds.
+    pub variables: Vec<&'a str>,
+    /// The children read in the enclosing scope.
+    pub outer: Vec<&'a Expr>,
+}
+
+#[cfg(feature = "cypher")]
+impl ElementScope<'_> {
+    /// Whether `child` is read in the enclosing scope rather than in the body.
+    #[must_use]
+    pub fn is_outer(&self, child: &Expr) -> bool {
+        self.outer.iter().any(|outer| std::ptr::eq(*outer, child))
+    }
+}
+
 /// Invoke `visit` on each direct child expression of `expr`.
 pub fn for_each_immediate_child_expr(expr: &Expr, mut visit: impl FnMut(&Expr)) {
     match &expr.kind {
@@ -229,6 +273,36 @@ pub fn for_each_immediate_child_expr(expr: &Expr, mut visit: impl FnMut(&Expr)) 
         ExprKind::ListIndex { list, index } => {
             visit(list);
             visit(index);
+        }
+        #[cfg(feature = "cypher")]
+        ExprKind::ListComprehension {
+            list,
+            filter,
+            project,
+            ..
+        } => {
+            visit(list);
+            if let Some(e) = filter {
+                visit(e);
+            }
+            if let Some(e) = project {
+                visit(e);
+            }
+        }
+        #[cfg(feature = "cypher")]
+        ExprKind::ListPredicate {
+            list, predicate, ..
+        } => {
+            visit(list);
+            visit(predicate);
+        }
+        #[cfg(feature = "cypher")]
+        ExprKind::Reduce {
+            init, list, step, ..
+        } => {
+            visit(init);
+            visit(list);
+            visit(step);
         }
         #[cfg(feature = "cypher")]
         ExprKind::ListSlice { list, from, to } => {
