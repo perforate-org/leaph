@@ -215,6 +215,11 @@ pub enum PlanOpWire {
         scans: Vec<IndexScanSpecWire>,
         property_projection: Option<Vec<String>>,
     },
+    IndexUnion {
+        variable: String,
+        arms: Vec<IndexScanSpecWire>,
+        property_projection: Option<Vec<String>>,
+    },
     WorstCaseOptimalJoin {
         variables: Vec<String>,
         edges: Vec<WcojEdgeWire>,

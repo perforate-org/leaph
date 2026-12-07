@@ -657,6 +657,104 @@ pub fn find_index_intersection(
     if specs.len() >= 2 { Some(specs) } else { None }
 }
 
+/// Lower a `WHERE` conjunct that is an `OR` into index union arms for `variable`.
+///
+/// Every disjunct must yield an arm: an indexed equality, `IN` list, one-sided range or (with
+/// `cypher`) text prefix on `variable`, or a conjunction holding one. A disjunct that is a
+/// conjunction contributes its first indexable conjunct, which covers it; the whole `OR` stays
+/// residual, so the arms only have to cover the matching vertices. `None` when the conjunct is no
+/// `OR` or any disjunct has no arm, since a union missing one disjunct would lose its rows.
+pub(crate) fn index_union_arms(
+    variable: &str,
+    conjunct: &Expr,
+    stats: &dyn GraphStats,
+) -> Option<Vec<crate::plan::IndexScanSpec>> {
+    let conjunct = unparenthesized(conjunct);
+    if !matches!(conjunct.kind, ExprKind::Or(..)) {
+        return None;
+    }
+    let mut disjuncts = Vec::new();
+    flatten_disjunction(conjunct, &mut disjuncts);
+    disjuncts
+        .into_iter()
+        .map(|disjunct| {
+            flatten_conjunction(disjunct)
+                .into_iter()
+                .find_map(|predicate| index_union_arm(variable, unparenthesized(predicate), stats))
+        })
+        .collect()
+}
+
+fn unparenthesized(mut expr: &Expr) -> &Expr {
+    while let ExprKind::Paren(inner) = &expr.kind {
+        expr = inner;
+    }
+    expr
+}
+
+fn flatten_disjunction<'e>(expr: &'e Expr, out: &mut Vec<&'e Expr>) {
+    match &unparenthesized(expr).kind {
+        ExprKind::Or(left, right) => {
+            flatten_disjunction(left, out);
+            flatten_disjunction(right, out);
+        }
+        _ => out.push(unparenthesized(expr)),
+    }
+}
+
+/// One index probe that covers `predicate` on `variable`, if an index answers it.
+fn index_union_arm(
+    variable: &str,
+    predicate: &Expr,
+    stats: &dyn GraphStats,
+) -> Option<crate::plan::IndexScanSpec> {
+    let arm = |property: String, value: ScanValue, cmp: CmpOp| crate::plan::IndexScanSpec {
+        property: property.into(),
+        value,
+        cmp,
+    };
+    if let ExprKind::Compare {
+        left,
+        op: CmpOp::Eq,
+        right,
+    } = &predicate.kind
+    {
+        let (var, property, value) = if let Some((var, property)) = extract_property_access(left) {
+            (var, property, right)
+        } else {
+            let (var, property) = extract_property_access(right)?;
+            (var, property, left)
+        };
+        return (var == variable && stats.is_vertex_property_indexed(&property))
+            .then(|| scan_value_from_expr(value))
+            .flatten()
+            .map(|value| arm(property, value, CmpOp::Eq));
+    }
+    if let Some((var, property)) = extract_inlist_predicate(predicate) {
+        return (var == variable && stats.is_vertex_property_indexed(&property))
+            .then(|| inlist_scan_value_from_expr(predicate))
+            .flatten()
+            .map(|value| arm(property, value, CmpOp::Eq));
+    }
+    if let Some((var, property, value, cmp)) = extract_range_predicate(predicate) {
+        return (var == variable && stats.is_vertex_property_range_indexed(&property))
+            .then(|| arm(property, value, cmp));
+    }
+    #[cfg(feature = "cypher")]
+    if let Some((var, property, pattern)) = extract_string_prefix_predicate(predicate)
+        .or_else(|| extract_like_prefix_predicate(predicate))
+    {
+        return (var == variable && stats.is_vertex_property_range_indexed(&property)).then(|| {
+            arm(
+                property,
+                ScanValue::TextPrefix(Box::new(pattern)),
+                CmpOp::Eq,
+            )
+        });
+    }
+    None
+}
+
 /// Convert an expression to a [`ScanValue`] if it's a literal or parameter.
 pub(crate) fn scan_value_from_expr(expr: &Expr) -> Option<ScanValue> {
     match &expr.kind {

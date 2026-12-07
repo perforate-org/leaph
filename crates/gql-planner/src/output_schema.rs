@@ -137,7 +137,8 @@ fn register_binding_kinds(op: &PlanOp, kinds: &mut HashMap<String, OutputBinding
     match op {
         PlanOp::NodeScan { variable, .. }
         | PlanOp::IndexScan { variable, .. }
-        | PlanOp::IndexIntersection { variable, .. } => {
+        | PlanOp::IndexIntersection { variable, .. }
+        | PlanOp::IndexUnion { variable, .. } => {
             kinds.insert(variable.to_string(), OutputBindingKind::Vertex);
         }
         PlanOp::EdgeIndexScan { variable, .. } => {

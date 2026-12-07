@@ -133,7 +133,7 @@ fn first_unfused_gleaph_vector_expr_in_op(op: &PlanOp) -> Option<String> {
             ..
         } => first_unfused_gleaph_vector_expr_in_exprs(terminal_predicates)
             .or_else(|| first_unfused_gleaph_vector_expr_in_ops(sub_plan)),
-        PlanOp::IndexIntersection { .. } => None,
+        PlanOp::IndexIntersection { .. } | PlanOp::IndexUnion { .. } => None,
         PlanOp::WorstCaseOptimalJoin { edges, .. } => edges
             .iter()
             .find_map(|edge| first_unfused_gleaph_vector_expr_in_exprs(&edge.dst_filter)),

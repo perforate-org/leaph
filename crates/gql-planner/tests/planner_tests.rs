@@ -5622,6 +5622,104 @@ fn test_index_intersection_explain() {
 }
 
 // ════════════════════════════════════════════════════════════════════════════════
+// Index Union
+// ════════════════════════════════════════════════════════════════════════════════
+
+fn union_stats() -> TableStats {
+    let mut stats = TableStats::default();
+    stats.label_cardinality.insert("Doc".to_string(), 10000);
+    stats.indexed_vertex_properties.insert("kind".to_string());
+    stats.indexed_vertex_properties.insert("rank".to_string());
+    stats
+        .range_indexed_vertex_properties
+        .insert("rank".to_string());
+    stats
+}
+
+fn union_arms(plan: &PhysicalPlan) -> Option<Vec<(String, CmpOp)>> {
+    plan.ops().iter().find_map(|op| match op {
+        PlanOp::IndexUnion { arms, .. } => Some(
+            arms.iter()
+                .map(|arm| (arm.property.to_string(), arm.cmp))
+                .collect(),
+        ),
+        _ => None,
+    })
+}
+
+#[test]
+fn an_or_of_indexed_predicates_scans_their_index_union() {
+    let plan = plan_query_with_stats(
+        "MATCH (d:Doc) WHERE d.kind = 'a' OR d.rank >= 5 OR d.kind = 'b' RETURN d",
+        &union_stats(),
+    );
+    assert_eq!(
+        union_arms(&plan),
+        Some(vec![
+            ("kind".to_string(), CmpOp::Eq),
+            ("rank".to_string(), CmpOp::Ge),
+            ("kind".to_string(), CmpOp::Eq),
+        ]),
+        "{:?}",
+        plan.ops()
+    );
+    // The union reads every label, so the label stays a filter, and so does the OR.
+    let filters: Vec<_> = plan
+        .ops()
+        .iter()
+        .filter(|op| matches!(op, PlanOp::PropertyFilter { .. }))
+        .collect();
+    assert!(filters.len() >= 2, "{:?}", plan.ops());
+    assert!(explain_plan(&plan).contains("IndexUnion"));
+}
+
+#[test]
+fn a_conjunction_inside_a_disjunct_lends_the_union_one_indexed_arm() {
+    let plan = plan_query_with_stats(
+        "MATCH (d:Doc) WHERE (d.kind = 'a' AND d.body = 'x') OR d.rank < 3 RETURN d",
+        &union_stats(),
+    );
+    assert_eq!(
+        union_arms(&plan),
+        Some(vec![
+            ("kind".to_string(), CmpOp::Eq),
+            ("rank".to_string(), CmpOp::Lt)
+        ])
+    );
+}
+
+#[test]
+fn an_or_with_an_unindexed_disjunct_keeps_the_label_scan() {
+    let plan = plan_query_with_stats(
+        "MATCH (d:Doc) WHERE d.kind = 'a' OR d.body = 'x' RETURN d",
+        &union_stats(),
+    );
+    assert_eq!(union_arms(&plan), None);
+    assert!(matches!(plan.ops().first(), Some(PlanOp::NodeScan { .. })));
+}
+
+#[test]
+fn an_indexed_conjunct_anchors_before_an_or() {
+    let plan = plan_query_with_stats(
+        "MATCH (d:Doc) WHERE d.kind = 'z' AND (d.kind = 'a' OR d.rank >= 5) RETURN d",
+        &union_stats(),
+    );
+    assert_eq!(union_arms(&plan), None);
+    assert!(matches!(plan.ops().first(), Some(PlanOp::IndexScan { .. })));
+}
+
+#[test]
+fn an_index_union_survives_the_plan_wire() {
+    let plan = plan_query_with_stats(
+        "MATCH (d:Doc) WHERE d.kind = 'a' OR d.rank >= 5 RETURN d",
+        &union_stats(),
+    );
+    let wire = leaph_gql_planner::wire::physical_plan_to_wire(&plan).expect("encode");
+    let decoded = leaph_gql_planner::wire::physical_plan_from_wire(&wire).expect("decode");
+    assert_eq!(union_arms(&decoded), union_arms(&plan));
+}
+
+// ════════════════════════════════════════════════════════════════════════════════
 // gleaph-old planner test migration
 // Tests ported from gleaph-old/crates/gql/src/planner.rs (59 tests)
 // Criteria: equivalent or better plans pass.

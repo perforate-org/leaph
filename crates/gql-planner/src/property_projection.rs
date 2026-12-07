@@ -441,7 +441,14 @@ fn op_projection_patch(
             };
         }
         PlanOp::IndexIntersection {
-            variable, scans, ..
+            variable,
+            scans: specs,
+            ..
+        }
+        | PlanOp::IndexUnion {
+            variable,
+            arms: specs,
+            ..
         } => {
             p.vertex_scan = if must_remain_vertex(variable.as_ref()) {
                 ScanProjectionPatch::FullProperties
@@ -449,7 +456,7 @@ fn op_projection_patch(
                 match infer_projection_names(exprs, variable.as_ref()) {
                     None => ScanProjectionPatch::FullProperties,
                     Some(mut set) => {
-                        for s in scans {
+                        for s in specs {
                             set.insert(s.property.to_string());
                         }
                         ScanProjectionPatch::Projected(names_to_rc(set))
@@ -559,6 +566,10 @@ fn apply_op_projection_patch(op: &mut PlanOp, patch: &OpProjectionPatch) {
                 property_projection,
                 ..
             }
+            | PlanOp::IndexUnion {
+                property_projection,
+                ..
+            }
             | PlanOp::ConditionalIndexScan {
                 property_projection,
                 ..
@@ -577,6 +588,10 @@ fn apply_op_projection_patch(op: &mut PlanOp, patch: &OpProjectionPatch) {
                 ..
             }
             | PlanOp::IndexIntersection {
+                property_projection,
+                ..
+            }
+            | PlanOp::IndexUnion {
                 property_projection,
                 ..
             }

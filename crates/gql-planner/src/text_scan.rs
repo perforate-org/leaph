@@ -505,6 +505,7 @@ pub fn proven_prefix_label(prefix: &[PlanOp], variable: &str) -> Option<String> 
             // `IsLabeled` filter the planner keeps beside it.
             PlanOp::IndexScan { variable: v, .. }
             | PlanOp::IndexIntersection { variable: v, .. }
+            | PlanOp::IndexUnion { variable: v, .. }
                 if v.as_ref() == variable =>
             {
                 *bound = true;

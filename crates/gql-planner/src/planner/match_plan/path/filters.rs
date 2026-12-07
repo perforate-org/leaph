@@ -724,7 +724,11 @@ pub(super) fn emit_scan_for_node(
         && (label.is_none()
             || matches!(
                 ops.get(scan_at),
-                Some(PlanOp::IndexScan { .. } | PlanOp::IndexIntersection { .. })
+                Some(
+                    PlanOp::IndexScan { .. }
+                        | PlanOp::IndexIntersection { .. }
+                        | PlanOp::IndexUnion { .. }
+                )
             ))
     {
         ops.push(PlanOp::PropertyFilter {
@@ -1000,6 +1004,30 @@ fn emit_anchor_scan_for_node(
                 return;
             }
             _ => {}
+        }
+    }
+
+    // An `OR` whose every disjunct an index answers lowers into a union of those index scans,
+    // after every single-predicate anchor: a conjunct narrows the rows on its own, while a union
+    // reads all its arms. The `OR` stays in the residual filter.
+    if let Some(stats) = stats {
+        let inline_where = input
+            .node
+            .where_clause
+            .as_deref()
+            .map(flatten_conjunction)
+            .unwrap_or_default();
+        if let Some(arms) = inline_where
+            .iter()
+            .chain(input.where_conjuncts)
+            .find_map(|conjunct| anchor::index_union_arms(var, conjunct, stats))
+        {
+            ops.push(PlanOp::IndexUnion {
+                variable: Str::from(var),
+                arms,
+                property_projection: None,
+            });
+            return;
         }
     }
 

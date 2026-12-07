@@ -1024,6 +1024,7 @@ fn remote_use_graph_op_name(op: &PlanOp) -> &'static str {
         PlanOp::Merge { .. } => "MERGE",
         PlanOp::SemiApply { .. } => "SEMI APPLY",
         PlanOp::IndexIntersection { .. } => "INDEX INTERSECTION",
+        PlanOp::IndexUnion { .. } => "INDEX UNION",
         PlanOp::WorstCaseOptimalJoin { .. } => "WORST-CASE OPTIMAL JOIN",
         PlanOp::TopK { .. } => "TOPK",
         PlanOp::Materialize { .. } => "MATERIALIZE",

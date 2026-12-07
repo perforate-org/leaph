@@ -965,6 +965,21 @@ pub enum PlanOp {
         property_projection: Option<Rc<[Str]>>,
     },
 
+    /// Union of index scans on the same variable: the vertices that match any arm, each once.
+    ///
+    /// Lowered from a `WHERE` conjunct that is an `OR` whose every disjunct one vertex property
+    /// index answers on its own. The `OR` stays in the residual `PropertyFilter`, so the arms only
+    /// have to cover the matching vertices; executors bind each vertex once even when several
+    /// arms find it.
+    IndexUnion {
+        /// Variable bound to each vertex that matches at least one arm.
+        variable: Str,
+        /// The arms, in the order the disjuncts were written.
+        arms: Vec<IndexScanSpec>,
+        /// When set, only these property keys are hydrated on each bound vertex record.
+        property_projection: Option<Rc<[Str]>>,
+    },
+
     /// Worst-Case Optimal Join for cyclic patterns (e.g., triangles).
     /// Replaces multiple Expand ops when a cycle is detected.
     WorstCaseOptimalJoin {
@@ -1122,6 +1137,7 @@ fn op_is_seedable_anchor(op: &PlanOp) -> bool {
             | PlanOp::IndexScan { .. }
             | PlanOp::EdgeIndexScan { .. }
             | PlanOp::IndexIntersection { .. }
+            | PlanOp::IndexUnion { .. }
     )
 }
 
@@ -1327,6 +1343,7 @@ fn collect_label_uses_in_ops(ops: &[PlanOp], uses: &mut PlanLabelUses) {
             | PlanOp::UseGraph { sub_plan: None, .. }
             | PlanOp::Limit { .. }
             | PlanOp::IndexIntersection { .. }
+            | PlanOp::IndexUnion { .. }
             | PlanOp::DeleteVertex { .. }
             | PlanOp::DetachDeleteVertex { .. }
             | PlanOp::DeleteEdge { .. } => {}
@@ -1417,11 +1434,16 @@ fn collect_property_uses_in_ops(ops: &[PlanOp], uses: &mut PropertyUseCollector)
                 add_property_projection(uses, property_projection.as_deref());
             }
             PlanOp::IndexIntersection {
-                scans,
+                scans: specs,
+                property_projection,
+                ..
+            }
+            | PlanOp::IndexUnion {
+                arms: specs,
                 property_projection,
                 ..
             } => {
-                for spec in scans {
+                for spec in specs {
                     uses.add_property(&spec.property, PropertyUseIntent::ReadExisting);
                 }
                 add_property_projection(uses, property_projection.as_deref());
@@ -2099,15 +2121,16 @@ pub struct YieldColumn {
     pub alias: Option<Str>,
 }
 
-/// A single index scan specification for index intersection.
+/// A single index scan specification: one arm of an index intersection or union.
 #[derive(Clone, Debug)]
 pub struct IndexScanSpec {
     /// The indexed vertex property.
     pub property: Str,
     /// The probe value.
     pub value: ScanValue,
-    /// Always `Eq` from the planner (intersections are built from equality conjuncts only); the
-    /// graph executor rejects any other comparison.
+    /// How the property compares with `value`, as in [`PlanOp::IndexScan`]. Intersections are built
+    /// from equality conjuncts only, so their arms are always `Eq`; union arms may also carry a
+    /// one-sided range bound.
     pub cmp: CmpOp,
 }
 

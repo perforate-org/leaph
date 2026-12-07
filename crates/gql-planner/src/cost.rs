@@ -264,6 +264,19 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
             (cost, output_rows)
         }
 
+        PlanOp::IndexUnion { arms, .. } => {
+            // Each arm is one index seek; the union holds at most the sum of their hits.
+            let arm_count = arms.len() as f64;
+            let selectivity = (stats::COST_INDEX_SEEK_FRACTION * arm_count).min(1.0);
+            let output_rows = (input_rows * selectivity).max(1.0);
+            let cost = input_rows
+                * stats::COST_SCAN_PER_ROW
+                * stats::COST_INDEX_SEEK_FRACTION
+                * stats::COST_INDEX_INTERSECTION_OVERHEAD
+                * arm_count;
+            (cost, output_rows)
+        }
+
         PlanOp::WorstCaseOptimalJoin { edges, .. } => {
             let degree = stats.and_then(GraphStats::avg_degree).unwrap_or(10.0);
             let cycle_len = edges.len() as f64;

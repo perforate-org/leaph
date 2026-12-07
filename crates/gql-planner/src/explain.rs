@@ -828,6 +828,23 @@ fn format_op(op: &PlanOp) -> String {
             )
         }
 
+        PlanOp::IndexUnion {
+            variable,
+            arms,
+            property_projection,
+        } => {
+            let specs: Vec<String> = arms
+                .iter()
+                .map(|s| format!("{} {:?} {:?}", s.property, s.cmp, s.value))
+                .collect();
+            format!(
+                "IndexUnion({}, [{}]){}",
+                variable,
+                specs.join(", "),
+                format_property_projection(property_projection.as_deref())
+            )
+        }
+
         PlanOp::WorstCaseOptimalJoin { variables, edges } => {
             let vars = variables.join(", ");
             let edge_parts: Vec<String> = edges
