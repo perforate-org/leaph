@@ -98,7 +98,7 @@ fn produced_vars_by_position(ops: &[PlanOp]) -> ProducedVars {
             } => {
                 current.insert(fallback_variable.to_string());
             }
-            PlanOp::IndexIntersection { variable, .. } => {
+            PlanOp::IndexIntersection { variable, .. } | PlanOp::IndexUnion { variable, .. } => {
                 current.insert(variable.to_string());
             }
             PlanOp::Expand {

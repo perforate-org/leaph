@@ -80,7 +80,8 @@ fn register_op_bindings(op: &PlanOp, layout: &mut BindingLayout) {
         | PlanOp::IndexScan { variable, .. }
         | PlanOp::EdgeIndexScan { variable, .. }
         | PlanOp::TextScan { variable, .. }
-        | PlanOp::IndexIntersection { variable, .. } => {
+        | PlanOp::IndexIntersection { variable, .. }
+        | PlanOp::IndexUnion { variable, .. } => {
             layout.insert_name(variable.clone());
         }
         PlanOp::KeepBindings { bindings } => {

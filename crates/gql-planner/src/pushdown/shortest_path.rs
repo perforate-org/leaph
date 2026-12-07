@@ -290,7 +290,8 @@ fn update_live_before_op(op: &PlanOp, live: &mut LiveBindings) {
             fallback_variable: variable,
             ..
         }
-        | PlanOp::IndexIntersection { variable, .. } => {
+        | PlanOp::IndexIntersection { variable, .. }
+        | PlanOp::IndexUnion { variable, .. } => {
             live.remove(variable.as_ref());
         }
         PlanOp::Let { bindings } => {

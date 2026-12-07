@@ -509,6 +509,18 @@ impl Encoder {
                     .collect::<Result<_, _>>()?,
                 property_projection: opt_str_slice(property_projection),
             },
+            PlanOp::IndexUnion {
+                variable,
+                arms,
+                property_projection,
+            } => PlanOpWire::IndexUnion {
+                variable: variable.to_string(),
+                arms: arms
+                    .iter()
+                    .map(encode_index_scan_spec)
+                    .collect::<Result<_, _>>()?,
+                property_projection: opt_str_slice(property_projection),
+            },
             PlanOp::WorstCaseOptimalJoin { variables, edges } => PlanOpWire::WorstCaseOptimalJoin {
                 variables: vec_str(variables),
                 edges: edges

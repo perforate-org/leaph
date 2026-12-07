@@ -530,6 +530,18 @@ impl<'a> Decoder<'a> {
                     .collect::<Result<_, _>>()?,
                 property_projection: decode_str_slice(property_projection),
             },
+            PlanOpWire::IndexUnion {
+                variable,
+                arms,
+                property_projection,
+            } => PlanOp::IndexUnion {
+                variable: rc_str(variable),
+                arms: arms
+                    .iter()
+                    .map(decode_index_scan_spec)
+                    .collect::<Result<_, _>>()?,
+                property_projection: decode_str_slice(property_projection),
+            },
             PlanOpWire::WorstCaseOptimalJoin { variables, edges } => PlanOp::WorstCaseOptimalJoin {
                 variables: vec_rc_str(variables),
                 edges: edges
