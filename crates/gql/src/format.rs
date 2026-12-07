@@ -3303,6 +3303,25 @@ impl Formatter<'_> {
                 self.expr(&spec.limit)?,
             ),
         );
+        if let Some(rerank) = &x.rerank {
+            push_fmt(
+                &mut s,
+                format_args!(
+                    " {} {} {} {}.{}",
+                    self.kw("RERANK FOR"),
+                    self.expr(&rerank.query)?,
+                    self.kw("ON"),
+                    x.binding,
+                    rerank.property,
+                ),
+            );
+            if let Some(weight) = &rerank.weight {
+                push_fmt(
+                    &mut s,
+                    format_args!(" {} {}", self.kw("WEIGHT"), self.expr(weight)?),
+                );
+            }
+        }
         if let Some(expand) = &x.expand {
             push_fmt(
                 &mut s,

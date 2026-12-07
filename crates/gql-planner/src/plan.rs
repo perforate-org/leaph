@@ -1733,9 +1733,23 @@ pub enum SearchProviderPlan {
         limit: Expr,
         /// Optional `WHERE` predicate restricting the hits.
         filter: Option<Expr>,
+        /// `RERANK`: the hits are re-scored against a query before `EXPAND` and the output.
+        rerank: Option<Box<SearchRerankPlan>>,
         /// `EXPAND TO`: the hits seed a walk and the rows bind the vertices it reaches.
         expand: Option<Box<SearchExpandPlan>>,
     },
+}
+
+/// `RERANK FOR query ON v.property [WEIGHT weight]` of a search: the host re-scores the hits
+/// against `query` from `property` of each hit and mixes the new score in by `weight`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchRerankPlan {
+    /// Expression giving the query the hits are re-scored against.
+    pub query: Expr,
+    /// The property of each hit that is read.
+    pub property: Str,
+    /// `WEIGHT`: the share of the new score; absent is the host's default.
+    pub weight: Option<Expr>,
 }
 
 /// `EXPAND TO (binding:label) [HOPS hops] LIMIT limit [WEIGHTS weights]` of a search: the hits
@@ -1834,6 +1848,14 @@ impl SearchProviderPlan {
         }
     }
 
+    /// The `RERANK` of the hits.
+    #[must_use]
+    pub fn rerank(&self) -> Option<&SearchRerankPlan> {
+        match self {
+            Self::VectorIndex { rerank, .. } => rerank.as_deref(),
+        }
+    }
+
     /// The `EXPAND TO` walk from the hits.
     #[must_use]
     pub fn expand(&self) -> Option<&SearchExpandPlan> {
@@ -1843,10 +1865,11 @@ impl SearchProviderPlan {
     }
 
     /// Every operand evaluated once per search rather than per row: the vector query, the text
-    /// query and the weights of a hybrid search, the limit, and the expansion's limit and
-    /// weights. The filter is not one of them.
+    /// query and the weights of a hybrid search, the limit, the rerank's query and weight, and
+    /// the expansion's limit and weights. The filter is not one of them.
     pub fn operands(&self) -> impl Iterator<Item = &Expr> {
         let text = self.text();
+        let rerank = self.rerank();
         let expand = self.expand();
         [
             Some(self.query()),
@@ -1854,6 +1877,8 @@ impl SearchProviderPlan {
             text.and_then(|text| text.vector_weight.as_ref()),
             text.and_then(|text| text.text_weight.as_ref()),
             Some(self.limit()),
+            rerank.map(|rerank| &rerank.query),
+            rerank.and_then(|rerank| rerank.weight.as_ref()),
             expand.map(|expand| &expand.limit),
             expand.and_then(|expand| expand.weights.as_ref()),
         ]

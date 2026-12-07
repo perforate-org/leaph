@@ -339,3 +339,31 @@ fn search_expand_plan_roundtrips() {
     assert!(expand.weights.is_some());
     assert_eq!(roundtrip_search_expand("").hops, None);
 }
+
+#[test]
+fn search_rerank_plan_roundtrips() {
+    let gql = "MATCH (d:Doc) \
+         SEARCH d IN (VECTOR INDEX e FOR $q LIMIT 50) \
+         RERANK FOR $q ON d.body WEIGHT 0.5 \
+         SCORE AS s \
+         RETURN d, s";
+    let program = parser::parse(gql).expect("parse");
+    let block = program
+        .transaction_activity
+        .expect("tx")
+        .body
+        .expect("body");
+    let plan = build_block_plan_with_schema(&block, Some(&NoStats), &NoSchema).expect("plan");
+    let blob = encode_block_plans(std::slice::from_ref(&plan), false).expect("encode");
+    let (_, decoded) = decode_plan_bundle(&blob).expect("decode");
+    let Some(PlanOp::Search { provider, .. }) = decoded[0]
+        .ops()
+        .iter()
+        .find(|op| matches!(op, PlanOp::Search { .. }))
+    else {
+        panic!("expected Search after decode");
+    };
+    let rerank = provider.rerank().expect("RERANK survives the wire");
+    assert_eq!(rerank.property.as_ref(), "body");
+    assert!(rerank.weight.is_some());
+}

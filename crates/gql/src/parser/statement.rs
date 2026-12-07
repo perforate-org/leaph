@@ -20,7 +20,7 @@ use crate::ast::{
     GrantMetadataScope, GrantPredicate, GrantPrivilege, GrantResourceSelector, GrantStatement,
     GrantSubjectLiteral, GrantTarget, GrantValueExpr, RevokeStatement, SearchExpand,
     SearchExpandHops, SearchFusion, SearchOutputBinding, SearchOutputKind, SearchProvider,
-    SearchStatement, TextRetrieverSpec, VectorSearchSpec,
+    SearchRerank, SearchStatement, TextRetrieverSpec, VectorSearchSpec,
 };
 use crate::error::GqlError;
 use crate::parser::clause::OrderByAndPage;
@@ -955,6 +955,7 @@ impl Parser<'_> {
     ///   [WHERE expr]
     ///   LIMIT expr
     /// )
+    /// [RERANK FOR expr ON bindingVariable . propertyName [WEIGHT expr]]
     /// [EXPAND TO (bindingVariable : labelName) [HOPS (1 | 2)] LIMIT expr [WEIGHTS expr]]
     /// (SCORE | DISTANCE) AS bindingVariable
     /// ```
@@ -967,15 +968,40 @@ impl Parser<'_> {
         self.expect_token(&Token::LParen)?;
         let provider = self.parse_search_provider()?;
         self.expect_token(&Token::RParen)?;
+        let rerank = self.parse_search_rerank(&binding)?.map(Box::new);
         let expand = self.parse_search_expand()?.map(Box::new);
         let output = self.parse_search_output_binding()?;
         Ok(SearchStatement {
             span: self.span_since(start),
             binding,
             provider,
+            rerank,
             expand,
             output,
         })
+    }
+
+    /// `RERANK FOR expr ON binding.property [WEIGHT expr]` after a `SEARCH`'s provider; the
+    /// variable must be the searched one.
+    #[cfg(feature = "gleaph")]
+    fn parse_search_rerank(&mut self, binding: &str) -> Result<Option<SearchRerank>, GqlError> {
+        if !self.eat_keyword("RERANK") {
+            return Ok(None);
+        }
+        self.expect_keyword("FOR")?;
+        let query = self.parse_expr()?;
+        self.expect_keyword("ON")?;
+        if self.expect_ident()? != binding {
+            return Err(self.expected(&format!("the searched variable '{binding}' after ON")));
+        }
+        self.expect_token(&Token::Dot)?;
+        let property = self.expect_ident()?.clone();
+        let weight = self.parse_search_weight()?;
+        Ok(Some(SearchRerank {
+            query,
+            property,
+            weight,
+        }))
     }
 
     /// `EXPAND TO (binding:Label) [HOPS (1 | 2)] LIMIT expr [WEIGHTS expr]` after a `SEARCH`'s
@@ -2540,6 +2566,37 @@ mod search_parser_tests {
         assert_eq!(stmt.output.alias, "s");
         // query, text query, limit, expansion limit and weights
         assert_eq!(stmt.operands().count(), 5);
+    }
+
+    #[test]
+    fn parse_search_rerank_reads_the_query_property_and_weight() {
+        let input = "MATCH (d:Doc) \
+             SEARCH d IN (VECTOR INDEX e FOR $q, TEXT INDEX t FOR $q LIMIT 50) \
+             RERANK FOR $q ON d.body WEIGHT 0.5 \
+             EXPAND TO (p:Paper) LIMIT 10 \
+             SCORE AS s RETURN p, s";
+        let part = first_simple_query_part(input);
+        let SimpleQueryStatement::Search(stmt) = part else {
+            panic!("expected Search, got {part:?}");
+        };
+        let rerank = stmt.rerank.as_deref().expect("RERANK parsed");
+        assert!(matches!(&rerank.query.kind, ExprKind::Parameter(v) if v == "$q"));
+        assert_eq!(rerank.property, "body");
+        assert!(rerank.weight.is_some());
+        assert!(stmt.expand.is_some());
+        // query, text query, limit, rerank query and weight, expansion limit
+        assert_eq!(stmt.operands().count(), 6);
+    }
+
+    #[test]
+    fn parse_search_rerank_reads_only_the_searched_variable() {
+        let input = "MATCH (d:Doc), (o:Doc) \
+             SEARCH d IN (VECTOR INDEX e FOR $q LIMIT 50) \
+             RERANK FOR $q ON o.body SCORE AS s RETURN d";
+        assert!(parser::parse(input).is_err());
+        let missing_on = "MATCH (d:Doc) SEARCH d IN (VECTOR INDEX e FOR $q LIMIT 50) \
+             RERANK FOR $q SCORE AS s RETURN d";
+        assert!(parser::parse(missing_on).is_err());
     }
 
     #[test]

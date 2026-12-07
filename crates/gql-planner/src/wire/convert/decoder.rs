@@ -342,6 +342,7 @@ impl<'a> Decoder<'a> {
                         text,
                         limit,
                         filter,
+                        rerank,
                         expand,
                     } => crate::plan::SearchProviderPlan::VectorIndex {
                         index_name: index_name.iter().map(|s| Str::from(s.as_str())).collect(),
@@ -365,6 +366,14 @@ impl<'a> Decoder<'a> {
                         },
                         limit: self.expr(*limit)?,
                         filter: self.opt_expr(*filter)?,
+                        rerank: match rerank {
+                            Some(rerank) => Some(Box::new(crate::plan::SearchRerankPlan {
+                                query: self.expr(rerank.query)?,
+                                property: rc_str(&rerank.property),
+                                weight: self.opt_expr(rerank.weight)?,
+                            })),
+                            None => None,
+                        },
                         expand: match expand {
                             Some(expand) => Some(Box::new(crate::plan::SearchExpandPlan {
                                 binding: rc_str(&expand.binding),

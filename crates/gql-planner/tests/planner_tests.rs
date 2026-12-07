@@ -287,9 +287,11 @@ fn test_search_vector_score_as_emits_plan_op() {
             text,
             limit,
             filter,
+            rerank,
             expand,
         } => {
             assert!(text.is_none());
+            assert!(rerank.is_none());
             assert!(expand.is_none());
             assert_eq!(
                 index_name.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
@@ -10133,4 +10135,27 @@ fn search_expand_takes_the_searched_variable_out_of_scope() {
          RETURN p, s";
     leaph_gql::validate::validate(&parser::parse(reached).expect("parses"))
         .expect("p and s are in scope after EXPAND");
+}
+
+#[test]
+fn search_rerank_is_lowered_onto_the_provider() {
+    let plan = plan_query(
+        "MATCH (d:Doc) \
+         SEARCH d IN (VECTOR INDEX e FOR $q LIMIT 50) \
+         RERANK FOR $q ON d.body WEIGHT $b \
+         SCORE AS s \
+         RETURN d, s",
+    );
+    let Some(PlanOp::Search { provider, .. }) = plan
+        .ops()
+        .iter()
+        .find(|op| matches!(op, PlanOp::Search { .. }))
+    else {
+        panic!("expected PlanOp::Search");
+    };
+    let rerank = provider.rerank().expect("RERANK lowered");
+    assert_eq!(rerank.property.as_ref(), "body");
+    assert!(rerank.weight.is_some());
+    // query, limit, rerank query and weight
+    assert_eq!(provider.operands().count(), 4);
 }
