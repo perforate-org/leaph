@@ -319,6 +319,7 @@ impl Encoder {
                         text,
                         limit,
                         filter,
+                        rerank,
                         expand,
                     } => SearchProviderWire::VectorIndex {
                         index_name: index_name.iter().map(ToString::to_string).collect(),
@@ -350,6 +351,18 @@ impl Encoder {
                         },
                         limit: self.intern_expr(limit)?,
                         filter: filter.as_ref().map(|e| self.intern_expr(e)).transpose()?,
+                        rerank: match rerank {
+                            Some(rerank) => Some(SearchRerankWire {
+                                query: self.intern_expr(&rerank.query)?,
+                                property: rerank.property.to_string(),
+                                weight: rerank
+                                    .weight
+                                    .as_ref()
+                                    .map(|e| self.intern_expr(e))
+                                    .transpose()?,
+                            }),
+                            None => None,
+                        },
                         expand: match expand {
                             Some(expand) => Some(SearchExpandWire {
                                 binding: expand.binding.to_string(),

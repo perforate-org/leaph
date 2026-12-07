@@ -570,6 +570,13 @@ pub(super) fn plan_simple_statement(
                     }),
                     limit: spec.limit.clone(),
                     filter: spec.filter.clone(),
+                    rerank: s.rerank.as_deref().map(|rerank| {
+                        Box::new(SearchRerankPlan {
+                            query: rerank.query.clone(),
+                            property: Str::from(rerank.property.as_str()),
+                            weight: rerank.weight.clone(),
+                        })
+                    }),
                     expand: s.expand.as_deref().map(|expand| {
                         Box::new(SearchExpandPlan {
                             binding: Str::from(expand.binding.as_str()),

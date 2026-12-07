@@ -529,6 +529,11 @@ fn check_simple_query(env: &mut TypeEnv<'_>, sq: &SimpleQueryStatement) {
             if let Some(filter) = s.provider.filter() {
                 check_boolean_context(env, filter);
             }
+            if let Some(rerank) = s.rerank.as_deref() {
+                for operand in std::iter::once(&rerank.query).chain(rerank.weight.as_ref()) {
+                    check_expr_constraints(env, operand);
+                }
+            }
             if let Some(expand) = s.expand.as_deref() {
                 for operand in std::iter::once(&expand.limit).chain(expand.weights.as_ref()) {
                     check_expr_constraints(env, operand);

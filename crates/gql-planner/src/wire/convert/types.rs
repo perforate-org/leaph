@@ -272,6 +272,7 @@ pub enum SearchProviderWire {
         text: Option<TextRetrieverWire>,
         limit: u32,
         filter: Option<u32>,
+        rerank: Option<SearchRerankWire>,
         expand: Option<SearchExpandWire>,
     },
 }
@@ -283,6 +284,13 @@ pub struct TextRetrieverWire {
     pub vector_weight: Option<u32>,
     pub text_weight: Option<u32>,
     pub fusion: Option<SearchFusionWire>,
+}
+
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct SearchRerankWire {
+    pub query: u32,
+    pub property: String,
+    pub weight: Option<u32>,
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]

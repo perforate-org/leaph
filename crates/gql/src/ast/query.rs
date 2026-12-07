@@ -534,11 +534,50 @@ pub struct SearchStatement {
     pub binding: String,
     #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
     pub provider: SearchProvider,
+    /// `RERANK FOR q ON v.prop [WEIGHT w]`: the hits are re-scored against the query before
+    /// `EXPAND` and the output score.
+    #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
+    pub rerank: Option<Box<SearchRerank>>,
     /// `EXPAND TO (p:Label) HOPS n LIMIT k [WEIGHTS w]`: the hits seed a walk over the graph and
     /// the rows bind the reached vertices instead of the hits.
     #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
     pub expand: Option<Box<SearchExpand>>,
     pub output: SearchOutputBinding,
+}
+
+/// `RERANK FOR q ON v.prop [WEIGHT w]` after a `SEARCH`'s provider: the hits are re-scored
+/// against `query` by reading `property` of each hit, and the new score is mixed into the
+/// search's by `weight`. How the host re-scores is its own: Gleaph matches stored token vectors,
+/// a host with a language model may read the text.
+#[cfg(feature = "gleaph")]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    rkyv(
+        serialize_bounds(
+            __S: rkyv::ser::Writer + rkyv::ser::Allocator,
+            __S::Error: rkyv::rancor::Source,
+        ),
+        deserialize_bounds(__D::Error: rkyv::rancor::Source),
+        bytecheck(bounds(
+            __C: rkyv::validation::ArchiveContext,
+            __C::Error: rkyv::rancor::Source,
+        )),
+    )
+)]
+pub struct SearchRerank {
+    /// The query the hits are re-scored against.
+    #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
+    pub query: Expr,
+    /// The property of each hit that is read; the variable is the searched one.
+    pub property: String,
+    /// `WEIGHT w`: the share of the new score, overriding the host's default.
+    #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
+    pub weight: Option<Expr>,
 }
 
 /// `EXPAND TO (binding:Label) HOPS n LIMIT k [WEIGHTS w]` after a `SEARCH`'s provider: the hits
@@ -607,12 +646,15 @@ impl SearchExpandHops {
 
 #[cfg(feature = "gleaph")]
 impl SearchStatement {
-    /// Every operand evaluated once per search: the provider's and the expansion's limit and
-    /// weights.
+    /// Every operand evaluated once per search: the provider's, the rerank's query and weight,
+    /// and the expansion's limit and weights.
     pub fn operands(&self) -> impl Iterator<Item = &Expr> {
+        let rerank = self.rerank.as_deref();
         let expand = self.expand.as_deref();
         self.provider.operands().chain(
             [
+                rerank.map(|rerank| &rerank.query),
+                rerank.and_then(|rerank| rerank.weight.as_ref()),
                 expand.map(|expand| &expand.limit),
                 expand.and_then(|expand| expand.weights.as_ref()),
             ]

@@ -1627,6 +1627,22 @@ const CASES: &[Case] = &[
         feature: Feature::Gleaph,
     },
     Case {
+        id: "x-gleaph-search-rerank",
+        section: "16.4",
+        input: "MATCH (d:Doc) SEARCH d IN (VECTOR INDEX idx FOR $q, TEXT INDEX body FOR $q LIMIT 50) RERANK FOR $q ON d.body WEIGHT 0.5 SCORE AS s RETURN d, s",
+        parse: Parse::Ok,
+        format: Format::Ok,
+        feature: Feature::Gleaph,
+    },
+    Case {
+        id: "x-gleaph-search-rerank-then-expand",
+        section: "16.4",
+        input: "MATCH (d:Doc) SEARCH d IN (VECTOR INDEX idx FOR $q LIMIT 50) RERANK FOR $q ON d.body EXPAND TO (p:Paper) LIMIT 10 SCORE AS s RETURN p",
+        parse: Parse::Ok,
+        format: Format::Ok,
+        feature: Feature::Gleaph,
+    },
+    Case {
         id: "x-gleaph-hybrid-search-fuse-by-score",
         section: "16.4",
         input: "MATCH (d:Document) SEARCH d IN (VECTOR INDEX idx FOR $v, TEXT INDEX body FOR $q FUSE BY SCORE LIMIT 10) SCORE AS s RETURN d, s",

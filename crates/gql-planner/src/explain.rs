@@ -654,6 +654,21 @@ fn format_op(op: &PlanOp) -> String {
                 SearchOutputKind::Distance => "DISTANCE",
             };
             let filter_str = filter.map(|f| format!(", WHERE {f}")).unwrap_or_default();
+            let rerank_str = provider
+                .rerank()
+                .map(|rerank| {
+                    let weight = rerank
+                        .weight
+                        .as_ref()
+                        .map(|w| format!(", WEIGHT={}", format_expr(w)))
+                        .unwrap_or_default();
+                    format!(
+                        " RERANK FOR={} ON {binding}.{}{weight}",
+                        format_expr(&rerank.query),
+                        rerank.property,
+                    )
+                })
+                .unwrap_or_default();
             let expand_str = provider
                 .expand()
                 .map(|expand| {
@@ -675,7 +690,7 @@ fn format_op(op: &PlanOp) -> String {
                 })
                 .unwrap_or_default();
             format!(
-                "Search({}, {} index={}, FOR={}{}, LIMIT={}{}){} {} AS {}",
+                "Search({}, {} index={}, FOR={}{}, LIMIT={}{}){}{} {} AS {}",
                 binding,
                 provider_name,
                 index_name,
@@ -683,6 +698,7 @@ fn format_op(op: &PlanOp) -> String {
                 text.unwrap_or_default(),
                 limit,
                 filter_str,
+                rerank_str,
                 expand_str,
                 kind,
                 output.alias
