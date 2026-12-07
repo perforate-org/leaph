@@ -3307,12 +3307,14 @@ impl Formatter<'_> {
             push_fmt(
                 &mut s,
                 format_args!(
-                    " {} ({}:{}) {} {} {} {}",
+                    " {} ({}:{}){} {} {}",
                     self.kw("EXPAND TO"),
                     expand.binding,
                     expand.label,
-                    self.kw("HOPS"),
-                    expand.hops.count(),
+                    expand
+                        .hops
+                        .map(|hops| format!(" {} {}", self.kw("HOPS"), hops.count()))
+                        .unwrap_or_default(),
                     self.kw("LIMIT"),
                     self.expr(&expand.limit)?,
                 ),

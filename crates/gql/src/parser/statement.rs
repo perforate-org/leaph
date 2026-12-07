@@ -955,7 +955,7 @@ impl Parser<'_> {
     ///   [WHERE expr]
     ///   LIMIT expr
     /// )
-    /// [EXPAND TO (bindingVariable : labelName) HOPS (1 | 2) LIMIT expr [WEIGHTS expr]]
+    /// [EXPAND TO (bindingVariable : labelName) [HOPS (1 | 2)] LIMIT expr [WEIGHTS expr]]
     /// (SCORE | DISTANCE) AS bindingVariable
     /// ```
     #[cfg(feature = "gleaph")]
@@ -978,7 +978,7 @@ impl Parser<'_> {
         })
     }
 
-    /// `EXPAND TO (binding:Label) HOPS (1 | 2) LIMIT expr [WEIGHTS expr]` after a `SEARCH`'s
+    /// `EXPAND TO (binding:Label) [HOPS (1 | 2)] LIMIT expr [WEIGHTS expr]` after a `SEARCH`'s
     /// provider.
     #[cfg(feature = "gleaph")]
     fn parse_search_expand(&mut self) -> Result<Option<SearchExpand>, GqlError> {
@@ -991,11 +991,14 @@ impl Parser<'_> {
         self.expect_token(&Token::Colon)?;
         let label = self.expect_ident()?.clone();
         self.expect_token(&Token::RParen)?;
-        self.expect_keyword("HOPS")?;
-        let hops = match self.expect_unsigned_int()? {
-            1 => SearchExpandHops::One,
-            2 => SearchExpandHops::Two,
-            _ => return Err(self.expected("HOPS 1 or HOPS 2")),
+        let hops = if self.eat_keyword("HOPS") {
+            Some(match self.expect_unsigned_int()? {
+                1 => SearchExpandHops::One,
+                2 => SearchExpandHops::Two,
+                _ => return Err(self.expected("HOPS 1 or HOPS 2")),
+            })
+        } else {
+            None
         };
         self.expect_keyword("LIMIT")?;
         let limit = self.parse_expr()?;
@@ -2525,7 +2528,7 @@ mod search_parser_tests {
         let expand = stmt.expand.as_deref().expect("EXPAND parsed");
         assert_eq!(expand.binding, "p");
         assert_eq!(expand.label, "Paper");
-        assert_eq!(expand.hops, SearchExpandHops::Two);
+        assert_eq!(expand.hops, Some(SearchExpandHops::Two));
         assert!(matches!(
             expand.limit.kind,
             ExprKind::Literal(crate::Value::Int64(50))
@@ -2548,6 +2551,15 @@ mod search_parser_tests {
             );
             assert!(parser::parse(&input).is_err(), "HOPS {hops} accepted");
         }
+    }
+
+    #[test]
+    fn parse_search_expand_hops_is_optional() {
+        let input = "MATCH (n:Entity) SEARCH n IN (VECTOR INDEX e FOR $q LIMIT 20) \
+             EXPAND TO (p:Paper) LIMIT 50 SCORE AS s RETURN p";
+        let program = parser::parse(input).expect("parse");
+        let text = format!("{program:?}");
+        assert!(text.contains("hops: None"), "{text}");
     }
 
     #[test]

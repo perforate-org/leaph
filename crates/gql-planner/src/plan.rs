@@ -1738,17 +1738,18 @@ pub enum SearchProviderPlan {
     },
 }
 
-/// `EXPAND TO (binding:label) HOPS hops LIMIT limit [WEIGHTS weights]` of a search: the hits
-/// become seeds, vertices of `label` within `hops` edges of them are scored by the seeds' scores
-/// and the graph around them, and the best `limit` are bound to `binding` in place of the hits.
+/// `EXPAND TO (binding:label) [HOPS hops] LIMIT limit [WEIGHTS weights]` of a search: the hits
+/// become seeds, vertices of `label` the walk reaches from them (within `hops` edges when given)
+/// are scored by the seeds' scores and the graph around them, and the best `limit` are bound to
+/// `binding` in place of the hits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchExpandPlan {
     /// Node variable bound to each reached vertex; the searched variable leaves scope.
     pub binding: Str,
     /// The label every reached vertex carries.
     pub label: Str,
-    /// How many edges from a seed the walk may go.
-    pub hops: SearchExpandHops,
+    /// How many edges from a seed the walk may go; `None` leaves the reach to the host.
+    pub hops: Option<SearchExpandHops>,
     /// Expression giving the number of reached vertices kept.
     pub limit: Expr,
     /// `WEIGHTS`: the scoring weights, overriding the index's; absent is the index's.

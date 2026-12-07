@@ -663,10 +663,13 @@ fn format_op(op: &PlanOp) -> String {
                         .map(|w| format!(", WEIGHTS={}", format_expr(w)))
                         .unwrap_or_default();
                     format!(
-                        " EXPAND TO ({}:{}) HOPS {} LIMIT={}{weights}",
+                        " EXPAND TO ({}:{}){} LIMIT={}{weights}",
                         expand.binding,
                         expand.label,
-                        expand.hops.count(),
+                        expand
+                            .hops
+                            .map(|hops| format!(" HOPS {}", hops.count()))
+                            .unwrap_or_default(),
                         format_expr(&expand.limit),
                     )
                 })

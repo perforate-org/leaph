@@ -569,8 +569,8 @@ pub struct SearchExpand {
     pub binding: String,
     /// The one label the reached vertices must carry.
     pub label: String,
-    /// How many edges from a seed the walk may go.
-    pub hops: SearchExpandHops,
+    /// `HOPS n`: how many edges from a seed the walk may go; absent leaves the reach to the host.
+    pub hops: Option<SearchExpandHops>,
     /// The number of reached vertices kept.
     #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(omit_bounds))]
     pub limit: Expr,
