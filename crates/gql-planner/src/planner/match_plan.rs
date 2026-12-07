@@ -574,10 +574,10 @@ pub(super) fn plan_simple_statement(
                         Box::new(SearchExpandPlan {
                             binding: Str::from(expand.binding.as_str()),
                             label: Str::from(expand.label.as_str()),
-                            hops: match expand.hops {
+                            hops: expand.hops.map(|hops| match hops {
                                 SearchExpandHops::One => crate::plan::SearchExpandHops::One,
                                 SearchExpandHops::Two => crate::plan::SearchExpandHops::Two,
-                            },
+                            }),
                             limit: expand.limit.clone(),
                             weights: expand.weights.clone(),
                         })

@@ -289,6 +289,7 @@ pub struct TextRetrieverWire {
 pub struct SearchExpandWire {
     pub binding: String,
     pub label: String,
+    /// `0` when `HOPS` is absent.
     pub hops: u8,
     pub limit: u32,
     pub weights: Option<u32>,

@@ -354,7 +354,7 @@ impl Encoder {
                             Some(expand) => Some(SearchExpandWire {
                                 binding: expand.binding.to_string(),
                                 label: expand.label.to_string(),
-                                hops: expand.hops.count(),
+                                hops: expand.hops.map_or(0, crate::plan::SearchExpandHops::count),
                                 limit: self.intern_expr(&expand.limit)?,
                                 weights: expand
                                     .weights

@@ -370,8 +370,9 @@ impl<'a> Decoder<'a> {
                                 binding: rc_str(&expand.binding),
                                 label: rc_str(&expand.label),
                                 hops: match expand.hops {
-                                    1 => crate::plan::SearchExpandHops::One,
-                                    2 => crate::plan::SearchExpandHops::Two,
+                                    0 => None,
+                                    1 => Some(crate::plan::SearchExpandHops::One),
+                                    2 => Some(crate::plan::SearchExpandHops::Two),
                                     hops => return Err(format!("EXPAND HOPS {hops} out of range")),
                                 },
                                 limit: self.expr(expand.limit)?,

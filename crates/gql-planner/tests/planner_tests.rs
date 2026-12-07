@@ -10107,7 +10107,10 @@ fn search_expand_binds_the_reached_vertex_for_the_rest_of_the_query() {
     let expand = provider.expand().expect("EXPAND lowered");
     assert_eq!(expand.binding.as_ref(), "p");
     assert_eq!(expand.label.as_ref(), "Paper");
-    assert_eq!(expand.hops, leaph_gql_planner::plan::SearchExpandHops::Two);
+    assert_eq!(
+        expand.hops,
+        Some(leaph_gql_planner::plan::SearchExpandHops::Two)
+    );
     assert_eq!(provider.operands().count(), 3);
 }
 
