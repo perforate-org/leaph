@@ -113,7 +113,7 @@ pub fn apply_late_project(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnotatio
 mod tests {
     use super::*;
     use crate::plan::{PlanOp, ProjectColumn};
-    use leaph_gql::ast::{Expr, ExprKind, ObjectName, OrderByClause, SortItem};
+    use leaph_gql::ast::{Expr, ExprKind, OrderByClause, SortItem};
     use leaph_gql::types::EdgeDirection;
 
     fn node_scan(variable: &str, label: &str) -> PlanOp {
@@ -184,11 +184,10 @@ mod tests {
         }
     }
 
-    fn sequence_expr(edge_var: &str) -> Expr {
-        Expr::new(ExprKind::FunctionCall {
-            name: ObjectName::qualified(vec!["INSERTION".into()]),
-            args: vec![Expr::new(ExprKind::Variable(edge_var.into()))],
-            distinct: false,
+    fn created_at(edge_var: &str) -> Expr {
+        Expr::new(ExprKind::PropertyAccess {
+            expr: Box::new(Expr::new(ExprKind::Variable(edge_var.into()))),
+            property: "created_at".into(),
         })
     }
 
@@ -204,7 +203,7 @@ mod tests {
                 }),
                 alias: Some("post_id".into()),
             }]),
-            sort_by(sequence_expr("e")),
+            sort_by(created_at("e")),
         ];
         let mut annotations = PlanAnnotations::default();
         apply_late_project(&mut ops, &mut annotations);
@@ -231,7 +230,7 @@ mod tests {
                 }),
                 alias: Some("post_id".into()),
             }]),
-            topk(sequence_expr("e")),
+            topk(created_at("e")),
         ];
         let mut annotations = PlanAnnotations::default();
         apply_late_project(&mut ops, &mut annotations);
@@ -251,7 +250,7 @@ mod tests {
         let mut ops = vec![
             node_scan("feed", "Feed"),
             expand("feed", "e", "p", "IN_PUBLIC_FEED"),
-            sort_by(sequence_expr("e")),
+            sort_by(created_at("e")),
             project(vec![ProjectColumn {
                 expr: Expr::new(ExprKind::PropertyAccess {
                     expr: Box::new(Expr::new(ExprKind::Variable("p".into()))),

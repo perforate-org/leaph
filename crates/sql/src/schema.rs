@@ -265,7 +265,6 @@ impl Table {
                         source: endpoint(&connection.from),
                         destination: endpoint(&connection.to),
                         label_set: Some(labels()),
-                        storage_order: None,
                         properties: properties.clone(),
                     })
                 })

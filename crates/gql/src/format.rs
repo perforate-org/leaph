@@ -2850,17 +2850,6 @@ impl Formatter<'_> {
             text.push(' ');
             text.push_str(&self.property_defs(&edge.properties)?);
         }
-        if let Some(order) = &edge.storage_order {
-            push_fmt(
-                &mut text,
-                format_args!(
-                    " {} {} {}",
-                    self.kw("ORDER"),
-                    self.kw("BY"),
-                    self.ident(&order.key)
-                ),
-            );
-        }
         let connector = match edge.direction {
             EdgeDirection::PointingLeft => "<-",
             EdgeDirection::Undirected => "~",
