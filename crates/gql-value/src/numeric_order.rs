@@ -174,7 +174,8 @@ fn signed_integer_parts(value: &Value) -> Result<Option<NormalizedNumeric>, Nume
     }
     Ok(Some(parts_from_digits_and_scale(
         signed.is_negative(),
-        signed.unsigned_abs().to_string(),
+        u64::try_from(signed.unsigned_abs())
+            .map_or_else(|_| signed.unsigned_abs().to_string(), decimal_digits),
         0,
     )?))
 }
@@ -187,7 +188,8 @@ fn signed_integer_parts(value: &Value) -> Result<Option<NormalizedNumeric>, Nume
     }
     Ok(Some(parts_from_digits_and_scale(
         signed < 0,
-        signed.unsigned_abs().to_string(),
+        u64::try_from(signed.unsigned_abs())
+            .map_or_else(|_| signed.unsigned_abs().to_string(), decimal_digits),
         0,
     )?))
 }
@@ -202,7 +204,7 @@ fn unsigned_integer_parts(value: &Value) -> Result<Option<NormalizedNumeric>, Nu
     }
     Ok(Some(parts_from_digits_and_scale(
         false,
-        unsigned.to_string(),
+        u64::try_from(unsigned).map_or_else(|_| unsigned.to_string(), decimal_digits),
         0,
     )?))
 }
@@ -215,9 +217,26 @@ fn unsigned_integer_parts(value: &Value) -> Result<Option<NormalizedNumeric>, Nu
     }
     Ok(Some(parts_from_digits_and_scale(
         false,
-        unsigned.to_string(),
+        u64::try_from(unsigned).map_or_else(|_| unsigned.to_string(), decimal_digits),
         0,
     )?))
+}
+
+/// The decimal digits of `n`, most significant first: what `n.to_string()` gives, without the
+/// formatting machinery, which costs several times as much for the integers keys mostly hold.
+fn decimal_digits(mut n: u64) -> String {
+    const DIGITS: &[u8; 10] = b"0123456789";
+    let mut out = Vec::with_capacity(20);
+    loop {
+        let digit = usize::try_from(n % 10).unwrap_or_default();
+        out.push(DIGITS.get(digit).copied().unwrap_or(b'0'));
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
 }
 
 fn binary_float_parts(
@@ -376,6 +395,22 @@ fn cmp_magnitude(left: &NormalizedNumeric, right: &NormalizedNumeric) -> Orderin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `decimal_digits` writes what `to_string` does, at the ends and in between.
+    #[test]
+    fn decimal_digits_match_to_string() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut cases = vec![0, 1, 9, 10, 99, 100, 1_000_000, u64::MAX - 1, u64::MAX];
+        for _ in 0..10_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            cases.push(state >> (state % 64));
+        }
+        for n in cases {
+            assert_eq!(decimal_digits(n), n.to_string());
+        }
+    }
 
     /// The `u128` path gives the parts `BigUint` does, for every float it takes: random bits,
     /// subnormals, powers of two and the extremes, of both widths.
