@@ -4,7 +4,9 @@
 //! [`crate::value::cmp::compare_values`] (same rules as [`crate::types::PathElement`] comparison).
 
 use crate::Value;
-use crate::numeric_order::{NumericOrderError, normalized_numeric_parts};
+use crate::numeric_order::{
+    NumericOrderError, SmallDigits, normalized_numeric_parts, small_integer,
+};
 use crate::types::PathElement;
 use std::fmt;
 
@@ -236,17 +238,37 @@ fn encode_signed_order_i64(out: &mut Vec<u8>, value: i64) {
 }
 
 fn encode_numeric_key(value: &Value, out: &mut Vec<u8>) -> Result<(), ValueIndexKeyError> {
+    // An integer of at most 64 bits normalizes to its own digits with the point after them.
+    if let Some((negative, magnitude)) = small_integer(value) {
+        if magnitude == 0 {
+            out.push(1);
+        } else {
+            let digits = SmallDigits::of(magnitude);
+            let digits = digits.as_bytes();
+            let point_pos = i32::try_from(digits.len()).unwrap_or(i32::MAX);
+            push_magnitude(out, negative, point_pos, digits);
+        }
+        return Ok(());
+    }
     let Some(parts) = normalized_numeric_parts(value).map_err(index_key_error_from_numeric)? else {
         out.push(1);
         return Ok(());
     };
+    push_magnitude(
+        out,
+        parts.negative,
+        parts.point_pos,
+        parts.digits.as_bytes(),
+    );
+    Ok(())
+}
 
-    // The sign byte, then the magnitude: the point position, the digits and a terminator. A
-    // negative magnitude is written inverted so that larger magnitudes sort first.
-    let point = (parts.point_pos ^ i32::MIN).to_be_bytes();
-    let digits = parts.digits.as_bytes();
+/// The sign byte, then the magnitude: the point position, the digits and a terminator. A
+/// negative magnitude is written inverted so that larger magnitudes sort first.
+fn push_magnitude(out: &mut Vec<u8>, negative: bool, point_pos: i32, digits: &[u8]) {
+    let point = (point_pos ^ i32::MIN).to_be_bytes();
     out.reserve(1 + point.len() + digits.len() + 1);
-    if parts.negative {
+    if negative {
         out.push(0);
         out.extend(point.iter().chain(digits).chain(&[0]).map(|byte| !byte));
     } else {
@@ -255,7 +277,6 @@ fn encode_numeric_key(value: &Value, out: &mut Vec<u8>) -> Result<(), ValueIndex
         out.extend_from_slice(digits);
         out.push(0);
     }
-    Ok(())
 }
 
 fn encode_path_key(elements: &[PathElement], out: &mut Vec<u8>) -> Result<(), ValueIndexKeyError> {
@@ -1526,5 +1547,37 @@ mod tests {
             !(low <= bytes_probe && bytes_probe < high),
             "BYTES-domain postings never satisfy a TEXT prefix interval"
         );
+    }
+
+    /// Integers of at most 64 bits take a shorter path to their key: it writes what the
+    /// normalized path writes for the same number held as 128 bits.
+    #[test]
+    fn small_integer_keys_match_wide_ones() {
+        let key = |value: &Value| value_to_index_key_bytes(value).ok().flatten();
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut cases = vec![0, 1, 9, 10, 99, 100, 1_000_000, u64::MAX - 1, u64::MAX];
+        for _ in 0..2_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            cases.push(state >> (state % 64));
+        }
+        for n in cases {
+            assert_eq!(key(&Value::Uint64(n)), key(&Value::Uint128(u128::from(n))));
+            let signed = i64::from_ne_bytes(n.to_ne_bytes());
+            assert_eq!(
+                key(&Value::Int64(signed)),
+                key(&Value::Int128(i128::from(signed)))
+            );
+        }
+        for n in [i64::MIN, -1, 0, 1, i64::MAX] {
+            assert_eq!(key(&Value::Int64(n)), key(&Value::Int128(i128::from(n))));
+        }
+        assert_eq!(key(&Value::Int8(-7)), key(&Value::Int128(-7)));
+        assert_eq!(key(&Value::Int16(-300)), key(&Value::Int128(-300)));
+        assert_eq!(key(&Value::Int32(70_000)), key(&Value::Int128(70_000)));
+        assert_eq!(key(&Value::Uint8(7)), key(&Value::Uint128(7)));
+        assert_eq!(key(&Value::Uint16(300)), key(&Value::Uint128(300)));
+        assert_eq!(key(&Value::Uint32(70_000)), key(&Value::Uint128(70_000)));
     }
 }

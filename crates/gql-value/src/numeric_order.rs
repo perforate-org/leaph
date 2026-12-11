@@ -224,19 +224,59 @@ fn unsigned_integer_parts(value: &Value) -> Result<Option<NormalizedNumeric>, Nu
 
 /// The decimal digits of `n`, most significant first: what `n.to_string()` gives, without the
 /// formatting machinery, which costs several times as much for the integers keys mostly hold.
-fn decimal_digits(mut n: u64) -> String {
-    const DIGITS: &[u8; 10] = b"0123456789";
-    let mut out = Vec::with_capacity(20);
-    loop {
-        let digit = usize::try_from(n % 10).unwrap_or_default();
-        out.push(DIGITS.get(digit).copied().unwrap_or(b'0'));
-        n /= 10;
-        if n == 0 {
-            break;
+fn decimal_digits(n: u64) -> String {
+    String::from_utf8(SmallDigits::of(n).as_bytes().to_vec()).unwrap_or_default()
+}
+
+/// The decimal digits of a `u64`, without leading zeros, kept on the stack.
+#[derive(Clone, Copy, Debug)]
+pub struct SmallDigits {
+    buf: [u8; 20],
+    start: usize,
+}
+
+impl SmallDigits {
+    /// The digits of `n` (`"0"` for zero).
+    #[must_use]
+    pub fn of(mut n: u64) -> Self {
+        let mut buf = [b'0'; 20];
+        let mut start = buf.len();
+        loop {
+            start -= 1;
+            if let Some(slot) = buf.get_mut(start) {
+                *slot = b'0' + u8::try_from(n % 10).unwrap_or_default();
+            }
+            n /= 10;
+            if n == 0 {
+                break;
+            }
         }
+        Self { buf, start }
     }
-    out.reverse();
-    String::from_utf8(out).unwrap_or_default()
+
+    /// The digits, most significant first.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.buf.get(self.start..).unwrap_or_default()
+    }
+}
+
+/// The sign and magnitude of an integer of at most 64 bits: `normalized_numeric_parts` gives it
+/// the digits of the magnitude and a point after them, which a caller can write without them.
+#[must_use]
+pub fn small_integer(value: &Value) -> Option<(bool, u64)> {
+    let signed = |v: i64| Some((v < 0, v.unsigned_abs()));
+    match *value {
+        Value::Int8(v) => signed(i64::from(v)),
+        Value::Int16(v) => signed(i64::from(v)),
+        Value::Int32(v) => signed(i64::from(v)),
+        Value::Int64(v) => signed(v),
+        Value::Uint8(v) => Some((false, u64::from(v))),
+        Value::Uint16(v) => Some((false, u64::from(v))),
+        Value::Uint32(v) => Some((false, u64::from(v))),
+        Value::Uint64(v) => Some((false, v)),
+        _ => None,
+    }
 }
 
 fn binary_float_parts(
