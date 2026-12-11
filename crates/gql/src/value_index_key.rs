@@ -60,7 +60,8 @@ pub fn value_to_index_key_bytes(value: &Value) -> Result<Option<Vec<u8>>, ValueI
     if matches!(value, Value::Null) {
         return Ok(None);
     }
-    let mut out = Vec::new();
+    // Room for a scalar's key (a tag, a sign, a point position and a few digits) without growing.
+    let mut out = Vec::with_capacity(16);
     encode_value_key(value, &mut out)?;
     Ok(Some(out))
 }
@@ -240,17 +241,19 @@ fn encode_numeric_key(value: &Value, out: &mut Vec<u8>) -> Result<(), ValueIndex
         return Ok(());
     };
 
-    let mut magnitude = Vec::with_capacity(4 + parts.digits.len() + 1);
-    magnitude.extend_from_slice(&(parts.point_pos ^ i32::MIN).to_be_bytes());
-    magnitude.extend_from_slice(parts.digits.as_bytes());
-    magnitude.push(0);
-
+    // The sign byte, then the magnitude: the point position, the digits and a terminator. A
+    // negative magnitude is written inverted so that larger magnitudes sort first.
+    let point = (parts.point_pos ^ i32::MIN).to_be_bytes();
+    let digits = parts.digits.as_bytes();
+    out.reserve(1 + point.len() + digits.len() + 1);
     if parts.negative {
         out.push(0);
-        out.extend(magnitude.into_iter().map(|byte| !byte));
+        out.extend(point.iter().chain(digits).chain(&[0]).map(|byte| !byte));
     } else {
         out.push(2);
-        out.extend(magnitude);
+        out.extend_from_slice(&point);
+        out.extend_from_slice(digits);
+        out.push(0);
     }
     Ok(())
 }
