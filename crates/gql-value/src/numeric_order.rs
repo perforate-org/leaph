@@ -146,6 +146,14 @@ pub fn normalized_numeric_parts(
 /// has no normal form (see [`normalized_numeric_parts`]).
 #[must_use]
 pub fn compare_normalized_numeric(left: &Value, right: &Value) -> Option<Ordering> {
+    // Integers of at most 64 bits compare as themselves, held as 128 bits.
+    if let (Some(left), Some(right)) = (small_integer(left), small_integer(right)) {
+        let wide = |(negative, magnitude): (bool, u64)| {
+            let magnitude = i128::from(magnitude);
+            if negative { -magnitude } else { magnitude }
+        };
+        return Some(wide(left).cmp(&wide(right)));
+    }
     let left = normalized_numeric_parts(left).ok()?;
     let right = normalized_numeric_parts(right).ok()?;
     match (left, right) {
@@ -660,5 +668,50 @@ mod tests {
             ),
             Some(Ordering::Less)
         );
+    }
+
+    /// Small integers compare by value without their parts, as their parts compare.
+    #[test]
+    fn small_integers_compare_as_their_parts() {
+        let values = [
+            Value::Int64(i64::MIN),
+            Value::Int64(-1_000),
+            Value::Int8(-7),
+            Value::Int32(0),
+            Value::Uint8(0),
+            Value::Uint16(7),
+            Value::Int64(1_000),
+            Value::Uint64(u64::MAX),
+            Value::Int64(i64::MAX),
+            Value::Uint64(1 << 63),
+        ];
+        for left in &values {
+            for right in &values {
+                let slow = |value: &Value| normalized_numeric_parts(value).ok().flatten();
+                let expected = match (slow(left), slow(right)) {
+                    (None, None) => Ordering::Equal,
+                    (None, Some(r)) => {
+                        if r.negative {
+                            Ordering::Greater
+                        } else {
+                            Ordering::Less
+                        }
+                    }
+                    (Some(l), None) => {
+                        if l.negative {
+                            Ordering::Less
+                        } else {
+                            Ordering::Greater
+                        }
+                    }
+                    (Some(l), Some(r)) => l.cmp_numeric(&r),
+                };
+                assert_eq!(
+                    compare_normalized_numeric(left, right),
+                    Some(expected),
+                    "{left:?} {right:?}"
+                );
+            }
+        }
     }
 }
