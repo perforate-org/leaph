@@ -292,3 +292,106 @@ fn optional_match_between_scan_and_boundary_blocks_eligibility() {
         "OptionalMatch between scan and boundary must veto eligibility: {plan:?}"
     );
 }
+
+/// The `Expand` binding `edge`, with its recorded per-source delivery: the property, with
+/// ` desc` after it for a descending one.
+fn expand_intent(plan: &PhysicalPlan, edge: &str) -> Option<Option<String>> {
+    plan.ops().iter().find_map(|op| match op {
+        PlanOp::Expand {
+            edge: bound,
+            ordered_by,
+            ..
+        } if bound.as_ref() == edge => {
+            Some(ordered_by.as_ref().map(|delivery| match delivery.order {
+                KeyOrder::Ascending => delivery.property.to_string(),
+                KeyOrder::Descending => format!("{} desc", delivery.property),
+            }))
+        }
+        _ => None,
+    })
+}
+
+fn has_top_k(plan: &PhysicalPlan) -> bool {
+    plan.ops()
+        .iter()
+        .any(|op| matches!(op, PlanOp::TopK { .. }))
+}
+
+#[test]
+fn edge_property_top_k_marks_the_expand_and_keeps_top_k() {
+    let plan = plan_with_stats(
+        "MATCH (u:User {id: $me})-[r:POSTED]->(p) RETURN p ORDER BY r.at DESC LIMIT 10",
+        &TableStats::default(),
+    );
+    assert_eq!(expand_intent(&plan, "r"), Some(Some("at desc".into())));
+    assert!(has_top_k(&plan), "sources interleave, so the TopK stays");
+    assert!(explain_plan(&plan).contains("[ordered desc by at]"));
+
+    let ascending = plan_with_stats(
+        "MATCH (u:User {id: $me})-[r:POSTED]->(p) RETURN p ORDER BY r.at LIMIT 10",
+        &TableStats::default(),
+    );
+    assert_eq!(expand_intent(&ascending, "r"), Some(Some("at".into())));
+}
+
+#[test]
+fn edge_property_order_reaches_through_a_further_hop_only_when_it_binds_the_key() {
+    // A timeline: the sort key's edge is the last hop, after a FOLLOWS hop.
+    let timeline = plan_with_stats(
+        "MATCH (me:User {id: $me})-[:FOLLOWS]->(u)-[r:POSTED]->(p) \
+         RETURN p ORDER BY r.at DESC LIMIT 20",
+        &TableStats::default(),
+    );
+    assert_eq!(expand_intent(&timeline, "r"), Some(Some("at desc".into())));
+
+    // A hop after the keyed edge multiplies its rows: per-source order no longer holds.
+    let after = plan_with_stats(
+        "MATCH (u:User {id: $me})-[r:POSTED]->(p)-[:TAGGED]->(t) \
+         RETURN t ORDER BY r.at DESC LIMIT 10",
+        &TableStats::default(),
+    );
+    assert_eq!(expand_intent(&after, "r"), Some(None));
+}
+
+#[test]
+fn edge_property_order_is_not_marked_without_a_limit_or_on_an_open_pattern() {
+    let unlimited = plan_with_stats(
+        "MATCH (u:User {id: $me})-[r:POSTED]->(p) RETURN p ORDER BY r.at DESC",
+        &TableStats::default(),
+    );
+    assert_eq!(expand_intent(&unlimited, "r"), Some(None));
+
+    let any_label = plan_with_stats(
+        "MATCH (u:User {id: $me})-[r]->(p) RETURN p ORDER BY r.at DESC LIMIT 10",
+        &TableStats::default(),
+    );
+    assert_eq!(expand_intent(&any_label, "r"), Some(None));
+
+    let var_len = plan_with_stats(
+        "MATCH (u:User {id: $me})-[r:POSTED]->{1,3}(p) RETURN p ORDER BY p.at DESC LIMIT 10",
+        &TableStats::default(),
+    );
+    assert!(
+        plan_with_stats(
+            "MATCH (u:User {id: $me})-[r:POSTED]->(p) RETURN p ORDER BY r.at DESC, p.id LIMIT 10",
+            &TableStats::default(),
+        )
+        .ops()
+        .iter()
+        .all(|op| !matches!(
+            op,
+            PlanOp::Expand {
+                ordered_by: Some(_),
+                ..
+            }
+        )),
+        "two sort keys are out of scope"
+    );
+    assert!(var_len.ops().iter().all(|op| !matches!(
+        op,
+        PlanOp::Expand {
+            ordered_by: Some(_),
+            ..
+        }
+    )));
+}
