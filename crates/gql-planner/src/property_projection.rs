@@ -1138,6 +1138,7 @@ mod tests {
                 property_projection: None,
             },
             PlanOp::ExpandFilter {
+                ordered_by: None,
                 src: "feed".into(),
                 edge: "e1".into(),
                 dst: "p".into(),
@@ -1163,6 +1164,7 @@ mod tests {
                 emit_path_binding: false,
             },
             PlanOp::ExpandFilter {
+                ordered_by: None,
                 src: "p".into(),
                 edge: "e2".into(),
                 dst: "author".into(),

@@ -755,6 +755,9 @@ pub enum PlanOp {
         path_var: Option<Str>,
         /// Same semantics as [`PlanOp::Expand::emit_path_binding`].
         emit_path_binding: bool,
+        /// Same semantics as [`PlanOp::Expand::ordered_by`]: `dst_filter` keeps or drops each
+        /// edge's row on its own, so the rows that pass keep the order the edges arrive in.
+        ordered_by: Option<Delivery>,
     },
     ///
     /// `edge` is set to the **last** hop’s edge along each emitted shortest path (or

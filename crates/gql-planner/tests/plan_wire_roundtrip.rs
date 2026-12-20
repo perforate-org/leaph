@@ -106,31 +106,38 @@ fn ordered_by_sort_intent_roundtrips() {
 
 #[test]
 fn expand_ordered_by_intent_roundtrips() {
-    let gql = "MATCH (u:User {id: $me})-[r:POSTED]->(p) RETURN p ORDER BY r.at DESC LIMIT 10";
-    let program = parser::parse(gql).expect("parse");
-    let block = program
-        .transaction_activity
-        .expect("tx")
-        .body
-        .expect("body");
-    let plan = build_block_plan_with_schema(&block, Some(&NoStats), &NoSchema).expect("plan");
-    let blob = encode_block_plans(std::slice::from_ref(&plan), false).expect("encode");
-    let (_, decoded) = decode_plan_bundle(&blob).expect("decode");
-    let ordered = |plan: &leaph_gql_planner::PhysicalPlan| {
-        plan.ops().iter().find_map(|op| {
-            if let PlanOp::Expand { ordered_by, .. } = op {
-                ordered_by.clone()
-            } else {
-                None
-            }
-        })
-    };
-    let want = Some(Delivery {
-        property: "at".into(),
-        order: KeyOrder::Descending,
-    });
-    assert_eq!(ordered(&plan), want);
-    assert_eq!(ordered(&decoded[0]), want);
+    for gql in [
+        "MATCH (u:User {id: $me})-[r:POSTED]->(p) RETURN p ORDER BY r.at DESC LIMIT 10",
+        // Plans an `ExpandFilter`.
+        "MATCH (u:User {id: $me})-[r:POSTED]->(p:Post) RETURN p ORDER BY r.at DESC LIMIT 10",
+    ] {
+        let program = parser::parse(gql).expect("parse");
+        let block = program
+            .transaction_activity
+            .expect("tx")
+            .body
+            .expect("body");
+        let plan = build_block_plan_with_schema(&block, Some(&NoStats), &NoSchema).expect("plan");
+        let blob = encode_block_plans(std::slice::from_ref(&plan), false).expect("encode");
+        let (_, decoded) = decode_plan_bundle(&blob).expect("decode");
+        let ordered = |plan: &leaph_gql_planner::PhysicalPlan| {
+            plan.ops().iter().find_map(|op| {
+                if let PlanOp::Expand { ordered_by, .. } | PlanOp::ExpandFilter { ordered_by, .. } =
+                    op
+                {
+                    ordered_by.clone()
+                } else {
+                    None
+                }
+            })
+        };
+        let want = Some(Delivery {
+            property: "at".into(),
+            order: KeyOrder::Descending,
+        });
+        assert_eq!(ordered(&plan), want);
+        assert_eq!(ordered(&decoded[0]), want);
+    }
 }
 
 #[test]

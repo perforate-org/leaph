@@ -490,6 +490,7 @@ fn format_op(op: &PlanOp) -> String {
             edge_property_projection,
             dst_property_projection,
             hop_aux_binding,
+            ordered_by,
             ..
         } => {
             let arrow = format_direction(direction);
@@ -519,7 +520,7 @@ fn format_op(op: &PlanOp) -> String {
                 .map(|v| format!(" hopAux={v}"))
                 .unwrap_or_default();
             format!(
-                "ExpandFilter({} {}[{}{}]{} {} | {} filter{}{}{}{}{}{})",
+                "ExpandFilter({} {}[{}{}]{} {} | {} filter{}{}{}{}{}{}){}",
                 src,
                 arrow.0,
                 edge,
@@ -532,7 +533,8 @@ fn format_op(op: &PlanOp) -> String {
                 label_expr_str,
                 edge_pp,
                 dst_pp,
-                hop_aux_pp
+                hop_aux_pp,
+                format_delivery(ordered_by.as_ref())
             )
         }
 

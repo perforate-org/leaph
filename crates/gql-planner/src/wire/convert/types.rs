@@ -112,6 +112,8 @@ pub enum PlanOpWire {
         far_group_var: Option<String>,
         path_var: Option<String>,
         emit_path_binding: bool,
+        /// Same as `Expand`'s.
+        ordered_by: Option<(String, KeyOrder)>,
     },
     ShortestPath {
         src: String,

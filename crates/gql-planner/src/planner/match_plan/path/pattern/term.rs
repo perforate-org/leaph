@@ -404,6 +404,7 @@ pub(super) fn plan_path_term(
                             let (path_var_binding, emit_path_binding) =
                                 var_len_path_var_fields(path_var, var_len.as_ref());
                             ops.push(PlanOp::ExpandFilter {
+                                ordered_by: None,
                                 src: src_str,
                                 edge: edge_str,
                                 dst: dst_str.clone(),
@@ -546,6 +547,7 @@ pub(super) fn plan_path_term(
                         });
                     } else {
                         ops.push(PlanOp::ExpandFilter {
+                            ordered_by: None,
                             src: src_str,
                             edge: edge_str,
                             dst: dst_str.clone(),

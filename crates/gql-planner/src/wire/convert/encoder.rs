@@ -235,6 +235,7 @@ impl Encoder {
                 far_group_var,
                 path_var,
                 emit_path_binding,
+                ordered_by,
             } => PlanOpWire::ExpandFilter {
                 src: src.to_string(),
                 edge: edge.to_string(),
@@ -259,6 +260,9 @@ impl Encoder {
                 far_group_var: opt_str_opt(far_group_var),
                 path_var: opt_str_opt(path_var),
                 emit_path_binding: *emit_path_binding,
+                ordered_by: ordered_by
+                    .as_ref()
+                    .map(|delivery| (delivery.property.to_string(), delivery.order)),
             },
             PlanOp::ShortestPath {
                 src,

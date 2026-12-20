@@ -564,6 +564,7 @@ mod tests {
 
     fn expand_filter(edge: &str, dst_filter: Vec<Expr>) -> PlanOp {
         PlanOp::ExpandFilter {
+            ordered_by: None,
             src: "a".into(),
             edge: edge.into(),
             dst: "b".into(),
