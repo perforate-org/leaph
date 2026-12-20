@@ -1,6 +1,8 @@
 use leaph_gql::ast::{AggregateFunc, CmpOp, SetOp};
 use leaph_gql::types::EdgeDirection;
 
+use crate::plan::KeyOrder;
+
 use super::PhysicalPlanWire;
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -27,9 +29,9 @@ pub enum PlanOpWire {
         value: ScanValueWire,
         cmp: CmpOp,
         property_projection: Option<Vec<String>>,
-        /// Ordered-delivery intent (ascending encoded-key delivery of this
-        /// property); `None` keeps the unordered contract.
-        ordered_by_sort: Option<String>,
+        /// Ordered-delivery intent (encoded-key delivery of this property, and which way);
+        /// `None` keeps the unordered contract.
+        ordered_by_sort: Option<(String, KeyOrder)>,
     },
     EdgeIndexScan {
         variable: String,

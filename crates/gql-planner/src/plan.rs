@@ -549,7 +549,7 @@ pub enum PlanOp {
     /// Equality or range scan on an indexed vertex property.
     ///
     /// `ordered_by_sort` records ordered-delivery intent: when set, the scan's
-    /// bound rows arrive in ascending encoded-key order of that property, so downstream
+    /// bound rows arrive in the named order of that property's encoded key, so downstream
     /// `Sort` may be elided and `TopK` may stop at its tie-group boundary. The planner
     /// sets it only after proving the full eligibility contract in
     /// [`crate::ordered_delivery`]; every other producer must leave it `None`.
@@ -566,8 +566,9 @@ pub enum PlanOp {
         cmp: CmpOp,
         /// When set, only these property keys are hydrated on each bound vertex record.
         property_projection: Option<Rc<[Str]>>,
-        /// Property the bound rows arrive in ascending order of (see above); `None` for no order promise.
-        ordered_by_sort: Option<Str>,
+        /// Property the bound rows arrive in order of, and which way (see above); `None` for no
+        /// order promise.
+        ordered_by_sort: Option<Delivery>,
     },
 
     /// Ordered scan on an indexed edge property (`Eq` equality or a one-sided range bound).
@@ -1681,6 +1682,29 @@ pub enum RemovePlanItem {
         /// Label removed from the vertex.
         label: NodeLabelRef,
     },
+}
+
+/// Which way an ordered scan delivers its rows: by the scanned property's encoded key, which
+/// sorts as the property's values do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "plan-wire",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum KeyOrder {
+    /// Lowest key first.
+    Ascending,
+    /// Highest key first.
+    Descending,
+}
+
+/// An ordered scan's promise: its rows arrive in `order` of `property`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Delivery {
+    /// The scanned property the rows are ordered by.
+    pub property: Str,
+    /// Which way.
+    pub order: KeyOrder,
 }
 
 /// A value used in index scan predicates.

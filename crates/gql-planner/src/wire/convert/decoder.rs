@@ -2,8 +2,8 @@ use leaph_gql::ast::{Expr, OrderByClause};
 use leaph_gql::types::LabelExpr;
 
 use crate::plan::{
-    AggregateSpec, EdgeLabelRef, InlineProcedureScope, NodeLabelRef, PlanOp, ProjectColumn,
-    PropertyAssignment, SemiHop, SetPlanItem, Str, WcojEdge,
+    AggregateSpec, Delivery, EdgeLabelRef, InlineProcedureScope, NodeLabelRef, PlanOp,
+    ProjectColumn, PropertyAssignment, SemiHop, SetPlanItem, Str, WcojEdge,
 };
 use leaph_gql::ast::LetBinding;
 use leaph_gql::token::Span;
@@ -89,7 +89,10 @@ impl<'a> Decoder<'a> {
                 value: decode_scan_value(value)?,
                 cmp: *cmp,
                 property_projection: decode_str_slice(property_projection),
-                ordered_by_sort: opt_rc_str(ordered_by_sort),
+                ordered_by_sort: ordered_by_sort.as_ref().map(|(property, order)| Delivery {
+                    property: rc_str(property),
+                    order: *order,
+                }),
             },
             PlanOpWire::EdgeIndexScan {
                 variable,
