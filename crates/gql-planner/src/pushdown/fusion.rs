@@ -8,16 +8,9 @@ pub fn apply_ev_fusion(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnotations)
     let mut i = 0;
     while i + 1 < ops.len() {
         let can_fuse = match (&ops[i], &ops[i + 1]) {
-            (
-                PlanOp::Expand {
-                    dst,
-                    ordered_by: None,
-                    ..
-                },
-                PlanOp::PropertyFilter { predicates, .. },
-            ) => {
+            (PlanOp::Expand { dst, .. }, PlanOp::PropertyFilter { predicates, .. }) => {
                 // Check all predicates reference only the dst variable (zero-copy). An
-                // ordered-delivery Expand stays unfused: `ExpandFilter` carries no such intent.
+                // ordered-delivery intent carries over: the filter keeps each row's order.
                 predicates.iter().all(|pred| all_variables_eq(pred, dst))
             }
             _ => false,
@@ -48,7 +41,7 @@ pub fn apply_ev_fusion(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnotations)
                     far_group_var: _,
                     path_var: _,
                     emit_path_binding: _,
-                    ordered_by: _,
+                    ordered_by,
                 },
                 PlanOp::PropertyFilter { predicates, .. },
             ) = (expand_op, filter_op)
@@ -75,6 +68,7 @@ pub fn apply_ev_fusion(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnotations)
                         far_group_var: None,
                         path_var: None,
                         emit_path_binding: false,
+                        ordered_by,
                     },
                 );
                 annotations.optimizer.ev_fusion_applied = true;

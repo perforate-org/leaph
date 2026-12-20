@@ -293,11 +293,16 @@ fn optional_match_between_scan_and_boundary_blocks_eligibility() {
     );
 }
 
-/// The `Expand` binding `edge`, with its recorded per-source delivery: the property, with
-/// ` desc` after it for a descending one.
+/// The `Expand` or `ExpandFilter` binding `edge`, with its recorded per-source delivery: the
+/// property, with ` desc` after it for a descending one.
 fn expand_intent(plan: &PhysicalPlan, edge: &str) -> Option<Option<String>> {
     plan.ops().iter().find_map(|op| match op {
         PlanOp::Expand {
+            edge: bound,
+            ordered_by,
+            ..
+        }
+        | PlanOp::ExpandFilter {
             edge: bound,
             ordered_by,
             ..
@@ -394,4 +399,30 @@ fn edge_property_order_is_not_marked_without_a_limit_or_on_an_open_pattern() {
             ..
         }
     )));
+}
+
+#[test]
+fn edge_property_order_survives_a_filter_on_the_far_end() {
+    // A label on the far end plans an `ExpandFilter`; its filter keeps or drops each edge's row
+    // on its own, so the order holds.
+    let labeled = plan_with_stats(
+        "MATCH (u:User {id: $me})-[r:POSTED]->(p:Post) RETURN p ORDER BY r.at DESC LIMIT 10",
+        &TableStats::default(),
+    );
+    assert!(
+        labeled
+            .ops()
+            .iter()
+            .any(|op| matches!(op, PlanOp::ExpandFilter { .. })),
+        "{labeled:?}"
+    );
+    assert_eq!(expand_intent(&labeled, "r"), Some(Some("at desc".into())));
+    assert!(explain_plan(&labeled).contains("[ordered desc by at]"));
+
+    let filtered = plan_with_stats(
+        "MATCH (u:User {id: $me})-[r:POSTED]->(p) WHERE p.public = true \
+         RETURN p ORDER BY r.at LIMIT 10",
+        &TableStats::default(),
+    );
+    assert_eq!(expand_intent(&filtered, "r"), Some(Some("at".into())));
 }

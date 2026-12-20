@@ -152,8 +152,9 @@ pub fn mark_leading_index_scan_ordered(ops: &mut [PlanOp], delivery: Delivery) -
     true
 }
 
-/// Whether an `Expand` can deliver each source's edges in the order of one edge property: a
-/// single fixed label, one hop, one direction, and no other edge-side probe choosing the edges.
+/// Whether an `Expand` (or an `ExpandFilter`, whose destination filter keeps or drops each edge's
+/// row on its own) can deliver each source's edges in the order of one edge property: a single
+/// fixed label, one hop, one direction, and no other edge-side probe choosing the edges.
 fn expand_can_deliver_ordered(op: &PlanOp) -> bool {
     matches!(
         op,
@@ -166,24 +167,47 @@ fn expand_can_deliver_ordered(op: &PlanOp) -> bool {
                 | EdgeDirection::PointingLeft
                 | EdgeDirection::Undirected,
             ..
+        } | PlanOp::ExpandFilter {
+            label: Some(_),
+            label_expr: None,
+            var_len: None,
+            indexed_edge_equality: None,
+            direction: EdgeDirection::PointingRight
+                | EdgeDirection::PointingLeft
+                | EdgeDirection::Undirected,
+            ..
         }
     )
 }
 
-/// Planner-side proof that the `Expand` binding the sort key's edge variable can deliver each
-/// source row's edges in that key's order: `ORDER BY e.p` with one key, `e` bound by a
-/// one-hop fixed-label `Expand`, and only row-local operators after it. Rows of different
+/// The edge variable an `Expand` or `ExpandFilter` binds, and its ordered-delivery intent.
+fn expansion_delivery(op: &PlanOp) -> Option<(&Str, &Option<Delivery>)> {
+    match op {
+        PlanOp::Expand {
+            edge, ordered_by, ..
+        }
+        | PlanOp::ExpandFilter {
+            edge, ordered_by, ..
+        } => Some((edge, ordered_by)),
+        _ => None,
+    }
+}
+
+/// Planner-side proof that the `Expand` (or `ExpandFilter`) binding the sort key's edge variable
+/// can deliver each source row's edges in that key's order: `ORDER BY e.p` with one key, `e` bound
+/// by a one-hop fixed-label expansion, and only row-local operators after it. Rows of different
 /// sources still interleave, so the `Sort`/`TopK` stays; the gain is that an executor with a
 /// per-vertex edge index stops reading each source after the rows the `TopK` can keep.
-/// Returns the `Expand`'s position and the delivery.
+/// Returns the expansion's position and the delivery.
+#[must_use]
 pub fn expand_ordered_delivery_candidate(
     ops: &[PlanOp],
     order_by: &OrderByClause,
 ) -> Option<(usize, Delivery)> {
     let (var, prop, order) = single_property_key(order_by)?;
-    let at = ops.iter().rposition(
-        |op| matches!(op, PlanOp::Expand { edge, .. } if edge.as_ref() == var.as_str()),
-    )?;
+    let at = ops.iter().rposition(|op| {
+        expansion_delivery(op).is_some_and(|(edge, _)| edge.as_ref() == var.as_str())
+    })?;
     let (expand, rest) = ops[at..].split_first()?;
     if !expand_can_deliver_ordered(expand) || !rest.iter().all(op_preserves_leading_row_order) {
         return None;
@@ -198,27 +222,26 @@ pub fn expand_ordered_delivery_candidate(
 }
 
 /// Executor-side gate for per-source ordered delivery from `ops` (the executed slice up to a
-/// `TopK` site): the candidate proof plus the recorded intent on that `Expand`. Returns the
-/// `Expand`'s position and the delivery.
+/// `TopK` site): the candidate proof plus the recorded intent on that expansion. Returns the
+/// expansion's position and the delivery.
 #[must_use]
 pub fn expand_ordered_delivery_active(
     ops: &[PlanOp],
     order_by: &OrderByClause,
 ) -> Option<(usize, Delivery)> {
     let (at, delivery) = expand_ordered_delivery_candidate(ops, order_by)?;
-    match ops.get(at) {
-        Some(PlanOp::Expand {
-            ordered_by: Some(delivered),
-            ..
-        }) if *delivered == delivery => Some((at, delivery)),
+    match ops.get(at).and_then(expansion_delivery) {
+        Some((_, Some(delivered))) if *delivered == delivery => Some((at, delivery)),
         _ => None,
     }
 }
 
-/// Record per-source ordered-delivery intent on the `Expand` at `at` after
+/// Record per-source ordered-delivery intent on the expansion at `at` after
 /// [`expand_ordered_delivery_candidate`] proved it.
 fn mark_expand_ordered(ops: &mut [PlanOp], at: usize, delivery: Delivery) {
-    if let Some(PlanOp::Expand { ordered_by, .. }) = ops.get_mut(at) {
+    if let Some(PlanOp::Expand { ordered_by, .. } | PlanOp::ExpandFilter { ordered_by, .. }) =
+        ops.get_mut(at)
+    {
         *ordered_by = Some(delivery);
     }
 }
