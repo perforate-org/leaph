@@ -3,7 +3,7 @@
 use leaph_gql::parser;
 use leaph_gql::type_check::NoSchema;
 use leaph_gql_planner::NoStats;
-use leaph_gql_planner::plan::{InlineProcedureScope, PlanOp, SearchFusion};
+use leaph_gql_planner::plan::{Delivery, InlineProcedureScope, KeyOrder, PlanOp, SearchFusion};
 use leaph_gql_planner::wire::{PLAN_WIRE_MAGIC, PLAN_WIRE_VERSION, encode_block_plans};
 use leaph_gql_planner::{build_block_plan_with_schema, wire::decode_plan_bundle};
 
@@ -78,7 +78,10 @@ fn ordered_by_sort_intent_roundtrips() {
         value: ScanValue::Literal(leaph_gql::Value::Int64(10)),
         cmp: CmpOp::Ge,
         property_projection: None,
-        ordered_by_sort: Some("p".into()),
+        ordered_by_sort: Some(Delivery {
+            property: "p".into(),
+            order: KeyOrder::Descending,
+        }),
     }]);
     let blob = encode_block_plans(std::slice::from_ref(&plan), false).expect("encode");
     assert_eq!(blob[3], PLAN_WIRE_VERSION);
@@ -92,7 +95,13 @@ fn ordered_by_sort_intent_roundtrips() {
         panic!("expected IndexScan after decode");
     };
     assert_eq!(property.as_ref(), "p");
-    assert_eq!(ordered_by_sort.as_deref(), Some("p"));
+    assert_eq!(
+        ordered_by_sort.as_ref(),
+        Some(&Delivery {
+            property: "p".into(),
+            order: KeyOrder::Descending,
+        })
+    );
 }
 
 #[test]

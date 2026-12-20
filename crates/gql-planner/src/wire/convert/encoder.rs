@@ -76,7 +76,9 @@ impl Encoder {
                 value: encode_scan_value(value)?,
                 cmp: *cmp,
                 property_projection: opt_str_slice(property_projection),
-                ordered_by_sort: ordered_by_sort.as_ref().map(ToString::to_string),
+                ordered_by_sort: ordered_by_sort
+                    .as_ref()
+                    .map(|delivery| (delivery.property.to_string(), delivery.order)),
             },
             PlanOp::EdgeIndexScan {
                 variable,

@@ -21,7 +21,7 @@
 use leaph_gql::parser;
 use leaph_gql::type_check::NoSchema;
 use leaph_gql_planner::explain::explain_plan;
-use leaph_gql_planner::plan::{PhysicalPlan, PlanOp};
+use leaph_gql_planner::plan::{KeyOrder, PhysicalPlan, PlanOp};
 use leaph_gql_planner::stats::TableStats;
 use leaph_gql_planner::{PlanBuildOptions, build_plan_with_schema_and_options};
 
@@ -59,11 +59,19 @@ fn indexed_stats() -> TableStats {
     stats
 }
 
+/// The leading scan's recorded delivery: the property, with ` desc` after it for a descending one.
 fn scan_intent(plan: &PhysicalPlan) -> Option<Option<String>> {
     match plan.ops().first() {
         Some(PlanOp::IndexScan {
             ordered_by_sort, ..
-        }) => Some(ordered_by_sort.as_ref().map(ToString::to_string)),
+        }) => Some(
+            ordered_by_sort
+                .as_ref()
+                .map(|delivery| match delivery.order {
+                    KeyOrder::Ascending => delivery.property.to_string(),
+                    KeyOrder::Descending => format!("{} desc", delivery.property),
+                }),
+        ),
         _ => None,
     }
 }
@@ -124,11 +132,19 @@ fn prefix_anchor_elides_sort() {
 // ─── Ineligible shapes keep an unconditional Sort and no intent ────────────────
 
 #[test]
-fn desc_direction_stays_ineligible() {
+fn desc_direction_elides_sort_without_limit() {
     let input = "MATCH (v:User) WHERE v.p >= 10 RETURN v ORDER BY v.p DESC";
     let plan = plan_with_stats(input, &indexed_stats());
-    assert_eq!(scan_intent(&plan), Some(None));
-    assert!(has_unconditional_sort(&plan));
+    assert_eq!(scan_intent(&plan), Some(Some("p desc".into())));
+    assert!(!has_unconditional_sort(&plan));
+}
+
+#[test]
+fn desc_direction_keeps_sort_for_topk_when_limit_present() {
+    let input = "MATCH (v:User) WHERE v.p >= 10 RETURN v ORDER BY v.p DESCENDING LIMIT 10";
+    let plan = plan_with_stats(input, &indexed_stats());
+    assert_eq!(scan_intent(&plan), Some(Some("p desc".into())));
+    assert!(has_topk(&plan));
 }
 
 #[test]
@@ -190,12 +206,22 @@ fn explain_shows_ordered_intent_on_eligible_scan() {
 }
 
 #[test]
-fn explain_shows_no_order_marker_for_ineligible_scan() {
+fn explain_shows_descending_intent_on_eligible_scan() {
     let input = "MATCH (v:User) WHERE v.p >= 10 RETURN v ORDER BY v.p DESC LIMIT 20";
     let explained = explain_plan(&plan_with_stats(input, &indexed_stats()));
     assert!(
+        explained.contains("[ordered desc by p]"),
+        "explain must pin descending delivery: {explained}"
+    );
+}
+
+#[test]
+fn explain_shows_no_order_marker_for_ineligible_scan() {
+    let input = "MATCH (v:User) WHERE v.p >= 10 RETURN v ORDER BY v.p DESC, v.name LIMIT 20";
+    let explained = explain_plan(&plan_with_stats(input, &indexed_stats()));
+    assert!(
         !explained.contains("[ordered"),
-        "DESC must not claim ordered delivery: {explained}"
+        "a two-key sort must not claim ordered delivery: {explained}"
     );
 }
 

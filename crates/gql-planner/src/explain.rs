@@ -275,7 +275,14 @@ fn format_op(op: &PlanOp) -> String {
             ordered_by_sort,
         } => {
             let ordered = match ordered_by_sort {
-                Some(prop) => format!(" [ordered asc by {prop}]"),
+                Some(Delivery {
+                    property,
+                    order: KeyOrder::Ascending,
+                }) => format!(" [ordered asc by {property}]"),
+                Some(Delivery {
+                    property,
+                    order: KeyOrder::Descending,
+                }) => format!(" [ordered desc by {property}]"),
                 None => String::new(),
             };
             format!(

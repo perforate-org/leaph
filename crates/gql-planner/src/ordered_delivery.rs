@@ -2,7 +2,8 @@
 //!
 //! When a query sorts by the exact property its driving index anchor scans
 //! (`MATCH (v:X) WHERE v.p >= 10 RETURN v ORDER BY v.p`), the posting stream already
-//! yields rows in ascending encoded-key order and no `Sort` work is needed. This module
+//! yields rows in ascending encoded-key order, or, read from its far end, descending
+//! (`ORDER BY v.p DESC`), and no `Sort` work is needed. This module
 //! owns the single eligibility proof for that delivery contract:
 //!
 //! - [`index_ordered_delivery_candidate`] is the planner-side shape proof run once at
@@ -14,17 +15,18 @@
 //!   bound before them; both proofs share this one classification.
 //!
 //! Eligibility contract: exactly one sort item whose expression
-//! is a bare `PropertyAccess(var, p)` with ASC direction; a driving vertex anchor on the
+//! is a bare `PropertyAccess(var, p)`, ASC or DESC; a driving vertex anchor on the
 //! same `var`+`p` among equality | IN | range | prefix bounds; `var` bound by the leading
 //! scan; and only order-preserving operators between that scan and the sort site.
 //! `null_order` annotations are accepted and vacuous: the sparse-posting invariant means
-//! every delivered row carries `p`. DESC, multi-key sorts, and edge-side sorts are out of
-//! scope and keep their `Sort`/`TopK`.
+//! every delivered row carries `p`. A DESC delivery reverses the ascending one whole, so an
+//! `IN`-list union's blocks and each tie group come out in reverse too. Multi-key sorts and
+//! edge-side sorts are out of scope and keep their `Sort`/`TopK`.
 
 use leaph_gql::ast::{CmpOp, OrderByClause, SortDirection};
 
 use crate::anchor::extract_property_access;
-use crate::plan::{PlanOp, ScanValue, Str};
+use crate::plan::{Delivery, KeyOrder, PlanOp, ScanValue, Str};
 
 /// True when executing `op` cannot reorder rows bound by the operators before it:
 /// row-local reshaping only. Any operator not classified here must fail the ordered-
@@ -43,17 +45,18 @@ pub fn op_preserves_leading_row_order(op: &PlanOp) -> bool {
     )
 }
 
-/// The single ascending bare-property key of `order_by`, if the clause has exactly one
-/// item shaped `(var).(property)` with ASC direction. `null_order` is accepted as vacuous.
-fn ascending_single_property_key(order_by: &OrderByClause) -> Option<(String, String)> {
+/// The single bare-property key of `order_by` and its direction, if the clause has exactly
+/// one item shaped `(var).(property)`. `null_order` is accepted as vacuous.
+fn single_property_key(order_by: &OrderByClause) -> Option<(String, String, KeyOrder)> {
     let [item] = order_by.items.as_slice() else {
         return None;
     };
-    match item.direction {
-        None | Some(SortDirection::Asc | SortDirection::Ascending) => {}
-        Some(SortDirection::Desc | SortDirection::Descending) => return None,
-    }
-    extract_property_access(&item.expr)
+    let order = match item.direction {
+        None | Some(SortDirection::Asc | SortDirection::Ascending) => KeyOrder::Ascending,
+        Some(SortDirection::Desc | SortDirection::Descending) => KeyOrder::Descending,
+    };
+    let (var, prop) = extract_property_access(&item.expr)?;
+    Some((var, prop, order))
 }
 
 /// Whether an `IndexScan` bound delivers rows in ascending encoded-key order of the
@@ -71,13 +74,13 @@ fn scan_bound_is_ordered(cmp: CmpOp, value: &ScanValue) -> bool {
 }
 
 /// Planner-side proof that the pipeline prefix `ops` (everything before the sort site)
-/// delivers rows globally ascending by `order_by`'s single key. Returns the proven
-/// `(variable, property)` so the caller can record the intent on the leading scan.
+/// can deliver rows globally ordered by `order_by`'s single key. Returns the proven variable
+/// and delivery so the caller can record the intent on the leading scan.
 pub fn index_ordered_delivery_candidate(
     ops: &[PlanOp],
     order_by: &OrderByClause,
-) -> Option<(Str, Str)> {
-    let (var, prop) = ascending_single_property_key(order_by)?;
+) -> Option<(Str, Delivery)> {
+    let (var, prop, order) = single_property_key(order_by)?;
     let (first, rest) = ops.split_first()?;
     let PlanOp::IndexScan {
         variable,
@@ -98,7 +101,13 @@ pub fn index_ordered_delivery_candidate(
     if !rest.iter().all(op_preserves_leading_row_order) {
         return None;
     }
-    Some((variable.clone(), property.clone()))
+    Some((
+        variable.clone(),
+        Delivery {
+            property: property.clone(),
+            order,
+        },
+    ))
 }
 
 /// Executor-side gate for consuming ordered delivery from `ops` (the executed slice up
@@ -109,13 +118,13 @@ pub fn index_ordered_delivery_candidate(
 pub fn index_ordered_delivery_active(
     ops: &[PlanOp],
     order_by: &OrderByClause,
-) -> Option<(Str, Str)> {
-    let (var, prop) = index_ordered_delivery_candidate(ops, order_by)?;
+) -> Option<(Str, Delivery)> {
+    let (var, delivery) = index_ordered_delivery_candidate(ops, order_by)?;
     match ops.first() {
         Some(PlanOp::IndexScan {
             ordered_by_sort: Some(delivered),
             ..
-        }) if delivered.as_ref() == prop.as_ref() => Some((var, prop)),
+        }) if *delivered == delivery => Some((var, delivery)),
         _ => None,
     }
 }
@@ -123,19 +132,19 @@ pub fn index_ordered_delivery_active(
 /// Record ordered-delivery intent on the leading [`PlanOp::IndexScan`] after
 /// [`index_ordered_delivery_candidate`] proved it. Returns false when the leading op is
 /// not an `IndexScan` (caller must then treat the plan as ineligible).
-pub fn mark_leading_index_scan_ordered(ops: &mut [PlanOp], property: Str) -> bool {
+pub fn mark_leading_index_scan_ordered(ops: &mut [PlanOp], delivery: Delivery) -> bool {
     let Some(PlanOp::IndexScan {
         ordered_by_sort, ..
     }) = ops.first_mut()
     else {
         return false;
     };
-    *ordered_by_sort = Some(property);
+    *ordered_by_sort = Some(delivery);
     true
 }
 
 /// Emit the ORDER BY site for a pipeline whose prefix `ops` may already deliver rows in
-/// ascending key order.
+/// key order, either way.
 ///
 /// Eligible pipelines record the intent on the leading scan. When a `LIMIT`/`OFFSET`
 /// follows (`limited`), the `Sort` op is still pushed so the existing Sort+Limit → `TopK`
@@ -152,8 +161,8 @@ pub fn emit_sort_or_mark_ordered_delivery(
     order_by: OrderByClause,
     limited: bool,
 ) {
-    if let Some((_, property)) = index_ordered_delivery_candidate(ops, &order_by)
-        && mark_leading_index_scan_ordered(ops, property)
+    if let Some((_, delivery)) = index_ordered_delivery_candidate(ops, &order_by)
+        && mark_leading_index_scan_ordered(ops, delivery)
     {
         if limited {
             ops.push(PlanOp::Sort { order_by });
@@ -169,7 +178,6 @@ mod tests {
     use leaph_gql::Value;
     use leaph_gql::ast::ExprKind;
     use leaph_gql::token::Span;
-    use std::rc::Rc;
 
     fn order_by(expr: leaph_gql::ast::Expr, direction: Option<SortDirection>) -> OrderByClause {
         OrderByClause {
@@ -212,15 +220,41 @@ mod tests {
         let ops = vec![index_scan("v", "p", CmpOp::Ge), filter()];
         assert_eq!(
             index_ordered_delivery_candidate(&ops, &order_by(prop_access("v", "p"), None)),
-            Some((Str::from("v"), Str::from("p")))
+            Some((Str::from("v"), ascending("p")))
+        );
+    }
+
+    fn ascending(property: &str) -> Delivery {
+        Delivery {
+            property: Str::from(property),
+            order: KeyOrder::Ascending,
+        }
+    }
+
+    #[test]
+    fn candidate_accepts_desc_direction_as_a_descending_delivery() {
+        let ops = vec![index_scan("v", "p", CmpOp::Ge)];
+        assert_eq!(
+            index_ordered_delivery_candidate(
+                &ops,
+                &order_by(prop_access("v", "p"), Some(SortDirection::Desc))
+            ),
+            Some((
+                Str::from("v"),
+                Delivery {
+                    property: Str::from("p"),
+                    order: KeyOrder::Descending,
+                }
+            ))
         );
     }
 
     #[test]
-    fn candidate_rejects_desc_direction() {
-        let ops = vec![index_scan("v", "p", CmpOp::Ge)];
+    fn active_requires_the_recorded_direction() {
+        let mut ops = vec![index_scan("v", "p", CmpOp::Ge)];
+        assert!(mark_leading_index_scan_ordered(&mut ops, ascending("p")));
         assert_eq!(
-            index_ordered_delivery_candidate(
+            index_ordered_delivery_active(
                 &ops,
                 &order_by(prop_access("v", "p"), Some(SortDirection::Desc))
             ),
@@ -319,16 +353,16 @@ mod tests {
             index_ordered_delivery_active(&ops, &order_by(prop_access("v", "p"), None)),
             None
         );
-        assert!(mark_leading_index_scan_ordered(&mut ops, Rc::from("p")));
+        assert!(mark_leading_index_scan_ordered(&mut ops, ascending("p")));
         assert_eq!(
             index_ordered_delivery_active(&ops, &order_by(prop_access("v", "p"), None)),
-            Some((Str::from("v"), Str::from("p")))
+            Some((Str::from("v"), ascending("p")))
         );
     }
 
     #[test]
     fn mark_fails_closed_without_leading_index_scan() {
         let mut ops = vec![filter()];
-        assert!(!mark_leading_index_scan_ordered(&mut ops, Rc::from("p")));
+        assert!(!mark_leading_index_scan_ordered(&mut ops, ascending("p")));
     }
 }
