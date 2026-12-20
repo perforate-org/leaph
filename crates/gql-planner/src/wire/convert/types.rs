@@ -88,6 +88,9 @@ pub enum PlanOpWire {
         far_group_var: Option<String>,
         path_var: Option<String>,
         emit_path_binding: bool,
+        /// Ordered-delivery intent: deliver each source's edges in this edge property's order,
+        /// and which way; `None` keeps the unordered contract.
+        ordered_by: Option<(String, KeyOrder)>,
     },
     ExpandFilter {
         src: String,

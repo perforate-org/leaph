@@ -1110,6 +1110,7 @@ mod tests {
                 far_group_var: None,
                 path_var: None,
                 emit_path_binding: false,
+                ordered_by: None,
             },
         ];
         apply_node_property_projections(&mut ops);
@@ -1247,6 +1248,7 @@ mod tests {
                 far_group_var: None,
                 path_var: None,
                 emit_path_binding: false,
+                ordered_by: None,
             },
             PlanOp::Expand {
                 src: "b".into(),
@@ -1267,6 +1269,7 @@ mod tests {
                 far_group_var: None,
                 path_var: None,
                 emit_path_binding: false,
+                ordered_by: None,
             },
             PlanOp::Project {
                 columns: vec![crate::plan::ProjectColumn {

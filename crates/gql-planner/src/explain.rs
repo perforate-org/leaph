@@ -228,6 +228,21 @@ pub fn explain_plan(plan: &PhysicalPlan) -> String {
     out
 }
 
+/// An ordered-delivery intent as EXPLAIN shows it: ` [ordered asc by p]`, or nothing.
+fn format_delivery(delivery: Option<&Delivery>) -> String {
+    match delivery {
+        Some(Delivery {
+            property,
+            order: KeyOrder::Ascending,
+        }) => format!(" [ordered asc by {property}]"),
+        Some(Delivery {
+            property,
+            order: KeyOrder::Descending,
+        }) => format!(" [ordered desc by {property}]"),
+        None => String::new(),
+    }
+}
+
 fn format_property_projection(names: Option<&[Str]>) -> String {
     match names {
         None => String::new(),
@@ -274,17 +289,7 @@ fn format_op(op: &PlanOp) -> String {
             property_projection,
             ordered_by_sort,
         } => {
-            let ordered = match ordered_by_sort {
-                Some(Delivery {
-                    property,
-                    order: KeyOrder::Ascending,
-                }) => format!(" [ordered asc by {property}]"),
-                Some(Delivery {
-                    property,
-                    order: KeyOrder::Descending,
-                }) => format!(" [ordered desc by {property}]"),
-                None => String::new(),
-            };
+            let ordered = format_delivery(ordered_by_sort.as_ref());
             format!(
                 "IndexScan({}, {} {} {}){}{}",
                 variable,
@@ -427,6 +432,7 @@ fn format_op(op: &PlanOp) -> String {
             edge_property_projection,
             dst_property_projection,
             hop_aux_binding,
+            ordered_by,
             ..
         } => {
             let arrow = format_direction(direction);
@@ -455,7 +461,7 @@ fn format_op(op: &PlanOp) -> String {
                 .map(|v| format!(" hopAux={v}"))
                 .unwrap_or_default();
             format!(
-                "Expand({} {}[{}{}]{} {}{}{}{}{}{})",
+                "Expand({} {}[{}{}]{} {}{}{}{}{}{}){}",
                 src,
                 arrow.0,
                 edge,
@@ -466,7 +472,8 @@ fn format_op(op: &PlanOp) -> String {
                 idx,
                 edge_pp,
                 dst_pp,
-                hop_aux_pp
+                hop_aux_pp,
+                format_delivery(ordered_by.as_ref())
             )
         }
 

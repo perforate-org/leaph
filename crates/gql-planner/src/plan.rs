@@ -703,6 +703,12 @@ pub enum PlanOp {
         path_var: Option<Str>,
         /// When false, the executor skips materializing `path_var` (if present).
         emit_path_binding: bool,
+        /// Ordered-delivery intent: when set, each source row's edges may be delivered in
+        /// `edge.<property>` order, so an executor holding a per-vertex edge index on this label,
+        /// direction and property reads only the top of each source's range. A `Sort`/`TopK`
+        /// always follows, so an executor without such an index expands as usual. Only
+        /// [`crate::ordered_delivery`] sets it.
+        ordered_by: Option<Delivery>,
     },
 
     /// Fused Expand + property filter on the destination node (`EVFusion`).
@@ -2501,6 +2507,7 @@ mod property_uses_tests {
                 far_group_var: None,
                 path_var: None,
                 emit_path_binding: false,
+                ordered_by: None,
             },
             PlanOp::Filter {
                 condition: Expr::new(ExprKind::Compare {

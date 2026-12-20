@@ -455,6 +455,7 @@ pub(super) fn plan_path_term(
                                 far_group_var: None,
                                 path_var: path_var_binding,
                                 emit_path_binding,
+                                ordered_by: None,
                             });
                             bound_node_vars.insert(dst_var.clone());
                             path_bound_node_vars.insert(dst_var.clone());
@@ -541,6 +542,7 @@ pub(super) fn plan_path_term(
                             far_group_var: Some(far_group_var),
                             path_var: path_var_binding,
                             emit_path_binding,
+                            ordered_by: None,
                         });
                     } else {
                         ops.push(PlanOp::ExpandFilter {

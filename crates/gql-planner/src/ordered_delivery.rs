@@ -20,10 +20,19 @@
 //! scan; and only order-preserving operators between that scan and the sort site.
 //! `null_order` annotations are accepted and vacuous: the sparse-posting invariant means
 //! every delivered row carries `p`. A DESC delivery reverses the ascending one whole, so an
-//! `IN`-list union's blocks and each tie group come out in reverse too. Multi-key sorts and
-//! edge-side sorts are out of scope and keep their `Sort`/`TopK`.
+//! `IN`-list union's blocks and each tie group come out in reverse too. Multi-key sorts are out
+//! of scope and keep their `Sort`/`TopK`.
+//!
+//! An edge-side sort under a limit (`ORDER BY e.p DESC LIMIT n`, `e` bound by a one-hop
+//! fixed-label `Expand`) gets a weaker, per-source contract instead:
+//! [`expand_ordered_delivery_candidate`] proves it and the intent goes on that `Expand`. Rows of
+//! different sources interleave, so the `Sort`/`TopK` always stays; an executor holding a
+//! per-vertex edge index for the label, direction and property reads each source's edges in
+//! order and stops once the `TopK` cannot keep more of them, and one without such an index
+//! expands as usual.
 
 use leaph_gql::ast::{CmpOp, OrderByClause, SortDirection};
+use leaph_gql::types::EdgeDirection;
 
 use crate::anchor::extract_property_access;
 use crate::plan::{Delivery, KeyOrder, PlanOp, ScanValue, Str};
@@ -143,6 +152,77 @@ pub fn mark_leading_index_scan_ordered(ops: &mut [PlanOp], delivery: Delivery) -
     true
 }
 
+/// Whether an `Expand` can deliver each source's edges in the order of one edge property: a
+/// single fixed label, one hop, one direction, and no other edge-side probe choosing the edges.
+fn expand_can_deliver_ordered(op: &PlanOp) -> bool {
+    matches!(
+        op,
+        PlanOp::Expand {
+            label: Some(_),
+            label_expr: None,
+            var_len: None,
+            indexed_edge_equality: None,
+            direction: EdgeDirection::PointingRight
+                | EdgeDirection::PointingLeft
+                | EdgeDirection::Undirected,
+            ..
+        }
+    )
+}
+
+/// Planner-side proof that the `Expand` binding the sort key's edge variable can deliver each
+/// source row's edges in that key's order: `ORDER BY e.p` with one key, `e` bound by a
+/// one-hop fixed-label `Expand`, and only row-local operators after it. Rows of different
+/// sources still interleave, so the `Sort`/`TopK` stays; the gain is that an executor with a
+/// per-vertex edge index stops reading each source after the rows the `TopK` can keep.
+/// Returns the `Expand`'s position and the delivery.
+pub fn expand_ordered_delivery_candidate(
+    ops: &[PlanOp],
+    order_by: &OrderByClause,
+) -> Option<(usize, Delivery)> {
+    let (var, prop, order) = single_property_key(order_by)?;
+    let at = ops.iter().rposition(
+        |op| matches!(op, PlanOp::Expand { edge, .. } if edge.as_ref() == var.as_str()),
+    )?;
+    let (expand, rest) = ops[at..].split_first()?;
+    if !expand_can_deliver_ordered(expand) || !rest.iter().all(op_preserves_leading_row_order) {
+        return None;
+    }
+    Some((
+        at,
+        Delivery {
+            property: prop.into(),
+            order,
+        },
+    ))
+}
+
+/// Executor-side gate for per-source ordered delivery from `ops` (the executed slice up to a
+/// `TopK` site): the candidate proof plus the recorded intent on that `Expand`. Returns the
+/// `Expand`'s position and the delivery.
+#[must_use]
+pub fn expand_ordered_delivery_active(
+    ops: &[PlanOp],
+    order_by: &OrderByClause,
+) -> Option<(usize, Delivery)> {
+    let (at, delivery) = expand_ordered_delivery_candidate(ops, order_by)?;
+    match ops.get(at) {
+        Some(PlanOp::Expand {
+            ordered_by: Some(delivered),
+            ..
+        }) if *delivered == delivery => Some((at, delivery)),
+        _ => None,
+    }
+}
+
+/// Record per-source ordered-delivery intent on the `Expand` at `at` after
+/// [`expand_ordered_delivery_candidate`] proved it.
+fn mark_expand_ordered(ops: &mut [PlanOp], at: usize, delivery: Delivery) {
+    if let Some(PlanOp::Expand { ordered_by, .. }) = ops.get_mut(at) {
+        *ordered_by = Some(delivery);
+    }
+}
+
 /// Emit the ORDER BY site for a pipeline whose prefix `ops` may already deliver rows in
 /// key order, either way.
 ///
@@ -168,6 +248,10 @@ pub fn emit_sort_or_mark_ordered_delivery(
             ops.push(PlanOp::Sort { order_by });
         }
         return;
+    }
+    // Only a limit gains from per-source order: it lets each source stop early.
+    if limited && let Some((at, delivery)) = expand_ordered_delivery_candidate(ops, &order_by) {
+        mark_expand_ordered(ops, at, delivery);
     }
     ops.push(PlanOp::Sort { order_by });
 }
@@ -358,6 +442,63 @@ mod tests {
             index_ordered_delivery_active(&ops, &order_by(prop_access("v", "p"), None)),
             Some((Str::from("v"), ascending("p")))
         );
+    }
+
+    fn expand(edge: &str, label: Option<&str>) -> PlanOp {
+        PlanOp::Expand {
+            src: "u".into(),
+            edge: edge.into(),
+            dst: "p".into(),
+            direction: EdgeDirection::PointingRight,
+            label: label.map(Into::into),
+            label_expr: None,
+            var_len: None,
+            indexed_edge_equality: None,
+            edge_inline_property_predicate: None,
+            edge_inline_vector_predicate: None,
+            edge_property_projection: None,
+            dst_property_projection: None,
+            hop_aux_binding: None,
+            emit_edge_binding: true,
+            near_group_var: None,
+            far_group_var: None,
+            path_var: None,
+            emit_path_binding: false,
+            ordered_by: None,
+        }
+    }
+
+    #[test]
+    fn expand_candidate_needs_the_keyed_edge_last_and_active_needs_the_mark() {
+        let desc = order_by(prop_access("r", "at"), Some(SortDirection::Desc));
+        let at_desc = Delivery {
+            property: "at".into(),
+            order: KeyOrder::Descending,
+        };
+        let mut ops = vec![
+            index_scan("u", "id", CmpOp::Eq),
+            expand("r", Some("POSTED")),
+            filter(),
+        ];
+        assert_eq!(
+            expand_ordered_delivery_candidate(&ops, &desc),
+            Some((1, at_desc.clone()))
+        );
+        assert_eq!(expand_ordered_delivery_active(&ops, &desc), None);
+        mark_expand_ordered(&mut ops, 1, at_desc.clone());
+        assert_eq!(
+            expand_ordered_delivery_active(&ops, &desc),
+            Some((1, at_desc))
+        );
+
+        let after = vec![
+            index_scan("u", "id", CmpOp::Eq),
+            expand("r", Some("POSTED")),
+            expand("t", Some("TAGGED")),
+        ];
+        assert_eq!(expand_ordered_delivery_candidate(&after, &desc), None);
+        let unlabelled = vec![index_scan("u", "id", CmpOp::Eq), expand("r", None)];
+        assert_eq!(expand_ordered_delivery_candidate(&unlabelled, &desc), None);
     }
 
     #[test]

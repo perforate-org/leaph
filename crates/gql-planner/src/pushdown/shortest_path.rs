@@ -558,6 +558,7 @@ mod tests {
             far_group_var: None,
             path_var: None,
             emit_path_binding: false,
+            ordered_by: None,
         }
     }
 

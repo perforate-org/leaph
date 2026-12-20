@@ -207,6 +207,7 @@ impl<'a> Decoder<'a> {
                 far_group_var,
                 path_var,
                 emit_path_binding,
+                ordered_by,
             } => PlanOp::Expand {
                 src: rc_str(src),
                 edge: rc_str(edge),
@@ -230,6 +231,10 @@ impl<'a> Decoder<'a> {
                 far_group_var: opt_rc_str(far_group_var),
                 path_var: opt_rc_str(path_var),
                 emit_path_binding: *emit_path_binding,
+                ordered_by: ordered_by.as_ref().map(|(property, order)| Delivery {
+                    property: rc_str(property),
+                    order: *order,
+                }),
             },
             PlanOpWire::ExpandFilter {
                 src,
