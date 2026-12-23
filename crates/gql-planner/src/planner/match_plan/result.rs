@@ -346,16 +346,12 @@ fn plan_return(ret: &ReturnStatement, ops: &mut Vec<PlanOp>) {
                 ops.push(PlanOp::Project { columns, distinct });
             }
 
-            // Expand return aliases in ORDER BY so that sorting can run on graph bindings
-            // before the late-projection optimization moves `Project` after `Sort`/`TopK`.
-            // Aggregation paths keep aliases because the sort runs on aggregate/result rows.
-            let order_by = if is_aggregate {
-                order_by.clone()
-            } else {
-                order_by
-                    .as_ref()
-                    .map(|ob| rewrite_order_by_with_return_aliases(ob, &aliases))
-            };
+            // Expand return aliases in ORDER BY so that sorting can run on graph bindings, or on
+            // aggregate rows, before the late-projection optimization moves `Project` after
+            // `Sort`/`TopK`: nothing has bound the aliases by then.
+            let order_by = order_by
+                .as_ref()
+                .map(|ob| rewrite_order_by_with_return_aliases(ob, &aliases));
 
             if let Some(ob) = order_by {
                 // Aggregate paths sort aggregate/result rows rather than graph bindings,
@@ -470,8 +466,8 @@ fn plan_select(
         });
     }
 
-    // Expand SELECT aliases into ORDER BY sort keys on graph bindings, except for
-    // aggregation paths where sorting runs on aggregate/result rows.
+    // Expand SELECT aliases into ORDER BY sort keys, on graph bindings or, on aggregation
+    // paths, on aggregate rows.
     let mut sort_on_graph_bindings = items.is_some() && group_by.is_none();
     let order_by = if let Some(items) = items {
         let aliases = return_aliases(items);
@@ -479,12 +475,10 @@ fn plan_select(
             group_by.is_some() || items.iter().any(|item| expr_contains_aggregate(&item.expr));
         if is_aggregate {
             sort_on_graph_bindings = false;
-            order_by.clone()
-        } else {
-            order_by
-                .as_ref()
-                .map(|ob| rewrite_order_by_with_return_aliases(ob, &aliases))
         }
+        order_by
+            .as_ref()
+            .map(|ob| rewrite_order_by_with_return_aliases(ob, &aliases))
     } else {
         order_by.clone()
     };
