@@ -21,7 +21,10 @@ const FRACTION_TOLERANCE: f64 = 1e-9;
 
 /// Why an aggregate has no value.
 #[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "every host maps each cause to its own error and must notice a new one"
+)]
 pub enum AggregateError {
     /// Adding or dividing the operands failed.
     Arithmetic(ExprEvaluationError),

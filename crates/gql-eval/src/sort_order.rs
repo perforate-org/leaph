@@ -43,6 +43,46 @@ impl SortKey {
             null_order,
         }
     }
+
+    /// The order of two values of this key: `NULL` sorts last ascending and first descending
+    /// unless the query says otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Incomparable`] for two non-null values of kinds that do not compare.
+    pub fn compare(self, left: &Value, right: &Value) -> Result<Ordering, Incomparable> {
+        let descending = matches!(
+            self.direction,
+            Some(SortDirection::Desc | SortDirection::Descending)
+        );
+        let nulls_first = match self.null_order {
+            Some(NullOrder::First) => true,
+            Some(NullOrder::Last) => false,
+            None => descending,
+        };
+        let null_side = |null_first: bool| {
+            if null_first {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            }
+        };
+        match (left == &Value::Null, right == &Value::Null) {
+            (true, true) => return Ok(Ordering::Equal),
+            (true, false) => return Ok(null_side(nulls_first)),
+            (false, true) => return Ok(null_side(nulls_first).reverse()),
+            (false, false) => {}
+        }
+        let ordering = compare_values(left, right).ok_or_else(|| Incomparable {
+            left: left.clone(),
+            right: right.clone(),
+        })?;
+        Ok(if descending {
+            ordering.reverse()
+        } else {
+            ordering
+        })
+    }
 }
 
 impl From<&SortItem> for SortKey {
@@ -63,57 +103,12 @@ pub fn compare_sort_keys(
     order: &[SortKey],
 ) -> Result<Ordering, Incomparable> {
     for ((left, right), key) in left.iter().zip(right).zip(order) {
-        let ordering = compare_sort_values(left, right, key.direction, key.null_order)?;
+        let ordering = key.compare(left, right)?;
         if ordering != Ordering::Equal {
             return Ok(ordering);
         }
     }
     Ok(Ordering::Equal)
-}
-
-/// The order of two values of one sort key: `NULL` sorts last ascending and first descending
-/// unless `null_order` says otherwise.
-///
-/// # Errors
-///
-/// Returns [`Incomparable`] for two non-null values of kinds that do not compare.
-pub fn compare_sort_values(
-    left: &Value,
-    right: &Value,
-    direction: Option<SortDirection>,
-    null_order: Option<NullOrder>,
-) -> Result<Ordering, Incomparable> {
-    let descending = matches!(
-        direction,
-        Some(SortDirection::Desc | SortDirection::Descending)
-    );
-    let nulls_first = match null_order {
-        Some(NullOrder::First) => true,
-        Some(NullOrder::Last) => false,
-        None => descending,
-    };
-    let null_side = |null_first: bool| {
-        if null_first {
-            Ordering::Less
-        } else {
-            Ordering::Greater
-        }
-    };
-    match (left == &Value::Null, right == &Value::Null) {
-        (true, true) => return Ok(Ordering::Equal),
-        (true, false) => return Ok(null_side(nulls_first)),
-        (false, true) => return Ok(null_side(nulls_first).reverse()),
-        (false, false) => {}
-    }
-    let ordering = compare_values(left, right).ok_or_else(|| Incomparable {
-        left: left.clone(),
-        right: right.clone(),
-    })?;
-    Ok(if descending {
-        ordering.reverse()
-    } else {
-        ordering
-    })
 }
 
 /// Sorts `items` stably by `compare`, failing with the first error `compare` returns.
@@ -196,15 +191,15 @@ mod tests {
         let null = Value::Null;
         let one = Value::Int64(1);
         assert_eq!(
-            compare_sort_values(&null, &one, None, None),
+            SortKey::new(None, None).compare(&null, &one),
             Ok(Ordering::Greater)
         );
         assert_eq!(
-            compare_sort_values(&null, &one, Some(SortDirection::Desc), None),
+            SortKey::new(Some(SortDirection::Desc), None).compare(&null, &one),
             Ok(Ordering::Less)
         );
         assert_eq!(
-            compare_sort_values(&one, &null, None, Some(NullOrder::First)),
+            SortKey::new(None, Some(NullOrder::First)).compare(&one, &null),
             Ok(Ordering::Greater)
         );
     }
@@ -212,12 +207,8 @@ mod tests {
     #[test]
     fn descending_reverses_values() {
         assert_eq!(
-            compare_sort_values(
-                &Value::Int64(1),
-                &Value::Int64(2),
-                Some(SortDirection::Descending),
-                None
-            ),
+            SortKey::new(Some(SortDirection::Descending), None)
+                .compare(&Value::Int64(1), &Value::Int64(2)),
             Ok(Ordering::Greater)
         );
     }
@@ -258,9 +249,38 @@ mod tests {
             Value::Text("a".into()),
             Value::Int64(1),
         ];
-        let sorted = try_sort_by(keys, |left, right| {
-            compare_sort_values(left, right, None, None)
-        });
+        let sorted = try_sort_by(keys, |left, right| SortKey::default().compare(left, right));
         assert!(sorted.is_err());
+    }
+
+    #[test]
+    fn an_explicit_null_order_outranks_the_direction() {
+        for direction in [None, Some(SortDirection::Asc), Some(SortDirection::Desc)] {
+            for (null_order, expected) in [
+                (NullOrder::First, Ordering::Less),
+                (NullOrder::Last, Ordering::Greater),
+            ] {
+                let key = SortKey::new(direction, Some(null_order));
+                assert_eq!(key.compare(&Value::Null, &Value::Int64(1)), Ok(expected));
+                assert_eq!(
+                    key.compare(&Value::Int64(1), &Value::Null),
+                    Ok(expected.reverse())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_key_that_differs_decides() {
+        let order = [
+            SortKey::default(),
+            SortKey::new(Some(SortDirection::Desc), None),
+        ];
+        let compare = |left: [i64; 2], right: [i64; 2]| {
+            compare_sort_keys(&left.map(Value::Int64), &right.map(Value::Int64), &order)
+        };
+        assert_eq!(compare([1, 10], [2, 1]), Ok(Ordering::Less));
+        assert_eq!(compare([1, 10], [1, 1]), Ok(Ordering::Less));
+        assert_eq!(compare([1, 1], [1, 1]), Ok(Ordering::Equal));
     }
 }
