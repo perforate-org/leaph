@@ -403,11 +403,10 @@ pub fn build_block_plan_with_schema_and_options(
                 distinct: false,
             });
         } else {
-            // Without YIELD the NEXT statement inherits every typed binding from the
-            // previous statement, but the prior RETURN/SELECT projection may have
-            // dropped non-returned variables from the physical row.  Re-insert those
-            // graph bindings as hidden columns so the chained statement can still
-            // resolve vertex/edge endpoints without recreating them.
+            // Ahead of a write, the NEXT statement may name graph bindings that the prior
+            // RETURN/SELECT projection dropped from the physical row.  Re-insert those that
+            // its scope holds as hidden columns, so the chained statement can still resolve
+            // vertex/edge endpoints without recreating them.
             let next_index = index_for_next(&block.next, next);
             if let Some(next_kinds) = binding_kinds.get(next_index) {
                 let hidden = statement_boundary_hidden_variables(next_kinds);
@@ -1118,39 +1117,40 @@ fn statement_boundary_hidden_variables(
         .collect()
 }
 
-/// Patch the last projection-like operator at the end of the accumulated plan so
-/// that typed graph bindings needed by the next statement are not dropped from
-/// the physical row.  This preserves vertex/edge identity across NEXT without
-/// converting the bindings to plain `Value`.
+/// Patch the last projection-like operator of the accumulated plan, behind which there may be only
+/// a sort or a limit, so that typed graph bindings needed by the next statement are not dropped
+/// from the physical row.  This preserves vertex/edge identity across NEXT without converting the
+/// bindings to plain `Value`.
+///
+/// `hidden` never holds a binding across a result that is distinct or grouped: see
+/// [`infer_statement_block_binding_kinds_with_schema`].
 fn extend_boundary_projection_with_hidden_variables(ops: &mut [PlanOp], hidden: &BTreeSet<String>) {
     if hidden.is_empty() {
         return;
     }
-    if let Some(last_op) = ops.last_mut() {
-        let columns = match last_op {
-            PlanOp::Project { columns, .. } | PlanOp::Materialize { columns, .. } => columns,
-            _ => return,
-        };
-        let existing: BTreeSet<String> = columns
-            .iter()
-            .filter_map(|col| {
-                if let ExprKind::Variable(var) = &col.expr.kind {
-                    Some(var.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        for var in hidden {
-            if existing.contains(var) {
-                continue;
-            }
-            columns.push(ProjectColumn {
-                expr: Expr::new(ExprKind::Variable(var.clone())),
-                alias: None,
-            });
-        }
-    }
+    let boundary = ops.iter_mut().rev().find(|op| {
+        !matches!(
+            op,
+            PlanOp::Sort { .. } | PlanOp::Limit { .. } | PlanOp::TopK { .. }
+        )
+    });
+    let Some(PlanOp::Project { columns, .. } | PlanOp::Materialize { columns, .. }) = boundary
+    else {
+        return;
+    };
+    let returned: BTreeSet<String> = columns
+        .iter()
+        .filter_map(|col| match (&col.alias, &col.expr.kind) {
+            (Some(alias), _) => Some(alias.to_string()),
+            (None, ExprKind::Variable(var)) => Some(var.clone()),
+            (None, ExprKind::PropertyAccess { property, .. }) => Some(property.clone()),
+            (None, _) => None,
+        })
+        .collect();
+    columns.extend(hidden.difference(&returned).map(|var| ProjectColumn {
+        expr: Expr::new(ExprKind::Variable(var.clone())),
+        alias: None,
+    }));
 }
 
 fn index_for_next(nexts: &[NextStatement], current: &NextStatement) -> usize {

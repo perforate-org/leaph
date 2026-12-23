@@ -232,29 +232,34 @@ fn check_statement_block(env: &mut TypeEnv<'_>, block: &StatementBlock) {
     let mut prev_output_types = infer_statement_output_types(env, &block.first);
 
     for next in &block.next {
-        // If there are yield items, project only those columns into the next scope.
-        // Otherwise, all columns from the previous RETURN carry over.
-        let mut next_scope = RapidHashMap::default();
-        if let Some(ref yield_items) = next.yield_items {
-            for yi in yield_items {
-                let binding_name = yi.alias.as_deref().unwrap_or(&yi.name);
-                let ty = prev_output_types
-                    .iter()
-                    .find(|(name, _)| name == &yi.name)
-                    .map_or(Type::Unknown, |(_, t)| t.clone());
-                next_scope.insert(binding_name.to_string(), ty);
-            }
-        } else {
-            // No explicit yield → all columns pass through.
-            for (name, ty) in &prev_output_types {
-                next_scope.insert(name.clone(), ty.clone());
-            }
-        }
+        let next_scope = scope_after_next(&prev_output_types, next);
         env.replace_scope(next_scope);
 
         check_statement(env, &next.statement);
         prev_output_types = infer_statement_output_types(env, &next.statement);
     }
+}
+
+/// The scope a `NEXT` statement begins with, of the `outputs` of the statement before it: the
+/// columns its `YIELD` names, or all of them without one.
+fn scope_after_next(
+    outputs: &[(String, Type)],
+    next: &NextStatement,
+) -> RapidHashMap<String, Type> {
+    let Some(yield_items) = &next.yield_items else {
+        return outputs.iter().cloned().collect();
+    };
+    yield_items
+        .iter()
+        .map(|yi| {
+            let binding_name = yi.alias.as_ref().unwrap_or(&yi.name);
+            let ty = outputs
+                .iter()
+                .find(|(name, _)| name == &yi.name)
+                .map_or(Type::Unknown, |(_, t)| t.clone());
+            (binding_name.clone(), ty)
+        })
+        .collect()
 }
 
 /// Infer the bindings visible to the next statement in a statement block.
@@ -264,10 +269,7 @@ fn infer_statement_output_types(env: &TypeEnv<'_>, stmt: &Statement) -> Vec<(Str
     match stmt {
         Statement::Query(cq) => infer_composite_query_return_types(env, cq),
         Statement::Insert(_) | Statement::Set(_) | Statement::Remove(_) | Statement::Delete(_) => {
-            env.bindings
-                .iter()
-                .map(|(name, ty)| (name.clone(), ty.clone()))
-                .collect()
+            all_bindings(env)
         }
         _ => Vec::new(),
     }
@@ -286,38 +288,53 @@ fn infer_linear_query_return_types(
 ) -> Vec<(String, Type)> {
     match lq.result.as_ref() {
         Some(ResultStatement::Return(ret)) => infer_return_types(env, ret),
-        _ => Vec::new(),
+        Some(ResultStatement::Select(select)) => match &select.body {
+            SelectBody::Star { .. } => all_bindings(env),
+            SelectBody::Items { items, .. } => infer_item_types(env, items),
+        },
+        Some(ResultStatement::Finish) => Vec::new(),
+        // A write that returns nothing passes its rows on as they are.
+        None => all_bindings(env),
     }
 }
 
 fn infer_return_types(env: &TypeEnv<'_>, ret: &ReturnStatement) -> Vec<(String, Type)> {
     match &ret.body {
-        ReturnBody::Star => {
-            // RETURN * — all current bindings carry over.
-            env.bindings
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        }
+        ReturnBody::Star => all_bindings(env),
         #[cfg(feature = "cypher")]
         ReturnBody::NoBindings => Vec::new(),
-        ReturnBody::Items { items, .. } => items
-            .iter()
-            .map(|item| {
-                let name = item
-                    .alias
-                    .clone()
-                    .or_else(|| match &item.expr.kind {
-                        ExprKind::Variable(v) => Some(v.clone()),
-                        ExprKind::PropertyAccess { property, .. } => Some(property.clone()),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| "<expr>".to_string());
-                let ty = infer_expr(env, &item.expr);
-                (name, ty)
-            })
-            .collect(),
+        ReturnBody::Items { items, .. } => infer_item_types(env, items),
     }
+}
+
+/// Every binding of `env`: what `RETURN *` and `SELECT *` carry over.
+fn all_bindings(env: &TypeEnv<'_>) -> Vec<(String, Type)> {
+    env.bindings
+        .iter()
+        .map(|(name, ty)| (name.clone(), ty.clone()))
+        .collect()
+}
+
+/// The name of a result column whose expression gives it none.
+const UNNAMED: &str = "<expr>";
+
+fn infer_item_types(env: &TypeEnv<'_>, items: &[ReturnItem]) -> Vec<(String, Type)> {
+    items
+        .iter()
+        .map(|item| {
+            let name = item
+                .alias
+                .clone()
+                .or_else(|| match &item.expr.kind {
+                    ExprKind::Variable(v) => Some(v.clone()),
+                    ExprKind::PropertyAccess { property, .. } => Some(property.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| UNNAMED.to_string());
+            let ty = infer_expr(env, &item.expr);
+            (name, ty)
+        })
+        .collect()
 }
 
 fn check_statement(env: &mut TypeEnv<'_>, stmt: &Statement) {

@@ -31,7 +31,6 @@
     clippy::format_push_string,
     clippy::indexing_slicing,
     clippy::items_after_statements,
-    clippy::manual_let_else,
     clippy::match_same_arms,
     clippy::missing_panics_doc,
     clippy::needless_pass_by_value,
