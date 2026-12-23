@@ -5523,6 +5523,25 @@ fn test_topk_does_not_limit_the_rows_that_distinct_drops() {
 }
 
 #[test]
+fn test_a_grouped_result_is_sorted_by_what_its_aliases_stand_for() {
+    let by_alias = plan_query(
+        "MATCH (n:User) RETURN n.city AS city, count(*) AS c GROUP BY n.city ORDER BY c, city",
+    );
+    let written_out = plan_query(
+        "MATCH (n:User) RETURN n.city AS city, count(*) AS c GROUP BY n.city ORDER BY count(*), n.city",
+    );
+    let keys = |plan: &PhysicalPlan| -> Vec<Expr> {
+        let mut sorts = plan.ops().iter().filter_map(|op| match op {
+            PlanOp::Sort { order_by } => Some(order_by),
+            _ => None,
+        });
+        let sort = sorts.next().expect("the plan sorts");
+        sort.items.iter().map(|item| item.expr.clone()).collect()
+    };
+    assert_eq!(keys(&by_alias), keys(&written_out));
+}
+
+#[test]
 fn test_topk_annotation() {
     let plan = plan_query("MATCH (n:User) RETURN n.name ORDER BY n.name LIMIT 10");
     assert!(
