@@ -74,13 +74,10 @@ pub(super) fn plan_merge(
             annotations,
         },
     )?;
-    let matcher = match <[PlanOp; 1]>::try_from(found) {
-        Ok([PlanOp::OptionalMatch { sub_plan }]) => sub_plan,
-        _ => {
-            return Err(PlannerError::UnsupportedPattern(
-                "MERGE pattern did not plan as a single match".into(),
-            ));
-        }
+    let Ok([PlanOp::OptionalMatch { sub_plan: matcher }]) = <[PlanOp; 1]>::try_from(found) else {
+        return Err(PlannerError::UnsupportedPattern(
+            "MERGE pattern did not plan as a single match".into(),
+        ));
     };
 
     // The elements the row already binds are endpoints, not new elements.

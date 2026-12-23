@@ -79,6 +79,13 @@ fn statement_has_data_modification(stmt: &Statement) -> bool {
     flags.has_data_modification
 }
 
+/// Whether `stmt` alone [requires the write path](ProgramModificationFlags::requires_write_path).
+pub(crate) fn statement_requires_write_path(stmt: &Statement) -> bool {
+    let mut flags = ProgramModificationFlags::default();
+    walk_statement(stmt, &mut flags);
+    flags.requires_write_path()
+}
+
 fn walk_statement_block(block: &StatementBlock, flags: &mut ProgramModificationFlags) {
     for st in block.iter_statements() {
         walk_statement(st, flags);

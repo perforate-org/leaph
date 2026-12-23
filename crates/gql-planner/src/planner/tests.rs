@@ -240,6 +240,81 @@ fn next_insert_edge_without_yield_preserves_all_typed_bindings() {
     );
 }
 
+/// The names of the columns of the first projection of `input`'s plan.
+fn first_projection(input: &str) -> Vec<String> {
+    let plan = build_block_plan(&parse_block(input), None).expect("plan should build");
+    plan.ops
+        .iter()
+        .find_map(|op| match op {
+            PlanOp::Project { columns, .. } => Some(columns),
+            _ => None,
+        })
+        .expect("the first statement should project its result")
+        .iter()
+        .map(|column| match (&column.alias, &column.expr.kind) {
+            (Some(alias), _) => alias.to_string(),
+            (None, leaph_gql::ast::ExprKind::Variable(name)) => name.clone(),
+            (None, other) => panic!("unnamed column {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_read_after_next_sees_the_result_alone() {
+    for input in [
+        "MATCH (x)<-[:CALLS]-(z) RETURN DISTINCT z NEXT RETURN count(*) AS n",
+        "MATCH (x)<-[:CALLS]-(z) RETURN z NEXT RETURN count(*) AS n",
+        "MATCH (x)<-[:CALLS]-(z) RETURN z NEXT MATCH (z)<-[:CALLS]-(x) RETURN x",
+    ] {
+        assert_eq!(first_projection(input), ["z"], "{input}");
+    }
+    assert_eq!(
+        first_projection("MATCH (x)<-[:CALLS]-(z) RETURN z AS x NEXT RETURN count(*) AS n"),
+        ["x"]
+    );
+}
+
+#[test]
+fn a_binding_that_did_not_pass_next_is_matched_anew() {
+    let plan = build_block_plan(
+        &parse_block("MATCH (x:A)-[:E]->(z) RETURN z NEXT MATCH (x:A) RETURN x"),
+        None,
+    )
+    .expect("plan should build");
+    let scans = plan
+        .ops
+        .iter()
+        .filter(|op| matches!(op, PlanOp::NodeScan { .. }))
+        .count();
+    assert_eq!(scans, 2, "{:?}", plan.ops);
+}
+
+#[test]
+fn a_write_after_a_distinct_result_does_not_widen_it() {
+    assert_eq!(
+        first_projection("MATCH (a:A)-[:E]->(b) RETURN DISTINCT b NEXT INSERT (b)-[:F]->(:C)"),
+        ["b"]
+    );
+}
+
+#[test]
+fn a_write_after_a_sorted_result_reuses_matched_vertices() {
+    assert_eq!(
+        first_projection(
+            "MATCH (a:A)-[:E]->(b) RETURN a ORDER BY a.x LIMIT 2 NEXT INSERT (a)-[:F]->(b)"
+        ),
+        ["a", "b"]
+    );
+}
+
+#[test]
+fn an_alias_takes_the_name_of_an_unreturned_binding() {
+    assert_eq!(
+        first_projection("MATCH (a:A)-[:E]->(b) RETURN b AS a NEXT INSERT (a)-[:F]->(:C)"),
+        ["a", "b"]
+    );
+}
+
 #[test]
 fn disconnected_three_match_paths_use_cartesian_product() {
     let block = parse_block(

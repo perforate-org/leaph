@@ -1,11 +1,16 @@
 use std::collections::BTreeMap;
 
-use crate::ast::{GqlProgram, LinearQueryStatement, Statement, StatementBlock};
+use crate::ast::{
+    GqlProgram, LinearQueryStatement, ResultStatement, ReturnBody, SelectBody, SetQuantifier,
+    Statement, StatementBlock,
+};
+use crate::program_modification::statement_requires_write_path;
 
 use super::env::TypeEnv;
 use super::{
-    BindingKind, EdgeTypeInfo, NoSchema, NodeTypeInfo, PathTypeInfo, PropertySchema, Type,
-    check_linear_query, check_program, check_statement, constraint, infer_statement_output_types,
+    BindingKind, EdgeTypeInfo, NoSchema, NodeTypeInfo, PathTypeInfo, PropertySchema, Type, UNNAMED,
+    check_linear_query, check_program, check_statement, constraint, expr_contains_aggregate,
+    infer_statement_output_types, scope_after_next,
 };
 
 /// Run constraint-based (Phase B) type checking with schema awareness.
@@ -111,6 +116,11 @@ pub fn infer_statement_block_binding_kinds(
     infer_statement_block_binding_kinds_with_schema(block, &NoSchema)
 }
 
+/// The kinds of the bindings each statement of `block` begins with.
+///
+/// A statement after `NEXT` sees the result of the one before it and nothing else, as the standard
+/// has it. One exception lets a block that goes on to write name what was matched but not returned,
+/// where each row of the result still stands for one match: it is neither distinct nor grouped.
 pub fn infer_statement_block_binding_kinds_with_schema(
     block: &StatementBlock,
     schema: &dyn PropertySchema,
@@ -119,40 +129,79 @@ pub fn infer_statement_block_binding_kinds_with_schema(
     let mut per_statement = Vec::with_capacity(1 + block.next.len());
     per_statement.push(binding_kinds_from_env(&env));
 
-    check_statement(&mut env, &block.first);
-
-    let mut prev_output_types = infer_statement_output_types(&env, &block.first);
-    for next in &block.next {
-        if let Some(ref yield_items) = next.yield_items {
-            for yi in yield_items {
-                let binding_name = yi.alias.as_deref().unwrap_or(&yi.name);
-                let ty = prev_output_types
-                    .iter()
-                    .find(|(name, _)| name == &yi.name)
-                    .map_or(Type::Unknown, |(_, t)| t.clone());
-                env.bind(binding_name.to_string(), ty);
-            }
-        } else {
-            // Without an explicit YIELD, every typed binding that survived the
-            // previous statement remains in scope for the NEXT chain.  This is
-            // the scoping rule that lets a later INSERT edge statement reuse
-            // matched vertices as source/destination endpoints.
-            let live: Vec<_> = env
-                .bindings
-                .iter()
-                .map(|(name, ty)| (name.clone(), ty.clone()))
-                .collect();
-            for (name, ty) in live {
-                env.bind(name, ty);
+    let mut previous = &block.first;
+    check_statement(&mut env, previous);
+    for (index, next) in block.next.iter().enumerate() {
+        let outputs = infer_statement_output_types(&env, previous);
+        let mut scope = scope_after_next(&outputs, next);
+        scope.remove(UNNAMED);
+        let later = block.next.iter().skip(index).map(|next| &next.statement);
+        if next.yield_items.is_none() && passes_graph_bindings(previous, later) {
+            for (name, ty) in &env.bindings {
+                if !scope.contains_key(name) {
+                    scope.insert(name.clone(), ty.clone());
+                }
             }
         }
+        env.replace_scope(scope);
 
         per_statement.push(binding_kinds_from_env(&env));
-        check_statement(&mut env, &next.statement);
-        prev_output_types = infer_statement_output_types(&env, &next.statement);
+        previous = &next.statement;
+        check_statement(&mut env, previous);
     }
 
     per_statement
+}
+
+/// Whether the bindings that `previous` does not return pass its `NEXT` all the same: an extension
+/// for blocks whose `later` statements write, so that they can name what was matched.
+///
+/// They pass only where each row of the result still stands for one match. A result that is
+/// distinct, grouped or put together of several has no such rows: to keep the bindings beside it
+/// would change which rows there are.
+fn passes_graph_bindings<'a>(
+    previous: &Statement,
+    mut later: impl Iterator<Item = &'a Statement>,
+) -> bool {
+    let is_row_per_match = match previous {
+        Statement::Query(query) => {
+            query.rest.is_empty() && query.left.result.as_ref().is_none_or(is_row_per_match)
+        }
+        _ => true,
+    };
+    is_row_per_match && later.any(statement_requires_write_path)
+}
+
+fn is_row_per_match(result: &ResultStatement) -> bool {
+    let (quantifier, items, group_by, having) = match result {
+        ResultStatement::Return(ret) => match &ret.body {
+            ReturnBody::Items {
+                items,
+                group_by,
+                having,
+                ..
+            } => (ret.set_quantifier, items.as_slice(), group_by, having),
+            ReturnBody::Star => return ret.set_quantifier != SetQuantifier::Distinct,
+            #[cfg(feature = "cypher")]
+            ReturnBody::NoBindings => return ret.set_quantifier != SetQuantifier::Distinct,
+        },
+        ResultStatement::Select(select) => match &select.body {
+            SelectBody::Star {
+                group_by, having, ..
+            } => (select.set_quantifier, [].as_slice(), group_by, having),
+            SelectBody::Items {
+                items,
+                group_by,
+                having,
+                ..
+            } => (select.set_quantifier, items.as_slice(), group_by, having),
+        },
+        ResultStatement::Finish => return true,
+    };
+    quantifier != SetQuantifier::Distinct
+        && group_by.is_none()
+        && having.is_none()
+        && !items.iter().any(|item| expr_contains_aggregate(&item.expr))
 }
 
 pub(super) fn binding_kinds_from_env(env: &TypeEnv<'_>) -> BTreeMap<String, BindingKind> {
@@ -318,5 +367,75 @@ mod parameter_inference_tests {
             .expect("query should parse");
         let inferred = infer_parameter_types_with_schema(&program, &UserSchema);
         assert!(!inferred.contains_key("x"));
+    }
+}
+
+#[cfg(test)]
+mod next_scope_tests {
+    use super::*;
+
+    /// The names bound where the last statement of `input` begins.
+    fn last_scope(input: &str) -> Vec<String> {
+        let block = crate::parser::parse(input)
+            .expect("query should parse")
+            .transaction_activity
+            .and_then(|activity| activity.body)
+            .expect("query should hold a statement block");
+        infer_statement_block_binding_kinds(&block)
+            .last()
+            .expect("a block has a statement")
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn a_read_sees_the_columns_of_the_result() {
+        for (input, scope) in [
+            ("MATCH (a)-[e]->(b) RETURN b NEXT RETURN 1", vec!["b"]),
+            ("MATCH (a)-[e]->(b) RETURN b AS c NEXT RETURN 1", vec!["c"]),
+            (
+                "MATCH (a)-[e]->(b) RETURN * NEXT RETURN 1",
+                vec!["a", "b", "e"],
+            ),
+            (
+                "MATCH (a)-[e]->(b) SET a.x = 1 NEXT RETURN 1",
+                vec!["a", "b", "e"],
+            ),
+            ("MATCH (a)-[e]->(b) RETURN 1 + 1 NEXT RETURN 1", vec![]),
+            (
+                "MATCH (a)-[e]->(b) RETURN a, b NEXT YIELD b AS c RETURN 1",
+                vec!["c"],
+            ),
+        ] {
+            assert_eq!(last_scope(input), scope, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_write_sees_what_each_row_was_matched_with() {
+        for input in [
+            "MATCH (a)-[e]->(b) RETURN b NEXT INSERT (a)-[:F]->(b)",
+            "MATCH (a)-[e]->(b) RETURN b NEXT FILTER TRUE RETURN b NEXT INSERT (a)-[:F]->(b)",
+            "MATCH (a)-[e]->(b) INSERT (a)-[:G]->(b) NEXT INSERT (a)-[:F]->(b)",
+        ] {
+            assert_eq!(last_scope(input), ["a", "b", "e"], "{input}");
+        }
+    }
+
+    #[test]
+    fn a_write_sees_no_more_than_a_result_put_together_of_rows() {
+        for input in [
+            "MATCH (a)-[e]->(b) RETURN DISTINCT b NEXT INSERT (a)-[:F]->(b)",
+            "MATCH (a)-[e]->(b) RETURN b GROUP BY b NEXT INSERT (a)-[:F]->(b)",
+            "MATCH (a)-[e]->(b) RETURN b UNION ALL MATCH (b) RETURN b NEXT INSERT (a)-[:F]->(b)",
+            "MATCH (a)-[e]->(b) RETURN a, b NEXT YIELD b INSERT (a)-[:F]->(b)",
+        ] {
+            assert_eq!(last_scope(input), ["b"], "{input}");
+        }
+        assert_eq!(
+            last_scope("MATCH (a)-[e]->(b) RETURN b, count(*) AS n NEXT INSERT (a)-[:F]->(b)"),
+            ["b", "n"]
+        );
     }
 }
