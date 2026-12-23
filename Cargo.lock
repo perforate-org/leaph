@@ -574,6 +574,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "leaph-gql-eval"
+version = "0.0.1"
+dependencies = [
+ "ethnum",
+ "f256",
+ "half",
+ "leaph-gql",
+ "leaph-gql-planner",
+]
+
+[[package]]
 name = "leaph-gql-keywords"
 version = "0.0.1"
 

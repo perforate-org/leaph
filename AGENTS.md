@@ -7,7 +7,8 @@ Code, comments, commit messages and pull requests are in English.
 These crates define the GQL language for two databases, Gleaph and Oleaph. They stay free of any
 host's storage, runtime or network: no Internet Computer crate (enforced by
 `scripts/check-dependency-direction.sh`), no executor. Host-specific meaning belongs to the host;
-what is shared here is syntax, values, validation and planning. The Gleaph dialect (`gleaph`
+what is shared here is syntax, values, validation, planning and value-level evaluation
+(`leaph-gql-eval`: operators, casts, aggregates, `ORDER BY`). The Gleaph dialect (`gleaph`
 feature) is part of the language both hosts accept.
 
 ## Design principles

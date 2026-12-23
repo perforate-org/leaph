@@ -1,0 +1,11 @@
+//! What a plan's expressions compute, shared by every host that executes `leaph-gql` plans.
+//!
+//! Two hosts that answer the same query must agree on `NULL`, on how numbers widen, on which
+//! comparisons are errors and on how rows sort. Those rules are here once. This crate knows no
+//! physical plan, storage or binding: it takes [`Value`](leaph_gql::Value)s and returns them.
+
+#![cfg_attr(test, feature(f128))]
+
+pub mod aggregate;
+pub mod scalar;
+pub mod sort_order;

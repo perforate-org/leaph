@@ -1,0 +1,910 @@
+//! How one aggregate function folds the rows of one group.
+//!
+//! The host groups the rows and evaluates the operands; an [`Accumulator`] decides which of them
+//! count and what the group's value is. `NULL` operands are skipped by every function but
+//! `COUNT(*)` and `COLLECT_LIST`, and a group with nothing left to fold is `NULL` (`0` for the
+//! counts, an empty list for `COLLECT_LIST`).
+
+use std::cmp::Ordering;
+use std::fmt;
+
+use leaph_gql::Value;
+use leaph_gql::ast::{AggregateFunc, BinaryOp};
+use leaph_gql::value::cmp::compare_values;
+
+use crate::scalar::{ExprEvaluationError, eval_binary_expr};
+use crate::sort_order::{Incomparable, SortKey, compare_sort_keys, try_sort_by};
+
+/// How far two percentile fractions of one group may differ, and how far outside `[0, 1]` one may
+/// lie, before they count as different or out of range.
+const FRACTION_TOLERANCE: f64 = 1e-9;
+
+/// Why an aggregate has no value.
+#[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "every host maps each cause to its own error and must notice a new one"
+)]
+pub enum AggregateError {
+    /// Adding or dividing the operands failed.
+    Arithmetic(ExprEvaluationError),
+    /// An operand of a numeric aggregate is not a number.
+    NotNumeric,
+    /// A percentile fraction is `NULL`, NaN or infinite.
+    FractionNotFinite,
+    /// A percentile fraction lies outside `[0, 1]`.
+    FractionOutOfRange,
+    /// The percentile fraction differs between two rows of one group.
+    FractionVaries,
+    /// More rows than an `INT64` counts.
+    TooManyRows,
+    /// The aggregate's own `ORDER BY` met two keys it cannot order.
+    Incomparable(Incomparable),
+    /// This function takes no `ORDER BY` of its own.
+    OrderByNotSupported(AggregateFunc),
+}
+
+impl fmt::Display for AggregateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Arithmetic(error) => write!(f, "aggregate: {error}"),
+            Self::NotNumeric => write!(f, "aggregate: expected numeric value"),
+            Self::FractionNotFinite => write!(f, "aggregate: percentile fraction must be finite"),
+            Self::FractionOutOfRange => {
+                write!(f, "aggregate: percentile fraction must be in [0, 1]")
+            }
+            Self::FractionVaries => {
+                write!(
+                    f,
+                    "aggregate: percentile fraction must be constant per group"
+                )
+            }
+            Self::TooManyRows => write!(f, "aggregate: more rows than an INT64 counts"),
+            Self::Incomparable(error) => write!(f, "aggregate: {error}"),
+            Self::OrderByNotSupported(func) => {
+                write!(f, "aggregate: {func:?} takes no ORDER BY")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AggregateError {}
+
+impl From<ExprEvaluationError> for AggregateError {
+    fn from(error: ExprEvaluationError) -> Self {
+        Self::Arithmetic(error)
+    }
+}
+
+impl From<Incomparable> for AggregateError {
+    fn from(error: Incomparable) -> Self {
+        Self::Incomparable(error)
+    }
+}
+
+/// One row's operands, evaluated only as far as the aggregate reads them: a row whose value is
+/// `NULL` never has its fraction or sort keys evaluated, so an error in those does not surface.
+pub trait Operands {
+    /// What evaluating an operand can fail with.
+    type Error: From<AggregateError>;
+
+    /// The aggregated value.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's error when the expression cannot be evaluated.
+    fn value(&self) -> Result<Value, Self::Error>;
+
+    /// The fraction `PERCENTILE_CONT` and `PERCENTILE_DISC` read beside the value.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's error when the expression cannot be evaluated.
+    fn fraction(&self) -> Result<Value, Self::Error>;
+
+    /// The keys of the aggregate's own `ORDER BY`, in its order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's error when an expression cannot be evaluated.
+    fn sort_keys(&self) -> Result<Vec<Value>, Self::Error>;
+}
+
+/// What an aggregate does with a value it has already folded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a set quantifier is ALL or DISTINCT"
+)]
+pub enum Duplicates {
+    /// `ALL`: every row counts.
+    Keep,
+    /// `DISTINCT`: each value counts once.
+    Drop,
+}
+
+/// The values already folded, kept only under `DISTINCT`.
+#[derive(Clone, Debug)]
+enum Seen {
+    Untracked,
+    Values(Vec<Value>),
+}
+
+impl Seen {
+    fn new(duplicates: Duplicates) -> Self {
+        match duplicates {
+            Duplicates::Keep => Self::Untracked,
+            Duplicates::Drop => Self::Values(Vec::new()),
+        }
+    }
+
+    /// Whether `value` still counts; remembers it when it does.
+    fn admits(&mut self, value: &Value) -> bool {
+        match self {
+            Self::Untracked => true,
+            Self::Values(values) => {
+                let fresh = !values.contains(value);
+                if fresh {
+                    values.push(value.clone());
+                }
+                fresh
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Count(i64);
+
+impl Count {
+    fn increment(&mut self) -> Result<(), AggregateError> {
+        self.0 = self.0.checked_add(1).ok_or(AggregateError::TooManyRows)?;
+        Ok(())
+    }
+
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "the count only weighs a floating-point mean"
+    )]
+    fn as_f64(self) -> f64 {
+        self.0 as f64
+    }
+}
+
+/// The value kept by `MIN` and `MAX`.
+#[derive(Clone, Copy, Debug)]
+enum Extreme {
+    Min,
+    Max,
+}
+
+impl Extreme {
+    /// Whether `candidate` replaces `kept`. A value that does not compare with it never does.
+    fn prefers(self, candidate: &Value, kept: &Value) -> bool {
+        let wanted = match self {
+            Self::Min => Ordering::Less,
+            Self::Max => Ordering::Greater,
+        };
+        compare_values(candidate, kept) == Some(wanted)
+    }
+}
+
+/// What the squared deviations are divided by.
+#[derive(Clone, Copy, Debug)]
+enum Deviation {
+    Sample,
+    Population,
+}
+
+/// Welford's running mean and sum of squared deviations.
+#[derive(Clone, Copy, Debug, Default)]
+struct Moments {
+    count: Count,
+    mean: f64,
+    squares: f64,
+}
+
+impl Moments {
+    fn add(&mut self, x: f64) -> Result<(), AggregateError> {
+        self.count.increment()?;
+        let before = x - self.mean;
+        self.mean += before / self.count.as_f64();
+        self.squares += before * (x - self.mean);
+        Ok(())
+    }
+
+    fn deviation(self, kind: Deviation) -> Value {
+        let divisor = match kind {
+            Deviation::Sample => self.count.as_f64() - 1.0,
+            Deviation::Population => self.count.as_f64(),
+        };
+        if divisor <= 0.0 {
+            return Value::Null;
+        }
+        let variance = self.squares / divisor;
+        if variance < 0.0 || !variance.is_finite() {
+            return Value::Null;
+        }
+        Value::Float64(variance.sqrt())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Percentile {
+    /// Interpolates between the two values around the fraction.
+    Continuous,
+    /// The first value whose cumulative share reaches the fraction.
+    Discrete,
+}
+
+/// A value of an ordered aggregate beside the keys its `ORDER BY` sorts it by.
+#[derive(Clone, Debug)]
+struct Sample<T> {
+    value: T,
+    sort_keys: Vec<Value>,
+}
+
+fn sorted<T>(samples: Vec<Sample<T>>, order: &[SortKey]) -> Result<Vec<Sample<T>>, AggregateError> {
+    Ok(try_sort_by(samples, |a, b| {
+        compare_sort_keys(&a.sort_keys, &b.sort_keys, order)
+    })?)
+}
+
+#[derive(Clone, Debug)]
+enum State {
+    CountStar(Count),
+    Count {
+        seen: Seen,
+        count: Count,
+    },
+    Sum {
+        seen: Seen,
+        sum: Option<Value>,
+    },
+    Extreme {
+        kind: Extreme,
+        kept: Option<Value>,
+    },
+    Average {
+        seen: Seen,
+        sum: Option<Value>,
+        count: Count,
+    },
+    Collect {
+        seen: Seen,
+        order: Vec<SortKey>,
+        samples: Vec<Sample<Value>>,
+    },
+    Deviation {
+        kind: Deviation,
+        seen: Seen,
+        moments: Moments,
+    },
+    Percentile {
+        kind: Percentile,
+        seen: Seen,
+        order: Vec<SortKey>,
+        fraction: Option<f64>,
+        samples: Vec<Sample<(Value, f64)>>,
+    },
+}
+
+/// The running value of one aggregate over one group.
+#[derive(Clone, Debug)]
+pub struct Accumulator(State);
+
+impl Accumulator {
+    /// An aggregate that has folded no row. `order` is the aggregate's own `ORDER BY`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AggregateError::OrderByNotSupported`] for an `order` on a function whose value
+    /// does not depend on the order of its rows.
+    pub fn new(
+        func: AggregateFunc,
+        duplicates: Duplicates,
+        order: Vec<SortKey>,
+    ) -> Result<Self, AggregateError> {
+        let seen = Seen::new(duplicates);
+        let ordered = matches!(
+            func,
+            AggregateFunc::Collect | AggregateFunc::PercentileCont | AggregateFunc::PercentileDisc
+        );
+        if !order.is_empty() && !ordered {
+            return Err(AggregateError::OrderByNotSupported(func));
+        }
+        let extreme = |kind| State::Extreme { kind, kept: None };
+        let deviation = |kind, seen| State::Deviation {
+            kind,
+            seen,
+            moments: Moments::default(),
+        };
+        let percentile = |kind, seen, order| State::Percentile {
+            kind,
+            seen,
+            order,
+            fraction: None,
+            samples: Vec::new(),
+        };
+        Ok(Self(match func {
+            AggregateFunc::CountStar => State::CountStar(Count::default()),
+            AggregateFunc::Count => State::Count {
+                seen,
+                count: Count::default(),
+            },
+            AggregateFunc::Sum => State::Sum { seen, sum: None },
+            AggregateFunc::Min => extreme(Extreme::Min),
+            AggregateFunc::Max => extreme(Extreme::Max),
+            AggregateFunc::Avg => State::Average {
+                seen,
+                sum: None,
+                count: Count::default(),
+            },
+            AggregateFunc::Collect => State::Collect {
+                seen,
+                order,
+                samples: Vec::new(),
+            },
+            AggregateFunc::StddevSamp => deviation(Deviation::Sample, seen),
+            AggregateFunc::StddevPop => deviation(Deviation::Population, seen),
+            AggregateFunc::PercentileCont => percentile(Percentile::Continuous, seen, order),
+            AggregateFunc::PercentileDisc => percentile(Percentile::Discrete, seen, order),
+        }))
+    }
+
+    /// Folds one row. The host has already applied the aggregate's `FILTER`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's error when an operand cannot be evaluated, and an [`AggregateError`]
+    /// when the operands cannot be folded. The accumulator is not to be used after either.
+    pub fn update<O: Operands>(&mut self, row: &O) -> Result<(), O::Error> {
+        match &mut self.0 {
+            State::CountStar(count) => count.increment()?,
+            State::Count { seen, count } => {
+                let value = row.value()?;
+                if value != Value::Null && seen.admits(&value) {
+                    count.increment()?;
+                }
+            }
+            State::Sum { seen, sum } => {
+                let value = row.value()?;
+                if value != Value::Null && seen.admits(&value) {
+                    *sum = Some(add(sum.take(), value)?);
+                }
+            }
+            State::Average { seen, sum, count } => {
+                let value = row.value()?;
+                if value != Value::Null && seen.admits(&value) {
+                    *sum = Some(add(sum.take(), value)?);
+                    count.increment()?;
+                }
+            }
+            State::Extreme { kind, kept } => {
+                let value = row.value()?;
+                if value != Value::Null
+                    && kept.as_ref().is_none_or(|kept| kind.prefers(&value, kept))
+                {
+                    *kept = Some(value);
+                }
+            }
+            State::Collect {
+                seen,
+                order,
+                samples,
+            } => {
+                let value = row.value()?;
+                if seen.admits(&value) {
+                    let sort_keys = read_sort_keys(row, order)?;
+                    samples.push(Sample { value, sort_keys });
+                }
+            }
+            State::Deviation { seen, moments, .. } => {
+                let value = row.value()?;
+                if value != Value::Null {
+                    let number = value.as_f64().ok_or(AggregateError::NotNumeric)?;
+                    if seen.admits(&value) {
+                        moments.add(number)?;
+                    }
+                }
+            }
+            State::Percentile {
+                seen,
+                order,
+                fraction,
+                samples,
+                ..
+            } => {
+                let value = row.value()?;
+                if value != Value::Null {
+                    let number = value.as_f64().ok_or(AggregateError::NotNumeric)?;
+                    let given = read_fraction(&row.fraction()?)?;
+                    let agreed = *fraction.get_or_insert(given);
+                    if (agreed - given).abs() > FRACTION_TOLERANCE {
+                        return Err(AggregateError::FractionVaries.into());
+                    }
+                    if seen.admits(&value) {
+                        let sort_keys = read_sort_keys(row, order)?;
+                        samples.push(Sample {
+                            value: (value, number),
+                            sort_keys,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The group's value.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`AggregateError`] when the average cannot be divided out or the aggregate's
+    /// `ORDER BY` cannot order its keys.
+    pub fn finish(self) -> Result<Value, AggregateError> {
+        Ok(match self.0 {
+            State::CountStar(count) | State::Count { count, .. } => Value::Int64(count.0),
+            State::Sum { sum, .. } => sum.unwrap_or(Value::Null),
+            State::Extreme { kept, .. } => kept.unwrap_or(Value::Null),
+            State::Average { sum, count, .. } => match sum {
+                Some(sum) => eval_binary_expr(sum, BinaryOp::Div, Value::Int64(count.0))?,
+                None => Value::Null,
+            },
+            State::Collect { order, samples, .. } => Value::List(
+                sorted(samples, &order)?
+                    .into_iter()
+                    .map(|sample| sample.value)
+                    .collect(),
+            ),
+            State::Deviation { kind, moments, .. } => moments.deviation(kind),
+            State::Percentile {
+                kind,
+                order,
+                fraction,
+                samples,
+                ..
+            } => {
+                let mut samples = sorted(samples, &order)?;
+                if order.is_empty() {
+                    samples.sort_by(|a, b| {
+                        a.value.1.partial_cmp(&b.value.1).unwrap_or(Ordering::Equal)
+                    });
+                }
+                let picked = fraction.and_then(|fraction| kind.pick(&samples, fraction));
+                picked.unwrap_or(Value::Null)
+            }
+        })
+    }
+}
+
+impl Percentile {
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        reason = "a rank computed as a float is rounded and at least 0 before it is an index, and \
+                  an index past the end finds nothing"
+    )]
+    fn pick(self, samples: &[Sample<(Value, f64)>], fraction: f64) -> Option<Value> {
+        let last = samples.len().checked_sub(1)?;
+        match self {
+            Self::Discrete => {
+                let rank = (fraction * samples.len() as f64).ceil() - 1.0;
+                let sample = samples.get((rank.max(0.0) as usize).min(last))?;
+                Some(sample.value.0.clone())
+            }
+            Self::Continuous => {
+                let rank = fraction * last as f64;
+                let below = samples.get(rank.floor() as usize)?.value.1;
+                let above = samples.get(rank.ceil() as usize)?.value.1;
+                Some(Value::Float64(
+                    below + (rank - rank.floor()) * (above - below),
+                ))
+            }
+        }
+    }
+}
+
+fn add(sum: Option<Value>, value: Value) -> Result<Value, AggregateError> {
+    match sum {
+        None => Ok(value),
+        Some(sum) => Ok(eval_binary_expr(sum, BinaryOp::Add, value)?),
+    }
+}
+
+fn read_sort_keys<O: Operands>(row: &O, order: &[SortKey]) -> Result<Vec<Value>, O::Error> {
+    if order.is_empty() {
+        Ok(Vec::new())
+    } else {
+        row.sort_keys()
+    }
+}
+
+fn read_fraction(value: &Value) -> Result<f64, AggregateError> {
+    if value == &Value::Null {
+        return Err(AggregateError::FractionNotFinite);
+    }
+    let fraction = value.as_f64().ok_or(AggregateError::NotNumeric)?;
+    if !fraction.is_finite() {
+        return Err(AggregateError::FractionNotFinite);
+    }
+    if !(-FRACTION_TOLERANCE..=1.0 + FRACTION_TOLERANCE).contains(&fraction) {
+        return Err(AggregateError::FractionOutOfRange);
+    }
+    Ok(fraction.clamp(0.0, 1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use leaph_gql::ast::SortDirection;
+
+    /// `(value, fraction, sort key)`; a `None` operand is one the aggregate must not read.
+    struct Row(Option<Value>, Option<Value>, Option<Value>);
+
+    #[derive(Debug, PartialEq)]
+    enum Failure {
+        Unread,
+        Aggregate(AggregateError),
+    }
+
+    impl From<AggregateError> for Failure {
+        fn from(error: AggregateError) -> Self {
+            Self::Aggregate(error)
+        }
+    }
+
+    impl Operands for Row {
+        type Error = Failure;
+
+        fn value(&self) -> Result<Value, Failure> {
+            self.0.clone().ok_or(Failure::Unread)
+        }
+
+        fn fraction(&self) -> Result<Value, Failure> {
+            self.1.clone().ok_or(Failure::Unread)
+        }
+
+        fn sort_keys(&self) -> Result<Vec<Value>, Failure> {
+            self.2.clone().map(|key| vec![key]).ok_or(Failure::Unread)
+        }
+    }
+
+    fn fold(
+        func: AggregateFunc,
+        duplicates: Duplicates,
+        order: Vec<SortKey>,
+        rows: &[Row],
+    ) -> Result<Value, Failure> {
+        let mut accumulator = Accumulator::new(func, duplicates, order)?;
+        for row in rows {
+            accumulator.update(row)?;
+        }
+        Ok(accumulator.finish()?)
+    }
+
+    fn ints(values: &[Option<i64>]) -> Vec<Row> {
+        values
+            .iter()
+            .map(|value| Row(Some(value.map_or(Value::Null, Value::Int64)), None, None))
+            .collect()
+    }
+
+    fn at_fraction(values: &[i64], fraction: &Value) -> Vec<Row> {
+        values
+            .iter()
+            .map(|value| Row(Some(Value::Int64(*value)), Some(fraction.clone()), None))
+            .collect()
+    }
+
+    const EVERY: [AggregateFunc; 11] = [
+        AggregateFunc::Count,
+        AggregateFunc::CountStar,
+        AggregateFunc::Sum,
+        AggregateFunc::Avg,
+        AggregateFunc::Min,
+        AggregateFunc::Max,
+        AggregateFunc::Collect,
+        AggregateFunc::StddevSamp,
+        AggregateFunc::StddevPop,
+        AggregateFunc::PercentileCont,
+        AggregateFunc::PercentileDisc,
+    ];
+
+    fn empty_value(func: AggregateFunc) -> Value {
+        match func {
+            AggregateFunc::Count | AggregateFunc::CountStar => Value::Int64(0),
+            AggregateFunc::Collect => Value::List(Vec::new()),
+            AggregateFunc::Sum
+            | AggregateFunc::Avg
+            | AggregateFunc::Min
+            | AggregateFunc::Max
+            | AggregateFunc::StddevSamp
+            | AggregateFunc::StddevPop
+            | AggregateFunc::PercentileCont
+            | AggregateFunc::PercentileDisc => Value::Null,
+        }
+    }
+
+    #[test]
+    fn a_group_of_no_rows_has_the_functions_empty_value() {
+        for func in EVERY {
+            assert_eq!(
+                fold(func, Duplicates::Keep, Vec::new(), &[]),
+                Ok(empty_value(func)),
+                "{func:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nulls_are_skipped_without_reading_the_other_operands() {
+        for func in EVERY {
+            let expected = match func {
+                AggregateFunc::CountStar => Value::Int64(2),
+                AggregateFunc::Collect => Value::List(vec![Value::Null, Value::Null]),
+                AggregateFunc::Count
+                | AggregateFunc::Sum
+                | AggregateFunc::Avg
+                | AggregateFunc::Min
+                | AggregateFunc::Max
+                | AggregateFunc::StddevSamp
+                | AggregateFunc::StddevPop
+                | AggregateFunc::PercentileCont
+                | AggregateFunc::PercentileDisc => empty_value(func),
+            };
+            assert_eq!(
+                fold(func, Duplicates::Keep, Vec::new(), &ints(&[None, None])),
+                Ok(expected),
+                "{func:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn count_star_reads_no_operand() {
+        let rows = [Row(None, None, None), Row(None, None, None)];
+        assert_eq!(
+            fold(
+                AggregateFunc::CountStar,
+                Duplicates::Keep,
+                Vec::new(),
+                &rows
+            ),
+            Ok(Value::Int64(2))
+        );
+    }
+
+    #[test]
+    fn distinct_folds_each_value_once() {
+        let rows = ints(&[Some(1), Some(3), None, Some(3), Some(1)]);
+        for (func, all, distinct) in [
+            (AggregateFunc::Count, Value::Int64(4), Value::Int64(2)),
+            (AggregateFunc::Sum, Value::Int64(8), Value::Int64(4)),
+            (AggregateFunc::Min, Value::Int64(1), Value::Int64(1)),
+            (AggregateFunc::Max, Value::Int64(3), Value::Int64(3)),
+            (
+                AggregateFunc::StddevPop,
+                Value::Float64(1.0),
+                Value::Float64(1.0),
+            ),
+        ] {
+            assert_eq!(
+                fold(func, Duplicates::Keep, Vec::new(), &rows),
+                Ok(all),
+                "{func:?} ALL"
+            );
+            assert_eq!(
+                fold(func, Duplicates::Drop, Vec::new(), &rows),
+                Ok(distinct),
+                "{func:?} DISTINCT"
+            );
+        }
+        assert_eq!(
+            fold(
+                AggregateFunc::Collect,
+                Duplicates::Drop,
+                Vec::new(),
+                &ints(&[Some(1), None, Some(1), None])
+            ),
+            Ok(Value::List(vec![Value::Int64(1), Value::Null]))
+        );
+    }
+
+    #[test]
+    fn average_divides_by_the_rows_it_folded() {
+        let average = |duplicates| {
+            fold(
+                AggregateFunc::Avg,
+                duplicates,
+                Vec::new(),
+                &ints(&[Some(2), Some(2), Some(2), Some(6), None]),
+            )
+            .ok()
+            .and_then(|value| value.as_f64())
+        };
+        assert_eq!(average(Duplicates::Keep), Some(3.0));
+        assert_eq!(average(Duplicates::Drop), Some(4.0));
+    }
+
+    #[test]
+    fn min_and_max_ignore_what_does_not_compare() {
+        let rows = [
+            Row(Some(Value::Int64(5)), None, None),
+            Row(Some(Value::Text("x".into())), None, None),
+            Row(Some(Value::Int64(2)), None, None),
+            Row(Some(Value::Int64(9)), None, None),
+        ];
+        assert_eq!(
+            fold(AggregateFunc::Min, Duplicates::Keep, Vec::new(), &rows),
+            Ok(Value::Int64(2))
+        );
+        assert_eq!(
+            fold(AggregateFunc::Max, Duplicates::Keep, Vec::new(), &rows),
+            Ok(Value::Int64(9))
+        );
+    }
+
+    #[test]
+    fn a_sample_deviation_needs_two_rows() {
+        let deviation =
+            |func, values: &[Option<i64>]| fold(func, Duplicates::Keep, Vec::new(), &ints(values));
+        assert_eq!(
+            deviation(AggregateFunc::StddevSamp, &[Some(4)]),
+            Ok(Value::Null)
+        );
+        assert_eq!(
+            deviation(AggregateFunc::StddevPop, &[Some(4)]),
+            Ok(Value::Float64(0.0))
+        );
+        assert_eq!(
+            deviation(AggregateFunc::StddevPop, &[Some(10), Some(30)]),
+            Ok(Value::Float64(10.0))
+        );
+        assert_eq!(
+            deviation(AggregateFunc::StddevSamp, &[Some(1), Some(2), Some(3)]),
+            Ok(Value::Float64(1.0))
+        );
+    }
+
+    #[test]
+    fn collect_follows_its_own_order() {
+        let rows = [(1, 30), (2, 10), (3, 20)]
+            .map(|(value, key)| Row(Some(Value::Int64(value)), None, Some(Value::Int64(key))));
+        let collect = |direction| {
+            fold(
+                AggregateFunc::Collect,
+                Duplicates::Keep,
+                vec![SortKey::new(Some(direction), None)],
+                &rows,
+            )
+        };
+        let list = |values: [i64; 3]| Ok(Value::List(values.map(Value::Int64).to_vec()));
+        assert_eq!(collect(SortDirection::Asc), list([2, 3, 1]));
+        assert_eq!(collect(SortDirection::Desc), list([1, 3, 2]));
+    }
+
+    #[test]
+    fn an_order_that_cannot_matter_is_refused() {
+        for func in EVERY {
+            let made = Accumulator::new(func, Duplicates::Keep, vec![SortKey::new(None, None)]);
+            let ordered = [
+                AggregateFunc::Collect,
+                AggregateFunc::PercentileCont,
+                AggregateFunc::PercentileDisc,
+            ]
+            .contains(&func);
+            let expected = (!ordered).then_some(AggregateError::OrderByNotSupported(func));
+            assert_eq!(made.err(), expected, "{func:?}");
+        }
+    }
+
+    #[test]
+    fn percentiles_pick_a_row_or_interpolate_between_two() {
+        let rows = |fraction| at_fraction(&[40, 10, 30, 20], &Value::Float64(fraction));
+        for (fraction, discrete, continuous) in [
+            (0.0, 10, 10.0),
+            (0.25, 10, 17.5),
+            (0.26, 20, 17.8),
+            (0.5, 20, 25.0),
+            (1.0, 40, 40.0),
+        ] {
+            assert_eq!(
+                fold(
+                    AggregateFunc::PercentileDisc,
+                    Duplicates::Keep,
+                    Vec::new(),
+                    &rows(fraction)
+                ),
+                Ok(Value::Int64(discrete)),
+                "PERCENTILE_DISC({fraction})"
+            );
+            let value = fold(
+                AggregateFunc::PercentileCont,
+                Duplicates::Keep,
+                Vec::new(),
+                &rows(fraction),
+            );
+            assert!(
+                matches!(value, Ok(Value::Float64(value)) if (value - continuous).abs() < 1e-9),
+                "PERCENTILE_CONT({fraction}) = {value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_percentile_follows_its_own_order() {
+        let rows = [(10, 2), (20, 1)].map(|(value, key)| {
+            Row(
+                Some(Value::Int64(value)),
+                Some(Value::Float64(0.0)),
+                Some(Value::Int64(key)),
+            )
+        });
+        assert_eq!(
+            fold(
+                AggregateFunc::PercentileDisc,
+                Duplicates::Keep,
+                vec![SortKey::new(None, None)],
+                &rows
+            ),
+            Ok(Value::Int64(20))
+        );
+    }
+
+    #[test]
+    fn a_fraction_is_one_number_between_zero_and_one() {
+        for (fraction, error) in [
+            (Value::Float64(1.5), AggregateError::FractionOutOfRange),
+            (Value::Float64(-0.1), AggregateError::FractionOutOfRange),
+            (
+                Value::Float64(f64::INFINITY),
+                AggregateError::FractionNotFinite,
+            ),
+            (Value::Float64(f64::NAN), AggregateError::FractionNotFinite),
+            (Value::Null, AggregateError::FractionNotFinite),
+            (Value::Text("x".into()), AggregateError::NotNumeric),
+        ] {
+            assert_eq!(
+                fold(
+                    AggregateFunc::PercentileCont,
+                    Duplicates::Keep,
+                    Vec::new(),
+                    &at_fraction(&[1], &fraction)
+                ),
+                Err(Failure::Aggregate(error)),
+                "{fraction:?}"
+            );
+        }
+        let mut rows = at_fraction(&[1], &Value::Float64(0.25));
+        rows.extend(at_fraction(&[2], &Value::Float64(0.75)));
+        assert_eq!(
+            fold(
+                AggregateFunc::PercentileCont,
+                Duplicates::Keep,
+                Vec::new(),
+                &rows
+            ),
+            Err(Failure::Aggregate(AggregateError::FractionVaries))
+        );
+    }
+
+    #[test]
+    fn numeric_aggregates_refuse_text() {
+        for func in [AggregateFunc::StddevPop, AggregateFunc::PercentileDisc] {
+            assert_eq!(
+                fold(
+                    func,
+                    Duplicates::Keep,
+                    Vec::new(),
+                    &[Row(Some(Value::Text("x".into())), None, None)]
+                ),
+                Err(Failure::Aggregate(AggregateError::NotNumeric)),
+                "{func:?}"
+            );
+        }
+    }
+}

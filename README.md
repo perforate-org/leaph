@@ -8,13 +8,15 @@ and Oleaph. *leaph* is what the two names have in common.
 | `leaph-gql`          | `crates/gql`          | Lexer, parser, AST, type checker, validator and formatter                    |
 | `leaph-gql-value`    | `crates/gql-value`    | `Value` and its comparison, hashing and binary encoding                      |
 | `leaph-gql-planner`  | `crates/gql-planner`  | Cost-based planner from the AST to a physical plan                           |
+| `leaph-gql-eval`     | `crates/gql-eval`     | What expressions compute: operators, casts, `NULL`, aggregates, `ORDER BY`   |
 | `leaph-gql-keywords` | `crates/gql-keywords` | Reserved and prereserved keywords, and the Gleaph dialect's qualified names  |
 | `leaph-gql-macros`   | `crates/gql-macros`   | `gql_extension!`, which registers a host's extension types and functions     |
 | `leaph-sql`          | `crates/sql`          | SQL front end: lowers SQL to the GQL AST so both languages share the planner |
 
 `leaph-gql-keywords` and `leaph-gql-macros` are internal to `leaph-gql`; depend on `leaph-gql`.
 
-Execution is not here: each database runs plans against its own storage.
+Execution is not here: each database runs plans against its own storage, and takes the value-level
+rules both must agree on from `leaph-gql-eval`.
 
 SQL and GQL are equal entry points to the same data. A vertex label reads as a table whose columns
 are its properties, and a SQL/PGQ `GRAPH_TABLE ( … MATCH … COLUMNS ( … ) )` reads one row per

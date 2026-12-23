@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Deref;
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub use leaph_gql::ast::CmpOp;
 use leaph_gql::ast::{AggregateFunc, Expr, ExprKind, LetBinding, OrderByClause, PropertyMapWrite};
@@ -26,7 +26,7 @@ pub use leaph_gql::type_check::TypeDiagnostic;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
 
 /// Cheaply-cloneable string type for identifiers (variable names, labels, properties, etc.).
-pub type Str = Rc<str>;
+pub type Str = Arc<str>;
 
 /// `PlanOp::PropertyFilter::stage` value marking a filter the Router's authorization lowering
 /// inserted ([ADR 0092] chain-survivor receipts). The graph executor evaluates chain-stage
@@ -543,7 +543,7 @@ pub enum PlanOp {
         label: Option<NodeLabelRef>,
         /// When set, only these property keys are hydrated on each bound vertex record.
         /// `None` retains full property maps (legacy path).
-        property_projection: Option<Rc<[Str]>>,
+        property_projection: Option<Arc<[Str]>>,
     },
 
     /// Equality or range scan on an indexed vertex property.
@@ -565,7 +565,7 @@ pub enum PlanOp {
         /// range bound.
         cmp: CmpOp,
         /// When set, only these property keys are hydrated on each bound vertex record.
-        property_projection: Option<Rc<[Str]>>,
+        property_projection: Option<Arc<[Str]>>,
         /// Property the bound rows arrive in order of, and which way (see above); `None` for no
         /// order promise.
         ordered_by_sort: Option<Delivery>,
@@ -585,7 +585,7 @@ pub enum PlanOp {
         /// reject those with any other `cmp`); otherwise a one-sided range bound.
         cmp: CmpOp,
         /// When set, only these property keys are hydrated on each bound edge record.
-        property_projection: Option<Rc<[Str]>>,
+        property_projection: Option<Arc<[Str]>>,
     },
 
     /// After [`PlanOp::EdgeIndexScan`], bind the path endpoint nodes from the edge
@@ -602,9 +602,9 @@ pub enum PlanOp {
         /// When set, rows whose edge label does not match are dropped.
         label: Option<EdgeLabelRef>,
         /// When set, only these property keys are hydrated on the `near` vertex.
-        near_property_projection: Option<Rc<[Str]>>,
+        near_property_projection: Option<Arc<[Str]>>,
         /// When set, only these property keys are hydrated on the `far` vertex.
-        far_property_projection: Option<Rc<[Str]>>,
+        far_property_projection: Option<Arc<[Str]>>,
         /// When set, executor binds hop auxiliary bytes under this name (same semantics as [`PlanOp::Expand::hop_aux_binding`]).
         hop_aux_binding: Option<Str>,
     },
@@ -619,7 +619,7 @@ pub enum PlanOp {
         /// Variable the fallback scan binds.
         fallback_variable: Str,
         /// When set, only these property keys are hydrated on each bound vertex record.
-        property_projection: Option<Rc<[Str]>>,
+        property_projection: Option<Arc<[Str]>>,
     },
 
     /// Full-text relevance scan over a TEXT-indexed vertex property (plan 0297 planner
@@ -645,7 +645,7 @@ pub enum PlanOp {
         /// Whether the scan filters by a score threshold, delivers the top `k`, or both.
         mode: TextScanMode,
         /// When set, only these property keys are hydrated on each bound vertex record.
-        property_projection: Option<Rc<[Str]>>,
+        property_projection: Option<Arc<[Str]>>,
     },
 
     // ──── Filter ────
@@ -684,9 +684,9 @@ pub enum PlanOp {
         /// When set, fixed-label expand filters by SIMD vector scoring over edge inline property bytes.
         edge_inline_vector_predicate: Option<EdgeInlineVectorPredicate>,
         /// When set, only these property keys are hydrated on each traversed edge.
-        edge_property_projection: Option<Rc<[Str]>>,
+        edge_property_projection: Option<Arc<[Str]>>,
         /// When set, only these property keys are hydrated on each reached vertex.
-        dst_property_projection: Option<Rc<[Str]>>,
+        dst_property_projection: Option<Arc<[Str]>>,
         /// Optional variable bound to a **per-hop auxiliary scalar** after each expansion row
         /// (`Value::Bytes`, `Value::Null`, etc.). Semantics are executor/backend-defined (opaque to the planner).
         /// When [`None`], the executor uses its default auxiliary binding name.
@@ -740,9 +740,9 @@ pub enum PlanOp {
         /// Predicates evaluated on the destination node during expansion.
         dst_filter: Vec<Expr>,
         /// When set, only these property keys are hydrated on each traversed edge.
-        edge_property_projection: Option<Rc<[Str]>>,
+        edge_property_projection: Option<Arc<[Str]>>,
         /// When set, only these property keys are hydrated on each reached vertex.
-        dst_property_projection: Option<Rc<[Str]>>,
+        dst_property_projection: Option<Arc<[Str]>>,
         /// Same semantics as [`PlanOp::Expand::hop_aux_binding`].
         hop_aux_binding: Option<Str>,
         /// When false, the executor skips binding the traversed `edge` variable.
@@ -972,7 +972,7 @@ pub enum PlanOp {
         /// The index scans to intersect.
         scans: Vec<IndexScanSpec>,
         /// When set, only these property keys are hydrated on each bound vertex record.
-        property_projection: Option<Rc<[Str]>>,
+        property_projection: Option<Arc<[Str]>>,
     },
 
     /// Union of index scans on the same variable: the vertices that match any arm, each once.
@@ -987,7 +987,7 @@ pub enum PlanOp {
         /// The arms, in the order the disjuncts were written.
         arms: Vec<IndexScanSpec>,
         /// When set, only these property keys are hydrated on each bound vertex record.
-        property_projection: Option<Rc<[Str]>>,
+        property_projection: Option<Arc<[Str]>>,
     },
 
     /// Worst-Case Optimal Join for cyclic patterns (e.g., triangles).
@@ -2707,5 +2707,13 @@ mod property_uses_tests {
             Some(&PropertyUseIntent::ReadExisting),
             "LET binding value p.body must be collected as ReadExisting"
         );
+    }
+
+    /// A host that runs plans on several threads hands one plan to all of them.
+    #[test]
+    fn a_plan_can_be_shared_between_threads() {
+        fn shared<T: Send + Sync + 'static>() {}
+        shared::<PhysicalPlan>();
+        shared::<crate::binding_layout::SharedBindingLayout>();
     }
 }
