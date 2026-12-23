@@ -9,13 +9,14 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-leaph-gql = { workspace = true, features = ["gleaph"] }
+leaph-gql = { workspace = true, features = ["cmp", "join_hash", "i256", "u256", "f16", "decimal", "gleaph"] }
 rapidhash.workspace = true
 rkyv = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 
 [features]
 default = ["plan-wire"]
+# Carries the 128-bit float, which needs a nightly compiler.
 plan-wire = [
     "dep:rkyv",
     "dep:thiserror",

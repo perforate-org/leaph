@@ -41,6 +41,11 @@ jobs:
       # rotted unseen. `--all-features` lints every one of them together.
       - name: Every feature surface passes the workspace lints
         run: cargo clippy --workspace --all-targets --all-features
+      # Oleaph builds on a stable compiler: only the 128-bit float needs a nightly.
+      - name: The planner and evaluator build on stable without their default features
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable check -p leaph-gql-planner -p leaph-gql-eval -p leaph-sql --no-default-features
 
   doc:
     runs-on: ubuntu-latest
