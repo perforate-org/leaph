@@ -1,7 +1,7 @@
 //! Property projection for partial record hydration at scan, expand, and edge-bind operators.
 
 use std::collections::BTreeSet;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use leaph_gql::ast::{Expr, ExprKind, LetBinding};
 
@@ -17,7 +17,7 @@ pub fn apply_node_property_projections(ops: &mut [PlanOp]) {
 enum ScanProjectionPatch {
     Unchanged,
     FullProperties,
-    Projected(Rc<[Str]>),
+    Projected(Arc<[Str]>),
 }
 
 #[derive(Clone)]
@@ -45,22 +45,22 @@ impl OpProjectionPatch {
     /// All scan/expand/bind slots should use empty projected maps.
     fn all_empty() -> Self {
         Self {
-            vertex_scan: ScanProjectionPatch::Projected(Rc::from(
+            vertex_scan: ScanProjectionPatch::Projected(Arc::from(
                 Vec::<Str>::new().into_boxed_slice(),
             )),
-            edge_scan: ScanProjectionPatch::Projected(Rc::from(
+            edge_scan: ScanProjectionPatch::Projected(Arc::from(
                 Vec::<Str>::new().into_boxed_slice(),
             )),
-            expand_edge: ScanProjectionPatch::Projected(Rc::from(
+            expand_edge: ScanProjectionPatch::Projected(Arc::from(
                 Vec::<Str>::new().into_boxed_slice(),
             )),
-            expand_dst: ScanProjectionPatch::Projected(Rc::from(
+            expand_dst: ScanProjectionPatch::Projected(Arc::from(
                 Vec::<Str>::new().into_boxed_slice(),
             )),
-            bind_near: ScanProjectionPatch::Projected(Rc::from(
+            bind_near: ScanProjectionPatch::Projected(Arc::from(
                 Vec::<Str>::new().into_boxed_slice(),
             )),
-            bind_far: ScanProjectionPatch::Projected(Rc::from(
+            bind_far: ScanProjectionPatch::Projected(Arc::from(
                 Vec::<Str>::new().into_boxed_slice(),
             )),
         }
@@ -363,7 +363,7 @@ fn apply_recursive(ops: &mut [PlanOp], tail: &[&[PlanOp]]) {
 fn infer_vertex_scan_patch(exprs: &[&Expr], var: &str) -> ScanProjectionPatch {
     match infer_projection_names(exprs, var) {
         None => ScanProjectionPatch::FullProperties,
-        Some(set) => ScanProjectionPatch::Projected(names_to_rc(set)),
+        Some(set) => ScanProjectionPatch::Projected(names_to_arc(set)),
     }
 }
 
@@ -376,7 +376,7 @@ fn indexed_entity_scan_patch(
         None => ScanProjectionPatch::FullProperties,
         Some(mut set) => {
             set.insert(index_property.to_string());
-            ScanProjectionPatch::Projected(names_to_rc(set))
+            ScanProjectionPatch::Projected(names_to_arc(set))
         }
     }
 }
@@ -390,7 +390,7 @@ fn merge_index_property_into_patch(
         ScanProjectionPatch::Projected(rc) => {
             let mut set: BTreeSet<String> = rc.iter().map(ToString::to_string).collect();
             set.insert(index_property.to_string());
-            ScanProjectionPatch::Projected(names_to_rc(set))
+            ScanProjectionPatch::Projected(names_to_arc(set))
         }
     }
 }
@@ -459,7 +459,7 @@ fn op_projection_patch(
                         for s in specs {
                             set.insert(s.property.to_string());
                         }
-                        ScanProjectionPatch::Projected(names_to_rc(set))
+                        ScanProjectionPatch::Projected(names_to_arc(set))
                     }
                 }
             };
@@ -542,7 +542,7 @@ fn op_projection_patch(
     p
 }
 
-fn apply_projection_slot(slot: &mut Option<Rc<[Str]>>, patch: &ScanProjectionPatch) {
+fn apply_projection_slot(slot: &mut Option<Arc<[Str]>>, patch: &ScanProjectionPatch) {
     match patch {
         ScanProjectionPatch::Unchanged => {}
         ScanProjectionPatch::FullProperties => *slot = None,
@@ -652,9 +652,9 @@ fn infer_projection_names(exprs: &[&Expr], var: &str) -> Option<BTreeSet<String>
     Some(out)
 }
 
-fn names_to_rc(names: BTreeSet<String>) -> Rc<[Str]> {
+fn names_to_arc(names: BTreeSet<String>) -> Arc<[Str]> {
     let v: Vec<Str> = names.into_iter().map(Str::from).collect();
-    Rc::from(v.into_boxed_slice())
+    Arc::from(v.into_boxed_slice())
 }
 
 fn var_used_as_non_property_receiver(expr: &Expr, var: &str) -> bool {

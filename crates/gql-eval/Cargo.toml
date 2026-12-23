@@ -1,0 +1,26 @@
+[package]
+name = "leaph-gql-eval"
+description = "Value-level evaluation shared by the executors of GQL plans"
+edition.workspace = true
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+half.workspace = true
+leaph-gql = { workspace = true, features = ["f128", "f256"] }
+
+[features]
+default = []
+# String predicates (`STARTS WITH`, `LIKE`, ...), which only the Cypher and SQL dialects write.
+cypher = ["leaph-gql/cypher", "leaph-gql-planner/cypher"]
+
+[dev-dependencies]
+ethnum.workspace = true
+f256.workspace = true
+leaph-gql-planner.workspace = true
+
+[lints]
+workspace = true

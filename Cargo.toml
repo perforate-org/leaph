@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/gql",
+    "crates/gql-eval",
     "crates/gql-keywords",
     "crates/gql-macros",
     "crates/gql-planner",

@@ -4,7 +4,7 @@
 //! of `BTreeMap` when variables are known statically.
 
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::plan::{PlanOp, Str};
 
@@ -330,7 +330,7 @@ fn register_remove_items(items: &[crate::plan::RemovePlanItem], layout: &mut Bin
 }
 
 /// Shared layout handle attached to each indexed row in a plan execution.
-pub type SharedBindingLayout = Rc<BindingLayout>;
+pub type SharedBindingLayout = Arc<BindingLayout>;
 
 #[cfg(test)]
 mod tests {

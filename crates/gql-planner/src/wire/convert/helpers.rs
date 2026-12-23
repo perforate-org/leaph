@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use leaph_gql::Value;
 use leaph_gql::ast::CmpOp;
@@ -69,12 +69,12 @@ pub(super) fn decode_edge_labels(v: &[String]) -> Vec<EdgeLabelRef> {
     v.iter().map(|s| EdgeLabelRef::from(s.as_str())).collect()
 }
 
-pub(super) fn opt_str_slice(s: &Option<Rc<[Str]>>) -> Option<Vec<String>> {
+pub(super) fn opt_str_slice(s: &Option<Arc<[Str]>>) -> Option<Vec<String>> {
     s.as_ref()
         .map(|rc| rc.iter().map(ToString::to_string).collect())
 }
 
-pub(super) fn decode_str_slice(s: &Option<Vec<String>>) -> Option<Rc<[Str]>> {
+pub(super) fn decode_str_slice(s: &Option<Vec<String>>) -> Option<Arc<[Str]>> {
     s.as_ref().map(|names| {
         names
             .iter()

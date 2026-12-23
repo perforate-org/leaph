@@ -80,7 +80,7 @@ pub fn apply_filter_pushdown(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnota
 }
 
 /// Compute which variables are available after each op in the plan.
-/// Uses a single cumulative `RapidHashSet` and shares it via `Rc` to avoid cloning.
+/// Uses a single cumulative `RapidHashSet` and shares it via `Arc` to avoid cloning.
 fn produced_vars_by_position(ops: &[PlanOp]) -> ProducedVars {
     let mut pv = ProducedVars::new(ops.len());
     let mut current = RapidHashSet::default();
@@ -322,7 +322,7 @@ mod tests {
     use super::*;
     use leaph_gql::ast::{CmpOp, Expr, ExprKind};
     use leaph_gql::types::{EdgeDirection, LabelExpr};
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     fn labeled_pred(var: &str, label: &str) -> Expr {
         Expr::new(ExprKind::IsLabeled {
@@ -351,16 +351,16 @@ mod tests {
     fn filter_pushdown_never_moves_filters_before_their_producer() {
         let ops = vec![
             PlanOp::EdgeIndexScan {
-                variable: Rc::from("e"),
-                property: Rc::from("weight"),
+                variable: Arc::from("e"),
+                property: Arc::from("weight"),
                 value: crate::plan::ScanValue::Literal(leaph_gql::Value::Int64(7)),
                 cmp: CmpOp::Ge,
                 property_projection: None,
             },
             PlanOp::EdgeBindEndpoints {
-                edge: Rc::from("e"),
-                near: Rc::from("a"),
-                far: Rc::from("b"),
+                edge: Arc::from("e"),
+                near: Arc::from("a"),
+                far: Arc::from("b"),
                 direction: EdgeDirection::PointingRight,
                 label: None,
                 near_property_projection: None,
