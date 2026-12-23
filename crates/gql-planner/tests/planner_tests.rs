@@ -1593,6 +1593,21 @@ fn test_gleaph_vector_flipped_l2_fuses_to_edge_inline_vector_predicate() {
 }
 
 #[test]
+fn test_alternatives_of_path_patterns_are_rejected() {
+    for text in [
+        "MATCH (a:Person) | (a:City) RETURN a",
+        "MATCH (a:Person) |+| (a:City) RETURN a",
+        "MATCH (b)-[]->(a:Person) | (a:City) RETURN a",
+    ] {
+        let err = plan_query_err(text);
+        assert!(
+            matches!(&err, PlannerError::UnsupportedPattern(_)),
+            "{text}: {err}"
+        );
+    }
+}
+
+#[test]
 fn test_gleaph_vector_without_fixed_label_is_rejected() {
     let err = plan_query_err(
         "MATCH (a:Person)-[e]->(b:Person) \
@@ -5490,6 +5505,20 @@ fn test_topk_not_applied_without_limit() {
             .iter()
             .any(|op| matches!(op, PlanOp::Sort { .. })),
         "should keep Sort"
+    );
+}
+
+#[test]
+fn test_topk_does_not_limit_the_rows_that_distinct_drops() {
+    let plan = plan_query("MATCH (n:User) RETURN DISTINCT n.name ORDER BY n.name LIMIT 10");
+    let place = |wanted: fn(&PlanOp) -> bool| plan.ops().iter().position(wanted);
+    let sort = place(|op| matches!(op, PlanOp::Sort { .. }));
+    let project = place(|op| matches!(op, PlanOp::Project { distinct: true, .. }));
+    let limit = place(|op| matches!(op, PlanOp::Limit { .. }));
+    assert!(
+        sort.is_some() && sort < project && project < limit,
+        "expected Sort, Project DISTINCT, Limit, got: {:?}",
+        plan.ops()
     );
 }
 

@@ -380,7 +380,7 @@ pub(super) fn validate_return(
             if let Some(ob) = order_by {
                 for item in &ob.items {
                     if let Some(gb) = group_by
-                        && !expr_is_group_compatible(&item.expr, &gb.items)
+                        && !sort_key_is_group_compatible(&item.expr, &gb.items, items)
                     {
                         return Err(verr(
                             "ORDER BY expression must be grouped or aggregated when GROUP BY is present",
@@ -497,7 +497,7 @@ pub(super) fn validate_select(
             if let Some(ob) = order_by {
                 for item in &ob.items {
                     if let Some(gb) = group_by
-                        && !expr_is_group_compatible(&item.expr, &gb.items)
+                        && !sort_key_is_group_compatible(&item.expr, &gb.items, items)
                     {
                         return Err(verr(
                             "ORDER BY expression must be grouped or aggregated when GROUP BY is present",
@@ -1093,6 +1093,17 @@ pub(super) fn validate_graph_reference(
         }
     }
     Ok(())
+}
+
+/// Whether each group has one value of `expr`, an `ORDER BY` key of the grouped result `items`.
+///
+/// Such a key may also name a result item by its alias: the items are grouped or aggregated
+/// themselves, so what is computed from them is too.
+fn sort_key_is_group_compatible(expr: &Expr, group_items: &[Expr], items: &[ReturnItem]) -> bool {
+    let aliases = items.iter().filter_map(|item| item.alias.clone());
+    let aliases = aliases.map(|alias| Expr::new(ExprKind::Variable(alias)));
+    let known: Vec<Expr> = group_items.iter().cloned().chain(aliases).collect();
+    expr_is_group_compatible(expr, &known)
 }
 
 pub(super) fn expr_is_group_compatible(expr: &Expr, group_items: &[Expr]) -> bool {
