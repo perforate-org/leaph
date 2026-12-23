@@ -742,6 +742,26 @@ fn valid_match_on_graph_name() {
     assert!(parse_and_validate("MATCH ON myGraph (n) RETURN n").is_ok());
 }
 
+#[test]
+fn a_grouped_result_is_ordered_by_the_alias_of_an_item() {
+    for text in [
+        "MATCH (n) RETURN n.name, COUNT(*) AS c GROUP BY n.name ORDER BY c DESC",
+        "MATCH (n) RETURN n.name AS who, COUNT(*) AS c GROUP BY n.name ORDER BY who, c + 1",
+        "SELECT n.name, COUNT(*) AS c FROM myGraph MATCH (n) GROUP BY n.name ORDER BY c DESC",
+    ] {
+        parse_and_validate(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+    }
+    let err = parse_and_validate(
+        "MATCH (n) RETURN n.name, COUNT(*) AS c GROUP BY n.name ORDER BY c, n.age",
+    )
+    .expect_err("n.age is neither grouped nor an item");
+    assert!(
+        err.to_string()
+            .contains("ORDER BY expression must be grouped or aggregated when GROUP BY is present"),
+        "{err}"
+    );
+}
+
 // ── SELECT * with GROUP BY / HAVING / ORDER BY / LIMIT / OFFSET ──
 
 #[test]

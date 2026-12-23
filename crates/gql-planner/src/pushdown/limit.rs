@@ -36,6 +36,9 @@ pub fn apply_limit_pushdown(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnotat
 
 /// `TopK` fusion: when Sort is immediately followed by Limit (possibly with
 /// a Project in between), fuse them into a single `TopK` operator.
+///
+/// A `DISTINCT` projection in between keeps them apart: the limit counts the rows it leaves, not
+/// the ones it drops.
 pub fn apply_topk_fusion(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnotations) {
     // Look for Sort followed by Limit (with optional Project in between).
     let sort_idx = ops.iter().rposition(|op| matches!(op, PlanOp::Sort { .. }));
@@ -44,11 +47,14 @@ pub fn apply_topk_fusion(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnotation
         .rposition(|op| matches!(op, PlanOp::Limit { count: Some(_), .. }));
 
     if let (Some(si), Some(li)) = (sort_idx, limit_idx) {
-        // Limit must come after Sort, and there should be no Aggregate between them.
+        // Limit must come after Sort, and nothing between them may change how many rows there are.
         if li > si
-            && !ops[si..li]
-                .iter()
-                .any(|op| matches!(op, PlanOp::Aggregate { .. }))
+            && !ops[si..li].iter().any(|op| {
+                matches!(
+                    op,
+                    PlanOp::Aggregate { .. } | PlanOp::Project { distinct: true, .. }
+                )
+            })
         {
             // Extract Sort and Limit.
             let limit_op = ops.remove(li);

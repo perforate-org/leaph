@@ -144,24 +144,15 @@ pub(super) fn plan_path_expr(
                 },
             )?;
         }
-        PathPatternExpr::MultisetAlternation(terms) | PathPatternExpr::PatternUnion(terms) => {
-            if let Some(term) = terms.first() {
-                super::term::plan_path_term(
-                    term,
-                    shortest_mode,
-                    shortest_path_cost.clone(),
-                    path_var,
-                    inputs,
-                    PathBuild {
-                        where_conjuncts,
-                        vars: PlanVars {
-                            bound: bound_node_vars,
-                            optional: optional_node_vars,
-                        },
-                        output: PlanOutput { ops, annotations },
-                    },
-                )?;
-            }
+        PathPatternExpr::PatternUnion(_) => {
+            return Err(PlannerError::UnsupportedPattern(
+                "a path pattern union (|) is not implemented".into(),
+            ));
+        }
+        PathPatternExpr::MultisetAlternation(_) => {
+            return Err(PlannerError::UnsupportedPattern(
+                "a multiset alternation of path patterns (|+|) is not implemented".into(),
+            ));
         }
     }
     Ok(())
