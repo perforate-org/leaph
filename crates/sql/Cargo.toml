@@ -14,6 +14,9 @@ leaph-gql-planner.workspace = true
 thiserror.workspace = true
 
 [features]
+default = ["plan-wire"]
+# `leaph-gql-planner`'s, which needs a nightly compiler.
+plan-wire = ["leaph-gql-planner/plan-wire"]
 # Lowers `LIKE` and `ILIKE` to GQL's string predicate, which leaph-gql defines in its `cypher`
 # dialect; without it they are refused as unsupported.
 cypher = ["leaph-gql/cypher", "leaph-gql-planner/cypher"]

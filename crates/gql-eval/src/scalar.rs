@@ -732,6 +732,7 @@ fn cast_to_float64(value: Value) -> Result<Value, ExprEvaluationError> {
     Ok(Value::Float64(v))
 }
 
+#[cfg(feature = "f128")]
 fn cast_to_float128(value: Value) -> Result<Value, ExprEvaluationError> {
     if value.is_float() {
         if let Value::Float128(v) = &value {
@@ -756,6 +757,7 @@ fn cast_to_float128(value: Value) -> Result<Value, ExprEvaluationError> {
     Ok(Value::Float128(narrowed))
 }
 
+#[cfg(feature = "f256")]
 fn cast_to_float256(value: Value) -> Result<Value, ExprEvaluationError> {
     if value.is_float() {
         if let Value::Float256(v) = &value {
@@ -1001,7 +1003,9 @@ pub fn eval_cast_expr(value: Value, target: &ValueType) -> Result<Value, ExprEva
         ValueType::UintPrecision { precision, .. } => {
             cast_unsigned_with_decimal_precision(value, *precision)
         }
+        #[cfg(feature = "f128")]
         ValueType::Float128 => cast_to_float128(value),
+        #[cfg(feature = "f256")]
         ValueType::Float256 => cast_to_float256(value),
         _ => Err(ExprEvaluationError::UnsupportedNumericConversion),
     }

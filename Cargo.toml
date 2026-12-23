@@ -19,10 +19,10 @@ repository = "https://github.com/perforate-org/leaph"
 rust-version = "1.88"
 
 [workspace.dependencies]
-leaph-gql = { path = "crates/gql" }
+leaph-gql = { path = "crates/gql", default-features = false }
 leaph-gql-keywords = { path = "crates/gql-keywords" }
 leaph-gql-macros = { path = "crates/gql-macros" }
-leaph-gql-planner = { path = "crates/gql-planner" }
+leaph-gql-planner = { path = "crates/gql-planner", default-features = false }
 leaph-gql-value = { path = "crates/gql-value", default-features = false }
 
 base64 = "0.23"

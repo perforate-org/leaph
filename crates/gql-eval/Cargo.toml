@@ -10,10 +10,13 @@ rust-version.workspace = true
 
 [dependencies]
 half.workspace = true
-leaph-gql = { workspace = true, features = ["f128", "f256"] }
+leaph-gql = { workspace = true, features = ["cmp", "join_hash", "i256", "u256", "f16", "decimal"] }
 
 [features]
-default = []
+default = ["f128", "f256"]
+# `f128` needs a nightly compiler.
+f128 = ["leaph-gql/f128"]
+f256 = ["leaph-gql/f256"]
 # String predicates (`STARTS WITH`, `LIKE`, ...), which only the Cypher and SQL dialects write.
 cypher = ["leaph-gql/cypher", "leaph-gql-planner/cypher"]
 

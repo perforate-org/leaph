@@ -34,6 +34,7 @@ cargo fmt --all --check
 scripts/check-dependency-direction.sh
 cargo clippy --workspace --all-targets
 cargo clippy --workspace --all-targets --all-features
+cargo +stable check -p leaph-gql-planner -p leaph-gql-eval -p leaph-sql --no-default-features
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 cargo test --workspace
