@@ -2,6 +2,7 @@ use std::fmt;
 use std::str;
 
 use super::{DenyExtensionBinaryDecode, ExtensionBinaryDecode, Value, ValueBinaryError};
+use crate::moment::Moment;
 #[cfg(feature = "decimal")]
 use crate::types::Decimal;
 #[cfg(feature = "i256")]
@@ -525,12 +526,72 @@ fn finite_f64_to_f128(f: f64) -> Option<f128> {
     f128_is_finite(narrowed).then_some(narrowed)
 }
 
+/// The tags of a kind of datetime, by how many bytes its moment takes.
+#[derive(Clone, Copy)]
+struct MomentTags {
+    /// Of nanoseconds in 8 bytes.
+    near: u8,
+    /// Of seconds in 8 bytes and nanoseconds in 4.
+    far: u8,
+}
+
+const DATE_TIME: MomentTags = MomentTags { near: 35, far: 23 };
+const LOCAL_DATE_TIME: MomentTags = MomentTags { near: 36, far: 24 };
+const ZONED_DATE_TIME: MomentTags = MomentTags { near: 37, far: 25 };
+
+impl MomentTags {
+    const fn has(self, tag: u8) -> bool {
+        tag == self.near || tag == self.far
+    }
+}
+
+/// Writes the tag and the moment of a datetime, in the one form it has.
+fn write_moment(
+    out: &mut Vec<u8>,
+    tags: MomentTags,
+    (seconds, nanos): (i64, u32),
+) -> Result<(), ValueBinaryError> {
+    match Moment::of(seconds, nanos).ok_or(ValueBinaryError::InvalidDateTime)? {
+        Moment::Within(nanos) => {
+            out.push(tags.near);
+            out.extend_from_slice(&nanos.to_le_bytes());
+        }
+        Moment::Before(far) | Moment::After(far) => {
+            let (seconds, nanos) = far.parts();
+            out.push(tags.far);
+            out.extend_from_slice(&seconds.to_le_bytes());
+            out.extend_from_slice(&nanos.to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
+/// Reads the moment after `tag`, one of `tags`: the long form only of a moment the short one does
+/// not reach, so that no two byte strings are one value.
+fn read_moment(
+    cursor: &mut BinaryCursor<'_>,
+    tags: MomentTags,
+    tag: u8,
+) -> Result<(i64, u32), ValueBinaryError> {
+    if tag == tags.near {
+        let nanos = i64::from_le_bytes(cursor.read_array()?);
+        return Ok(Moment::Within(nanos).parts());
+    }
+    let seconds = i64::from_le_bytes(cursor.read_array()?);
+    let nanos = u32::from_le_bytes(cursor.read_array()?);
+    match Moment::of(seconds, nanos) {
+        Some(Moment::Before(far) | Moment::After(far)) => Ok(far.parts()),
+        Some(Moment::Within(_)) | None => Err(ValueBinaryError::InvalidDateTime),
+    }
+}
+
 impl Value {
     /// Encodes this value to the rewrite-side binary byte format.
     ///
     /// # Errors
     ///
-    /// Fails only on an extension value (possibly nested in a list or record):
+    /// Fails with [`ValueBinaryError::InvalidDateTime`] on a datetime whose nanoseconds are a second
+    /// or more, and otherwise only on an extension value (possibly nested in a list or record):
     /// [`ValueBinaryError::InvalidExtensionType`] when it has neither a short blob nor a compact
     /// kind, [`ValueBinaryError::InvalidExtensionPayload`] when its short blob exceeds 255 bytes,
     /// or the error of its [`ExtensionValue::binary_payload`](crate::ExtensionValue::binary_payload).
@@ -672,20 +733,10 @@ impl Value {
                 out.push(22);
                 out.extend_from_slice(&v.to_le_bytes());
             }
-            Self::DateTime(s, n) => {
-                out.push(23);
-                out.extend_from_slice(&s.to_le_bytes());
-                out.extend_from_slice(&n.to_le_bytes());
-            }
-            Self::LocalDateTime(s, n) => {
-                out.push(24);
-                out.extend_from_slice(&s.to_le_bytes());
-                out.extend_from_slice(&n.to_le_bytes());
-            }
+            Self::DateTime(s, n) => write_moment(out, DATE_TIME, (*s, *n))?,
+            Self::LocalDateTime(s, n) => write_moment(out, LOCAL_DATE_TIME, (*s, *n))?,
             Self::ZonedDateTime(s, n, tz) => {
-                out.push(25);
-                out.extend_from_slice(&s.to_le_bytes());
-                out.extend_from_slice(&n.to_le_bytes());
+                write_moment(out, ZONED_DATE_TIME, (*s, *n))?;
                 out.extend_from_slice(&tz.to_le_bytes());
             }
             Self::ZonedTime(n, tz) => {
@@ -815,19 +866,19 @@ impl Value {
             20 => Ok(Self::Date(i32::from_le_bytes(cursor.read_array()?))),
             21 => Ok(Self::Time(u64::from_le_bytes(cursor.read_array()?))),
             22 => Ok(Self::LocalTime(u64::from_le_bytes(cursor.read_array()?))),
-            23 => Ok(Self::DateTime(
-                i64::from_le_bytes(cursor.read_array()?),
-                u32::from_le_bytes(cursor.read_array()?),
-            )),
-            24 => Ok(Self::LocalDateTime(
-                i64::from_le_bytes(cursor.read_array()?),
-                u32::from_le_bytes(cursor.read_array()?),
-            )),
-            25 => Ok(Self::ZonedDateTime(
-                i64::from_le_bytes(cursor.read_array()?),
-                u32::from_le_bytes(cursor.read_array()?),
-                i32::from_le_bytes(cursor.read_array()?),
-            )),
+            tag if DATE_TIME.has(tag) => {
+                let (s, n) = read_moment(cursor, DATE_TIME, tag)?;
+                Ok(Self::DateTime(s, n))
+            }
+            tag if LOCAL_DATE_TIME.has(tag) => {
+                let (s, n) = read_moment(cursor, LOCAL_DATE_TIME, tag)?;
+                Ok(Self::LocalDateTime(s, n))
+            }
+            tag if ZONED_DATE_TIME.has(tag) => {
+                let (s, n) = read_moment(cursor, ZONED_DATE_TIME, tag)?;
+                let tz = i32::from_le_bytes(cursor.read_array()?);
+                Ok(Self::ZonedDateTime(s, n, tz))
+            }
             26 => Ok(Self::ZonedTime(
                 u64::from_le_bytes(cursor.read_array()?),
                 i32::from_le_bytes(cursor.read_array()?),
@@ -1285,6 +1336,62 @@ mod tests {
             Value::from_binary_bytes(&bytes),
             Err(ValueBinaryError::UnexpectedEof)
         );
+    }
+
+    #[test]
+    fn a_datetime_is_written_in_the_one_form_it_has() {
+        type Datetime = fn(i64, u32) -> Value;
+        let kinds: [(Datetime, u8, u8, usize); 3] = [
+            (Value::DateTime, 35, 23, 0),
+            (Value::LocalDateTime, 36, 24, 0),
+            (|s, n| Value::ZonedDateTime(s, n, -3_600), 37, 25, 4),
+        ];
+        let near = [
+            (-9_223_372_037, 145_224_192),
+            (-1, 999_999_999),
+            (0, 0),
+            (1_700_000_000, 1),
+            (9_223_372_036, 854_775_807),
+        ];
+        let far = [
+            (i64::MIN, 0),
+            (-9_223_372_037, 145_224_191),
+            (9_223_372_036, 854_775_808),
+            (253_402_300_799, 999_999_999),
+        ];
+        for (kind, near_tag, far_tag, offset) in kinds {
+            for (s, n) in near {
+                let value = kind(s, n);
+                let bytes = value.to_binary_bytes().expect("encode");
+                assert_eq!((bytes[0], bytes.len()), (near_tag, 9 + offset), "{value:?}");
+                assert_eq!(Value::from_binary_bytes(&bytes), Ok(value));
+
+                let mut long = vec![far_tag];
+                long.extend_from_slice(&s.to_le_bytes());
+                long.extend_from_slice(&n.to_le_bytes());
+                long.extend_from_slice(&bytes[9..]);
+                let refused = Err(ValueBinaryError::InvalidDateTime);
+                assert_eq!(
+                    Value::from_binary_bytes(&long),
+                    refused,
+                    "longer than need be"
+                );
+            }
+            for (s, n) in far {
+                let value = kind(s, n);
+                let bytes = value.to_binary_bytes().expect("encode");
+                assert_eq!((bytes[0], bytes.len()), (far_tag, 13 + offset), "{value:?}");
+                assert_eq!(Value::from_binary_bytes(&bytes), Ok(value));
+            }
+            let refused = kind(0, 1_000_000_000).to_binary_bytes();
+            assert_eq!(refused, Err(ValueBinaryError::InvalidDateTime));
+            let mut whole = vec![far_tag];
+            whole.extend_from_slice(&i64::MAX.to_le_bytes());
+            whole.extend_from_slice(&1_000_000_000_u32.to_le_bytes());
+            whole.extend_from_slice(&vec![0; offset]);
+            let refused = Err(ValueBinaryError::InvalidDateTime);
+            assert_eq!(Value::from_binary_bytes(&whole), refused, "a whole second");
+        }
     }
 
     #[test]
