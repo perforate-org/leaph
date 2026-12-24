@@ -59,16 +59,21 @@ impl PropertySchema for Friends {
 }
 
 /// `ty` in a word.
-fn word(ty: &Type) -> &'static str {
-    let ty = if let Type::NonNull(inner) = ty {
-        inner
+fn word(ty: &Type) -> String {
+    if let Type::NonNull(inner) = ty {
+        word(inner)
+    } else if let Type::TypedList(element) = ty {
+        format!("{}[]", word(element))
+    } else if let Type::Scalar(scalar) = ty {
+        scalar_word(scalar).to_owned()
     } else {
-        ty
-    };
-    let Type::Scalar(scalar) = ty else {
         assert_eq!(*ty, Type::Unknown);
-        return "?";
-    };
+        "?".to_owned()
+    }
+}
+
+/// `scalar` in a word.
+fn scalar_word(scalar: &ValueType) -> &'static str {
     if matches!(scalar, ValueType::String { .. }) {
         "text"
     } else if matches!(scalar, ValueType::Int32 { .. }) {
@@ -81,6 +86,8 @@ fn word(ty: &Type) -> &'static str {
         "float8"
     } else if matches!(scalar, ValueType::Decimal { .. }) {
         "numeric"
+    } else if matches!(scalar, ValueType::Bool { .. }) {
+        "bool"
     } else {
         assert_eq!(*scalar, ValueType::Date);
         "date"
@@ -168,4 +175,17 @@ fn a_parameter_is_likely_what_it_is_reckoned_with_or_cast_to() {
 #[test]
 fn a_declaration_takes_and_gives_nothing() {
     takes("CREATE TABLE city (name TEXT)", "; ");
+}
+
+#[cfg(feature = "cypher")]
+#[test]
+fn a_parameter_that_something_is_held_against_each_of_is_a_list() {
+    takes(
+        "SELECT name FROM person WHERE name = ANY($1) AND age <> ALL ($2)",
+        "1 text[], 2 int8[]; name text",
+    );
+    takes(
+        "SELECT $1 = SOME ('{}'::int4[]) AS a, $2 AS b",
+        "1 int4, 2 ?; a bool, b ?",
+    );
 }

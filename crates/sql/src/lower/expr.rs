@@ -177,6 +177,13 @@ impl<'a> Scope<'a> {
             }
             sql::ExprKind::Subquery(query) => self.subqueries(sql)?.scalar(query, self)?,
             #[cfg(feature = "cypher")]
+            sql::ExprKind::Quantified {
+                left,
+                op,
+                quantity,
+                array,
+            } => self.quantified((left, *op), *quantity, array)?,
+            #[cfg(feature = "cypher")]
             sql::ExprKind::Like {
                 expr,
                 pattern,
@@ -240,6 +247,32 @@ impl<'a> Scope<'a> {
     /// `sql` lowered and boxed.
     fn boxed(self, sql: &sql::Expr) -> Result<Box<Expr>, SqlError> {
         self.expr(sql).map(Box::new)
+    }
+
+    /// `left op ANY | ALL (array)`: GQL's predicate over a list, which the `cypher` dialect
+    /// defines.
+    #[cfg(feature = "cypher")]
+    fn quantified(
+        self,
+        (left, op): (&sql::Expr, CmpOp),
+        quantity: sql::Quantity,
+        array: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
+        use leaph_gql::ast::ListQuantifier;
+        /// The name of an element, which is never free in `left`: one inside it is out of its
+        /// scope there.
+        const EACH: &str = "__each";
+        let left = self.boxed(left)?;
+        let right = Box::new(Expr::new(ExprKind::Variable(String::from(EACH))));
+        Ok(ExprKind::ListPredicate {
+            quantifier: match quantity {
+                sql::Quantity::Any => ListQuantifier::Any,
+                sql::Quantity::All => ListQuantifier::All,
+            },
+            variable: String::from(EACH),
+            list: self.boxed(array)?,
+            predicate: Box::new(Expr::new(ExprKind::Compare { left, op, right })),
+        })
     }
 
     /// `expr [NOT] LIKE | ILIKE pattern [ESCAPE escape]`: GQL's string predicate, which the

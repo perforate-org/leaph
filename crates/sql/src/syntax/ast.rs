@@ -336,6 +336,8 @@ impl Expr {
                 .chain(otherwise.as_deref())
                 .collect(),
             #[cfg(feature = "cypher")]
+            ExprKind::Quantified { left, array, .. } => vec![&**left, &**array],
+            #[cfg(feature = "cypher")]
             ExprKind::Like {
                 expr,
                 pattern,
@@ -427,6 +429,18 @@ pub(crate) enum ExprKind {
     InQuery(Box<Expr>, Box<Query>, Negation),
     /// `(SELECT …)` read as one value.
     Subquery(Box<Query>),
+    /// `left op ANY | ALL (array)`, which is a list predicate of GQL's `cypher` dialect.
+    #[cfg(feature = "cypher")]
+    Quantified {
+        /// The value compared with each element.
+        left: Box<Expr>,
+        /// The comparison.
+        op: CmpOp,
+        /// How many of them must hold.
+        quantity: Quantity,
+        /// The elements.
+        array: Box<Expr>,
+    },
     /// `expr [NOT] LIKE | ILIKE pattern [ESCAPE escape]`, which GQL defines in its `cypher`
     /// dialect.
     #[cfg(feature = "cypher")]
@@ -442,6 +456,15 @@ pub(crate) enum ExprKind {
         /// `NOT LIKE` or not.
         negation: Negation,
     },
+}
+
+/// How many elements of an array a comparison must hold for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Quantity {
+    /// `ANY` or `SOME`
+    Any,
+    /// `ALL`
+    All,
 }
 
 /// Whether a match tells upper from lower case.

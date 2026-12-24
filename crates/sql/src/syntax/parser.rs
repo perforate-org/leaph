@@ -9,20 +9,23 @@ mod session;
 
 use std::collections::BTreeSet;
 
-use leaph_gql::Value;
 use leaph_gql::ast::{
-    BinaryOp, CmpOp, NullOrder, SetQuantifier, SortDirection, TruthValue, UnaryOp, ValueType,
+    BinaryOp, CmpOp, Keyword, NullOrder, SetQuantifier, SortDirection, TruthValue, UnaryOp,
+    ValueType,
 };
+use leaph_gql::{GqlError, Value};
 
 use super::ast::{
     AlterAction, AlterTable, ColumnDef, ColumnKey, CreateTable, DefaultDef, DropTable, TableShape,
 };
 use super::ast::{
     Argument, Delete, Duplicates, Expr, ExprKind, FromItem, Function, Insert, Join, JoinKind, Name,
-    Negation, Operator, OrderKey, Query, SelectItem, Statement, TableRef, TableSource, Update,
+    Negation, Operator, OrderKey, Quantity, Query, SelectItem, Statement, TableRef, TableSource,
+    Update,
 };
 use super::lexer::{self, Kind, Symbol, Token};
 use crate::error::{Construct, Location, SqlError};
+use crate::interval;
 use crate::schema::{
     Generated, Mode, Nullability, OnDelete, OnExisting, OnMissing, Storage, Uniqueness,
 };
@@ -1094,6 +1097,9 @@ impl Parser<'_> {
             | Kind::End => return Ok(left),
         };
         self.bump();
+        if let Some(quantity) = self.quantity() {
+            return self.quantified(left, op, quantity);
+        }
         let right = self.predicate()?;
         Ok(binary(left, Operator::Compare(op), right))
     }
@@ -1210,7 +1216,7 @@ impl Parser<'_> {
             while self.eat_symbol(Symbol::Cast) {
                 let target = self.postfix_type()?;
                 primary = Expr {
-                    kind: ExprKind::Cast(Box::new(primary), target),
+                    kind: cast(primary, target),
                     at,
                 };
             }
@@ -1277,15 +1283,19 @@ impl Parser<'_> {
                     self.expect("as")?;
                     let target = self.cast_type()?;
                     self.expect_symbol(Symbol::Close, ")")?;
-                    ExprKind::Cast(Box::new(inner), target)
+                    cast(inner, target)
                 }
                 "array" | "row" => {
                     return Err(self.unsupported(Construct::Expression));
                 }
-                "date" | "time" | "timestamp" | "interval"
-                    if matches!(self.kind(1), Kind::Text(_)) =>
-                {
-                    return Err(self.unsupported(Construct::Literal));
+                word if TYPED.contains(&word) && self.is_typed_text() => {
+                    let target = self.postfix_type()?;
+                    let at = self.at();
+                    let Kind::Text(text) = self.bump() else {
+                        return Err(self.error("a text"));
+                    };
+                    let kind = ExprKind::Literal(Value::Text(text));
+                    cast(Expr { kind, at }, target)
                 }
                 _ => return self.named(at),
             },
@@ -1294,6 +1304,78 @@ impl Parser<'_> {
             Kind::Symbol(_) | Kind::End => return Err(self.error("an expression")),
         };
         Ok(Expr { kind, at })
+    }
+
+    /// Whether a text comes after the name of a type, which is next, and after `with[out] time
+    /// zone` if that is a part of it.
+    fn is_typed_text(&self) -> bool {
+        let is_zoned = matches!(self.kind(0), Kind::Word(word) if word.starts_with("time"))
+            && (self.is_word(1, "with") || self.is_word(1, "without"))
+            && self.is_word(2, "time")
+            && self.is_word(3, "zone");
+        matches!(self.kind(if is_zoned { 4 } else { 1 }), Kind::Text(_))
+    }
+
+    /// The `ANY`, `SOME` or `ALL` that is next, before `(`.
+    fn quantity(&self) -> Option<Quantity> {
+        let quantity = if self.is_any(&["any", "some"]) {
+            Quantity::Any
+        } else if self.is_word(0, "all") {
+            Quantity::All
+        } else {
+            return None;
+        };
+        matches!(self.kind(1), Kind::Symbol(Symbol::Open)).then_some(quantity)
+    }
+
+    /// `ANY | SOME | ALL ( array | SELECT … )` after `left op`.
+    fn quantified(&mut self, left: Expr, op: CmpOp, quantity: Quantity) -> Result<Expr, SqlError> {
+        let at = self.at();
+        self.bump();
+        self.bump();
+        let place = left.at;
+        let left = Box::new(left);
+        let kind = if self.is_any(&["select", "with", "values"]) {
+            // The others are not an `IN`.
+            let negation = match (quantity, op) {
+                (Quantity::Any, CmpOp::Eq) => Negation::Plain,
+                (Quantity::All, CmpOp::Ne) => Negation::Negated,
+                _ => return Err(SqlError::unsupported(Construct::Subquery, at)),
+            };
+            ExprKind::InQuery(left, Box::new(self.subquery()?), negation)
+        } else {
+            let array = Box::new(self.expr()?);
+            self.expect_symbol(Symbol::Close, ")")?;
+            Self::compared(at, (left, op, quantity, array))?
+        };
+        Ok(Expr { kind, at: place })
+    }
+
+    /// `left op quantity (array)`, the last part of which is at `at`.
+    #[cfg(feature = "cypher")]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "without the `cypher` feature this fails"
+    )]
+    fn compared(
+        _at: Location,
+        (left, op, quantity, array): (Box<Expr>, CmpOp, Quantity, Box<Expr>),
+    ) -> Result<ExprKind, SqlError> {
+        Ok(ExprKind::Quantified {
+            left,
+            op,
+            quantity,
+            array,
+        })
+    }
+
+    /// GQL has no such expression outside its `cypher` dialect.
+    #[cfg(not(feature = "cypher"))]
+    fn compared(
+        at: Location,
+        _: (Box<Expr>, CmpOp, Quantity, Box<Expr>),
+    ) -> Result<ExprKind, SqlError> {
+        Err(SqlError::unsupported(Construct::Expression, at))
     }
 
     /// `[NOT] LIKE | ILIKE pattern [ESCAPE escape]` after `left`.
@@ -1401,6 +1483,15 @@ impl Parser<'_> {
         while self.is_any(&["precision", "varying", "with", "without", "time", "zone"]) {
             self.bump();
         }
+        while matches!(self.kind(0), Kind::Other('[')) {
+            self.bump();
+            if matches!(self.kind(0), Kind::Number(_)) {
+                self.bump();
+            }
+            if !matches!(self.bump(), Kind::Other(']')) {
+                return Err(self.error("]"));
+            }
+        }
         self.value_type(first)
     }
 
@@ -1421,8 +1512,7 @@ impl Parser<'_> {
                 expected: "a type",
                 found: describe(self.kind(0)),
             })?;
-        leaph_gql::parser::parse_value_type(gql_type(text))
-            .map_err(|source| SqlError::Type { at, source })
+        value_type(text).map_err(|source| SqlError::Type { at, source })
     }
 
     /// A column `[table.]column` or a call `name(…)`, beginning at `at`.
@@ -1513,6 +1603,63 @@ fn binary(left: Expr, op: Operator, right: Expr) -> Expr {
         kind: ExprKind::Binary(Box::new(left), op, Box::new(right)),
         at,
     }
+}
+
+/// The type that PostgreSQL calls `text`: `…[]` is a list, whose size, if one is given, PostgreSQL
+/// does not hold to either.
+fn value_type(text: &str) -> Result<ValueType, GqlError> {
+    if let Some((element, _size)) = text
+        .strip_suffix(']')
+        .and_then(|text| text.rsplit_once('['))
+        .filter(|(_, size)| size.trim().chars().all(|digit| digit.is_ascii_digit()))
+    {
+        return Ok(ValueType::List {
+            keyword: Keyword::new("LIST"),
+            element_type: Box::new(value_type(element.trim_end())?),
+            max_length: None,
+        });
+    }
+    // GQL has no spelling for one of months and seconds both.
+    if text.eq_ignore_ascii_case("interval") {
+        return Ok(ValueType::Duration);
+    }
+    leaph_gql::parser::parse_value_type(gql_type(text))
+}
+
+/// Names of types that a text may come after, which is then of the type.
+const TYPED: &[&str] = &[
+    "bigint",
+    "bool",
+    "boolean",
+    "bytea",
+    "date",
+    "float4",
+    "float8",
+    "int",
+    "int2",
+    "int4",
+    "int8",
+    "integer",
+    "interval",
+    "numeric",
+    "real",
+    "smallint",
+    "text",
+    "time",
+    "timestamp",
+    "timestamptz",
+    "timetz",
+];
+
+/// `inner` as a `target`. PostgreSQL has words of its own for an interval, which GQL does not
+/// read: a literal is taken for what it says at once.
+fn cast(inner: Expr, target: ValueType) -> ExprKind {
+    if let ExprKind::Literal(literal) = &inner.kind
+        && let Some(interval) = interval::of_literal(literal, &target)
+    {
+        return ExprKind::Literal(interval);
+    }
+    ExprKind::Cast(Box::new(inner), target)
 }
 
 /// The GQL spelling of the PostgreSQL type `text`, where the two differ: PostgreSQL's `int8`

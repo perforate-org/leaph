@@ -912,7 +912,7 @@ fn column_name(expr: &sql::Expr) -> String {
         | sql::ExprKind::InQuery(..)
         | sql::ExprKind::Between { .. } => String::from("?column?"),
         #[cfg(feature = "cypher")]
-        sql::ExprKind::Like { .. } => String::from("?column?"),
+        sql::ExprKind::Like { .. } | sql::ExprKind::Quantified { .. } => String::from("?column?"),
     }
 }
 

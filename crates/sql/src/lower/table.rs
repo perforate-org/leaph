@@ -14,6 +14,7 @@ use leaph_gql_planner::collect_expr_variables;
 
 use super::returning::{self, Added, Rows};
 use crate::error::{Construct, SqlError};
+use crate::interval;
 use crate::syntax::ast as sql;
 
 /// A `FROM` item: a vertex label, an edge label or a graph table, read by one name.
@@ -943,6 +944,20 @@ impl Table {
         SqlError::UnknownColumn {
             table: self.name.clone(),
             column: column.written.clone(),
+        }
+    }
+
+    /// `value` as it is written to the property `column`: a text in PostgreSQL's words for an
+    /// interval, where the column is one, is that interval.
+    pub(crate) fn stored(&self, schema: &dyn PropertySchema, column: &str, value: Expr) -> Expr {
+        let declared = match &self.source {
+            Source::Graph { .. } => Vec::new(),
+            Source::Label { label, .. } => schema.node_property_types(std::slice::from_ref(label)),
+            Source::Edge { label, .. } => schema.edge_property_types(label),
+        };
+        match declared.iter().find(|(name, ..)| name == column) {
+            Some((_, declared, _)) => interval::said(value, declared),
+            None => value,
         }
     }
 
