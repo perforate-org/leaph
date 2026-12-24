@@ -187,7 +187,12 @@ fn collect_from_primary(primary: &PathPrimary, out: &mut Vec<AnchorCandidate>) {
         PathPrimary::Node(node) => {
             if let Some(var) = &node.variable {
                 let label = extract_simple_label(&node.label);
-                let inline_properties = node.properties.iter().map(|p| p.name.clone()).collect();
+                let inline_properties = node
+                    .properties
+                    .iter()
+                    .filter(|p| is_scannable_value(&p.value))
+                    .map(|p| p.name.clone())
+                    .collect();
                 // Extract equality properties from inline WHERE clause.
                 let inline_where_properties = node
                     .where_clause
@@ -214,11 +219,8 @@ fn extract_where_equality_props(var: &str, expr: &Expr) -> Vec<String> {
     let mut props = Vec::new();
     let conjuncts = flatten_conjunction(expr);
     for conjunct in conjuncts {
-        if let ExprKind::Compare { left, op, right } = &conjunct.kind
-            && *op == CmpOp::Eq
-            && let Some((v, p)) = extract_property_access(left)
+        if let Some((v, p, _)) = extract_equality_predicate(conjunct)
             && v == var
-            && is_scannable_value(right)
         {
             props.push(p);
         }
@@ -245,7 +247,9 @@ fn find_equality_anchor(
 ) -> Option<AnchorInfo> {
     let predicates = flatten_conjunction(where_expr);
     for pred in &predicates {
-        let matched = extract_equality_predicate(pred).or_else(|| extract_inlist_predicate(pred));
+        let matched = extract_equality_predicate(pred)
+            .map(|(var, prop, _)| (var, prop))
+            .or_else(|| extract_inlist_predicate(pred));
         if let Some((var, prop)) = matched {
             // Check if this variable is one of our candidates.
             if candidates.iter().any(|c| c.variable == var) {
@@ -306,26 +310,23 @@ fn flatten_conjunction(expr: &Expr) -> Vec<&Expr> {
     }
 }
 
-/// Extract (variable, property) from `var.prop = <value>`.
-pub(crate) fn extract_equality_predicate(expr: &Expr) -> Option<(String, String)> {
-    if let ExprKind::Compare { left, op, right } = &expr.kind {
-        if *op != CmpOp::Eq {
-            return None;
-        }
-        // Check left side: var.prop
-        if let Some((var, prop)) = extract_property_access(left)
-            && is_scannable_value(right)
-        {
-            return Some((var, prop));
-        }
-        // Check right side (reversed): <value> = var.prop
-        if let Some((var, prop)) = extract_property_access(right)
-            && is_scannable_value(left)
-        {
-            return Some((var, prop));
-        }
-    }
-    None
+/// Extract (variable, property, value) from `var.prop = <value>` or `<value> = var.prop`, for a
+/// value an index scan can take.
+pub(crate) fn extract_equality_predicate(expr: &Expr) -> Option<(String, String, ScanValue)> {
+    let ExprKind::Compare {
+        left,
+        op: CmpOp::Eq,
+        right,
+    } = &expr.kind
+    else {
+        return None;
+    };
+    [(left, right), (right, left)]
+        .into_iter()
+        .find_map(|(access, value)| {
+            let (var, prop) = extract_property_access(access)?;
+            Some((var, prop, scan_value_from_expr(value)?))
+        })
 }
 
 /// Extract (variable, property) from a non-negated `var.prop IN [v1, v2, …]`.
@@ -637,20 +638,15 @@ pub fn find_index_intersection(
     let mut specs = Vec::new();
 
     for pred in &predicates {
-        if let Some((var, prop)) = extract_equality_predicate(pred)
+        if let Some((var, prop, value)) = extract_equality_predicate(pred)
             && var == variable
             && stats.is_vertex_property_indexed(&prop)
         {
-            // Extract the value from the predicate.
-            if let ExprKind::Compare { right, .. } = &pred.kind
-                && let Some(sv) = scan_value_from_expr(right)
-            {
-                specs.push(crate::plan::IndexScanSpec {
-                    property: prop.into(),
-                    value: sv,
-                    cmp: CmpOp::Eq,
-                });
-            }
+            specs.push(crate::plan::IndexScanSpec {
+                property: prop.into(),
+                value,
+                cmp: CmpOp::Eq,
+            });
         }
     }
 
@@ -713,22 +709,9 @@ fn index_union_arm(
         value,
         cmp,
     };
-    if let ExprKind::Compare {
-        left,
-        op: CmpOp::Eq,
-        right,
-    } = &predicate.kind
-    {
-        let (var, property, value) = if let Some((var, property)) = extract_property_access(left) {
-            (var, property, right)
-        } else {
-            let (var, property) = extract_property_access(right)?;
-            (var, property, left)
-        };
+    if let Some((var, property, value)) = extract_equality_predicate(predicate) {
         return (var == variable && stats.is_vertex_property_indexed(&property))
-            .then(|| scan_value_from_expr(value))
-            .flatten()
-            .map(|value| arm(property, value, CmpOp::Eq));
+            .then(|| arm(property, value, CmpOp::Eq));
     }
     if let Some((var, property)) = extract_inlist_predicate(predicate) {
         return (var == variable && stats.is_vertex_property_indexed(&property))

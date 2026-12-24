@@ -7,8 +7,8 @@ use super::super::PlannerError;
 use super::super::result::flatten_conjunction;
 use crate::anchor::{self};
 use crate::plan::*;
+use crate::variable_refs::{graph_pattern_bound_names, path_bound_names};
 
-/// Variables bound by a single path pattern, including node, edge, and the path variable itself.
 /// Applies a graph pattern's `KEEP <path-pattern-prefix>` to the path patterns that declare no
 /// prefix of their own (ISO/IEC 39075:2024 16.4 Syntax Rule 6), so the rest of the lowering sees one
 /// prefix per path.
@@ -26,47 +26,6 @@ fn distribute_keep(pattern: &GraphPattern) -> std::borrow::Cow<'_, GraphPattern>
     std::borrow::Cow::Owned(effective)
 }
 
-fn path_variables(path: &PathPattern) -> BTreeSet<String> {
-    let mut vars = BTreeSet::new();
-    collect_path_expr_variables(&path.expr, &mut vars);
-    if let Some(v) = &path.variable {
-        vars.insert(v.clone());
-    }
-    vars
-}
-
-fn collect_path_expr_variables(expr: &PathPatternExpr, vars: &mut BTreeSet<String>) {
-    let terms = match expr {
-        PathPatternExpr::Term(term) => std::slice::from_ref(term),
-        PathPatternExpr::MultisetAlternation(terms) | PathPatternExpr::PatternUnion(terms) => {
-            terms.as_slice()
-        }
-    };
-    for term in terms {
-        for factor in &term.factors {
-            match &factor.primary {
-                PathPrimary::Node(node) => {
-                    if let Some(v) = &node.variable {
-                        vars.insert(v.clone());
-                    }
-                }
-                PathPrimary::Edge(edge) => {
-                    if let Some(v) = &edge.variable {
-                        vars.insert(v.clone());
-                    }
-                }
-                PathPrimary::Parenthesized { variable, expr, .. } => {
-                    if let Some(v) = variable {
-                        vars.insert(v.clone());
-                    }
-                    collect_path_expr_variables(expr, vars);
-                }
-                PathPrimary::Simplified(_) => {}
-            }
-        }
-    }
-}
-
 /// Group path indices by variable connectivity. Two paths share a group if they
 /// bind a common variable (transitive closure). Groups preserve input order.
 fn group_connected_paths(paths: &[PathPattern]) -> Vec<Vec<usize>> {
@@ -74,7 +33,7 @@ fn group_connected_paths(paths: &[PathPattern]) -> Vec<Vec<usize>> {
         return (0..paths.len()).map(|i| vec![i]).collect();
     }
 
-    let path_vars: Vec<BTreeSet<String>> = paths.iter().map(path_variables).collect();
+    let path_vars: Vec<BTreeSet<String>> = paths.iter().map(path_bound_names).collect();
     let mut assigned = vec![false; paths.len()];
     let mut groups = Vec::new();
 
@@ -154,6 +113,12 @@ pub(crate) fn plan_match(
         .map(flatten_conjunction)
         .unwrap_or_default();
 
+    // What the pattern itself binds: a predicate can read it only once it is bound.
+    let awaited: BTreeSet<String> = graph_pattern_bound_names(pattern)
+        .difference(&incoming)
+        .cloned()
+        .collect();
+
     if match_stmt.optional {
         // OPTIONAL MATCH: build sub-plan and wrap in OptionalMatch.
         let mut sub_ops = Vec::new();
@@ -177,6 +142,7 @@ pub(crate) fn plan_match(
                 },
             )?;
         }
+        where_conjuncts.extend(late::take(&mut sub_ops, 0, &awaited));
         sub_ops.extend(distinct_scopes.ops());
         if !where_conjuncts.is_empty() {
             sub_ops.push(PlanOp::PropertyFilter {
@@ -230,6 +196,7 @@ pub(crate) fn plan_match(
     // federated execution guard, which rejects unseeded leading NodeScan/IndexScan
     // operators on graph shards.
     let path_groups = group_connected_paths(&pattern.paths);
+    let mut late_predicates = Vec::new();
     if path_groups.len() > 1 {
         let mut group_plans: Vec<Vec<PlanOp>> = Vec::with_capacity(path_groups.len());
         for group in &path_groups {
@@ -251,6 +218,7 @@ pub(crate) fn plan_match(
                     },
                 )?;
             }
+            late_predicates.extend(late::take(&mut group_ops, 0, &awaited));
             group_plans.push(group_ops);
         }
         let mut combined = group_plans.remove(0);
@@ -262,6 +230,7 @@ pub(crate) fn plan_match(
         }
         ops.extend(combined);
     } else {
+        let start = ops.len();
         for path_pattern in &pattern.paths {
             plan_path_pattern(
                 path_pattern,
@@ -276,7 +245,9 @@ pub(crate) fn plan_match(
                 },
             )?;
         }
+        late_predicates = late::take(ops, start, &awaited);
     }
+    where_conjuncts.extend(late_predicates);
 
     // A seed that was never consumed means the seeded variable binds through traversal
     // instead of its own scan; restore the conjunct so it stays residual and plan
@@ -344,6 +315,7 @@ fn apply_graph_pattern_yield(
 }
 
 mod distinct_edges;
+mod late;
 mod lower;
 mod term;
 

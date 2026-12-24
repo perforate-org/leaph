@@ -10,6 +10,7 @@ mod predicate;
 mod shortest_path;
 mod vars;
 
+pub(crate) use filter::add_produced_vars;
 pub use filter::{apply_filter_pushdown, can_push_filter_to_stage};
 pub use fusion::{apply_ev_fusion, apply_late_project};
 pub use limit::{apply_limit_pushdown, apply_topk_fusion};

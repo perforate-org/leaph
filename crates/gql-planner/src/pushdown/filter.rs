@@ -84,166 +84,169 @@ pub fn apply_filter_pushdown(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnota
 fn produced_vars_by_position(ops: &[PlanOp]) -> ProducedVars {
     let mut pv = ProducedVars::new(ops.len());
     let mut current = RapidHashSet::default();
-
     for op in ops {
-        match op {
-            PlanOp::NodeScan { variable, .. } | PlanOp::IndexScan { variable, .. } => {
-                current.insert(variable.to_string());
-            }
-            PlanOp::EdgeIndexScan { variable, .. } => {
-                current.insert(variable.to_string());
-            }
-            PlanOp::ConditionalIndexScan {
-                fallback_variable, ..
-            } => {
-                current.insert(fallback_variable.to_string());
-            }
-            PlanOp::IndexIntersection { variable, .. } | PlanOp::IndexUnion { variable, .. } => {
-                current.insert(variable.to_string());
-            }
-            PlanOp::Expand {
-                src,
-                edge,
-                dst,
-                hop_aux_binding,
-                ..
-            }
-            | PlanOp::ExpandFilter {
-                src,
-                edge,
-                dst,
-                hop_aux_binding,
-                ..
-            } => {
-                current.insert(src.to_string());
-                current.insert(edge.to_string());
-                current.insert(dst.to_string());
-                if let Some(h) = hop_aux_binding {
-                    current.insert(h.to_string());
-                }
-            }
-            PlanOp::EdgeBindEndpoints {
-                edge,
-                near,
-                far,
-                hop_aux_binding,
-                ..
-            } => {
-                current.insert(edge.to_string());
-                current.insert(near.to_string());
-                current.insert(far.to_string());
-                if let Some(h) = hop_aux_binding {
-                    current.insert(h.to_string());
-                }
-            }
-            PlanOp::ShortestPath {
-                src,
-                dst,
-                edge,
-                path_var,
-                ..
-            } => {
-                current.insert(src.to_string());
-                current.insert(dst.to_string());
-                current.insert(edge.to_string());
-                if let Some(pv) = path_var {
-                    current.insert(pv.to_string());
-                }
-            }
-            PlanOp::Let { bindings } => {
-                for b in bindings {
-                    current.insert(b.variable.clone());
-                }
-            }
-            PlanOp::For {
-                variable,
-                ordinality,
-                ..
-            } => {
-                current.insert(variable.to_string());
-                if let Some(ord) = ordinality {
-                    current.insert(ord.to_string());
-                }
-            }
-            PlanOp::Search {
-                provider, output, ..
-            } => {
-                if let Some(expand) = provider.expand() {
-                    current.insert(expand.binding.to_string());
-                }
-                current.insert(output.alias.to_string());
-            }
-            PlanOp::InsertVertex {
-                variable: Some(v), ..
-            }
-            | PlanOp::InsertEdge {
-                variable: Some(v), ..
-            } => {
-                current.insert(v.to_string());
-            }
-            PlanOp::CallProcedure {
-                yield_columns: Some(cols),
-                ..
-            } => {
-                for col in cols {
-                    current.insert(col.alias.as_deref().unwrap_or(&col.name).to_string());
-                }
-            }
-            PlanOp::InlineProcedureCall { scope, .. } => {
-                if let Some(vars) = scope.explicit_vars() {
-                    for v in vars {
-                        current.insert(v.to_string());
-                    }
-                }
-            }
-            PlanOp::UseGraph {
-                sub_plan: Some(sub_ops),
-                ..
-            } => {
-                let sub_pv = produced_vars_by_position(sub_ops);
-                if let Some(last) = sub_pv.last() {
-                    current.extend(last.iter().cloned());
-                }
-            }
-            PlanOp::HashJoin { left, right, .. } | PlanOp::CartesianProduct { left, right } => {
-                let left_pv = produced_vars_by_position(left);
-                let right_pv = produced_vars_by_position(right);
-                if let Some(l) = left_pv.last() {
-                    current.extend(l.iter().cloned());
-                }
-                if let Some(r) = right_pv.last() {
-                    current.extend(r.iter().cloned());
-                }
-            }
-            PlanOp::WorstCaseOptimalJoin { variables, edges } => {
-                for v in variables {
-                    current.insert(v.to_string());
-                }
-                for e in edges {
-                    current.insert(e.variable.to_string());
-                    if let Some(h) = &e.hop_aux_binding {
-                        current.insert(h.to_string());
-                    }
-                }
-            }
-            PlanOp::Materialize { columns, .. } => {
-                current.clear();
-                for col in columns {
-                    if let Some(alias) = &col.alias {
-                        current.insert(alias.to_string());
-                    } else {
-                        collect_variables_ref(&col.expr, &mut |v| {
-                            current.insert(v.to_string());
-                        });
-                    }
-                }
-            }
-            _ => {}
-        }
+        add_produced_vars(op, &mut current);
         pv.push_snapshot(&current);
     }
-
     pv
+}
+
+/// Adds the variables `op` binds to `current`, the ones bound before it.
+pub(crate) fn add_produced_vars(op: &PlanOp, current: &mut RapidHashSet<String>) {
+    match op {
+        PlanOp::NodeScan { variable, .. } | PlanOp::IndexScan { variable, .. } => {
+            current.insert(variable.to_string());
+        }
+        PlanOp::EdgeIndexScan { variable, .. } => {
+            current.insert(variable.to_string());
+        }
+        PlanOp::ConditionalIndexScan {
+            fallback_variable, ..
+        } => {
+            current.insert(fallback_variable.to_string());
+        }
+        PlanOp::IndexIntersection { variable, .. } | PlanOp::IndexUnion { variable, .. } => {
+            current.insert(variable.to_string());
+        }
+        PlanOp::Expand {
+            src,
+            edge,
+            dst,
+            hop_aux_binding,
+            ..
+        }
+        | PlanOp::ExpandFilter {
+            src,
+            edge,
+            dst,
+            hop_aux_binding,
+            ..
+        } => {
+            current.insert(src.to_string());
+            current.insert(edge.to_string());
+            current.insert(dst.to_string());
+            if let Some(h) = hop_aux_binding {
+                current.insert(h.to_string());
+            }
+        }
+        PlanOp::EdgeBindEndpoints {
+            edge,
+            near,
+            far,
+            hop_aux_binding,
+            ..
+        } => {
+            current.insert(edge.to_string());
+            current.insert(near.to_string());
+            current.insert(far.to_string());
+            if let Some(h) = hop_aux_binding {
+                current.insert(h.to_string());
+            }
+        }
+        PlanOp::ShortestPath {
+            src,
+            dst,
+            edge,
+            path_var,
+            ..
+        } => {
+            current.insert(src.to_string());
+            current.insert(dst.to_string());
+            current.insert(edge.to_string());
+            if let Some(pv) = path_var {
+                current.insert(pv.to_string());
+            }
+        }
+        PlanOp::Let { bindings } => {
+            for b in bindings {
+                current.insert(b.variable.clone());
+            }
+        }
+        PlanOp::For {
+            variable,
+            ordinality,
+            ..
+        } => {
+            current.insert(variable.to_string());
+            if let Some(ord) = ordinality {
+                current.insert(ord.to_string());
+            }
+        }
+        PlanOp::Search {
+            provider, output, ..
+        } => {
+            if let Some(expand) = provider.expand() {
+                current.insert(expand.binding.to_string());
+            }
+            current.insert(output.alias.to_string());
+        }
+        PlanOp::InsertVertex {
+            variable: Some(v), ..
+        }
+        | PlanOp::InsertEdge {
+            variable: Some(v), ..
+        } => {
+            current.insert(v.to_string());
+        }
+        PlanOp::CallProcedure {
+            yield_columns: Some(cols),
+            ..
+        } => {
+            for col in cols {
+                current.insert(col.alias.as_deref().unwrap_or(&col.name).to_string());
+            }
+        }
+        PlanOp::InlineProcedureCall { scope, .. } => {
+            if let Some(vars) = scope.explicit_vars() {
+                for v in vars {
+                    current.insert(v.to_string());
+                }
+            }
+        }
+        PlanOp::UseGraph {
+            sub_plan: Some(sub_ops),
+            ..
+        } => {
+            let sub_pv = produced_vars_by_position(sub_ops);
+            if let Some(last) = sub_pv.last() {
+                current.extend(last.iter().cloned());
+            }
+        }
+        PlanOp::HashJoin { left, right, .. } | PlanOp::CartesianProduct { left, right } => {
+            let left_pv = produced_vars_by_position(left);
+            let right_pv = produced_vars_by_position(right);
+            if let Some(l) = left_pv.last() {
+                current.extend(l.iter().cloned());
+            }
+            if let Some(r) = right_pv.last() {
+                current.extend(r.iter().cloned());
+            }
+        }
+        PlanOp::WorstCaseOptimalJoin { variables, edges } => {
+            for v in variables {
+                current.insert(v.to_string());
+            }
+            for e in edges {
+                current.insert(e.variable.to_string());
+                if let Some(h) = &e.hop_aux_binding {
+                    current.insert(h.to_string());
+                }
+            }
+        }
+        PlanOp::Materialize { columns, .. } => {
+            current.clear();
+            for col in columns {
+                if let Some(alias) = &col.alias {
+                    current.insert(alias.to_string());
+                } else {
+                    collect_variables_ref(&col.expr, &mut |v| {
+                        current.insert(v.to_string());
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Compact representation of per-position variable sets.

@@ -467,3 +467,113 @@ fn an_insert_in_a_call_joins_what_the_call_sees() {
     });
     assert_eq!(made.collect::<Vec<_>>(), ["b"]);
 }
+
+/// The variables bound in `ops` up to each filter cover what the filter reads, on the branch of a
+/// product it stands in.
+fn assert_filters_follow_bindings(query: &str, ops: &[PlanOp]) {
+    let mut bound = rapidhash::RapidHashSet::default();
+    for op in ops {
+        if let PlanOp::CartesianProduct { left, right } = op {
+            assert_filters_follow_bindings(query, left);
+            assert_filters_follow_bindings(query, right);
+        }
+        crate::pushdown::add_produced_vars(op, &mut bound);
+        let (PlanOp::PropertyFilter { predicates, .. }
+        | PlanOp::ExpandFilter {
+            dst_filter: predicates,
+            ..
+        }) = op
+        else {
+            continue;
+        };
+        for name in predicates.iter().flat_map(crate::collect_expr_variables) {
+            assert!(
+                bound.contains(&name),
+                "{query}: {name} is unbound in {op:?}"
+            );
+        }
+    }
+}
+
+fn counts_filters(ops: &[PlanOp]) -> usize {
+    ops.iter()
+        .map(|op| match op {
+            PlanOp::PropertyFilter { predicates, .. } => predicates.len(),
+            PlanOp::ExpandFilter { dst_filter, .. } => dst_filter.len(),
+            PlanOp::CartesianProduct { left, right } => {
+                counts_filters(left) + counts_filters(right)
+            }
+            PlanOp::OptionalMatch { sub_plan } => counts_filters(sub_plan),
+            _ => 0,
+        })
+        .sum()
+}
+
+#[test]
+fn a_predicate_in_a_pattern_waits_for_what_it_reads() {
+    for (query, predicates) in [
+        ("FOR w IN ['x'] MATCH (a:P {n: w}) RETURN a", 1),
+        ("FOR w IN ['x'] MATCH (a:P WHERE a.n = w) RETURN a", 1),
+        ("FOR w IN ['x'] MATCH (a)-[:K {n: w}]->(b) RETURN a", 1),
+        ("MATCH (a:Q) MATCH (b:P {n: a.n}) RETURN b", 1),
+        ("MATCH (a:Q), (b:P {n: a.n}) RETURN b", 1),
+        ("MATCH (b:P {n: a.n, m: 1}), (a:Q) RETURN b", 2),
+        ("MATCH (b {n: a.n})-[:K]->(a) RETURN b", 1),
+        ("MATCH (b WHERE b.n = a.n)-[:K]->(a) RETURN b", 1),
+        ("MATCH ({n: a.n})-[:K]->(a) RETURN a", 1),
+        ("MATCH (c)-[:K]->(b {n: a.n})-[:K]->(a) RETURN b", 1),
+    ] {
+        let plan = build_block_plan(&parse_block(query), None).expect("plan should build");
+        assert_filters_follow_bindings(query, &plan.ops);
+        assert_eq!(
+            counts_filters(&plan.ops),
+            predicates,
+            "{query}: {:?}",
+            plan.ops
+        );
+    }
+}
+
+#[test]
+fn an_optional_pattern_keeps_its_late_predicates_inside() {
+    let query = "MATCH (c:C) OPTIONAL MATCH (c)-[:K]->(b {n: a.n})-[:K]->(a) RETURN b";
+    let plan = build_block_plan(&parse_block(query), None).expect("plan should build");
+    let sub_plan = plan.ops.iter().find_map(|op| match op {
+        PlanOp::OptionalMatch { sub_plan } => Some(sub_plan),
+        _ => None,
+    });
+    let sub_plan = sub_plan.expect("an optional match");
+    assert_filters_follow_bindings(query, sub_plan);
+    assert_eq!(counts_filters(sub_plan), 1, "{sub_plan:?}");
+}
+
+#[test]
+fn an_index_scan_takes_the_value_the_query_compares() {
+    let mut stats = TableStats::default();
+    stats.label_cardinality.insert("P".to_string(), 100);
+    stats.indexed_vertex_properties.insert("n".to_string());
+    let index_value = |query: &str| {
+        let plan = build_block_plan(&parse_block(query), Some(&stats)).expect("plan should build");
+        plan.ops.iter().find_map(|op| match op {
+            PlanOp::IndexScan { value, .. } => Some(value.clone()),
+            _ => None,
+        })
+    };
+    let three = Some(crate::plan::ScanValue::Literal(leaph_gql::Value::Int64(3)));
+    for query in [
+        "MATCH (a:P {n: 3}) RETURN a",
+        "MATCH (a:P) WHERE a.n = 3 RETURN a",
+        "MATCH (a:P) WHERE 3 = a.n RETURN a",
+        "MATCH (a:P WHERE 3 = a.n) RETURN a",
+    ] {
+        assert_eq!(index_value(query), three, "{query}");
+    }
+    // Nothing an index can look up before the row is read.
+    for query in [
+        "FOR w IN [3] MATCH (a:P {n: w}) RETURN a",
+        "MATCH (a:P {n: 1 + 2}) RETURN a",
+        "MATCH (a:P)-[:K]->(b), (a {n: 3}) RETURN a",
+    ] {
+        assert_eq!(index_value(query), None, "{query}");
+    }
+}
