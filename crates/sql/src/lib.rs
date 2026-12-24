@@ -2,13 +2,20 @@
 //!
 //! SQL and GQL are equal entry points to the same data: a vertex label reads as a table whose
 //! columns are the label's properties, and an edge label the schema knows reads as a table of
-//! its edges, whatever columns are asked for when it declares none. A declared vertex table also has the column `id`, and an edge table has
-//! `id`, `src` and `dst`, where `src` and `dst` are the `id` of the edge's endpoints; all three
-//! are `ELEMENT_ID`s, kept by the database, so they are read and never written. A vertex label
-//! with no declared columns reads `id` as a property, like any other column. This crate parses SQL (PostgreSQL's syntax, cut down to
-//! what it lowers), lowers it to the GQL AST of [`leaph_gql`], and hands that to
+//! its edges, whatever columns are asked for when it declares none. This crate parses SQL
+//! (PostgreSQL's syntax, cut down to what it lowers), lowers it to the GQL AST of [`leaph_gql`], and hands that to
 //! [`leaph_gql_planner`], so both languages share one planner and every host executes one kind
 //! of plan.
+//!
+//! Every table has the column `_id`, and an edge table `_src` and `_dst` as well: the
+//! `ELEMENT_ID`s of the element and of an edge's endpoints, kept by the database, so they are
+//! read and never written, and no table declares a column of these names. A table may declare a
+//! column called `id`, which is then a property like any other, in GQL too, where
+//! `ELEMENT_ID(v)` reads what `_id` does. In a declared vertex table that does not, and in an
+//! edge table, `id` is another name of `_id`. A vertex label with no declared columns reads `id`
+//! as a property. The columns `src` and `dst` of an edge table read the `id` of the endpoints,
+//! so that `p.id = l.src` joins either kind: it is the declared one where that is the primary
+//! key of the one label the endpoint may have, and the element id otherwise.
 //!
 //! The host describes its labels through [`PropertySchema`], the same trait the GQL type checker
 //! reads.

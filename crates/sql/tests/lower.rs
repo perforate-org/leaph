@@ -888,7 +888,7 @@ fn a_group_returns_only_what_its_rows_agree_on() {
         ("SELECT name, count(*) FROM person", "person.name"),
         ("SELECT name FROM person HAVING count(*) > 1", "person.name"),
         ("SELECT name, city FROM person GROUP BY city", "person.name"),
-        ("SELECT id FROM person GROUP BY city", "person.id"),
+        ("SELECT id FROM person GROUP BY city", "person._id"),
         (
             "SELECT city FROM person GROUP BY city ORDER BY age",
             "person.age",
@@ -914,4 +914,207 @@ fn a_group_returns_only_what_its_rows_agree_on() {
         let planned = leaph_sql::plan(sql, &People, None);
         assert!(planned.is_ok(), "{sql}: {:?}", planned.err());
     }
+}
+
+/// `person(id, name)` and `city(name, id)` keyed by `id` and `name`, `follows` from person to
+/// person, `lives_in` from person to city, and `likes(id)` from either to a person.
+struct Ids;
+
+impl PropertySchema for Ids {
+    fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        let int = ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        };
+        let columns: &[&str] = match labels {
+            [label] if label == "person" => &["id", "name"],
+            [label] if label == "city" => &["name", "id"],
+            _ => &[],
+        };
+        let columns = columns.iter();
+        columns
+            .map(|column| ((*column).to_owned(), int.clone(), false))
+            .collect()
+    }
+
+    fn node_labels(&self) -> Vec<String> {
+        ["person", "city"].map(str::to_owned).to_vec()
+    }
+
+    fn edge_labels(&self) -> Vec<String> {
+        ["follows", "lives_in", "likes"].map(str::to_owned).to_vec()
+    }
+
+    fn node_key(&self, label: &str) -> Option<String> {
+        match label {
+            "person" => Some("id".to_owned()),
+            "city" => Some("name".to_owned()),
+            _ => None,
+        }
+    }
+
+    fn edge_property_types(&self, label: &str) -> Vec<(String, ValueType, bool)> {
+        let int = ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        };
+        if label == "likes" {
+            vec![("id".to_owned(), int, false)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn edge_endpoint_types(&self, label: &str) -> Vec<(Vec<String>, Vec<String>)> {
+        let ends = |from: &str, to: &str| (vec![from.to_owned()], vec![to.to_owned()]);
+        match label {
+            "follows" => vec![ends("person", "person")],
+            "lives_in" => vec![ends("person", "city")],
+            "likes" => vec![ends("person", "person"), ends("city", "person")],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// `sql` plans exactly as `gql` does, where tables declare a column called `id`.
+fn same_plan_with_ids(sql: &str, gql: &str) {
+    let from_sql = leaph_sql::plan(sql, &Ids, None).unwrap();
+    let from_gql = gql_plan(gql, &Ids);
+    // A warning says where it is about, which only the text of GQL has.
+    let steps = |plan: &PhysicalPlan| {
+        let explained = explain_plan(plan);
+        let lines = explained
+            .lines()
+            .filter(|line| !line.starts_with("Type warning"));
+        lines.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(steps(&from_sql), steps(&from_gql), "{sql}");
+}
+
+#[test]
+fn a_declared_id_is_a_column_and_the_element_id_is_read_beside_it() {
+    // `*` is what the table declares; the element id is there for the asking.
+    same_plan_with_ids(
+        "SELECT * FROM person WHERE id = 7",
+        "MATCH (person:person) WHERE person.id = 7 \
+         RETURN person.id AS id, person.name AS name",
+    );
+    same_plan_with_ids(
+        "SELECT _id, p.id FROM person p WHERE p._id = $v",
+        "MATCH (p:person) WHERE ELEMENT_ID(p) = $v RETURN ELEMENT_ID(p) AS _id, p.id AS id",
+    );
+    same_plan_with_ids(
+        "INSERT INTO person (id, name) VALUES (7, 8)",
+        "INSERT (:person {id: 7, name: 8})",
+    );
+    same_plan_with_ids(
+        "UPDATE person SET id = 9 WHERE id = 7",
+        "MATCH (person:person) WHERE person.id = 7 SET person.id = 9",
+    );
+    // `_id` still names a vertex that is there already, and nothing changes it.
+    same_plan_with_ids(
+        "INSERT INTO person (_id, id) VALUES ($v, 7)",
+        "OPTIONAL MATCH (__v0) WHERE ELEMENT_ID(__v0) = $v AND __v0 IS NOT LABELED person \
+         SET __v0:person, __v0.id = 7",
+    );
+    let err = leaph_sql::plan("UPDATE person SET _id = 'x'", &Ids, None).unwrap_err();
+    assert!(
+        matches!(&err, SqlError::ImplicitColumnWrite { column, .. } if column == "_id"),
+        "{err}"
+    );
+    // An edge table may declare one too.
+    same_plan_with_ids(
+        "SELECT id, _id FROM likes",
+        "MATCH (__src_likes)-[likes:likes]->(__dst_likes) \
+         RETURN likes.id AS id, ELEMENT_ID(likes) AS _id",
+    );
+    // A table that declares none has the element id by both names, and so has one that
+    // declares nothing by the longer.
+    same_plan(
+        "SELECT id, _id FROM person",
+        "MATCH (person:person) RETURN ELEMENT_ID(person) AS id, ELEMENT_ID(person) AS _id",
+    );
+    same_plan(
+        "SELECT id, _id FROM post",
+        "MATCH (post:post) RETURN post.id AS id, ELEMENT_ID(post) AS _id",
+    );
+}
+
+#[test]
+fn an_edges_ends_read_the_id_its_tables_declare_as_their_key() {
+    same_plan_with_ids(
+        "SELECT src, _src, dst FROM follows",
+        "MATCH (__src_follows)-[follows:follows]->(__dst_follows) \
+         RETURN __src_follows.id AS src, ELEMENT_ID(__src_follows) AS _src, \
+         __dst_follows.id AS dst",
+    );
+    // A key by another name is not what `id` reads, nor is one of several labels.
+    same_plan_with_ids(
+        "SELECT src, dst FROM lives_in",
+        "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) \
+         RETURN __src_lives_in.id AS src, ELEMENT_ID(__dst_lives_in) AS dst",
+    );
+    same_plan_with_ids(
+        "SELECT src, dst FROM likes",
+        "MATCH (__src_likes)-[likes:likes]->(__dst_likes) \
+         RETURN ELEMENT_ID(__src_likes) AS src, __dst_likes.id AS dst",
+    );
+    for column in ["_src", "_dst"] {
+        let sql = format!("INSERT INTO follows ({column}, dst) VALUES (1, 2)");
+        let err = leaph_sql::plan(&sql, &Ids, None).unwrap_err();
+        assert!(matches!(err, SqlError::ImplicitColumnWrite { .. }), "{err}");
+    }
+}
+
+#[test]
+fn a_join_by_a_declared_id_binds_the_edges_end() {
+    let bound = "MATCH (p:person) MATCH (p:person)-[f:follows]->(q:person) \
+                 RETURN p.name AS name, q.id AS id";
+    for (one, two) in [("id", "src"), ("_id", "_src")] {
+        let sql = format!(
+            "SELECT p.name, f.dst AS id FROM person p JOIN follows f ON p.{one} = f.{two} \
+             JOIN person q ON q.id = f.dst"
+        );
+        let from_sql = leaph_sql::plan(&sql, &Ids, None).unwrap();
+        assert_eq!(
+            explain_plan(&from_sql),
+            explain_plan(&gql_plan(bound, &Ids)),
+            "{sql}"
+        );
+    }
+    // Two edges that end at one key end at one vertex.
+    same_plan_with_ids(
+        "SELECT a.dst FROM follows a JOIN follows b ON b.src = a.dst",
+        "MATCH (__src_a)-[a:follows]->(__dst_a) MATCH (__dst_a)-[b:follows]->(__dst_b) \
+         RETURN __dst_a.id AS dst",
+    );
+    // A key says nothing of an element id, of another column or of another table's key.
+    for (sql, gql) in [
+        (
+            "SELECT p.name FROM person p JOIN follows f ON p.id = f._src",
+            "MATCH (p:person) MATCH (__src_f)-[f:follows]->(__dst_f) \
+             WHERE p.id = ELEMENT_ID(__src_f) RETURN p.name AS name",
+        ),
+        (
+            "SELECT p.name FROM person p JOIN follows f ON p.name = f.src",
+            "MATCH (p:person) MATCH (__src_f)-[f:follows]->(__dst_f) \
+             WHERE p.name = __src_f.id RETURN p.name AS name",
+        ),
+        (
+            "SELECT c.name FROM city c JOIN follows f ON c.id = f.src",
+            "MATCH (c:city) MATCH (__src_f)-[f:follows]->(__dst_f) \
+             WHERE c.id = __src_f.id RETURN c.name AS name",
+        ),
+    ] {
+        same_plan_with_ids(sql, gql);
+    }
+    // A LEFT JOIN may add no edge, and WHERE then drops the row.
+    same_plan_with_ids(
+        "SELECT p.id FROM person p LEFT JOIN follows f ON p.id = f.src WHERE f.dst = f.dst",
+        "MATCH (p:person) OPTIONAL MATCH (p:person)-[f:follows]->(__dst_f) \
+         FILTER WHERE __dst_f.id = __dst_f.id RETURN p.id AS id",
+    );
+    // A column that is no key may be null, so comparing it with itself is a condition still.
+    same_plan_with_ids(
+        "SELECT p.id FROM person p WHERE p.name = p.name",
+        "MATCH (p:person) WHERE p.name = p.name RETURN p.id AS id",
+    );
 }

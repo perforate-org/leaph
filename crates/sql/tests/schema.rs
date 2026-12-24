@@ -48,6 +48,27 @@ fn refused(sql: &str) -> Construct {
     }
 }
 
+/// The tables `person` and `knows`, of vertices and of edges.
+struct Known;
+
+impl PropertySchema for Known {
+    fn node_property_types(&self, _labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+
+    fn node_labels(&self) -> Vec<String> {
+        vec!["person".to_owned()]
+    }
+
+    fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+
+    fn edge_labels(&self) -> Vec<String> {
+        vec!["knows".to_owned()]
+    }
+}
+
 #[test]
 fn a_vertex_table_declares_typed_columns_and_its_key() {
     let table = created(
@@ -275,14 +296,34 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
 
 #[test]
 fn columns_every_table_has_and_repeated_columns_are_refused() {
-    assert!(matches!(
-        leaph_sql::lower("CREATE TABLE p (ID int8)", &NoSchema),
-        Err(SqlError::ImplicitColumn(name)) if name == "ID"
-    ));
-    assert!(matches!(
-        leaph_sql::lower("CREATE EDGE TABLE f (FROM a TO b, src int8)", &NoSchema),
-        Err(SqlError::ImplicitColumn(name)) if name == "src"
-    ));
+    let implicit = |sql: &str, column: &str| {
+        let lowered = leaph_sql::lower(sql, &Known);
+        assert!(
+            matches!(&lowered, Err(SqlError::ImplicitColumn(name)) if name == column),
+            "{sql}: {lowered:?}"
+        );
+    };
+    implicit("CREATE TABLE p (_ID int8)", "_ID");
+    implicit("ALTER TABLE person ADD COLUMN _id int8", "_id");
+    for column in ["_id", "_src", "_dst", "src", "dst"] {
+        implicit(
+            &format!("CREATE EDGE TABLE f (FROM a TO b, {column} int8)"),
+            column,
+        );
+        implicit(
+            &format!("ALTER TABLE knows ADD COLUMN {column} int8"),
+            column,
+        );
+    }
+    // `id` is a name like any other, and so are an edge's endpoints in a vertex table.
+    for sql in [
+        "CREATE TABLE p (id int8 PRIMARY KEY, src int8, _dst int8)",
+        "CREATE EDGE TABLE f (FROM a TO b, id int8)",
+        "ALTER TABLE person ADD COLUMN id int8",
+        "ALTER TABLE knows ADD COLUMN id int8",
+    ] {
+        assert!(leaph_sql::lower(sql, &Known).is_ok(), "{sql}");
+    }
     assert!(matches!(
         leaph_sql::lower(r#"CREATE TABLE p (a int4, "A" int4)"#, &NoSchema),
         Err(SqlError::RedeclaredColumn(name)) if name == "A"

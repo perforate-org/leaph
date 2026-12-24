@@ -94,7 +94,7 @@ fn column_names(columns: &[Written]) -> Vec<String> {
     columns
         .iter()
         .map(|column| match column {
-            Written::Id => String::from("id"),
+            Written::Id => String::from("_id"),
             Written::Src => String::from("src"),
             Written::Dst => String::from("dst"),
             Written::Property(property) => property.clone(),
@@ -147,7 +147,7 @@ fn edge_insert(
                     Written::Id => {
                         return Err(SqlError::ImplicitColumnWrite {
                             table: table.name().to_owned(),
-                            column: String::from("id"),
+                            column: String::from("_id"),
                         });
                     }
                 }

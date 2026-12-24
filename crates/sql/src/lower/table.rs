@@ -63,6 +63,8 @@ enum Source {
         graph: Option<ObjectName>,
         /// The columns the label declares.
         columns: Columns,
+        /// The column that is its key, when `id` names that column.
+        key: Option<Key>,
     },
     /// One row per edge with the label.
     Edge {
@@ -76,6 +78,8 @@ enum Source {
         src: End,
         /// The vertex its destination binds to.
         dst: End,
+        /// How `src` and `dst` name those vertices.
+        keys: [Option<Key>; 2],
     },
     /// One row per match of a `GRAPH_TABLE` pattern.
     Graph {
@@ -89,6 +93,38 @@ enum Source {
         /// that computes it.
         columns: Vec<(String, Expr)>,
     },
+}
+
+/// A declared column called `id` that is the key of its label: it, and not the element id, is
+/// what `id` reads there, and what `src` and `dst` read of edges between such vertices.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Key {
+    /// The label.
+    label: String,
+    /// The column, as the schema spells it.
+    column: String,
+}
+
+impl Key {
+    /// The key of `label` in `schema`, if it is called `id`.
+    fn of(schema: &dyn PropertySchema, label: &str) -> Option<Self> {
+        let column = schema.node_key(label)?;
+        let is_id = column.eq_ignore_ascii_case(Implicit::Id.name());
+        is_id.then(|| Self {
+            label: label.to_owned(),
+            column,
+        })
+    }
+
+    /// The key of the vertices at one end of an edge, which have one of `labels`. Vertices of
+    /// several tables may share a key's value, so those are named by their element ids.
+    fn of_end(schema: &dyn PropertySchema, labels: &[String]) -> Option<Self> {
+        if let [only] = labels {
+            Self::of(schema, only)
+        } else {
+            None
+        }
+    }
 }
 
 /// The vertex an edge table binds one of its endpoints to.
@@ -108,7 +144,8 @@ enum End {
 }
 
 /// A column a table has without declaring it: the vertex or edge `id`, and an edge's `src` and
-/// `dst`, which read the `id` of its endpoints.
+/// `dst`, which read the `id` of its endpoints. Each has a second name, with a `_` before it,
+/// that always reads the element id: a table may declare a column called `id` of its own.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Implicit {
     /// The element's own `id`.
@@ -133,19 +170,82 @@ impl Implicit {
             Self::Dst => "dst",
         }
     }
+
+    /// Its name for the element id, which no table may declare.
+    const fn system_name(self) -> &'static str {
+        match self {
+            Self::Id => "_id",
+            Self::Src => "_src",
+            Self::Dst => "_dst",
+        }
+    }
+}
+
+/// What a query reads by the name of an implicit column.
+#[derive(Clone, Copy)]
+struct Named {
+    /// The column.
+    column: Implicit,
+    /// The name it is read by.
+    name: &'static str,
+    /// How an endpoint is read.
+    by: By,
+}
+
+impl Named {
+    /// `column` by its own name.
+    const fn plain(column: Implicit) -> Self {
+        Self {
+            column,
+            name: column.name(),
+            by: By::Key,
+        }
+    }
+}
+
+/// How a column names an element.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// By its element id.
+    Element,
+    /// By the key of its label, if that is called `id`.
+    Key,
 }
 
 /// A vertex a table's row binds.
 pub(crate) enum Vertex {
-    /// A vertex table's row, which has the label.
-    Row(String),
-    /// An edge table's endpoint, bound to a variable of its own.
-    End,
+    /// A vertex table's row, which has the label, and the key of that.
+    Row(String, Option<Key>),
+    /// An edge table's endpoint, bound to a variable of its own, with the key of its label.
+    End(Option<Key>),
+}
+
+impl Vertex {
+    /// The key that names it.
+    fn key(&self) -> Option<&Key> {
+        let (Self::Row(_, key) | Self::End(key)) = self;
+        key.as_ref()
+    }
+
+    /// Whether it has a value in `column`, and so equals itself there: its element id, when
+    /// `column` is none, or its key.
+    pub(crate) fn is_named_by(&self, column: Option<&str>) -> bool {
+        column.is_none_or(|column| self.key().is_some_and(|key| key.column == column))
+    }
+
+    /// Whether it is `other` once both have the same in the columns `own` and `others`: these
+    /// are the key of one label, which both have.
+    pub(crate) fn is_same_by(&self, own: &str, other: &Self, others: &str) -> bool {
+        let is_key = |key: &&Key| key.column == own && key.column == others;
+        self.key()
+            .filter(is_key)
+            .is_some_and(|key| other.key() == Some(key))
+    }
 }
 
 /// What a column of an `INSERT` writes.
 pub(crate) enum Written {
-    /// A vertex table's `id`: the row adds the label to that existing vertex.
+    /// A vertex's element id: the row adds the label to that existing vertex.
     Id,
     /// An edge's source vertex, named by its key or its `id`.
     Src,
@@ -255,7 +355,9 @@ impl Table {
                 } else {
                     Columns::Declared(declared)
                 };
+                let (from, to) = endpoint_labels(schema, &edge);
                 Source::Edge {
+                    keys: [from, to].map(|labels| Key::of_end(schema, &labels)),
                     label: edge,
                     graph,
                     columns,
@@ -272,6 +374,7 @@ impl Table {
                     Columns::Declared(declared)
                 };
                 Source::Label {
+                    key: Key::of(schema, &label),
                     label,
                     graph,
                     columns,
@@ -322,10 +425,21 @@ impl Table {
     /// What column `column` of an edge table writes: an endpoint or a property.
     pub(crate) fn written(&self, column: &sql::Name) -> Result<Written, SqlError> {
         match self.implicit_named(column) {
-            Some(Implicit::Src) => Ok(Written::Src),
-            Some(Implicit::Dst) => Ok(Written::Dst),
-            Some(Implicit::Id) if !self.is_edge() => Ok(Written::Id),
-            Some(Implicit::Id) | None => self.property(column).map(Written::Property),
+            Some(Named {
+                column: Implicit::Src,
+                by: By::Key,
+                ..
+            }) => Ok(Written::Src),
+            Some(Named {
+                column: Implicit::Dst,
+                by: By::Key,
+                ..
+            }) => Ok(Written::Dst),
+            Some(Named {
+                column: Implicit::Id,
+                ..
+            }) if !self.is_edge() => Ok(Written::Id),
+            Some(_) | None => self.property(column).map(Written::Property),
         }
     }
 
@@ -508,26 +622,68 @@ impl Table {
         }
     }
 
-    /// The implicit column `column` names, if any.
-    fn implicit_named(&self, column: &sql::Name) -> Option<Implicit> {
-        self.implicit()
-            .iter()
-            .copied()
-            .find(|implicit| column.names(implicit.name()))
+    /// Whether this table declares a column whose name `is_named`.
+    fn has(&self, is_named: impl Fn(&String) -> bool) -> bool {
+        self.declared()
+            .is_some_and(|declared| declared.iter().any(is_named))
     }
 
-    /// The value of an implicit column: the `ELEMENT_ID` of the element it reads.
-    fn implicit_value(&self, implicit: Implicit) -> Expr {
-        let element = match (implicit, &self.source) {
-            (Implicit::Src, Source::Edge { src: end, .. })
-            | (Implicit::Dst, Source::Edge { dst: end, .. }) => {
-                end_variable(&self.variable, implicit, end)
-            }
-            _ => self.variable.clone(),
+    /// The implicit columns this table has by their own names: all but an `id` that it declares
+    /// itself.
+    fn plain(&self) -> impl Iterator<Item = Implicit> {
+        let implicit = self.implicit().iter().copied();
+        implicit.filter(|column| !self.has(|declared| declared.eq_ignore_ascii_case(column.name())))
+    }
+
+    /// The implicit column `column` names, if any.
+    fn implicit_named(&self, column: &sql::Name) -> Option<Named> {
+        let all = match &self.source {
+            Source::Label { .. } => Implicit::VERTEX,
+            Source::Edge { .. } => Implicit::EDGE,
+            Source::Graph { .. } => &[],
         };
-        Expr::new(ExprKind::ElementId(Box::new(Expr::new(
-            ExprKind::Variable(element),
-        ))))
+        let mut systems = all.iter().map(|implicit| Named {
+            column: *implicit,
+            name: implicit.system_name(),
+            by: By::Element,
+        });
+        let mut plain = self.plain().map(Named::plain);
+        let is_it = |named: &Named| column.names(named.name);
+        systems.find(is_it).or_else(|| plain.find(is_it))
+    }
+
+    /// The value of an implicit column: the `ELEMENT_ID` of the element it reads, or its key.
+    fn implicit_value(&self, named: Named) -> Expr {
+        let (element, key) = match (named.column, &self.source) {
+            (
+                Implicit::Src,
+                Source::Edge {
+                    src: end,
+                    keys: [key, _],
+                    ..
+                },
+            )
+            | (
+                Implicit::Dst,
+                Source::Edge {
+                    dst: end,
+                    keys: [_, key],
+                    ..
+                },
+            ) => (
+                end_variable(&self.variable, named.column, end),
+                key.as_ref(),
+            ),
+            _ => (self.variable.clone(), None),
+        };
+        let vertex = Box::new(Expr::new(ExprKind::Variable(element)));
+        Expr::new(match key.filter(|_| named.by == By::Key) {
+            Some(key) => ExprKind::PropertyAccess {
+                expr: vertex,
+                property: key.column.clone(),
+            },
+            None => ExprKind::ElementId(vertex),
+        })
     }
 
     /// The vertex this table's row binds to `variable`, if any: a declared vertex table's own
@@ -537,14 +693,20 @@ impl Table {
             Source::Label {
                 columns: Columns::Declared(_),
                 label,
+                key,
                 ..
-            } => (self.variable == variable).then(|| Vertex::Row(label.clone())),
-            Source::Edge { src, dst, .. } => [(Implicit::Src, src), (Implicit::Dst, dst)]
+            } => (self.variable == variable).then(|| Vertex::Row(label.clone(), key.clone())),
+            Source::Edge {
+                src,
+                dst,
+                keys: [from, to],
+                ..
+            } => [(Implicit::Src, src, from), (Implicit::Dst, dst, to)]
                 .into_iter()
-                .find(|(end, bound)| {
+                .find(|(end, bound, _)| {
                     matches!(bound, End::Own) && endpoint(&self.variable, *end) == variable
                 })
-                .map(|_| Vertex::End),
+                .map(|(_, _, key)| Vertex::End(key.clone())),
             Source::Label { .. } | Source::Graph { .. } => None,
         }
     }
@@ -658,9 +820,9 @@ impl Table {
         self.implicit_named(column).is_some()
             || match &self.source {
                 Source::Graph { columns, .. } => columns.iter().any(|(name, _)| column.names(name)),
-                Source::Label { .. } | Source::Edge { .. } => self
-                    .declared()
-                    .is_some_and(|declared| declared.iter().any(|declared| column.names(declared))),
+                Source::Label { .. } | Source::Edge { .. } => {
+                    self.has(|declared| column.names(declared))
+                }
             }
     }
 
@@ -674,12 +836,13 @@ impl Table {
     ///
     /// A graph table's column is its `COLUMNS` expression itself, so the pattern's variables
     /// stay hidden from the query and the planner sees the properties the column reads. A
-    /// label's `id`, and an edge's `src` and `dst`, read element ids. Its other columns are
+    /// label's `id` that it does not declare, and an edge's `src` and `dst`, read element ids or
+    /// the key of an endpoint. Its other columns are
     /// properties: one the schema declares by that name in any case, or, when the schema
     /// declares none, the property named as written.
     pub(crate) fn column(&self, column: &sql::Name) -> Result<(Expr, String), SqlError> {
         if let Some(implicit) = self.implicit_named(column) {
-            return Ok((self.implicit_value(implicit), implicit.name().to_owned()));
+            return Ok((self.implicit_value(implicit), implicit.name.to_owned()));
         }
         let property = self.property(column)?;
         if let Source::Graph { columns, .. } = &self.source {
@@ -705,7 +868,7 @@ impl Table {
         if let Some(implicit) = self.implicit_named(column) {
             return Err(SqlError::ImplicitColumnWrite {
                 table: self.name.clone(),
-                column: implicit.name().to_owned(),
+                column: implicit.name.to_owned(),
             });
         }
         match &self.source {
@@ -767,9 +930,9 @@ impl Table {
     /// the schema's or the `COLUMNS` order (`table.*`).
     pub(crate) fn all_columns(&self) -> Result<Vec<(Expr, String)>, SqlError> {
         let implicit = self
-            .implicit()
-            .iter()
-            .map(|implicit| (self.implicit_value(*implicit), implicit.name().to_owned()));
+            .plain()
+            .map(Named::plain)
+            .map(|named| (self.implicit_value(named), named.name.to_owned()));
         match &self.source {
             Source::Graph { columns, .. } => Ok(columns
                 .iter()
