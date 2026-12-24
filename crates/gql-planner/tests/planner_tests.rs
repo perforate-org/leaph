@@ -10305,3 +10305,34 @@ fn search_rerank_is_lowered_onto_the_provider() {
     // query, limit, rerank query and weight
     assert_eq!(provider.operands().count(), 4);
 }
+
+/// Without a `GROUP BY`, a result that aggregates is grouped by its other items, as if they were
+/// written there. One that is the same for every row is no key: with it as one, a result that
+/// matched nothing would lose its only row.
+#[test]
+fn aggregates_without_group_by_are_grouped_by_the_other_items() {
+    fn plain(query: &str) -> String {
+        ops_without_spans(&plan_query(query))
+    }
+    for result in ["RETURN", "SELECT"] {
+        for (items, keys) in [
+            ("n.dept, COUNT(*) AS c", "n.dept"),
+            ("n.dept AS dept, n, SUM(n.age) + 1 AS s", "n.dept, n"),
+            ("1 AS one, n.dept, COUNT(*) AS c", "n.dept"),
+        ] {
+            assert_eq!(
+                plain(&format!("MATCH (n) {result} {items}")),
+                plain(&format!("MATCH (n) {result} {items} GROUP BY {keys}")),
+                "{result} {items}"
+            );
+        }
+        let plan = plan_query(&format!("MATCH (n) {result} 1 AS one, COUNT(*) AS c"));
+        assert!(
+            plan.ops()
+                .iter()
+                .any(|op| matches!(op, PlanOp::Aggregate { group_by, .. } if group_by.is_empty())),
+            "{:?}",
+            plan.ops()
+        );
+    }
+}
