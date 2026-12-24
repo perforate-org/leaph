@@ -361,7 +361,7 @@ impl Parser<'_> {
     // ── Helpers ─────────────────────────────────────────────────────────
 
     /// Parses optional `IF NOT EXISTS`, returning `true` if present.
-    fn parse_if_not_exists(&mut self) -> Result<bool, GqlError> {
+    pub(super) fn parse_if_not_exists(&mut self) -> Result<bool, GqlError> {
         if self.at_keyword("IF")
             && self.at_keyword_ahead(1, "NOT")
             && self.at_keyword_ahead(2, "EXISTS")
@@ -376,7 +376,7 @@ impl Parser<'_> {
     }
 
     /// Parses optional `IF EXISTS`, returning `true` if present.
-    fn parse_if_exists(&mut self) -> Result<bool, GqlError> {
+    pub(super) fn parse_if_exists(&mut self) -> Result<bool, GqlError> {
         if self.at_keyword("IF") && self.at_keyword_ahead(1, "EXISTS") {
             self.advance(); // IF
             self.advance(); // EXISTS

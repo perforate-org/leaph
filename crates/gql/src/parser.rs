@@ -27,6 +27,7 @@ pub(crate) mod expr;
 #[cfg(feature = "sql-pgq")]
 mod graph_table;
 pub mod helpers;
+mod index;
 mod pattern;
 mod session;
 mod statement;
@@ -114,6 +115,30 @@ pub fn parse_with_comments(input: &str) -> Result<ParseResult, GqlError> {
     Ok(ParseResult {
         program,
         comments: result.comments,
+    })
+}
+
+/// Parses a text of statements that make or drop indexes and uniqueness constraints, one after
+/// another with `NEXT` between them. `None` when it does not begin with one: it is for [`parse`].
+///
+/// Standard GQL has no such statements, so [`parse`] takes none, and a host says itself where it
+/// does.
+#[must_use]
+pub fn parse_index_statements(
+    input: &str,
+) -> Option<Result<Vec<crate::ast::IndexStatement>, GqlError>> {
+    let tokens = lexer::tokenize(input).ok()?;
+    let mut parser = Parser::new(&tokens);
+    parser.at_index_statement().then(|| {
+        let mut statements = vec![parser.parse_index_statement()?];
+        while parser.eat_keyword("NEXT") {
+            statements.push(parser.parse_index_statement()?);
+        }
+        if parser.at_end() {
+            Ok(statements)
+        } else {
+            Err(parser.expected("end of input"))
+        }
     })
 }
 

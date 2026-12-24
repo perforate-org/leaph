@@ -1,0 +1,313 @@
+//! `CREATE` and `DROP` of `INDEX` and `CONSTRAINT`.
+
+use crate::ast::{
+    CreateIndex, DropIndex, EdgePattern, IndexKind, IndexStatement, IndexedElements, NodePattern,
+};
+use crate::error::GqlError;
+use crate::token::Token;
+use crate::types::{EdgeDirection, LabelExpr};
+
+use super::Parser;
+
+/// Which variables an index is to be told by after its pattern.
+struct Bound {
+    elements: IndexedElements,
+    /// The node whose edges it is of, by itself.
+    owner: Option<String>,
+    /// The element whose property it is of.
+    element: String,
+}
+
+impl Parser<'_> {
+    /// Whether the next statement makes or drops an index or a constraint.
+    pub(super) fn at_index_statement(&self) -> bool {
+        let is_change = self.at_keyword("CREATE") || self.at_keyword("DROP");
+        let of_index = self.at_keyword_ahead(1, "INDEX") || self.at_keyword_ahead(1, "CONSTRAINT");
+        is_change && of_index
+    }
+
+    /// Parses such a statement.
+    pub(super) fn parse_index_statement(&mut self) -> Result<IndexStatement, GqlError> {
+        let start = self.save();
+        let is_new = self.eat_keyword("CREATE");
+        if !is_new {
+            self.expect_keyword("DROP")?;
+        }
+        let kind = if self.eat_keyword("CONSTRAINT") {
+            IndexKind::Unique
+        } else {
+            self.expect_keyword("INDEX")?;
+            IndexKind::Index
+        };
+        let name = self.expect_ident_non_reserved()?;
+        Ok(if is_new {
+            let if_not_exists = self.parse_if_not_exists()?;
+            self.expect_keyword("FOR")?;
+            let bound = self.parse_indexed_pattern()?;
+            let property = match kind {
+                IndexKind::Index => self.parse_index_target(&bound)?,
+                IndexKind::Unique => self.parse_unique_target(&bound)?,
+            };
+            IndexStatement::Create(CreateIndex {
+                span: self.span_since(start),
+                kind,
+                name,
+                if_not_exists,
+                elements: bound.elements,
+                property,
+            })
+        } else {
+            let if_exists = self.parse_if_exists()?;
+            IndexStatement::Drop(DropIndex {
+                span: self.span_since(start),
+                kind,
+                name,
+                if_exists,
+            })
+        })
+    }
+
+    /// Parses `(n:Label)`, `()-[e:Label]->()` in any direction, or `(u)-[e:Label]->()`.
+    fn parse_indexed_pattern(&mut self) -> Result<Bound, GqlError> {
+        let first = self.parse_node_pattern()?;
+        if self.at_keyword("ON") || self.at_keyword("REQUIRE") {
+            let (element, label) = self.node_of(first)?;
+            return Ok(Bound {
+                elements: IndexedElements::Nodes { label },
+                owner: None,
+                element,
+            });
+        }
+        let edge = self.parse_full_edge_pattern()?;
+        let direction = edge.direction;
+        let (element, label) = self.edge_of(edge)?;
+        let last = self.parse_node_pattern()?;
+        if !is_bare(&first) || !is_bare(&last) || last.variable.is_some() {
+            return Err(self.error(
+                "the nodes of an indexed edge have no label, no property and no condition",
+            ));
+        }
+        let elements = match (&first.variable, direction) {
+            (None, direction) => IndexedElements::Edges { label, direction },
+            (Some(_), EdgeDirection::PointingRight) => IndexedElements::EdgesOfNode { label },
+            (Some(_), _) => {
+                return Err(self.error("the edges that a node has an index of leave it: write ->"));
+            }
+        };
+        Ok(Bound {
+            elements,
+            owner: first.variable,
+            element,
+        })
+    }
+
+    /// The variable and the label of `node`, which has nothing else.
+    fn node_of(&self, node: NodePattern) -> Result<(String, String), GqlError> {
+        let is_plain = node.properties.is_empty() && node.where_clause.is_none();
+        match (node.variable, node.label) {
+            (Some(variable), Some(LabelExpr::Name(label))) if is_plain => Ok((variable, label)),
+            _ => Err(self.error("an indexed node is written (n:Label)")),
+        }
+    }
+
+    /// The variable and the label of `edge`, which has nothing else.
+    fn edge_of(&self, edge: EdgePattern) -> Result<(String, String), GqlError> {
+        let is_plain = edge.properties.is_empty() && edge.where_clause.is_none();
+        match (edge.variable, edge.label) {
+            (Some(variable), Some(LabelExpr::Name(label))) if is_plain => Ok((variable, label)),
+            _ => Err(self.error("an indexed edge is written [e:Label]")),
+        }
+    }
+
+    /// Parses `ON (n.property)`, or `ON (u, e.property)` where `u` has the edges.
+    fn parse_index_target(&mut self, bound: &Bound) -> Result<Vec<String>, GqlError> {
+        self.expect_keyword("ON")?;
+        self.expect_token(&Token::LParen)?;
+        if let Some(owner) = &bound.owner {
+            self.expect_variable(owner)?;
+            self.expect_token(&Token::Comma)?;
+        }
+        let property = self.parse_indexed_property(bound)?;
+        self.expect_token(&Token::RParen)?;
+        Ok(property)
+    }
+
+    /// Parses `REQUIRE n.property IS UNIQUE`.
+    fn parse_unique_target(&mut self, bound: &Bound) -> Result<Vec<String>, GqlError> {
+        if !matches!(bound.elements, IndexedElements::Nodes { .. }) {
+            return Err(self.error("a uniqueness constraint is of nodes"));
+        }
+        self.expect_keyword("REQUIRE")?;
+        let property = self.parse_indexed_property(bound)?;
+        self.expect_keyword("IS")?;
+        self.expect_keyword("UNIQUE")?;
+        Ok(property)
+    }
+
+    /// Parses `n.property`, or a longer path into a record.
+    fn parse_indexed_property(&mut self, bound: &Bound) -> Result<Vec<String>, GqlError> {
+        self.expect_variable(&bound.element)?;
+        self.expect_token(&Token::Dot)?;
+        let mut path = vec![self.expect_ident()?];
+        while self.eat_token(&Token::Dot) {
+            path.push(self.expect_ident()?);
+        }
+        Ok(path)
+    }
+
+    /// Takes the variable `name`, which the pattern bound.
+    fn expect_variable(&mut self, name: &str) -> Result<(), GqlError> {
+        let start = self.save();
+        if self.expect_ident()? == name {
+            return Ok(());
+        }
+        self.restore(start);
+        Err(self.expected(&format!("the variable {name}")))
+    }
+}
+
+/// Whether `node` is `()` or `(n)`.
+fn is_bare(node: &NodePattern) -> bool {
+    node.label.is_none() && node.properties.is_empty() && node.where_clause.is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::{CreateIndex, IndexKind, IndexStatement, IndexedElements};
+    use crate::parser::parse_index_statements;
+    use crate::types::EdgeDirection;
+
+    fn one(text: &str) -> IndexStatement {
+        let mut statements = parse_index_statements(text).unwrap().unwrap();
+        assert_eq!(statements.len(), 1, "{text}");
+        statements.remove(0)
+    }
+
+    fn created(text: &str) -> CreateIndex {
+        match one(text) {
+            IndexStatement::Create(create) => create,
+            IndexStatement::Drop(drop) => panic!("{drop:?}"),
+        }
+    }
+
+    #[test]
+    fn an_index_is_of_nodes_of_edges_or_of_the_edges_of_each_node() {
+        let label = || "L".to_owned();
+        let edges = |direction| IndexedElements::Edges {
+            label: label(),
+            direction,
+        };
+        for (text, elements, property) in [
+            (
+                "CREATE INDEX i FOR (n:L) ON (n.p)",
+                IndexedElements::Nodes { label: label() },
+                vec!["p"],
+            ),
+            (
+                "create index i for ()-[e:L]->() on (e.p.q)",
+                edges(EdgeDirection::PointingRight),
+                vec!["p", "q"],
+            ),
+            (
+                "CREATE INDEX i /* both */ FOR ()<-[e:L]-() ON (e.p)",
+                edges(EdgeDirection::PointingLeft),
+                vec!["p"],
+            ),
+            (
+                "CREATE INDEX i FOR ()~[e:L]~() ON (e.p)",
+                edges(EdgeDirection::Undirected),
+                vec!["p"],
+            ),
+            (
+                "CREATE INDEX i FOR (u)-[e:L]->() ON (u, e.p)",
+                IndexedElements::EdgesOfNode { label: label() },
+                vec!["p"],
+            ),
+        ] {
+            let create = created(text);
+            assert_eq!(create.elements, elements, "{text}");
+            assert_eq!(create.property, property, "{text}");
+            assert_eq!((create.kind, create.name.as_str()), (IndexKind::Index, "i"));
+            assert!(!create.if_not_exists, "{text}");
+        }
+        let quoted = created("CREATE INDEX `my index` IF NOT EXISTS FOR (n:`a b`) ON (n.`c d`)");
+        assert_eq!(quoted.name, "my index");
+        assert!(quoted.if_not_exists);
+        assert_eq!(quoted.property, ["c d"]);
+    }
+
+    #[test]
+    fn a_constraint_is_of_nodes() {
+        let text = "CREATE CONSTRAINT c IF NOT EXISTS FOR (n:L) REQUIRE n.p IS UNIQUE";
+        let create = created(text);
+        assert_eq!(create.kind, IndexKind::Unique);
+        assert!(create.if_not_exists);
+        assert_eq!(create.property, ["p"]);
+        assert_eq!((create.span.start, create.span.end), (0, text.len()));
+    }
+
+    #[test]
+    fn one_goes_by_its_name() {
+        for (text, kind, if_exists) in [
+            ("DROP INDEX i", IndexKind::Index, false),
+            ("DROP INDEX i IF EXISTS", IndexKind::Index, true),
+            ("DROP CONSTRAINT i", IndexKind::Unique, false),
+        ] {
+            let IndexStatement::Drop(drop) = one(text) else {
+                panic!("{text}")
+            };
+            assert_eq!((drop.kind, drop.if_exists), (kind, if_exists), "{text}");
+            assert_eq!(drop.name, "i");
+        }
+    }
+
+    #[test]
+    fn several_follow_one_another() {
+        let text = "DROP INDEX i NEXT CREATE INDEX i FOR (n:L) ON (n.p) NEXT DROP CONSTRAINT c";
+        assert_eq!(parse_index_statements(text).unwrap().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn other_texts_are_none() {
+        for text in [
+            "MATCH (n) RETURN n",
+            "CREATE GRAPH g ANY",
+            "DROP GRAPH index",
+            "CREATE",
+            "",
+            "'",
+        ] {
+            assert!(parse_index_statements(text).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_index_is_refused() {
+        for text in [
+            "CREATE INDEX FOR (n:L) ON (n.p)",
+            "CREATE INDEX i FOR (n) ON (n.p)",
+            "CREATE INDEX i FOR (:L) ON (n.p)",
+            "CREATE INDEX i FOR (n:L|M) ON (n.p)",
+            "CREATE INDEX i FOR (n:L {a: 1}) ON (n.p)",
+            "CREATE INDEX i FOR (n:L WHERE n.a = 1) ON (n.p)",
+            "CREATE INDEX i FOR (n:L) ON (m.p)",
+            "CREATE INDEX i FOR (n:L) ON (n)",
+            "CREATE INDEX i FOR (n:L) ON (n.p, n.q)",
+            "CREATE INDEX i FOR (n:L) REQUIRE n.p IS UNIQUE",
+            "CREATE INDEX i FOR (:M)-[e:L]->() ON (e.p)",
+            "CREATE INDEX i FOR ()-[e:L]->(v) ON (e.p)",
+            "CREATE INDEX i FOR ()-[e]->() ON (e.p)",
+            "CREATE INDEX i FOR (u)<-[e:L]-() ON (u, e.p)",
+            "CREATE INDEX i FOR (u)-[e:L]->() ON (e.p)",
+            "CREATE INDEX i FOR (n:L) ON (n.p) RETURN 1",
+            "CREATE INDEX i FOR (n:L) ON (n.p) DROP INDEX j",
+            "CREATE CONSTRAINT c FOR ()-[e:L]->() REQUIRE e.p IS UNIQUE",
+            "CREATE CONSTRAINT c FOR (n:L) ON (n.p)",
+            "DROP INDEX i NEXT MATCH (n) RETURN n",
+            "DROP INDEX",
+        ] {
+            let parsed = parse_index_statements(text);
+            assert!(matches!(parsed, Some(Err(_))), "{text}: {parsed:?}");
+        }
+    }
+}
