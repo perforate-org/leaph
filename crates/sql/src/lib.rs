@@ -61,7 +61,8 @@
 //! vertex label, where `DELETE` takes the label off and deletes only a vertex left with none, or
 //! on one edge label, where `INSERT` names each edge's endpoints in `src` and `dst` by the key
 //! of their label ([`PropertySchema::node_key`]) or else by their `id`, and fails unless every
-//! row's endpoints exist.
+//! row's endpoints exist. Each of the three may end in `RETURNING`, which reads the rows as
+//! `INSERT` and `UPDATE` leave them and as they were before `DELETE`.
 //! `CREATE TABLE`, `CREATE EDGE TABLE`, `ALTER TABLE … ADD | DROP COLUMN` and `DROP TABLE` lower
 //! to a [`schema::SchemaChange`] for the host to apply (see [`lower`]).
 //! Everything else is refused with
@@ -70,13 +71,19 @@
 //! Joined tables bind in order, one `MATCH` each (`OPTIONAL MATCH` for a `LEFT JOIN`), and each
 //! condition of `ON` and `WHERE` is checked by the first `MATCH` that has bound every table it
 //! reads, since the planner plans each `MATCH` on its own.
+//!
+//! What a client that holds a connection says of its session, such as `BEGIN` and `SET`, means
+//! nothing to a planner: [`Session`] reads it, and [`split`] takes a text of several statements
+//! apart.
 
 mod error;
 mod lower;
 pub mod schema;
+mod session;
 mod syntax;
 
 pub use error::{Construct, Location, SqlError};
+pub use session::{Access, Session, split};
 
 use std::collections::BTreeSet;
 
@@ -107,7 +114,10 @@ pub enum Lowered {
 /// A host that reads its catalog only once it knows what a statement is, or that lowers one
 /// again by a newer catalog, keeps this rather than the text.
 #[derive(Debug)]
-pub struct Parsed(syntax::ast::Statement);
+pub struct Parsed {
+    statement: syntax::ast::Statement,
+    rows: lower::returning::Rows,
+}
 
 /// What a statement is for, which its names have no say in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,13 +145,27 @@ impl Parsed {
         let Ok([statement]) = <[_; 1]>::try_from(statements) else {
             return Err(SqlError::StatementCount { found });
         };
-        Ok(Self(statement))
+        Ok(Self {
+            statement,
+            rows: lower::returning::Rows::Any,
+        })
+    }
+
+    /// It, where a change to data ends in one row for each row of the table that it changed,
+    /// also when it returns nothing: for a host that says how many there were. Such a `DELETE`
+    /// may name NULL for the host to delete, which is nothing.
+    #[must_use]
+    pub fn by_row(self) -> Self {
+        Self {
+            rows: lower::returning::Rows::Each,
+            ..self
+        }
     }
 
     /// What it is for.
     #[must_use]
     pub const fn effect(&self) -> Effect {
-        match &self.0 {
+        match &self.statement {
             syntax::ast::Statement::Query(_) => Effect::Reads,
             syntax::ast::Statement::Insert(_)
             | syntax::ast::Statement::Update(_)
@@ -158,10 +182,10 @@ impl Parsed {
     ///
     /// The lowering errors of [`SqlError`].
     pub fn lower(&self, schema: &dyn PropertySchema) -> Result<Lowered, SqlError> {
-        if let Some(change) = lower::schema_change(&self.0, schema)? {
+        if let Some(change) = lower::schema_change(&self.statement, schema)? {
             return Ok(Lowered::Schema(change));
         }
-        let (statement, columns) = lower::statement(&self.0, schema)?;
+        let (statement, columns) = lower::statement(&self.statement, schema, self.rows)?;
         Ok(Lowered::Gql { statement, columns })
     }
 }

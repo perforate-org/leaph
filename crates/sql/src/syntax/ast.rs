@@ -234,7 +234,7 @@ pub(crate) struct OrderKey {
     pub(crate) nulls: Option<NullOrder>,
 }
 
-/// `INSERT INTO table [(columns)] VALUES (…), …`.
+/// `INSERT INTO table [(columns)] VALUES (…), … [RETURNING …]`.
 #[derive(Debug)]
 pub(crate) struct Insert {
     /// The table.
@@ -243,9 +243,11 @@ pub(crate) struct Insert {
     pub(crate) columns: Vec<Name>,
     /// The rows of values.
     pub(crate) rows: Vec<Vec<Expr>>,
+    /// `RETURNING`: nothing without one.
+    pub(crate) returning: Vec<SelectItem>,
 }
 
-/// `UPDATE table SET column = value, … [WHERE …]`.
+/// `UPDATE table SET column = value, … [WHERE …] [RETURNING …]`.
 #[derive(Debug)]
 pub(crate) struct Update {
     /// The table.
@@ -254,15 +256,19 @@ pub(crate) struct Update {
     pub(crate) assignments: Vec<(Name, Expr)>,
     /// `WHERE`.
     pub(crate) filter: Option<Expr>,
+    /// `RETURNING`: nothing without one.
+    pub(crate) returning: Vec<SelectItem>,
 }
 
-/// `DELETE FROM table [WHERE …]`.
+/// `DELETE FROM table [WHERE …] [RETURNING …]`.
 #[derive(Debug)]
 pub(crate) struct Delete {
     /// The table.
     pub(crate) table: TableRef,
     /// `WHERE`.
     pub(crate) filter: Option<Expr>,
+    /// `RETURNING`: nothing without one.
+    pub(crate) returning: Vec<SelectItem>,
 }
 
 /// A value expression and where it begins.

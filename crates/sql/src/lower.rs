@@ -6,6 +6,7 @@
 mod ddl;
 mod dml;
 mod expr;
+pub(crate) mod returning;
 mod subquery;
 mod table;
 
@@ -22,31 +23,35 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::for_each_immediate_child_expr;
 
 use self::expr::Scope;
+use self::returning::Rows;
 use self::subquery::Subqueries;
 use self::table::{Naming, Presence, Table, Vertex};
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::SchemaChange;
 use crate::syntax::ast as sql;
 
-/// The GQL statement that means `statement`, and what SQL calls each column it returns.
+/// The GQL statement that means `statement`, which ends in `rows` when it changes a table, and
+/// what SQL calls each column it returns.
 pub(crate) fn statement(
     statement: &sql::Statement,
     schema: &dyn PropertySchema,
+    rows: Rows,
 ) -> Result<(Statement, Vec<String>), SqlError> {
-    let parts = match statement {
+    let (parts, returning) = match statement {
         sql::Statement::Query(query) => {
             let (query, columns) = self::query(query, schema)?;
             return Ok((Statement::Query(Box::new(query)), columns));
         }
-        sql::Statement::Insert(insert) => dml::insert(insert, schema)?,
-        sql::Statement::Update(update) => dml::update(update, schema)?,
-        sql::Statement::Delete(delete) => dml::delete(delete, schema)?,
+        sql::Statement::Insert(insert) => dml::insert(insert, schema, rows)?,
+        sql::Statement::Update(update) => dml::update(update, schema, rows)?,
+        sql::Statement::Delete(delete) => dml::delete(delete, schema, rows)?,
         sql::Statement::CreateTable(_)
         | sql::Statement::AlterTable(_)
         | sql::Statement::DropTable(_) => return Err(SqlError::SchemaStatement),
     };
-    let change = Statement::Query(Box::new(linear(parts, None)));
-    Ok((change, Vec::new()))
+    let (result, columns) = returning.into_result();
+    let change = Statement::Query(Box::new(linear(parts, result)));
+    Ok((change, columns))
 }
 
 /// The schema change `statement` makes, or `None` for a statement that reads or writes data.
@@ -681,7 +686,7 @@ fn all(conditions: Vec<Expr>) -> Option<Expr> {
 }
 
 /// The select list, each item named as SQL names its column.
-struct Selected {
+pub(crate) struct Selected {
     /// The returned items; every one has an alias, and no two the same.
     items: Vec<ReturnItem>,
     /// What SQL calls each, which may be what it calls another.

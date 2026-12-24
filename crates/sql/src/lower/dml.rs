@@ -2,12 +2,12 @@
 //!
 //! `INSERT INTO label (…) VALUES (…), …` inserts one vertex per row; when the columns include
 //! `id`, each row instead adds the label to the existing vertex with that `id`, which must not
-//! have it yet. `UPDATE label SET … WHERE …`
-//! matches the rows and sets their properties; with more than one assignment every value is
-//! first bound with `LET`, so each reads the row as it was, as SQL requires. `DELETE FROM label
-//! WHERE …` takes the label and the values of its columns off the rows' vertices, and deletes, with `NODETACH`, those left
-//! with no label, so a vertex that still has edges is refused rather than taking its edges with
-//! it.
+//! have it yet. `UPDATE label SET … WHERE …` matches the rows and sets their properties; with
+//! more than one assignment every value is first bound with `LET`, so each reads the row as it
+//! was, as SQL requires. `DELETE FROM label WHERE …` takes the label and the values of its
+//! columns off the rows' vertices, and deletes, with `NODETACH`, those left with no label, so a
+//! vertex that still has edges is refused rather than taking its edges with it. What a change
+//! gives back is in [`super::returning`].
 //!
 //! On an edge table, `INSERT` names each edge's endpoints in `src` and `dst`, by the key of
 //! their label or by their `id`; `UPDATE` sets the edges' properties; and `DELETE` deletes the
@@ -23,19 +23,25 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::LabelExpr;
 
 use super::expr::Scope;
+use super::returning::{Returning, Rows};
 use super::table::{EdgeRow, LabelRow, Naming, Table, Written};
 use crate::error::SqlError;
 use crate::syntax::ast as sql;
+
+/// The statements that make a change, and what it returns.
+type Changed = (Vec<SimpleQueryStatement>, Returning);
 
 /// The statements of `INSERT INTO label [(columns)] VALUES (…), …`.
 pub(crate) fn insert(
     insert: &sql::Insert,
     schema: &dyn PropertySchema,
-) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+    rows: Rows,
+) -> Result<Changed, SqlError> {
     let table = Table::from_sql(&insert.table, schema, Naming::AsWritten)?;
     if table.is_edge() {
-        return edge_insert(insert, table, schema);
+        return edge_insert(insert, table, schema, rows);
     }
+    let returning = Returning::of(&insert.returning, rows, (&insert.table, &table))?;
     let columns: Vec<Written> = if insert.columns.is_empty() {
         table
             .properties()?
@@ -82,11 +88,12 @@ pub(crate) fn insert(
             None => vertices.push(properties),
         }
     }
-    if labelling {
-        table.into_label_insert(labelled)
+    let parts = if labelling {
+        table.into_label_insert(labelled, returning.rows())
     } else {
-        table.into_insert(vertices)
-    }
+        table.into_insert(vertices, returning.rows())
+    };
+    Ok((parts?, returning))
 }
 
 /// The names `columns` are written by, as SQL names them.
@@ -108,7 +115,8 @@ fn edge_insert(
     insert: &sql::Insert,
     table: Table,
     schema: &dyn PropertySchema,
-) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+    rows: Rows,
+) -> Result<Changed, SqlError> {
     let columns: Vec<Written> = if insert.columns.is_empty() {
         [Written::Src, Written::Dst]
             .into_iter()
@@ -122,6 +130,7 @@ fn edge_insert(
             .collect::<Result<_, SqlError>>()?
     };
     unique(&column_names(&columns))?;
+    let returning = Returning::of(&insert.returning, rows, (&insert.table, &table))?;
     let scope = Scope::new(&[]);
     let rows = insert
         .rows
@@ -162,14 +171,16 @@ fn edge_insert(
             })
         })
         .collect::<Result<_, SqlError>>()?;
-    table.into_edge_insert(rows, schema)
+    let parts = table.into_edge_insert(rows, schema, returning.rows())?;
+    Ok((parts, returning))
 }
 
 /// The statements of `UPDATE label SET column = value, … [WHERE …]`.
 pub(crate) fn update(
     update: &sql::Update,
     schema: &dyn PropertySchema,
-) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+    rows: Rows,
+) -> Result<Changed, SqlError> {
     let tables = [Table::from_sql(&update.table, schema, Naming::AsWritten)?];
     let scope = Scope::new(&tables);
     let assignments = update
@@ -191,7 +202,9 @@ pub(crate) fn update(
         .map(|filter| scope.expr(filter))
         .transpose()?;
     let [table] = tables;
-    table.into_change(filter, |variable, _| set(&variable, assignments))
+    let returning = Returning::of(&update.returning, rows, (&update.table, &table))?;
+    let parts = table.into_change(filter, |variable, _| set(&variable, assignments))?;
+    Ok((parts, returning))
 }
 
 /// The statements of `DELETE FROM label [WHERE …]`.
@@ -203,7 +216,8 @@ pub(crate) fn update(
 pub(crate) fn delete(
     delete: &sql::Delete,
     schema: &dyn PropertySchema,
-) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+    rows: Rows,
+) -> Result<Changed, SqlError> {
     let tables = [Table::from_sql(&delete.table, schema, Naming::AsWritten)?];
     let filter = delete
         .filter
@@ -211,61 +225,112 @@ pub(crate) fn delete(
         .map(|filter| Scope::new(&tables).expr(filter))
         .transpose()?;
     let [table] = tables;
-    if table.is_edge() {
-        return table.into_change(filter, |variable, _| {
-            vec![SimpleQueryStatement::Delete(DeleteStatement {
-                span: Span::DUMMY,
-                detach: DeleteDetach::Unspecified,
-                items: vec![Expr::new(ExprKind::Variable(variable))],
-            })]
-        });
+    let mut returning = Returning::of(&delete.returning, rows, (&delete.table, &table))?;
+    let kept = returning.kept();
+    let rows = returning.rows();
+    let parts = if table.is_edge() {
+        table.into_change(filter, |variable, _| {
+            let gone = Expr::new(ExprKind::Variable(variable));
+            kept.into_iter()
+                .chain([delete_of(gone, DeleteDetach::Unspecified)])
+                .collect()
+        })
+    } else {
+        let declared = table.declared_properties();
+        table.into_change(filter, |variable, label| {
+            let mut parts: Vec<_> = kept.into_iter().collect();
+            parts.extend(leave(schema, (&variable, label), declared));
+            parts.extend(delete_unlabelled(variable, rows));
+            parts
+        })
+    };
+    Ok((parts?, returning))
+}
+
+/// The statements that take `label` off the vertex bound to `variable`, and the values of
+/// `declared`, the columns it declares.
+fn leave(
+    schema: &dyn PropertySchema,
+    (variable, label): (&str, String),
+    declared: Vec<String>,
+) -> Vec<SimpleQueryStatement> {
+    let (kept, cleared) = owned_values(schema, variable, &label, declared);
+    let mut removed: Vec<RemoveItem> = cleared
+        .into_iter()
+        .map(|property| RemoveItem::Property {
+            span: Span::DUMMY,
+            variable: variable.to_owned(),
+            property,
+        })
+        .collect();
+    removed.push(RemoveItem::Label {
+        span: Span::DUMMY,
+        variable: variable.to_owned(),
+        label,
+        is_or_colon: IsOrColon::Colon,
+    });
+    let mut parts = vec![SimpleQueryStatement::Remove(RemoveStatement {
+        span: Span::DUMMY,
+        items: removed,
+    })];
+    if !kept.is_empty() {
+        parts.push(SimpleQueryStatement::Set(SetStatement {
+            span: Span::DUMMY,
+            items: kept,
+        }));
     }
-    let declared = table.declared_properties();
-    table.into_change(filter, |variable, label| {
-        let vertex = || Expr::new(ExprKind::Variable(variable.clone()));
-        let unlabelled = Expr::new(ExprKind::IsLabeled {
-            expr: Box::new(vertex()),
-            label: LabelExpr::Wildcard,
-            negated: true,
-        });
-        let (kept, cleared) = owned_values(schema, &variable, &label, declared);
-        let mut removed: Vec<RemoveItem> = cleared
-            .into_iter()
-            .map(|property| RemoveItem::Property {
-                span: Span::DUMMY,
-                variable: variable.clone(),
-                property,
-            })
-            .collect();
-        removed.push(RemoveItem::Label {
-            span: Span::DUMMY,
-            variable: variable.clone(),
-            label,
-            is_or_colon: IsOrColon::Colon,
-        });
-        let mut parts = vec![SimpleQueryStatement::Remove(RemoveStatement {
-            span: Span::DUMMY,
-            items: removed,
-        })];
-        if !kept.is_empty() {
-            parts.push(SimpleQueryStatement::Set(SetStatement {
-                span: Span::DUMMY,
-                items: kept,
-            }));
-        }
-        parts.extend([
+    parts
+}
+
+/// The statements that delete the vertex bound to `variable` if it has no label left: they drop
+/// the row of one that has, or where [`Rows::Each`] is asked for delete null there.
+fn delete_unlabelled(variable: String, rows: Rows) -> [SimpleQueryStatement; 2] {
+    let vertex = Expr::new(ExprKind::Variable(variable));
+    let unlabelled = Expr::new(ExprKind::IsLabeled {
+        expr: Box::new(vertex.clone()),
+        label: LabelExpr::Wildcard,
+        negated: true,
+    });
+    match rows {
+        Rows::Any => [
             SimpleQueryStatement::Filter(FilterStatement {
                 span: Span::DUMMY,
                 where_keyword: false,
                 condition: unlabelled,
             }),
-            SimpleQueryStatement::Delete(DeleteStatement {
+            delete_of(vertex, DeleteDetach::NoDetach),
+        ],
+        Rows::Each => {
+            let gone = String::from("__gone");
+            let bound = LetBinding {
                 span: Span::DUMMY,
-                detach: DeleteDetach::NoDetach,
-                items: vec![vertex()],
-            }),
-        ]);
-        parts
+                variable: gone.clone(),
+                value: Expr::new(ExprKind::CaseSearched {
+                    when_clauses: vec![WhenClause {
+                        span: Span::DUMMY,
+                        condition: unlabelled,
+                        result: vertex,
+                    }],
+                    else_clause: None,
+                }),
+            };
+            [
+                SimpleQueryStatement::Let(LetStatement {
+                    span: Span::DUMMY,
+                    bindings: vec![bound],
+                }),
+                delete_of(Expr::new(ExprKind::Variable(gone)), DeleteDetach::NoDetach),
+            ]
+        }
+    }
+}
+
+/// `DELETE element`.
+fn delete_of(element: Expr, detach: DeleteDetach) -> SimpleQueryStatement {
+    SimpleQueryStatement::Delete(DeleteStatement {
+        span: Span::DUMMY,
+        detach,
+        items: vec![element],
     })
 }
 
