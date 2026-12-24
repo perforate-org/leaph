@@ -536,8 +536,17 @@ fn delete_keeps_a_column_another_label_still_shows() {
 }
 
 #[test]
+fn a_row_may_leave_the_last_columns_out() {
+    let plan = |sql: &str| format!("{:?}", leaph_sql::to_gql(sql, &People).unwrap());
+    assert_eq!(
+        plan("INSERT INTO person VALUES ('Ann', 31), ('Bob', 25)"),
+        plan("INSERT INTO person (name, age) VALUES ('Ann', 31), ('Bob', 25)"),
+    );
+}
+
+#[test]
 fn malformed_changes_are_refused() {
-    let refused = |sql| leaph_sql::plan(sql, &People, None).unwrap_err();
+    let refused = |sql: &str| leaph_sql::plan(sql, &People, None).unwrap_err();
     let err = refused("INSERT INTO person (name, age) VALUES ('Ann')");
     assert!(
         matches!(
@@ -549,6 +558,17 @@ fn malformed_changes_are_refused() {
         ),
         "{err}"
     );
+    for (rows, wanted, given) in [
+        ("('Ann', 31), ('Bob')", 2, 1),
+        ("('Ann'), ('Bob', 25)", 1, 2),
+        ("('Ann', 31, 'a@x', 'Tokyo', 1)", 4, 5),
+    ] {
+        let err = refused(&format!("INSERT INTO person VALUES {rows}"));
+        assert!(
+            matches!(err, SqlError::InsertArity { columns, values } if (columns, values) == (wanted, given)),
+            "{err}"
+        );
+    }
     let err = refused("INSERT INTO person (height) VALUES (1)");
     assert!(matches!(err, SqlError::UnknownColumn { .. }), "{err}");
     let err = refused("INSERT INTO person (name, name) VALUES ('a', 'b')");

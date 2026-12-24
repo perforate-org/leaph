@@ -397,6 +397,20 @@ impl Parser<'_> {
         }
     }
 
+    /// The name after `AS` in a `SELECT` list, which may be any word, also a reserved one.
+    fn label(&mut self) -> Result<String, SqlError> {
+        if let Some(Token {
+            kind: Kind::Word(word),
+            ..
+        }) = self.tokens.get(self.next)
+        {
+            let word = word.clone();
+            self.bump();
+            return Ok(word);
+        }
+        self.name()
+    }
+
     /// A name the catalog resolves, which must come next, with its spelling as written.
     fn catalog_name(&mut self) -> Result<Name, SqlError> {
         let start = match self.tokens.get(self.next) {
@@ -820,7 +834,11 @@ impl Parser<'_> {
             return Ok(SelectItem::TableStar(table));
         }
         let expr = self.expr()?;
-        let alias = self.alias()?;
+        let alias = if self.eat("as") {
+            Some(self.label()?)
+        } else {
+            self.alias()?
+        };
         Ok(SelectItem::Expr { expr, alias })
     }
 

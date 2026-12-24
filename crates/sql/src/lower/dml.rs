@@ -56,17 +56,12 @@ pub(crate) fn insert(
             .collect::<Result<_, SqlError>>()?
     };
     unique(&column_names(&columns))?;
+    has_values(insert, &columns)?;
     let labelling = columns.iter().any(|column| matches!(column, Written::Id));
     let scope = Scope::new(&[]);
     let mut vertices = Vec::with_capacity(insert.rows.len());
     let mut labelled = Vec::new();
     for row in &insert.rows {
-        if row.len() != columns.len() {
-            return Err(SqlError::InsertArity {
-                columns: columns.len(),
-                values: row.len(),
-            });
-        }
         let mut id = None;
         let mut properties = Vec::with_capacity(row.len());
         for (column, value) in columns.iter().zip(row) {
@@ -130,18 +125,13 @@ fn edge_insert(
             .collect::<Result<_, SqlError>>()?
     };
     unique(&column_names(&columns))?;
+    has_values(insert, &columns)?;
     let returning = Returning::of(&insert.returning, rows, (&insert.table, &table))?;
     let scope = Scope::new(&[]);
     let rows = insert
         .rows
         .iter()
         .map(|row| {
-            if row.len() != columns.len() {
-                return Err(SqlError::InsertArity {
-                    columns: columns.len(),
-                    values: row.len(),
-                });
-            }
             let (mut src, mut dst, mut properties) = (None, None, Vec::new());
             for (column, value) in columns.iter().zip(row) {
                 let value = scope.expr(value)?;
@@ -453,4 +443,20 @@ fn unique(columns: &[String]) -> Result<(), SqlError> {
         }
     }
     Ok(())
+}
+
+/// Nothing, if every row of `insert` has a value for each of `columns`. Where it names none, those
+/// of the table that come last may have no value, the same ones in each row.
+fn has_values(insert: &sql::Insert, columns: &[Written]) -> Result<(), SqlError> {
+    let mut wanted = columns.len();
+    if insert.columns.is_empty() {
+        wanted = insert.rows.first().map_or(0, Vec::len).min(wanted);
+    }
+    match insert.rows.iter().find(|row| row.len() != wanted) {
+        Some(row) => Err(SqlError::InsertArity {
+            columns: wanted,
+            values: row.len(),
+        }),
+        None => Ok(()),
+    }
 }
