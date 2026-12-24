@@ -870,10 +870,8 @@ fn a_statement_says_what_it_is_for_before_its_names_mean_anything() {
     }
     // One that parsed once is lowered by any schema.
     let select = parsed("SELECT NAME FROM Person");
-    for (schema, label) in [
-        (&People as &dyn PropertySchema, "person"),
-        (&NoSchema, "Person"),
-    ] {
+    let schemas: [(&dyn PropertySchema, _); 2] = [(&People, "person"), (&NoSchema, "Person")];
+    for (schema, label) in schemas {
         let Ok(Lowered::Gql { statement, .. }) = select.lower(schema) else {
             panic!("it reads");
         };
@@ -881,5 +879,39 @@ fn a_statement_says_what_it_is_for_before_its_names_mean_anything() {
             format!("{statement:?}").contains(&format!("{label:?}")),
             "{label}"
         );
+    }
+}
+
+#[test]
+fn a_group_returns_only_what_its_rows_agree_on() {
+    for (sql, column) in [
+        ("SELECT name, count(*) FROM person", "person.name"),
+        ("SELECT name FROM person HAVING count(*) > 1", "person.name"),
+        ("SELECT name, city FROM person GROUP BY city", "person.name"),
+        ("SELECT id FROM person GROUP BY city", "person.id"),
+        (
+            "SELECT city FROM person GROUP BY city ORDER BY age",
+            "person.age",
+        ),
+        (
+            "SELECT city FROM person GROUP BY city HAVING age > 1",
+            "person.age",
+        ),
+        ("SELECT age * 2 FROM person GROUP BY age + 1", "person.age"),
+    ] {
+        let err = leaph_sql::plan(sql, &People, None).unwrap_err();
+        assert!(
+            matches!(&err, SqlError::UngroupedColumn(found) if found == column),
+            "{sql}: {err}"
+        );
+    }
+    for sql in [
+        "SELECT 1 AS one, count(*), max(age) + min(age) AS sum FROM person",
+        "SELECT upper(city), age * 2 AS twice FROM person GROUP BY city, age ORDER BY max(name), city",
+        "SELECT age + 1 FROM person GROUP BY age + 1 HAVING min(name) > 'b'",
+        "SELECT name, (SELECT count(*) + p.age FROM person q) FROM person p",
+    ] {
+        let planned = leaph_sql::plan(sql, &People, None);
+        assert!(planned.is_ok(), "{sql}: {:?}", planned.err());
     }
 }

@@ -9,6 +9,7 @@ use leaph_gql::ast::{
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
+use leaph_gql_planner::collect_expr_variables;
 
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast as sql;
@@ -617,6 +618,28 @@ impl Table {
                 ..
             }
             | Source::Graph { .. } => None,
+        }
+    }
+
+    /// Whether this table's rows bind the GQL variable `name`.
+    pub(crate) fn binds(&self, name: &str) -> bool {
+        match &self.source {
+            Source::Label { .. } => self.variable == name,
+            Source::Edge { src, dst, .. } => {
+                let ends = [(Implicit::Src, src), (Implicit::Dst, dst)];
+                self.variable == name
+                    || ends.into_iter().any(|(end, bound)| match bound {
+                        End::Own => endpoint(&self.variable, end) == name,
+                        End::Joined { variable, .. } => variable == name,
+                    })
+            }
+            Source::Graph { columns, .. } => {
+                let mut columns = columns.iter();
+                columns.any(|(_, column)| {
+                    let read = collect_expr_variables(column);
+                    read.iter().any(|read| read == name)
+                })
+            }
         }
     }
 

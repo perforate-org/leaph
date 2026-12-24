@@ -19,6 +19,7 @@ use leaph_gql::ast::{
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
+use leaph_gql_planner::for_each_immediate_child_expr;
 
 use self::expr::Scope;
 use self::subquery::Subqueries;
@@ -155,6 +156,25 @@ fn query_in(
         .as_ref()
         .map(|having| scope.expr(having))
         .transpose()?;
+    let grouped = Grouped {
+        keys: group_by.as_ref().map_or(&[], |keys| keys.items.as_slice()),
+        scope,
+    };
+    if group_by.is_some() || having.is_some() || selected.has_aggregate() {
+        let returned = selected.items.iter().map(|item| &item.expr);
+        let sorted = order_by.iter().flat_map(|order| &order.items);
+        let sorted = sorted.map(|key| &key.expr).filter(|key| {
+            let ExprKind::Variable(name) = &key.kind else {
+                return true;
+            };
+            let mut items = selected.items.iter();
+            !items.any(|item| item.alias.as_ref() == Some(name))
+        });
+        returned
+            .chain(&having)
+            .chain(sorted)
+            .try_for_each(|expr| grouped.check(expr))?;
+    }
     let parts = from.into_parts(query, nest, selecting.into_calls(), None)?;
     let body = ReturnBody::Items {
         items: selected.items,
@@ -173,6 +193,45 @@ fn query_in(
         }))),
     );
     Ok((query, selected.names))
+}
+
+/// The rows of a query that stand for groups.
+struct Grouped<'a> {
+    /// What the rows are grouped by: nothing, when all of them are one group.
+    keys: &'a [Expr],
+    /// The tables the rows are of.
+    scope: Scope<'a>,
+}
+
+impl Grouped<'_> {
+    /// Refuses `expr` when it reads what may differ from row to row of a group.
+    fn check(&self, expr: &Expr) -> Result<(), SqlError> {
+        if self.keys.contains(expr) || matches!(expr.kind, ExprKind::Aggregate { .. }) {
+            return Ok(());
+        }
+        let (of, column) = if let ExprKind::PropertyAccess { expr: of, property } = &expr.kind {
+            (&of.kind, property.as_str())
+        } else if let ExprKind::ElementId(of) = &expr.kind {
+            (&of.kind, "id")
+        } else {
+            (&expr.kind, "")
+        };
+        if let ExprKind::Variable(name) = of
+            && self.scope.tables().iter().any(|table| table.binds(name))
+        {
+            return Err(SqlError::UngroupedColumn(match column {
+                "" => name.clone(),
+                column => format!("{name}.{column}"),
+            }));
+        }
+        let mut checked = Ok(());
+        for_each_immediate_child_expr(expr, |child| {
+            if checked.is_ok() {
+                checked = self.check(child);
+            }
+        });
+        checked
+    }
 }
 
 /// The `FROM` list: its tables in order, each with the condition that joins it.
@@ -656,6 +715,11 @@ impl Selected {
         })
     }
 
+    /// Whether an item is made of a group of rows.
+    fn has_aggregate(&self) -> bool {
+        self.items.iter().any(|item| has_aggregate(&item.expr))
+    }
+
     /// Names the one returned item `name`, as a scalar subquery returns its value.
     fn name_single(&mut self, name: String, at: Location) -> Result<(), SqlError> {
         match self.items.as_mut_slice() {
@@ -780,6 +844,13 @@ impl Selected {
             items: items.collect::<Result<_, _>>()?,
         }))
     }
+}
+
+/// Whether `expr` is made of a group of rows.
+fn has_aggregate(expr: &Expr) -> bool {
+    let mut has = matches!(expr.kind, ExprKind::Aggregate { .. });
+    for_each_immediate_child_expr(expr, |child| has = has || has_aggregate(child));
+    has
 }
 
 /// The name SQL gives the column of an unaliased select item: a column keeps its name, a

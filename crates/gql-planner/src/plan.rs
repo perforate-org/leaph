@@ -2403,6 +2403,18 @@ pub enum AnchorSource {
     FullScan,
 }
 
+/// What the names that the planner makes up begin with: of what a pattern leaves anonymous, of
+/// the edges and midpoints of a simplified path pattern, and of what an `INSERT` leaves
+/// anonymous.
+const MADE_UP: [&str; 3] = ["__anon_", "__simpl_", "__insert_"];
+
+/// Whether the planner made up the variable `name`, for something the query gives none: no
+/// expression of the query reads it, and `RETURN *` does not return it.
+#[must_use]
+pub fn is_made_up(name: &str) -> bool {
+    MADE_UP.iter().any(|prefix| name.starts_with(prefix))
+}
+
 #[cfg(test)]
 mod property_uses_tests {
     use super::*;

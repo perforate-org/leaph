@@ -105,6 +105,9 @@ pub enum SqlError {
     /// A number literal no GQL numeric value holds.
     #[error("number literal {0} is out of range")]
     Number(String),
+    /// A column that may differ from row to row of a group, returned or sorted by for the group.
+    #[error("{0} must appear in GROUP BY or be used in an aggregate function")]
+    UngroupedColumn(String),
     /// An `ORDER BY` or `GROUP BY` position past the end of the select list.
     #[error("position {0} is not in the select list")]
     Position(String),
