@@ -1,6 +1,7 @@
 use leaph_gql::ast::*;
 use leaph_gql::type_check::{BindingKind, PropertySchema};
 
+use super::{PlannerError, refuse_graph};
 use crate::plan::*;
 
 /// The declared defaults of the properties `assigned` leaves unset, as assignments.
@@ -24,7 +25,8 @@ pub(super) fn plan_insert(
     schema: &dyn PropertySchema,
     ops: &mut Vec<PlanOp>,
     _annotations: &mut PlanAnnotations,
-) {
+) -> Result<(), PlannerError> {
+    refuse_graph("INSERT INTO", insert_stmt.graph_name.as_ref())?;
     let mut inserted = std::collections::BTreeSet::new();
     for pattern in &insert_stmt.patterns {
         let node_vars = pattern
@@ -126,6 +128,7 @@ pub(super) fn plan_insert(
             }
         }
     }
+    Ok(())
 }
 
 pub(super) fn plan_set(

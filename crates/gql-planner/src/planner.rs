@@ -62,6 +62,17 @@ impl std::fmt::Display for PlannerError {
 
 impl std::error::Error for PlannerError {}
 
+/// Refuses `statement` where it names a graph of its own: a plan runs over the graph that
+/// `USE` selects, and would read or change that one instead.
+fn refuse_graph(statement: &str, graph: Option<&ObjectName>) -> Result<(), PlannerError> {
+    match graph {
+        None => Ok(()),
+        Some(_) => Err(PlannerError::UnsupportedStatement(format!(
+            "{statement} <graph name>; select the graph with USE"
+        ))),
+    }
+}
+
 /// A built plan bundled with its summary and explain text.
 #[derive(Clone, Debug)]
 pub struct PlanBuildOutput {
@@ -225,7 +236,7 @@ fn build_statement_plan_with_binding_kinds_and_options(
                 schema,
                 &mut plan.ops,
                 &mut plan.annotations,
-            );
+            )?;
             plan.annotations.optimizer.estimated_cost =
                 Some(cost::estimate_cost(&plan.ops, options.stats));
             plan.annotations.optimizer.estimated_rows =
@@ -284,7 +295,7 @@ fn build_statement_plan_with_binding_kinds(
                 schema,
                 &mut plan.ops,
                 &mut plan.annotations,
-            );
+            )?;
             plan.annotations.optimizer.estimated_cost = Some(cost::estimate_cost(&plan.ops, stats));
             plan.annotations.optimizer.estimated_rows = Some(cost::estimate_rows(&plan.ops, stats));
             Ok(plan)

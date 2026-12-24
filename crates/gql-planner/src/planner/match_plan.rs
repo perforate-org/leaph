@@ -608,7 +608,7 @@ pub(super) fn plan_simple_statement(
             Ok(())
         }
         SimpleQueryStatement::Insert(insert_stmt) => {
-            super::dml::plan_insert(insert_stmt, binding_kinds, inputs.schema, ops, annotations);
+            super::dml::plan_insert(insert_stmt, binding_kinds, inputs.schema, ops, annotations)?;
             let elements = insert_stmt.patterns.iter().flat_map(|path| &path.elements);
             vars.bound.extend(elements.filter_map(|element| match element {
                 InsertElement::Node(node) => node.variable.clone(),
