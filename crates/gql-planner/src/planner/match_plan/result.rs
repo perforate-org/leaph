@@ -8,6 +8,7 @@ use crate::expr_alias::substitute_return_aliases_in_expr;
 use crate::expr_children::for_each_immediate_child_expr;
 use crate::plan::*;
 use crate::planner::{PlanAnnotations, PlanInputs, PlanOutput, PlannerError};
+use crate::pushdown::collect_variables;
 
 pub(crate) fn plan_result_statement(
     result: &ResultStatement,
@@ -321,11 +322,11 @@ fn plan_return(ret: &ReturnStatement, ops: &mut Vec<PlanOp>) {
                     distinct,
                 });
             } else if is_aggregate {
-                // Implicit whole-result aggregation (no GROUP BY): executor needs `Aggregate`
-                // before `Project`; bare `Aggregate` exprs in `Project` are not evaluable.
+                // No GROUP BY: the executor still needs `Aggregate` before `Project`, as bare
+                // `Aggregate` exprs in `Project` are not evaluable.
                 let (agg_specs, proj_cols) = extract_aggregates(items, having_rw.as_ref());
                 ops.push(PlanOp::Aggregate {
-                    group_by: Vec::new(),
+                    group_by: implicit_grouping_keys(items),
                     aggregates: agg_specs,
                 });
                 if let Some(h) = having_rw {
@@ -439,7 +440,7 @@ fn plan_select(
         {
             let (agg_specs, proj_cols) = extract_aggregates(items, having_rw.as_ref());
             ops.push(PlanOp::Aggregate {
-                group_by: Vec::new(),
+                group_by: implicit_grouping_keys(items),
                 aggregates: agg_specs,
             });
             if let Some(h) = having_rw {
@@ -573,6 +574,18 @@ fn extract_aggregates(
         .collect();
 
     (agg_specs, proj_cols)
+}
+
+/// The grouping keys of a result that aggregates without a `GROUP BY`: each item that holds no
+/// aggregate. One that reads no variable is the same for every row, and is none, so that a
+/// result of aggregates and constants keeps its one row when nothing matched.
+fn implicit_grouping_keys(items: &[ReturnItem]) -> Vec<Expr> {
+    items
+        .iter()
+        .map(|item| &item.expr)
+        .filter(|expr| !expr_contains_aggregate(expr) && !collect_variables(expr).is_empty())
+        .cloned()
+        .collect()
 }
 
 /// Try to extract an aggregate function from an expression.
