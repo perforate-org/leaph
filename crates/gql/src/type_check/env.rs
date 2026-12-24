@@ -1,5 +1,8 @@
 //! Type checking environment and warning types.
 
+use crate::ast::ValueType;
+use std::collections::BTreeMap;
+
 use rapidhash::{RapidHashMap, RapidHashSet};
 
 use crate::token::Span;
@@ -96,6 +99,8 @@ pub(crate) struct TypeEnv<'a> {
     /// Edge variables narrowed to a specific label by `type(e) = 'X'` in WHERE (Cypher extension).
     #[cfg(feature = "cypher")]
     pub narrowed_edge_labels: RapidHashMap<String, String>,
+    /// The types of the parameters that are known, by their names without the `$`.
+    pub parameters: BTreeMap<String, Type>,
 }
 
 impl<'a> TypeEnv<'a> {
@@ -109,7 +114,30 @@ impl<'a> TypeEnv<'a> {
             narrowed_labels: RapidHashMap::default(),
             #[cfg(feature = "cypher")]
             narrowed_edge_labels: RapidHashMap::default(),
+            parameters: BTreeMap::new(),
         }
+    }
+
+    /// One in which `parameters` have these types.
+    pub(super) fn with_parameters(
+        schema: &'a dyn PropertySchema,
+        parameters: BTreeMap<String, Type>,
+    ) -> Self {
+        Self {
+            parameters,
+            ..Self::new(schema)
+        }
+    }
+
+    /// It without its bindings and what is known of them.
+    pub(super) fn emptied(&self) -> Self {
+        Self::with_parameters(self.schema, self.parameters.clone())
+    }
+
+    /// The type of the parameter `name`.
+    pub(super) fn parameter(&self, name: &str) -> Type {
+        let known = self.parameters.get(name.trim_start_matches('$'));
+        known.cloned().unwrap_or(Type::Unknown)
     }
 
     /// Create an independent copy for subquery inference.
@@ -124,6 +152,7 @@ impl<'a> TypeEnv<'a> {
             narrowed_labels: self.narrowed_labels.clone(),
             #[cfg(feature = "cypher")]
             narrowed_edge_labels: self.narrowed_edge_labels.clone(),
+            parameters: self.parameters.clone(),
         }
     }
 
@@ -145,6 +174,24 @@ impl<'a> TypeEnv<'a> {
             }
         }
         self.bindings.insert(name, ty);
+    }
+
+    /// The properties that the schema declares for what `variable` is bound to, as
+    /// [`PropertySchema::node_property_types`] and its counterpart for edges give them.
+    pub(super) fn declared_properties(&self, variable: &str) -> Vec<(String, ValueType, bool)> {
+        match self.bindings.get(variable) {
+            Some(Type::Node(info)) if !info.properties.is_empty() => info.properties.clone(),
+            Some(Type::Node(info)) if info.has_labels() => {
+                self.schema.node_property_types(info.primary_labels())
+            }
+            Some(Type::Edge(info)) if !info.properties.is_empty() => info.properties.clone(),
+            Some(Type::Edge(info)) => info
+                .label
+                .as_ref()
+                .map(|label| self.schema.edge_property_types(label))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
     }
 
     pub fn get(&self, name: &str) -> Type {

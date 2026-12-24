@@ -33,7 +33,8 @@ pub use graph_type_schema::{
     GraphTypePropertySchema, GraphTypeVocabulary, collect_graph_type_vocabulary,
 };
 pub use phase_b::{
-    infer_linear_query_binding_kinds, infer_linear_query_binding_kinds_and_warnings,
+    guess_parameter_types_with_schema, infer_linear_query_binding_kinds,
+    infer_linear_query_binding_kinds_and_warnings,
     infer_linear_query_binding_kinds_and_warnings_with_schema,
     infer_linear_query_binding_kinds_and_warnings_with_seed,
     infer_linear_query_binding_kinds_with_schema, infer_linear_query_binding_kinds_with_seed,
@@ -107,7 +108,17 @@ pub fn infer_statement_block_output_types_with_schema(
     block: &StatementBlock,
     schema: &dyn PropertySchema,
 ) -> Vec<(String, Type)> {
-    let mut env = TypeEnv::new(schema);
+    infer_statement_block_output_types_with_parameters(block, schema, &BTreeMap::new())
+}
+
+/// As [`infer_statement_block_output_types_with_schema`], where each parameter `$name` has the
+/// type that `parameters` has for the name.
+pub fn infer_statement_block_output_types_with_parameters(
+    block: &StatementBlock,
+    schema: &dyn PropertySchema,
+    parameters: &BTreeMap<String, Type>,
+) -> Vec<(String, Type)> {
+    let mut env = TypeEnv::with_parameters(schema, parameters.clone());
     check_statement_block(&mut env, block);
     infer_statement_output_types(
         &env,
@@ -834,7 +845,7 @@ fn inline_procedure_body_type_env<'a>(
     match scope {
         InlineProcedureScope::ImplicitAll => env.fork(),
         InlineProcedureScope::Explicit(vars) => {
-            let mut scoped = TypeEnv::new(env.schema);
+            let mut scoped = env.emptied();
             for name in vars {
                 scoped.bind(name.clone(), env.get(name));
                 if env.optional_vars.contains(name) {
@@ -946,28 +957,7 @@ fn check_set_items(env: &mut TypeEnv<'_>, items: &[SetItem]) {
             } => {
                 check_expr_constraints(env, value);
                 check_dml_target(env, "SET property", variable, *span);
-                // Look up the target variable's schema properties.
-                let schema_props = match env.get(variable) {
-                    Type::Node(ref info) => {
-                        if !info.properties.is_empty() {
-                            info.properties.clone()
-                        } else if info.has_labels() {
-                            env.schema.node_property_types(info.primary_labels())
-                        } else {
-                            Vec::new()
-                        }
-                    }
-                    Type::Edge(ref info) => {
-                        if !info.properties.is_empty() {
-                            info.properties.clone()
-                        } else if let Some(ref label) = info.label {
-                            env.schema.edge_property_types(label)
-                        } else {
-                            Vec::new()
-                        }
-                    }
-                    _ => Vec::new(),
-                };
+                let schema_props = env.declared_properties(variable);
                 check_property_assignment(env, &schema_props, property, value);
             }
             SetItem::AllProperties {

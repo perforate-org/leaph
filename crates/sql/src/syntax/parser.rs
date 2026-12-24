@@ -5,6 +5,10 @@
 //! [`SqlError::Unsupported`] and the [`Construct`] it is; anything else that does not parse is a
 //! [`SqlError::Syntax`] error.
 
+mod session;
+
+use std::collections::BTreeSet;
+
 use leaph_gql::Value;
 use leaph_gql::ast::{
     BinaryOp, CmpOp, NullOrder, SetQuantifier, SortDirection, TruthValue, UnaryOp, ValueType,
@@ -22,6 +26,7 @@ use crate::error::{Construct, Location, SqlError};
 use crate::schema::{
     Generated, Mode, Nullability, OnDelete, OnExisting, OnMissing, Storage, Uniqueness,
 };
+use crate::session::Session;
 
 /// Words that are never a name unless quoted, so that a clause keyword is never read as an
 /// alias. PostgreSQL's reserved words, with `set` (so `UPDATE t SET` has no alias).
@@ -112,7 +117,6 @@ const CLAUSES: &[&str] = &[
     "into",
     "lock",
     "on",
-    "returning",
     "tablesample",
     "using",
     "window",
@@ -130,18 +134,42 @@ const GRAPH_TABLE: &str = "graph_table";
 /// The token after the last one: [`Kind::End`].
 static END: Kind = Kind::End;
 
-/// The statements of `sql`, separated by semicolons.
-pub(crate) fn statements(sql: &str) -> Result<Vec<Statement>, SqlError> {
-    let mut parser = Parser {
-        sql,
-        tokens: lexer::tokens(sql)?,
-        next: 0,
-    };
+/// The statement about a session that `sql` is, if it is one.
+pub(crate) fn session(sql: &str) -> Result<Option<Session>, SqlError> {
+    let mut parser = Parser::new(sql)?;
+    while parser.eat_symbol(Symbol::Semicolon) {}
+    let found = parser.session()?;
+    while parser.eat_symbol(Symbol::Semicolon) {}
+    if found.is_some() && !matches!(parser.kind(0), Kind::End) {
+        return Err(parser.trailing());
+    }
+    Ok(found)
+}
+
+/// The statements of `sql` as they are written there.
+pub(crate) fn split(sql: &str) -> Result<Vec<&str>, SqlError> {
+    let mut statements = Vec::new();
+    let mut first = None;
+    for token in lexer::tokens(sql)? {
+        if matches!(token.kind, Kind::End | Kind::Symbol(Symbol::Semicolon)) {
+            let whole = first.take().and_then(|start| sql.get(start..token.start));
+            statements.extend(whole.map(str::trim_end));
+        } else {
+            first = first.or(Some(token.start));
+        }
+    }
+    Ok(statements)
+}
+
+/// The statements of `sql`, separated by semicolons, and the names of the parameters in it.
+pub(crate) fn statements(sql: &str) -> Result<(Vec<Statement>, BTreeSet<String>), SqlError> {
+    let mut parser = Parser::new(sql)?;
+    let parameters = parser.parameters();
     let mut found = Vec::new();
     loop {
         while parser.eat_symbol(Symbol::Semicolon) {}
         if matches!(parser.kind(0), Kind::End) {
-            return Ok(found);
+            return Ok((found, parameters));
         }
         found.push(parser.statement()?);
         if !matches!(parser.kind(0), Kind::End | Kind::Symbol(Symbol::Semicolon)) {
@@ -158,6 +186,29 @@ struct Parser<'s> {
     tokens: Vec<Token>,
     /// The index of the next token.
     next: usize,
+}
+
+impl<'s> Parser<'s> {
+    /// The parser of `sql`, before its first token.
+    fn new(sql: &'s str) -> Result<Self, SqlError> {
+        Ok(Self {
+            sql,
+            tokens: lexer::tokens(sql)?,
+            next: 0,
+        })
+    }
+
+    /// The names of the parameters in the text, without their `$`.
+    fn parameters(&self) -> BTreeSet<String> {
+        let names = self.tokens.iter().filter_map(|token| {
+            if let Kind::Parameter(name) = &token.kind {
+                Some(name.clone())
+            } else {
+                None
+            }
+        });
+        names.collect()
+    }
 }
 
 impl Parser<'_> {
@@ -870,7 +921,7 @@ impl Parser<'_> {
         Ok(TableSource::Graph(Box::new(table)))
     }
 
-    /// `INSERT INTO [graph.]label [AS alias] [(columns)] VALUES (…), …`.
+    /// `INSERT INTO [graph.]label [AS alias] [(columns)] VALUES (…), … [RETURNING …]`.
     fn insert(&mut self) -> Result<Insert, SqlError> {
         self.expect("insert")?;
         self.expect("into")?;
@@ -908,10 +959,11 @@ impl Parser<'_> {
             table,
             columns,
             rows,
+            returning: self.returning()?,
         })
     }
 
-    /// `UPDATE table SET column = value, … [WHERE …]`.
+    /// `UPDATE table SET column = value, … [WHERE …] [RETURNING …]`.
     fn update(&mut self) -> Result<Update, SqlError> {
         self.expect("update")?;
         let table = self.table_ref()?;
@@ -932,16 +984,30 @@ impl Parser<'_> {
             table,
             assignments,
             filter,
+            returning: self.returning()?,
         })
     }
 
-    /// `DELETE FROM table [WHERE …]`.
+    /// `RETURNING item, …`, if it comes next.
+    fn returning(&mut self) -> Result<Vec<SelectItem>, SqlError> {
+        if self.eat("returning") {
+            self.list(Self::select_item)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// `DELETE FROM table [WHERE …] [RETURNING …]`.
     fn delete(&mut self) -> Result<Delete, SqlError> {
         self.expect("delete")?;
         self.expect("from")?;
         let table = self.table_ref()?;
         let filter = self.eat("where").then(|| self.expr()).transpose()?;
-        Ok(Delete { table, filter })
+        Ok(Delete {
+            table,
+            filter,
+            returning: self.returning()?,
+        })
     }
 
     // ---- Expressions, from the loosest operator to the tightest ----

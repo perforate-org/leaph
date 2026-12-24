@@ -563,8 +563,6 @@ fn malformed_changes_are_refused() {
     assert!(matches!(err, SqlError::NotLabel(_)), "{err}");
     for sql in [
         "INSERT INTO person (name) SELECT name FROM person",
-        "INSERT INTO person (name) VALUES ('a') RETURNING name",
-        "UPDATE person SET age = 1 RETURNING age",
         "DELETE FROM person USING person q WHERE person.age = q.age",
         "UPDATE person SET age = q.age FROM person q",
     ] {
@@ -1117,4 +1115,135 @@ fn a_join_by_a_declared_id_binds_the_edges_end() {
         "SELECT p.id FROM person p WHERE p.name = p.name",
         "MATCH (p:person) WHERE p.name = p.name RETURN p.id AS id",
     );
+}
+
+#[test]
+fn a_change_returns_the_rows_it_made() {
+    same_plan(
+        "INSERT INTO person (name, age) VALUES ('Ann', 31) RETURNING name, age + 1 AS next, id",
+        "INSERT (person:person {name: 'Ann', age: 31}) \
+         RETURN person.name AS name, person.age + 1 AS next, ELEMENT_ID(person) AS id",
+    );
+    // Several rows are one INSERT, so they are told apart again after it.
+    same_plan(
+        "INSERT INTO person AS p (name) VALUES ('Ann'), ('Bo') RETURNING p.name",
+        "INSERT (__row0:person {name: 'Ann'}), (__row1:person {name: 'Bo'}) \
+         FOR p IN [__row0, __row1] RETURN p.name AS name",
+    );
+    same_plan(
+        "INSERT INTO person (id, name) VALUES ($a, 'Ann') RETURNING name",
+        "OPTIONAL MATCH (person) WHERE ELEMENT_ID(person) = $a \
+         AND person IS NOT LABELED person \
+         SET person:person, person.name = 'Ann' RETURN person.name AS name",
+    );
+    same_plan(
+        "INSERT INTO person (id, name) VALUES ($a, 'Ann'), ($b, 'Bob') RETURNING name",
+        "OPTIONAL MATCH (__v0), (__v1) WHERE ELEMENT_ID(__v0) = $a \
+         AND __v0 IS NOT LABELED person AND ELEMENT_ID(__v1) = $b \
+         AND __v1 IS NOT LABELED person \
+         SET __v0:person, __v0.name = 'Ann', __v1:person, __v1.name = 'Bob' \
+         FOR person IN [__v0, __v1] RETURN person.name AS name",
+    );
+    same_plan(
+        "UPDATE person SET age = age + 1 WHERE name = 'Ann' RETURNING age",
+        "MATCH (person:person) WHERE person.name = 'Ann' SET person.age = person.age + 1 \
+         RETURN person.age AS age",
+    );
+    let err = leaph_sql::plan("DELETE FROM person RETURNING count(*)", &People, None).unwrap_err();
+    assert!(matches!(err, SqlError::Unsupported { .. }), "{err}");
+    let err = leaph_sql::plan("DELETE FROM person RETURNING height", &People, None).unwrap_err();
+    assert!(matches!(err, SqlError::UnknownColumn { .. }), "{err}");
+}
+
+#[test]
+fn a_delete_returns_what_the_rows_were() {
+    // The columns are read before they go, and no row is lost where the vertex stays.
+    same_plan(
+        "DELETE FROM person WHERE age < 18 RETURNING name, age",
+        "MATCH (person:person) WHERE person.age < 18 \
+         LET __returned0 = person.name, __returned1 = person.age \
+         REMOVE person.name, person.age, person.email, person.city, person:person \
+         LET __gone = CASE WHEN person IS NOT LABELED % THEN person END \
+         NODETACH DELETE __gone RETURN __returned0 AS name, __returned1 AS age",
+    );
+}
+
+#[test]
+fn edge_rows_are_returned_with_their_endpoints() {
+    same_plan_in_places(
+        "INSERT INTO lives_in (src, dst, since) VALUES ('ann', $tokyo, 2020) RETURNING since, dst",
+        "OPTIONAL MATCH (__src_lives_in:person), (__dst_lives_in:city) \
+         WHERE __src_lives_in.name = 'ann' AND ELEMENT_ID(__dst_lives_in) = $tokyo \
+         INSERT (__src_lives_in)-[lives_in:lives_in {since: 2020}]->(__dst_lives_in) \
+         RETURN lives_in.since AS since, ELEMENT_ID(__dst_lives_in) AS dst",
+    );
+    same_plan_in_places(
+        "INSERT INTO lives_in (src, dst) VALUES ('ann', $tokyo), ('bob', $nara) RETURNING src",
+        "OPTIONAL MATCH (__src0:person), (__dst0:city), (__src1:person), (__dst1:city) \
+         WHERE __src0.name = 'ann' AND ELEMENT_ID(__dst0) = $tokyo \
+         AND __src1.name = 'bob' AND ELEMENT_ID(__dst1) = $nara \
+         INSERT (__src0)-[__row0:lives_in]->(__dst0), (__src1)-[__row1:lives_in]->(__dst1) \
+         FOR __row IN [RECORD {edge: __row0, src: __src0, dst: __dst0}, \
+         RECORD {edge: __row1, src: __src1, dst: __dst1}] \
+         LET lives_in = __row.edge, __src_lives_in = __row.src, __dst_lives_in = __row.dst \
+         RETURN ELEMENT_ID(__src_lives_in) AS src",
+    );
+    same_plan_in_places(
+        "DELETE FROM lives_in RETURNING since",
+        "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) \
+         LET __returned0 = lives_in.since DELETE lives_in RETURN __returned0 AS since",
+    );
+}
+
+#[test]
+fn a_change_by_row_ends_in_a_row_for_each() {
+    let by_row = |sql: &str, gql: &str| {
+        let parsed = leaph_sql::Parsed::of(sql).unwrap().by_row();
+        let Lowered::Gql { statement, columns } = parsed.lower(&People).unwrap() else {
+            panic!("{sql} declares something");
+        };
+        let from_sql = build_statement_plan_with_schema(&statement, None, &People).unwrap();
+        assert_eq!(
+            explain_plan(&from_sql),
+            explain_plan(&gql_plan(gql, &People)),
+            "{sql}"
+        );
+        assert!(columns.is_empty(), "{sql}: {columns:?}");
+    };
+    by_row(
+        "INSERT INTO person (name) VALUES ('Ann'), ('Bo')",
+        "INSERT (__row0:person {name: 'Ann'}), (__row1:person {name: 'Bo'}) \
+         FOR person IN [__row0, __row1]",
+    );
+    by_row(
+        "DELETE FROM person",
+        "MATCH (person:person) \
+         REMOVE person.name, person.age, person.email, person.city, person:person \
+         LET __gone = CASE WHEN person IS NOT LABELED % THEN person END NODETACH DELETE __gone",
+    );
+    by_row(
+        "UPDATE person SET age = 1",
+        "MATCH (person:person) SET person.age = 1",
+    );
+}
+
+#[test]
+fn a_statement_says_what_it_does_and_whether_it_answers_with_rows() {
+    for (sql, verb, returns) in [
+        ("SELECT 1 AS one", "SELECT", true),
+        ("INSERT INTO t (a) VALUES (1)", "INSERT", false),
+        ("INSERT INTO t (a) VALUES (1) RETURNING a", "INSERT", true),
+        ("UPDATE t SET a = 1", "UPDATE", false),
+        ("UPDATE t SET a = 1 RETURNING a", "UPDATE", true),
+        ("DELETE FROM t", "DELETE", false),
+        ("DELETE FROM t RETURNING a", "DELETE", true),
+        ("CREATE TABLE t (a TEXT)", "CREATE TABLE", false),
+        ("CREATE EDGE TABLE e (FROM t TO t)", "CREATE TABLE", false),
+        ("ALTER TABLE t ADD COLUMN b TEXT", "ALTER TABLE", false),
+        ("DROP TABLE t", "DROP TABLE", false),
+    ] {
+        let parsed = leaph_sql::Parsed::of(sql).unwrap();
+        assert_eq!(parsed.verb().to_string(), verb, "{sql}");
+        assert_eq!(parsed.returns(), returns, "{sql}");
+    }
 }

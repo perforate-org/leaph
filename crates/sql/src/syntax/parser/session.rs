@@ -1,0 +1,226 @@
+//! Statements about a session, as [`Session`] has them.
+
+use super::{Kind, Parser, Symbol};
+use crate::error::{Construct, SqlError};
+use crate::session::{Access, Session};
+
+impl Parser<'_> {
+    /// The statement about a session that comes next, if one does.
+    pub(super) fn session(&mut self) -> Result<Option<Session>, SqlError> {
+        let Kind::Word(first) = self.kind(0) else {
+            return Ok(None);
+        };
+        let read = match first.as_str() {
+            "begin" => Self::begin,
+            "start" => Self::start,
+            "commit" | "end" => Self::commit,
+            "rollback" | "abort" => Self::rollback,
+            "savepoint" => |parser: &mut Self| parser.name().map(Session::Savepoint),
+            "release" => Self::release,
+            "set" => Self::set,
+            "reset" => Self::reset,
+            "show" => Self::show,
+            "discard" => Self::discard,
+            "deallocate" => Self::deallocate,
+            _ => return Ok(None),
+        };
+        self.bump();
+        read(self).map(Some)
+    }
+
+    fn begin(&mut self) -> Result<Session, SqlError> {
+        self.eat_any(&["transaction", "work"]);
+        self.access().map(Session::Begin)
+    }
+
+    fn start(&mut self) -> Result<Session, SqlError> {
+        self.expect("transaction")?;
+        self.access().map(Session::Begin)
+    }
+
+    fn commit(&mut self) -> Result<Session, SqlError> {
+        if self.is_word(0, "prepared") {
+            return Err(self.unsupported(Construct::Statement));
+        }
+        self.eat_any(&["transaction", "work"]);
+        self.no_chain()?;
+        Ok(Session::Commit)
+    }
+
+    fn rollback(&mut self) -> Result<Session, SqlError> {
+        if self.is_word(0, "prepared") {
+            return Err(self.unsupported(Construct::Statement));
+        }
+        self.eat_any(&["transaction", "work"]);
+        if self.eat("to") {
+            self.eat("savepoint");
+            return self.name().map(Session::RollbackTo);
+        }
+        self.no_chain()?;
+        Ok(Session::Rollback)
+    }
+
+    fn release(&mut self) -> Result<Session, SqlError> {
+        self.eat("savepoint");
+        self.name().map(Session::Release)
+    }
+
+    /// `AND NO CHAIN` or nothing.
+    fn no_chain(&mut self) -> Result<(), SqlError> {
+        if self.eat("and") {
+            if !self.is_word(0, "no") {
+                return Err(self.unsupported(Construct::Clause));
+            }
+            self.bump();
+            self.expect("chain")?;
+        }
+        Ok(())
+    }
+
+    /// `mode, …`, the modes of a transaction: the last that says what it may do.
+    fn access(&mut self) -> Result<Access, SqlError> {
+        let mut access = Access::default();
+        loop {
+            if self.eat("isolation") {
+                self.expect("level")?;
+                if self.eat("read") {
+                    self.expect_any(&["committed", "uncommitted"], "COMMITTED")?;
+                } else if self.eat("repeatable") {
+                    self.expect("read")?;
+                } else {
+                    self.expect("serializable")?;
+                }
+            } else if self.eat("read") {
+                access = if self.eat("only") {
+                    Access::ReadOnly
+                } else {
+                    self.expect("write")?;
+                    Access::ReadWrite
+                };
+            } else if self.eat("not") {
+                self.expect("deferrable")?;
+            } else if !self.eat("deferrable") {
+                return Ok(access);
+            }
+            self.eat_symbol(Symbol::Comma);
+        }
+    }
+
+    fn set(&mut self) -> Result<Session, SqlError> {
+        if self.eat("transaction") {
+            return self.access().map(Session::Transaction);
+        }
+        if self.is_word(0, "session") && self.is_word(1, "characteristics") {
+            self.bump();
+            self.bump();
+            self.expect("as")?;
+            self.expect("transaction")?;
+            return self.access().map(Session::Transactions);
+        }
+        self.eat_any(&["session", "local"]);
+        let name = if self.eat("names") {
+            String::from("client_encoding")
+        } else if self.eat("time") {
+            self.expect("zone")?;
+            String::from("timezone")
+        } else {
+            let name = self.setting()?;
+            if !self.eat("to") {
+                self.expect_symbol(Symbol::Eq, "=")?;
+            }
+            name
+        };
+        let value = self.values()?;
+        Ok(Session::Set { name, value })
+    }
+
+    fn reset(&mut self) -> Result<Session, SqlError> {
+        if self.eat("all") {
+            return Ok(Session::Reset(None));
+        }
+        self.setting().map(|name| Session::Reset(Some(name)))
+    }
+
+    fn show(&mut self) -> Result<Session, SqlError> {
+        if self.is_word(0, "transaction") && self.is_word(1, "isolation") {
+            self.bump();
+            self.bump();
+            self.expect("level")?;
+            return Ok(Session::Show(String::from("transaction_isolation")));
+        }
+        if self.eat("time") {
+            self.expect("zone")?;
+            return Ok(Session::Show(String::from("timezone")));
+        }
+        self.setting().map(Session::Show)
+    }
+
+    fn discard(&mut self) -> Result<Session, SqlError> {
+        self.expect_any(&["all", "plans", "sequences", "temp", "temporary"], "ALL")?;
+        Ok(Session::Discard)
+    }
+
+    fn deallocate(&mut self) -> Result<Session, SqlError> {
+        self.eat("prepare");
+        if self.eat("all") {
+            return Ok(Session::Deallocate(None));
+        }
+        self.name().map(|name| Session::Deallocate(Some(name)))
+    }
+
+    /// The name of a setting, `part.part` for one of an extension.
+    fn setting(&mut self) -> Result<String, SqlError> {
+        let mut name = self.name()?;
+        while self.eat_symbol(Symbol::Dot) {
+            name.push('.');
+            name.push_str(&self.name()?);
+        }
+        name.make_ascii_lowercase();
+        Ok(name)
+    }
+
+    /// `value, …` as one text; `None` for `DEFAULT`.
+    fn values(&mut self) -> Result<Option<String>, SqlError> {
+        if self.eat("default") {
+            return Ok(None);
+        }
+        let values = self.list(|parser| {
+            let sign = if parser.eat_symbol(Symbol::Minus) {
+                "-"
+            } else {
+                ""
+            };
+            match parser.kind(0).clone() {
+                Kind::Word(value)
+                | Kind::Quoted(value)
+                | Kind::Text(value)
+                | Kind::Number(value) => {
+                    parser.bump();
+                    Ok(format!("{sign}{value}"))
+                }
+                Kind::Parameter(_) | Kind::Symbol(_) | Kind::Other(_) | Kind::End => {
+                    Err(parser.error("a value"))
+                }
+            }
+        })?;
+        Ok(Some(values.join(", ")))
+    }
+
+    /// Moves past the next token if it is one of `words`.
+    fn eat_any(&mut self, words: &[&str]) {
+        if self.is_any(words) {
+            self.bump();
+        }
+    }
+
+    /// Moves past the next token, which must be one of `words`; `shown` is how an error names
+    /// them.
+    fn expect_any(&mut self, words: &[&str], shown: &'static str) -> Result<(), SqlError> {
+        if self.is_any(words) {
+            self.bump();
+            Ok(())
+        } else {
+            Err(self.error(shown))
+        }
+    }
+}

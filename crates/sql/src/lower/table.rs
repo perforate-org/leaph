@@ -2,15 +2,17 @@
 
 use leaph_gql::ast::{
     CmpOp, EdgePattern, Expr, ExprKind, GraphPattern, GraphTable, InsertEdgePattern, InsertElement,
-    InsertNodePattern, InsertPathPattern, InsertStatement, IsOrColon, MatchStatement, NodePattern,
-    ObjectName, PathFactor, PathPattern, PathPatternExpr, PathPrimary, PathTerm, PropertySetting,
-    SearchStatement, SetItem, SetStatement, SimpleQueryStatement, ValueType,
+    InsertNodePattern, InsertPathPattern, InsertStatement, IsOrColon, LetBinding, LetStatement,
+    MatchStatement, NodePattern, ObjectName, PathFactor, PathPattern, PathPatternExpr, PathPrimary,
+    PathTerm, PropertySetting, SearchStatement, SetItem, SetStatement, SimpleQueryStatement,
+    ValueType,
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_planner::collect_expr_variables;
 
+use super::returning::{self, Added, Rows};
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast as sql;
 
@@ -393,20 +395,28 @@ impl Table {
     pub(crate) fn into_insert(
         self,
         rows: Vec<Vec<PropertySetting>>,
+        each: Rows,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
         let Source::Label { label, graph, .. } = self.source else {
             return Err(SqlError::NotLabel(self.name));
         };
+        let count = rows.len();
+        let added = Added::of(count, each);
+        let named = |n| added.variable(n, &self.variable, "__row");
         let insert = SimpleQueryStatement::Insert(InsertStatement {
             span: Span::DUMMY,
             graph_name: None,
             patterns: rows
                 .into_iter()
-                .map(|properties| InsertPathPattern {
+                .enumerate()
+                .map(|(n, properties)| InsertPathPattern {
                     span: Span::DUMMY,
                     elements: vec![InsertElement::Node(InsertNodePattern {
                         span: Span::DUMMY,
-                        variable: None,
+                        variable: match each {
+                            Rows::Any => None,
+                            Rows::Each => Some(named(n)),
+                        },
                         is_or_colon: Some(IsOrColon::Colon),
                         labels: vec![label.clone()],
                         properties,
@@ -414,7 +424,12 @@ impl Table {
                 })
                 .collect(),
         });
-        Ok(vec![in_graph(graph, insert)])
+        let mut parts = vec![in_graph(graph, insert)];
+        if let (Rows::Each, Added::Apart) = (each, &added) {
+            let rows = (0..count).map(|n| Expr::new(ExprKind::Variable(named(n))));
+            parts.push(returning::each(self.variable.clone(), rows.collect()));
+        }
+        Ok(parts)
     }
 
     /// Whether this table's rows are edges.
@@ -453,6 +468,7 @@ impl Table {
         self,
         rows: Vec<EdgeRow>,
         schema: &dyn PropertySchema,
+        each: Rows,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
         let Source::Edge { label, graph, .. } = self.source else {
             return Err(SqlError::NotLabel(self.name));
@@ -461,9 +477,15 @@ impl Table {
         let mut paths = Vec::with_capacity(rows.len().saturating_mul(2));
         let mut conditions = Vec::with_capacity(paths.capacity());
         let mut inserts = Vec::with_capacity(rows.len());
+        let added = Added::of(rows.len(), each);
+        let ends = [Implicit::Src, Implicit::Dst].map(|end| endpoint(&self.variable, end));
+        let mut entries = Vec::with_capacity(rows.len());
         for (n, row) in rows.into_iter().enumerate() {
-            let src = format!("__src{n}");
-            let dst = format!("__dst{n}");
+            let [src, dst] = &ends;
+            let src = added.variable(n, src, "__src");
+            let dst = added.variable(n, dst, "__dst");
+            let edge = added.variable(n, &self.variable, "__row");
+            entries.push([&edge, &src, &dst].map(Clone::clone));
             paths.push(node_path(&src, &from));
             paths.push(node_path(&dst, &to));
             conditions.push(names_vertex(schema, &src, &from, &row.src));
@@ -484,7 +506,10 @@ impl Table {
                     InsertElement::Edge(InsertEdgePattern {
                         span: Span::DUMMY,
                         direction: EdgeDirection::PointingRight,
-                        variable: None,
+                        variable: match each {
+                            Rows::Any => None,
+                            Rows::Each => Some(edge),
+                        },
                         is_or_colon: Some(IsOrColon::Colon),
                         labels: vec![label.clone()],
                         properties: row.properties,
@@ -514,7 +539,12 @@ impl Table {
             graph_name: None,
             patterns: inserts,
         });
-        Ok(vec![in_graph(graph, matched), insert])
+        let mut parts = vec![in_graph(graph, matched), insert];
+        if let (Rows::Each, Added::Apart) = (each, &added) {
+            let [src, dst] = ends;
+            parts.extend(told_apart([self.variable.clone(), src, dst], entries));
+        }
+        Ok(parts)
     }
 
     /// The statements that add this vertex table's label to the existing vertices `rows` name
@@ -527,6 +557,7 @@ impl Table {
     pub(crate) fn into_label_insert(
         self,
         rows: Vec<LabelRow>,
+        each: Rows,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
         let Source::Label { label, graph, .. } = self.source else {
             return Err(SqlError::NotLabel(self.name));
@@ -534,8 +565,11 @@ impl Table {
         let mut paths = Vec::with_capacity(rows.len());
         let mut conditions = Vec::with_capacity(rows.len());
         let mut items = Vec::new();
+        let count = rows.len();
+        let added = Added::of(count, each);
+        let named = |n| added.variable(n, &self.variable, "__v");
         for (n, row) in rows.into_iter().enumerate() {
-            let variable = format!("__v{n}");
+            let variable = named(n);
             let vertex = || Box::new(Expr::new(ExprKind::Variable(variable.clone())));
             paths.push(node_path(&variable, &[]));
             conditions.push(Expr::new(ExprKind::Compare {
@@ -581,7 +615,12 @@ impl Table {
             span: Span::DUMMY,
             items,
         });
-        Ok(vec![in_graph(graph, matched), set])
+        let mut parts = vec![in_graph(graph, matched), set];
+        if let (Rows::Each, Added::Apart) = (each, &added) {
+            let rows = (0..count).map(|n| Expr::new(ExprKind::Variable(named(n))));
+            parts.push(returning::each(self.variable.clone(), rows.collect()));
+        }
+        Ok(parts)
     }
 
     /// The `MATCH` that binds the rows an `UPDATE` or `DELETE` changes, followed by `change`,
@@ -1066,6 +1105,37 @@ fn label_pattern(variable: String, label: String, filter: Option<Expr>) -> Graph
         keep: None,
         where_clause: filter,
     }
+}
+
+/// The statements that give each edge of `rows`, and the vertices it goes from and to, a row of
+/// its own, where they bind `variables`.
+fn told_apart(variables: [String; 3], rows: Vec<[String; 3]>) -> [SimpleQueryStatement; 2] {
+    const ROW: &str = "__row";
+    const PARTS: [&str; 3] = ["edge", "src", "dst"];
+    let rows = rows.into_iter().map(|row| {
+        let parts = PARTS.into_iter().zip(row);
+        let parts =
+            parts.map(|(part, bound)| (part.to_owned(), Expr::new(ExprKind::Variable(bound))));
+        Expr::new(ExprKind::RecordLiteral(parts.collect()))
+    });
+    let bindings = variables
+        .into_iter()
+        .zip(PARTS)
+        .map(|(variable, part)| LetBinding {
+            span: Span::DUMMY,
+            variable,
+            value: Expr::new(ExprKind::PropertyAccess {
+                expr: Box::new(Expr::new(ExprKind::Variable(ROW.to_owned()))),
+                property: part.to_owned(),
+            }),
+        });
+    [
+        returning::each(ROW.to_owned(), rows.collect()),
+        SimpleQueryStatement::Let(LetStatement {
+            span: Span::DUMMY,
+            bindings: bindings.collect(),
+        }),
+    ]
 }
 
 /// The variable an edge table binds the endpoint `end` of its edge `edge` to: a name no SQL

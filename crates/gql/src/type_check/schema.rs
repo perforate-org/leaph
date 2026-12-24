@@ -51,6 +51,12 @@ pub trait PropertySchema {
         Vec::new()
     }
 
+    /// The type of the ids that the host gives to vertices and edges, which `ELEMENT_ID` reads.
+    /// The default is bytes.
+    fn element_id_type(&self) -> ValueType {
+        ValueType::Bytes { max_length: None }
+    }
+
     /// Return property types for edges with the given label.
     fn edge_property_types(&self, label: &str) -> Vec<(String, ValueType, bool)>;
 
