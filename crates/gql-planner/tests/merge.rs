@@ -82,3 +82,26 @@ fn the_matcher_reads_without_indexes() {
     let merge = explain_plan(&build_block_plan(&merge, Some(&stats)).unwrap());
     assert!(!merge.contains("IndexScan"), "{merge}");
 }
+
+/// A plan runs over the graph that `USE` selects, so one of another graph would read or change the
+/// wrong one.
+#[test]
+fn a_graph_named_by_a_clause_is_refused() {
+    for (query, clause) in [
+        ("MATCH ON g (n) RETURN n", "MATCH ON"),
+        ("MATCH (n) OPTIONAL MATCH ON g (m) RETURN n, m", "MATCH ON"),
+        ("INSERT INTO g (:P)", "INSERT INTO"),
+        ("MATCH (n) INSERT INTO g (n)-[:K]->(:P)", "INSERT INTO"),
+    ] {
+        let error = build_block_plan(&block(parse(query).unwrap()), None).unwrap_err();
+        assert!(error.to_string().contains(clause), "{query}: {error}");
+    }
+}
+
+/// `RETURN *` plans to a projection of no columns: the same plan would return what is asked not to.
+#[test]
+fn a_result_without_bindings_is_refused() {
+    let query = block(parse("MATCH (n) RETURN NO BINDINGS").unwrap());
+    let error = build_block_plan(&query, None).unwrap_err().to_string();
+    assert!(error.contains("RETURN NO BINDINGS"), "{error}");
+}

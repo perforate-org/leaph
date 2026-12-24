@@ -2,6 +2,8 @@ use crate::ast::*;
 use crate::error::GqlError;
 use rapidhash::RapidHashSet;
 
+#[cfg(feature = "cypher")]
+use super::dml::validate_merge;
 use super::dml::{validate_delete_vars, validate_insert, validate_remove_vars, validate_set_vars};
 use super::expr::{introduce_variable, validate_expr, validate_let};
 use super::{
@@ -178,9 +180,7 @@ fn validate_linear_query(
             // MERGE binds its pattern's variables as a MATCH would; its SET items read them.
             #[cfg(feature = "cypher")]
             SimpleQueryStatement::Merge(merge) => {
-                collect_pattern_bindings(&merge.match_pattern(), &mut scope)?;
-                validate_set_vars(&merge.on_match, &scope, &graph_scope)?;
-                validate_set_vars(&merge.on_create, &scope, &graph_scope)?;
+                validate_merge(merge, &mut scope, &graph_scope)?;
             }
         }
     }

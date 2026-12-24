@@ -1458,6 +1458,31 @@ fn valid_starts_with_expr() {
     assert!(parse_and_validate("MATCH (n) WHERE n.name STARTS WITH 'A' RETURN n").is_ok());
 }
 
+#[cfg(feature = "cypher")]
+#[test]
+fn a_merge_may_have_either_action_or_none() {
+    for text in [
+        "MERGE (n:Person {id: 1})",
+        "MERGE (n:Person {id: 1}) ON MATCH SET n.seen = true",
+        "MERGE (n:Person {id: 1}) ON CREATE SET n.seen = false",
+        "MERGE (n:Person {id: 1}) ON CREATE SET n.seen = false ON MATCH SET n.seen = true",
+        "MATCH (n) MERGE (n)-[e:KNOWS {since: n.age}]->(n) ON MATCH SET e.seen = true",
+    ] {
+        parse_and_validate(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+    }
+    for text in [
+        "MERGE (n:Person {id: 1}) ON MATCH SET m.seen = true",
+        "MERGE (n:Person {id: 1}) ON CREATE SET m.seen = false",
+        "MERGE (n:Person {id: m.id})",
+        "MERGE (n:Person {id: 1})-[:KNOWS]->(m:Person {id: n.id})",
+        "MATCH (n) MERGE (n:Person)",
+        "MATCH (n) MERGE (n {id: 1})-[:KNOWS]->(m)",
+        "MATCH (n)-[e]->(m) MERGE (n)-[e:KNOWS]->(m)",
+    ] {
+        assert!(parse_and_validate(text).is_err(), "{text}");
+    }
+}
+
 // ── RETURN with LIMIT and OFFSET ──
 
 #[test]

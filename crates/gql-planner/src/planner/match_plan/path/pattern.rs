@@ -2,6 +2,7 @@ use leaph_gql::ast::*;
 use std::collections::BTreeSet;
 
 use super::super::super::match_plan::{PlanInputs, PlanOutput, PlanVars};
+use super::super::super::refuse_graph;
 use super::super::PlannerError;
 use super::super::result::flatten_conjunction;
 use crate::anchor::{self};
@@ -124,6 +125,7 @@ pub(crate) fn plan_match(
     vars: PlanVars<'_>,
     output: PlanOutput<'_>,
 ) -> Result<(), PlannerError> {
+    refuse_graph("MATCH ON", match_stmt.graph_name.as_ref())?;
     // The pattern's yield clause (ISO/IEC 39075:2024 16.3) projects the binding table, so the
     // variable sets are narrowed after the pattern is planned; the names already on the incoming
     // row are what the projection is relative to.

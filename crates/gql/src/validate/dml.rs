@@ -22,14 +22,7 @@ pub(super) fn validate_insert(
                 continue;
             };
             validate_property_settings(&node.properties, scope, graph_scope)?;
-            if let Some(variable) = &node.variable
-                && !scope.insert(variable.clone())
-                && !(node.labels.is_empty() && node.properties.is_empty())
-            {
-                return Err(verr(&format!(
-                    "INSERT gives labels or properties to '{variable}', which is bound already"
-                )));
-            }
+            bind_node("INSERT", node, scope)?;
         }
         for element in &path.elements {
             let InsertElement::Edge(edge) = element else {
@@ -43,6 +36,60 @@ pub(super) fn validate_insert(
                     "INSERT edge variable '{variable}' is bound already"
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Binds the variable of `node`, which `statement` inserts if it is new. One that is bound
+/// already is an endpoint, and what the statement says of it more would be lost.
+fn bind_node(
+    statement: &str,
+    node: &InsertNodePattern,
+    scope: &mut RapidHashSet<String>,
+) -> VResult {
+    if let Some(variable) = &node.variable
+        && !scope.insert(variable.clone())
+        && !(node.labels.is_empty() && node.properties.is_empty())
+    {
+        return Err(verr(&format!(
+            "{statement} gives labels or properties to '{variable}', which is bound already"
+        )));
+    }
+    Ok(())
+}
+
+/// Validates a `MERGE`. Its pattern either matches or is inserted as a whole, so a property in it
+/// reads the incoming row alone; its actions read the variables of the pattern too.
+#[cfg(feature = "cypher")]
+pub(super) fn validate_merge(
+    merge: &MergeStatement,
+    scope: &mut RapidHashSet<String>,
+    graph_scope: &RapidHashSet<String>,
+) -> VResult {
+    let incoming = scope.clone();
+    for element in &merge.pattern.elements {
+        match element {
+            InsertElement::Node(node) => {
+                validate_property_settings(&node.properties, &incoming, graph_scope)?;
+                bind_node("MERGE", node, scope)?;
+            }
+            InsertElement::Edge(edge) => {
+                validate_property_settings(&edge.properties, &incoming, graph_scope)?;
+                if let Some(variable) = &edge.variable
+                    && !scope.insert(variable.clone())
+                {
+                    return Err(verr(&format!(
+                        "MERGE edge variable '{variable}' is bound already"
+                    )));
+                }
+            }
+        }
+    }
+    for items in [&merge.on_match, &merge.on_create] {
+        // An action it does not have sets nothing.
+        if !items.is_empty() {
+            validate_set_vars(items, scope, graph_scope)?;
         }
     }
     Ok(())

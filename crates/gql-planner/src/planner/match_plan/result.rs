@@ -19,7 +19,7 @@ pub(crate) fn plan_result_statement(
     match result {
         ResultStatement::Return(ret) => {
             let PlanOutput { ops, .. } = output;
-            plan_return(ret, ops);
+            plan_return(ret, ops)?;
         }
         ResultStatement::Select(sel) => plan_select(sel, stage, inputs, output)?,
         ResultStatement::Finish => {}
@@ -275,7 +275,7 @@ fn rewrite_order_by_with_return_aliases(
     }
 }
 
-fn plan_return(ret: &ReturnStatement, ops: &mut Vec<PlanOp>) {
+fn plan_return(ret: &ReturnStatement, ops: &mut Vec<PlanOp>) -> Result<(), PlannerError> {
     let distinct = ret.set_quantifier == SetQuantifier::Distinct;
     match &ret.body {
         ReturnBody::Star => {
@@ -286,12 +286,10 @@ fn plan_return(ret: &ReturnStatement, ops: &mut Vec<PlanOp>) {
         }
         #[cfg(feature = "cypher")]
         ReturnBody::NoBindings => {
-            // Cypher extension: explicit empty return bindings.
-            // Produces an output row set with zero projected columns.
-            ops.push(PlanOp::Project {
-                columns: vec![],
-                distinct,
-            });
+            // A projection of no columns is what `RETURN *` plans to.
+            return Err(PlannerError::UnsupportedStatement(
+                "RETURN NO BINDINGS".into(),
+            ));
         }
         ReturnBody::Items {
             items,
@@ -376,6 +374,7 @@ fn plan_return(ret: &ReturnStatement, ops: &mut Vec<PlanOp>) {
             }
         }
     }
+    Ok(())
 }
 
 fn plan_select(

@@ -103,7 +103,7 @@ pub(super) fn plan_merge(
         inputs.schema,
         &mut on_create,
         annotations,
-    );
+    )?;
     let mut on_match = Vec::new();
     for (items, out) in [
         (&merge.on_create, &mut on_create),
