@@ -8,6 +8,7 @@ use crate::numeric_order::{
     NumericOrderError, SmallDigits, normalized_numeric_parts, small_integer,
 };
 use crate::types::PathElement;
+use crate::value::moment::Moment;
 use std::fmt;
 
 /// Error returned when a [`Value`] cannot be encoded as an order-preserving
@@ -50,6 +51,26 @@ const INDEX_KEY_TEMPORAL: u8 = 8;
 const INDEX_KEY_LIST: u8 = 9;
 const INDEX_KEY_RECORD: u8 = 10;
 const INDEX_KEY_EXTENSION: u8 = 11;
+/// The subtypes, the byte after [`INDEX_KEY_TEMPORAL`], of each kind that sorts as time does.
+/// A kind's subtypes lie side by side, so that its keys are one interval.
+const DATE: Subtypes = Subtypes::one(1);
+const TIME: Subtypes = Subtypes::one(2);
+const LOCAL_TIME: Subtypes = Subtypes::one(3);
+const DATE_TIME: Subtypes = Subtypes::three_from(4);
+const LOCAL_DATE_TIME: Subtypes = Subtypes::three_from(7);
+const ZONED_DATE_TIME: Subtypes = Subtypes::three_from(10);
+const ZONED_TIME: Subtypes = Subtypes::one(13);
+const CHRONOLOGICAL: [Subtypes; 7] = [
+    DATE,
+    TIME,
+    LOCAL_TIME,
+    DATE_TIME,
+    LOCAL_DATE_TIME,
+    ZONED_DATE_TIME,
+    ZONED_TIME,
+];
+/// Months and nanoseconds: not in the order of time.
+const DURATION: u8 = 14;
 /// Path values; element order matches [`crate::value::cmp::compare_path_slices`].
 const INDEX_KEY_PATH: u8 = 12;
 /// Path element discriminant: [`PathElement::Vertex`] sorts before [`PathElement::Edge`].
@@ -57,6 +78,35 @@ const PATH_KEY_VERTEX: u8 = 1;
 const PATH_KEY_EDGE: u8 = 2;
 const ITEM_MARKER: u8 = 1;
 const END_MARKER: u8 = 0;
+
+/// The subtypes one kind of temporal value is keyed under.
+#[derive(Clone, Copy)]
+struct Subtypes {
+    first: u8,
+    last: u8,
+}
+
+impl Subtypes {
+    const fn one(subtype: u8) -> Self {
+        Self {
+            first: subtype,
+            last: subtype,
+        }
+    }
+
+    /// One for each [`Moment`], in the order of time: before nanoseconds in 8 bytes reach, within
+    /// their reach, and after it.
+    const fn three_from(first: u8) -> Self {
+        Self {
+            first,
+            last: first + 2,
+        }
+    }
+
+    const fn has(self, subtype: u8) -> bool {
+        self.first <= subtype && subtype <= self.last
+    }
+}
 
 pub fn value_to_index_key_bytes(value: &Value) -> Result<Option<Vec<u8>>, ValueIndexKeyError> {
     if matches!(value, Value::Null) {
@@ -155,40 +205,32 @@ fn encode_value_key(value: &Value, out: &mut Vec<u8>) -> Result<(), ValueIndexKe
             push_escaped_index_bytes(out, value);
         }
         Value::Date(value) => {
-            out.extend_from_slice(&[INDEX_KEY_TEMPORAL, 1]);
+            out.extend_from_slice(&[INDEX_KEY_TEMPORAL, DATE.first]);
             encode_signed_order_i64(out, i64::from(*value));
         }
         Value::Time(value) => {
-            out.extend_from_slice(&[INDEX_KEY_TEMPORAL, 2]);
+            out.extend_from_slice(&[INDEX_KEY_TEMPORAL, TIME.first]);
             out.extend_from_slice(&value.to_be_bytes());
         }
         Value::LocalTime(value) => {
-            out.extend_from_slice(&[INDEX_KEY_TEMPORAL, 3]);
+            out.extend_from_slice(&[INDEX_KEY_TEMPORAL, LOCAL_TIME.first]);
             out.extend_from_slice(&value.to_be_bytes());
         }
-        Value::DateTime(seconds, nanos) => {
-            out.extend_from_slice(&[INDEX_KEY_TEMPORAL, 4]);
-            encode_signed_order_i64(out, *seconds);
-            out.extend_from_slice(&nanos.to_be_bytes());
-        }
+        Value::DateTime(seconds, nanos) => encode_moment(out, DATE_TIME, (*seconds, *nanos))?,
         Value::LocalDateTime(seconds, nanos) => {
-            out.extend_from_slice(&[INDEX_KEY_TEMPORAL, 5]);
-            encode_signed_order_i64(out, *seconds);
-            out.extend_from_slice(&nanos.to_be_bytes());
+            encode_moment(out, LOCAL_DATE_TIME, (*seconds, *nanos))?;
         }
         Value::ZonedDateTime(seconds, nanos, _) => {
-            out.extend_from_slice(&[INDEX_KEY_TEMPORAL, 6]);
-            encode_signed_order_i64(out, *seconds);
-            out.extend_from_slice(&nanos.to_be_bytes());
+            encode_moment(out, ZONED_DATE_TIME, (*seconds, *nanos))?;
         }
         Value::ZonedTime(nanos, tz_seconds) => {
-            out.extend_from_slice(&[INDEX_KEY_TEMPORAL, 7]);
+            out.extend_from_slice(&[INDEX_KEY_TEMPORAL, ZONED_TIME.first]);
             let utc = (*nanos as i64 - i64::from(*tz_seconds) * 1_000_000_000)
                 .rem_euclid(86_400_000_000_000);
             out.extend_from_slice(&(utc as u64).to_be_bytes());
         }
         Value::Duration(months, nanos) => {
-            out.extend_from_slice(&[INDEX_KEY_TEMPORAL, 8]);
+            out.extend_from_slice(&[INDEX_KEY_TEMPORAL, DURATION]);
             encode_signed_order_i64(out, i64::from(*months));
             encode_signed_order_i64(out, *nanos);
         }
@@ -231,6 +273,30 @@ fn push_escaped_index_payload(out: &mut Vec<u8>, bytes: &[u8]) {
 fn push_escaped_index_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     push_escaped_index_payload(out, bytes);
     out.extend_from_slice(&[0, 0]);
+}
+
+/// Writes the key of a datetime: nanoseconds in 8 bytes, or, where those do not reach, seconds in 8
+/// and nanoseconds in 4. The subtype tells which, and sorts them as time does.
+fn encode_moment(
+    out: &mut Vec<u8>,
+    subtypes: Subtypes,
+    (seconds, nanos): (i64, u32),
+) -> Result<(), ValueIndexKeyError> {
+    let moment = Moment::of(seconds, nanos).ok_or(ValueIndexKeyError::UnsupportedValue)?;
+    let (past_first, far) = match moment {
+        Moment::Before(far) => (0, far),
+        Moment::Within(nanos) => {
+            out.extend_from_slice(&[INDEX_KEY_TEMPORAL, subtypes.first + 1]);
+            encode_signed_order_i64(out, nanos);
+            return Ok(());
+        }
+        Moment::After(far) => (2, far),
+    };
+    let (seconds, nanos) = far.parts();
+    out.extend_from_slice(&[INDEX_KEY_TEMPORAL, subtypes.first + past_first]);
+    encode_signed_order_i64(out, seconds);
+    out.extend_from_slice(&nanos.to_be_bytes());
+    Ok(())
 }
 
 fn encode_signed_order_i64(out: &mut Vec<u8>, value: i64) {
@@ -350,7 +416,7 @@ fn lex_succ_bytes(b: &[u8]) -> Vec<u8> {
 ///
 /// The interval is clamped to the literal's posting-key domain: NUMERIC (`[2]..[3]`), TEXT
 /// (`[6]..[7]`), BYTES (`[7]..[8]`), and each chronologically-ordered TEMPORAL subtype
-/// (`[8, k]..succ([8, k])`, subtypes Date..ZonedTime). A scan over these bounds returns exactly
+/// (`[8, first]..succ([8, last])`, the kinds Date..ZonedTime). A scan over these bounds returns exactly
 /// the postings whose stored value satisfies the GQL comparison; postings from other domains are
 /// never included, so mixed-type properties cannot leak wrong-domain rows. Bool, List, Record,
 /// Path, Extension, Null, and Duration (tuple order is not chronological) reject with
@@ -487,16 +553,12 @@ fn one_sided_domain_interval(
 fn comparison_domain_interval(key: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let (&tag, rest) = key.split_first()?;
     let floor = match tag {
-        INDEX_KEY_NUMERIC => vec![INDEX_KEY_NUMERIC],
-        INDEX_KEY_TEXT | INDEX_KEY_BYTES => vec![tag],
+        INDEX_KEY_NUMERIC | INDEX_KEY_TEXT | INDEX_KEY_BYTES => vec![tag],
         INDEX_KEY_TEMPORAL => {
             let (&subtype, _) = rest.split_first()?;
-            // Subtypes 1..=7 (Date .. ZonedTime) keep chronological order in key space;
-            // subtype 8 is Duration, rejected until it has a spec-backed total order.
-            if !(1..=7).contains(&subtype) {
-                return None;
-            }
-            vec![INDEX_KEY_TEMPORAL, subtype]
+            let subtypes = CHRONOLOGICAL.iter().find(|kind| kind.has(subtype))?;
+            let ceiling = lex_succ_bytes(&[INDEX_KEY_TEMPORAL, subtypes.last]);
+            return Some((vec![INDEX_KEY_TEMPORAL, subtypes.first], ceiling));
         }
         _ => return None,
     };
@@ -1083,22 +1145,22 @@ mod tests {
             (
                 Value::DateTime(1_700_000_000, 1),
                 vec![INDEX_KEY_TEMPORAL, 4],
-                vec![INDEX_KEY_TEMPORAL, 5],
+                vec![INDEX_KEY_TEMPORAL, 7],
             ),
             (
                 Value::LocalDateTime(1_700_000_000, 1),
-                vec![INDEX_KEY_TEMPORAL, 5],
-                vec![INDEX_KEY_TEMPORAL, 6],
+                vec![INDEX_KEY_TEMPORAL, 7],
+                vec![INDEX_KEY_TEMPORAL, 10],
             ),
             (
                 Value::ZonedDateTime(1_700_000_000, 1, 3_600),
-                vec![INDEX_KEY_TEMPORAL, 6],
-                vec![INDEX_KEY_TEMPORAL, 7],
+                vec![INDEX_KEY_TEMPORAL, 10],
+                vec![INDEX_KEY_TEMPORAL, 13],
             ),
             (
                 Value::ZonedTime(500, 3_600),
-                vec![INDEX_KEY_TEMPORAL, 7],
-                vec![INDEX_KEY_TEMPORAL, 8],
+                vec![INDEX_KEY_TEMPORAL, 13],
+                vec![INDEX_KEY_TEMPORAL, 14],
             ),
         ];
         for (value, floor, ceiling) in cases {
@@ -1180,7 +1242,7 @@ mod tests {
             (100, 0, 101, 5, CmpOp::Ge, true),
             (100, 0, 100, 0, CmpOp::Gt, false),
             (100, 0, 100, 1, CmpOp::Gt, true),
-            (99, u32::MAX, 100, 0, CmpOp::Ge, true),
+            (99, 999_999_999, 100, 0, CmpOp::Ge, true),
         ];
         for (bs, bn, ps, pn, op, expected) in datetime_cases {
             let (low, high) =
@@ -1303,59 +1365,101 @@ mod tests {
         }
     }
 
-    /// Whether `a` and `b` share the same posting-key comparison-domain tag (and TEMPORAL subtype).
+    /// Whether `a` and `b` share the same posting-key comparison domain.
     fn compare_tags(a: &Value, b: &Value) -> bool {
-        let tag = |v: &Value| key(v.clone())[0];
-        if tag(a) != tag(b) {
-            return false;
+        let domain = |v: &Value| comparison_domain_interval(&key(v.clone()));
+        domain(a).is_some() && domain(a) == domain(b)
+    }
+
+    #[cfg(feature = "cmp")]
+    #[test]
+    fn datetime_keys_sort_as_time_does_across_both_lengths() {
+        use crate::ast::CmpOp;
+        use crate::value::cmp::compare_values;
+
+        type Datetime = fn(i64, u32) -> Value;
+        let kinds: [Datetime; 3] = [Value::DateTime, Value::LocalDateTime, |s, n| {
+            Value::ZonedDateTime(s, n, 3_600)
+        }];
+        // The first two and the last two are past what nanoseconds in 8 bytes reach.
+        let ascending = [
+            (i64::MIN, 0),
+            (-9_223_372_037, 145_224_191),
+            (-9_223_372_037, 145_224_192),
+            (-1, 999_999_999),
+            (0, 0),
+            (1_700_000_000, 1),
+            (9_223_372_036, 854_775_807),
+            (9_223_372_036, 854_775_808),
+            (i64::MAX, 999_999_999),
+        ];
+        for kind in kinds {
+            for (at, (s, n)) in ascending.into_iter().enumerate() {
+                let bound = kind(s, n);
+                let long = !(2..=6).contains(&at);
+                assert_eq!(key(bound.clone()).len(), if long { 14 } else { 10 });
+                for (ps, pn) in ascending {
+                    let probe = kind(ps, pn);
+                    let probe_key = key(probe.clone());
+                    let order = compare_values(&probe, &bound).expect("same kind");
+                    assert_eq!(probe_key.cmp(&key(bound.clone())), order);
+                    for (op, holds) in [
+                        (CmpOp::Lt, order.is_lt()),
+                        (CmpOp::Le, order.is_le()),
+                        (CmpOp::Gt, order.is_gt()),
+                        (CmpOp::Ge, order.is_ge()),
+                    ] {
+                        let (low, high) = range_bounds(&bound, op).expect("datetime bounds");
+                        let within = low <= probe_key && probe_key < high;
+                        assert_eq!(within, holds, "{probe:?} {op:?} {bound:?}");
+                    }
+                }
+            }
+            assert_eq!(
+                value_to_index_key_bytes(&kind(0, 1_000_000_000)),
+                Err(ValueIndexKeyError::UnsupportedValue)
+            );
         }
-        if tag(a) != INDEX_KEY_TEMPORAL {
-            return true;
-        }
-        key(a.clone())[1] == key(b.clone())[1]
+        let zones = [0, 3_600].map(|zone| key(Value::ZonedDateTime(5, 6, zone)));
+        assert_eq!(zones[0], zones[1], "one instant, one key");
     }
 
     #[test]
     fn range_bounds_all_ff_tail_bound_does_not_spill_past_ceiling() {
         use crate::ast::CmpOp;
 
-        // DateTime(i64::MAX, u32::MAX) encodes to [8, 4, FF*12]: an all-0xFF payload tail.
-        // The successor of that bound would walk into subtype 5 ([8, 5]); the upper bound must
-        // clamp to the ceiling instead of crossing it.
-        let max_datetime = Value::DateTime(i64::MAX, u32::MAX);
-        let bound_key = key(max_datetime.clone());
-        assert!(
-            bound_key[2..].iter().all(|&b| b == 255),
-            "precondition: all-FF tail"
-        );
+        // Bytes [8, 13, FF*8] end in 0xFF all through. The successor of that bound would walk into
+        // subtype 14 ([8, 14]); the upper bound must clamp to the ceiling instead of crossing it.
+        let mut max_key = vec![INDEX_KEY_TEMPORAL, 13];
+        max_key.extend_from_slice(&[255; 8]);
 
-        let le = range_bounds(&max_datetime, CmpOp::Le).expect("supported domain");
+        let le = range_bounds_for_encoded_key(&max_key, CmpOp::Le).expect("supported domain");
         assert_eq!(
             le.1,
-            vec![INDEX_KEY_TEMPORAL, 5],
+            vec![INDEX_KEY_TEMPORAL, 14],
             "Le clamps at the ceiling"
         );
         assert_eq!(
             le.0,
-            vec![INDEX_KEY_TEMPORAL, 4],
+            vec![INDEX_KEY_TEMPORAL, 13],
             "Le starts at the subtype floor"
         );
 
         // Nothing is strictly greater than the maximum value: the clamped interval is empty,
         // which consumers must treat as zero hits rather than an open-ended scan.
-        let gt = range_bounds(&max_datetime, CmpOp::Gt).expect("supported domain");
+        let gt = range_bounds_for_encoded_key(&max_key, CmpOp::Gt).expect("supported domain");
         assert!(gt.0 >= gt.1, "Gt past the domain maximum is empty");
 
         // Adversarial cached keys through the bytes-facing entry behave the same way.
         let adversarial: &[&[u8]] = &[
             &[INDEX_KEY_TEXT, 255, 255],
             &[INDEX_KEY_BYTES, 255, 255],
-            &[INDEX_KEY_TEMPORAL, 7, 255, 255],
+            &[INDEX_KEY_TEMPORAL, 6, 255, 255],
         ];
         let ceilings: Vec<Vec<u8>> = vec![
             vec![INDEX_KEY_TEXT + 1],
             vec![INDEX_KEY_BYTES + 1],
-            vec![INDEX_KEY_TEMPORAL, 8],
+            vec![INDEX_KEY_TEMPORAL, 7],
         ];
         for (bound, ceiling) in adversarial.iter().zip(ceilings) {
             for op in [CmpOp::Le, CmpOp::Lt, CmpOp::Ge, CmpOp::Gt] {
