@@ -5,6 +5,8 @@ use super::PlannerError;
 use super::match_plan::{PlanInputs, PlanOutput, PlanVars};
 use crate::plan::*;
 use crate::pushdown;
+use crate::variable_refs::{graph_pattern_bound_names, graph_pattern_read_names};
+
 // ════════════════════════════════════════════════════════════════════════════════
 // Bushy Join Detection
 // ════════════════════════════════════════════════════════════════════════════════
@@ -63,12 +65,15 @@ pub(super) fn detect_independent_match_groups(parts: &[SimpleQueryStatement]) ->
     groups.into_values().collect()
 }
 
-/// The variables `part` binds or reads, as far as grouping needs them: a `MATCH`'s pattern
-/// variables and a `FOR`'s variables with those its list reads.
+/// The variables `part` binds or reads: a `MATCH`'s pattern variables with those its predicates and
+/// property values read, and a `FOR`'s variables with those its list reads.
 fn part_variables(part: &SimpleQueryStatement) -> BTreeSet<String> {
     let mut vars = BTreeSet::new();
     match part {
-        SimpleQueryStatement::Match(m) => collect_pattern_variables(&m.pattern, &mut vars),
+        SimpleQueryStatement::Match(m) => {
+            vars.extend(graph_pattern_bound_names(&m.pattern));
+            vars.extend(graph_pattern_read_names(&m.pattern));
+        }
         SimpleQueryStatement::For(f) => {
             vars.insert(f.variable.clone());
             if let Some(ordinality) = &f.ordinality {
@@ -117,66 +122,6 @@ impl UnionFind {
             std::cmp::Ordering::Equal => {
                 self.parent[rb] = ra;
                 self.rank[ra] += 1;
-            }
-        }
-    }
-}
-
-/// Collect all pattern variables from a `GraphPattern`.
-fn collect_pattern_variables(pattern: &GraphPattern, vars: &mut BTreeSet<String>) {
-    for path in &pattern.paths {
-        collect_path_expr_variables(&path.expr, vars);
-        if let Some(v) = &path.variable {
-            vars.insert(v.clone());
-        }
-    }
-    // WHERE clause references.
-    if let Some(where_expr) = &pattern.where_clause {
-        for v in pushdown::collect_variables(where_expr) {
-            vars.insert(v);
-        }
-    }
-}
-
-fn collect_path_expr_variables(expr: &PathPatternExpr, vars: &mut BTreeSet<String>) {
-    match expr {
-        PathPatternExpr::Term(term) => {
-            for factor in &term.factors {
-                match &factor.primary {
-                    PathPrimary::Node(node) => {
-                        if let Some(v) = &node.variable {
-                            vars.insert(v.clone());
-                        }
-                    }
-                    PathPrimary::Edge(edge) => {
-                        if let Some(v) = &edge.variable {
-                            vars.insert(v.clone());
-                        }
-                    }
-                    PathPrimary::Parenthesized { expr, .. } => {
-                        collect_path_expr_variables(expr, vars);
-                    }
-                    PathPrimary::Simplified(_) => {}
-                }
-            }
-        }
-        PathPatternExpr::MultisetAlternation(terms) | PathPatternExpr::PatternUnion(terms) => {
-            for term in terms {
-                for factor in &term.factors {
-                    match &factor.primary {
-                        PathPrimary::Node(node) => {
-                            if let Some(v) = &node.variable {
-                                vars.insert(v.clone());
-                            }
-                        }
-                        PathPrimary::Edge(edge) => {
-                            if let Some(v) = &edge.variable {
-                                vars.insert(v.clone());
-                            }
-                        }
-                        _ => {}
-                    }
-                }
             }
         }
     }

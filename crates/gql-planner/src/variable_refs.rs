@@ -58,15 +58,55 @@ fn set_item_vars(items: &[SetItem], out: &mut BTreeSet<String>) {
     }
 }
 
+/// The names a graph pattern declares: its elements, subpaths and paths.
+pub(crate) fn graph_pattern_bound_names(pattern: &GraphPattern) -> BTreeSet<String> {
+    pattern.paths.iter().flat_map(path_bound_names).collect()
+}
+
+/// The names one path pattern declares, its own among them.
+pub(crate) fn path_bound_names(path: &PathPattern) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = path.variable.iter().cloned().collect();
+    path_expr_bound_names(&path.expr, &mut names);
+    names
+}
+
+fn path_expr_bound_names(expr: &PathPatternExpr, names: &mut BTreeSet<String>) {
+    for factor in path_terms(expr).iter().flat_map(|term| &term.factors) {
+        match &factor.primary {
+            PathPrimary::Node(node) => names.extend(node.variable.clone()),
+            PathPrimary::Edge(edge) => names.extend(edge.variable.clone()),
+            PathPrimary::Parenthesized { variable, expr, .. } => {
+                names.extend(variable.clone());
+                path_expr_bound_names(expr, names);
+            }
+            PathPrimary::Simplified(_) => {}
+        }
+    }
+}
+
+fn path_terms(expr: &PathPatternExpr) -> &[PathTerm] {
+    match expr {
+        PathPatternExpr::Term(term) => std::slice::from_ref(term),
+        PathPatternExpr::MultisetAlternation(terms) | PathPatternExpr::PatternUnion(terms) => terms,
+    }
+}
+
+/// The names a graph pattern's predicates and property values read.
+pub(crate) fn graph_pattern_read_names(pattern: &GraphPattern) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for path in &pattern.paths {
+        path_pattern_expr_vars(&path.expr, &mut names);
+    }
+    if let Some(condition) = &pattern.where_clause {
+        add_expr_vars(condition, &mut names);
+    }
+    names
+}
+
 fn simple_statement_vars(stmt: &SimpleQueryStatement, out: &mut BTreeSet<String>) {
     match stmt {
         SimpleQueryStatement::Match(m) => {
-            for path in &m.pattern.paths {
-                path_pattern_expr_vars(&path.expr, out);
-            }
-            if let Some(w) = &m.pattern.where_clause {
-                add_expr_vars(w, out);
-            }
+            out.extend(graph_pattern_read_names(&m.pattern));
         }
         SimpleQueryStatement::Filter(f) => add_expr_vars(&f.condition, out),
         SimpleQueryStatement::Let(l) => {
@@ -145,19 +185,8 @@ fn simple_statement_vars(stmt: &SimpleQueryStatement, out: &mut BTreeSet<String>
 }
 
 fn path_pattern_expr_vars(expr: &PathPatternExpr, out: &mut BTreeSet<String>) {
-    match expr {
-        PathPatternExpr::Term(term) => {
-            for factor in &term.factors {
-                path_primary_vars(&factor.primary, out);
-            }
-        }
-        PathPatternExpr::MultisetAlternation(terms) | PathPatternExpr::PatternUnion(terms) => {
-            for term in terms {
-                for factor in &term.factors {
-                    path_primary_vars(&factor.primary, out);
-                }
-            }
-        }
+    for factor in path_terms(expr).iter().flat_map(|term| &term.factors) {
+        path_primary_vars(&factor.primary, out);
     }
 }
 

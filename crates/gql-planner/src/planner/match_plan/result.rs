@@ -9,6 +9,7 @@ use crate::expr_children::for_each_immediate_child_expr;
 use crate::plan::*;
 use crate::planner::{PlanAnnotations, PlanInputs, PlanOutput, PlannerError};
 use crate::pushdown::collect_variables;
+use crate::variable_refs::graph_pattern_bound_names;
 
 pub(crate) fn plan_result_statement(
     result: &ResultStatement,
@@ -83,7 +84,9 @@ fn plan_select_source(
             for graph_match in graph_matches {
                 // A name declared by two items is one variable: the items are consecutive parts of
                 // one body, so the later one constrains the earlier binding (14.12 rule 26 a).
-                bound.extend(pattern_bound_names(&graph_match.match_statement.pattern));
+                bound.extend(graph_pattern_bound_names(
+                    &graph_match.match_statement.pattern,
+                ));
                 parts.push(SimpleQueryStatement::Focused {
                     graph: graph_match.graph.clone(),
                     body: Some(Box::new(SimpleQueryStatement::Match(
@@ -193,53 +196,6 @@ fn plan_source_rewrite(
         inputs.schema,
         seeded,
     )
-}
-
-/// Collects the graph pattern variables a `MATCH` declares, in declaration order.
-fn pattern_bound_names(pattern: &GraphPattern) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    for path in &pattern.paths {
-        if let Some(variable) = &path.variable {
-            names.insert(variable.clone());
-        }
-        path_expr_bound_names(&path.expr, &mut names);
-    }
-    names
-}
-
-fn path_expr_bound_names(expr: &PathPatternExpr, names: &mut BTreeSet<String>) {
-    match expr {
-        PathPatternExpr::Term(term) => path_term_bound_names(term, names),
-        PathPatternExpr::MultisetAlternation(terms) | PathPatternExpr::PatternUnion(terms) => {
-            for term in terms {
-                path_term_bound_names(term, names);
-            }
-        }
-    }
-}
-
-fn path_term_bound_names(term: &PathTerm, names: &mut BTreeSet<String>) {
-    for factor in &term.factors {
-        match &factor.primary {
-            PathPrimary::Node(node) => {
-                if let Some(variable) = &node.variable {
-                    names.insert(variable.clone());
-                }
-            }
-            PathPrimary::Edge(edge) => {
-                if let Some(variable) = &edge.variable {
-                    names.insert(variable.clone());
-                }
-            }
-            PathPrimary::Parenthesized { variable, expr, .. } => {
-                if let Some(variable) = variable {
-                    names.insert(variable.clone());
-                }
-                path_expr_bound_names(expr, names);
-            }
-            PathPrimary::Simplified(_) => {}
-        }
-    }
 }
 
 /// Build a map from `RETURN`/`SELECT` alias name to the aliased expression.

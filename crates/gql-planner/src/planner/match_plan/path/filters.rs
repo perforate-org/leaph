@@ -779,7 +779,7 @@ fn emit_anchor_scan_for_node(
         return;
     }
     // Collect all equality predicates from inline properties and the inline WHERE clause.
-    let mut equality_preds: Vec<(String, Expr)> = Vec::new();
+    let mut equalities: Vec<(String, ScanValue)> = Vec::new();
     // Non-negated `var.prop IN […]` predicates that can lower into a union of
     // point probes.
     let mut inlist_preds: Vec<(String, Expr)> = Vec::new();
@@ -790,24 +790,16 @@ fn emit_anchor_scan_for_node(
     #[cfg(feature = "cypher")]
     let mut string_prefix_preds: Vec<(String, Expr)> = Vec::new();
     for p in &input.node.properties {
-        equality_preds.push((
-            p.name.clone(),
-            Expr::new(ExprKind::Compare {
-                left: Box::new(Expr::new(ExprKind::PropertyAccess {
-                    expr: Box::new(Expr::new(ExprKind::Variable(var.to_string()))),
-                    property: p.name.clone(),
-                })),
-                op: CmpOp::Eq,
-                right: Box::new(p.value.clone()),
-            }),
-        ));
+        if let Some(value) = anchor::scan_value_from_expr(&p.value) {
+            equalities.push((p.name.clone(), value));
+        }
     }
     if let Some(where_expr) = &input.node.where_clause {
         for c in flatten_conjunction(where_expr) {
-            if let Some((v, prop)) = anchor::extract_equality_predicate(&c)
+            if let Some((v, prop, value)) = anchor::extract_equality_predicate(&c)
                 && v == var
             {
-                equality_preds.push((prop, c.clone()));
+                equalities.push((prop, value));
             }
         }
         for c in flatten_conjunction(where_expr) {
@@ -832,10 +824,10 @@ fn emit_anchor_scan_for_node(
     // anchor is lowered to an IndexScan; otherwise a literal such as
     // `WHERE u.user_id = 'alice'` is incorrectly replaced by `$user_id`.
     for c in input.where_conjuncts {
-        if let Some((v, prop)) = anchor::extract_equality_predicate(c)
+        if let Some((v, prop, value)) = anchor::extract_equality_predicate(c)
             && v == var
         {
-            equality_preds.push((prop, c.clone()));
+            equalities.push((prop, value));
         }
         if let Some((v, prop)) = anchor::extract_inlist_predicate(c)
             && v == var
@@ -854,16 +846,11 @@ fn emit_anchor_scan_for_node(
     // Filter to indexed properties and build scan specs.
     let mut indexed_specs: Vec<IndexScanSpec> = Vec::new();
     if let Some(stats) = stats {
-        for (prop, pred) in &equality_preds {
-            if !stats.is_vertex_property_indexed(prop) {
-                continue;
-            }
-            if let ExprKind::Compare { right, .. } = &pred.kind
-                && let Some(sv) = anchor::scan_value_from_expr(right)
-            {
+        for (property, value) in equalities {
+            if stats.is_vertex_property_indexed(&property) {
                 indexed_specs.push(IndexScanSpec {
-                    property: prop.clone().into(),
-                    value: sv,
+                    property: property.into(),
+                    value,
                     cmp: CmpOp::Eq,
                 });
             }
@@ -945,38 +932,12 @@ fn emit_anchor_scan_for_node(
         }
     }
 
-    // Anchor-selected range/index scan still matters when no inline indexed equality is present.
+    // An anchor's range or prefix still matters when no indexed equality is present. Every
+    // equality this node can scan on was taken above.
     if let Some(anchor) = &annotations.optimizer.anchor
         && &*anchor.variable == var
     {
         match &anchor.source {
-            AnchorSource::PropertyEquality { property }
-            | AnchorSource::InlinePropertyEquality { property } => {
-                let scan_value = input
-                    .node
-                    .properties
-                    .iter()
-                    .find(|p| p.name == **property)
-                    .map(|p| expr_to_scan_value(&p.value))
-                    .or_else(|| {
-                        input
-                            .node
-                            .where_clause
-                            .as_ref()
-                            .and_then(|w| find_equality_value_in_where(var, property, w))
-                    })
-                    .unwrap_or(ScanValue::Parameter(format!("${property}").into()));
-
-                ops.push(PlanOp::IndexScan {
-                    variable: Str::from(var),
-                    property: property.clone(),
-                    value: scan_value,
-                    cmp: CmpOp::Eq,
-                    property_projection: None,
-                    ordered_by_sort: None,
-                });
-                return;
-            }
             AnchorSource::PropertyRange {
                 property,
                 value,
@@ -1053,40 +1014,4 @@ fn emit_anchor_scan_for_node(
         label: label.as_ref().map(|s| NodeLabelRef::from(s.as_str())),
         property_projection: None,
     });
-}
-
-fn expr_to_scan_value(expr: &Expr) -> ScanValue {
-    match &expr.kind {
-        ExprKind::Literal(v) => ScanValue::Literal(v.clone()),
-        ExprKind::Parameter(p) => ScanValue::Parameter(p.clone().into()),
-        _ => ScanValue::Parameter(Str::from("?")),
-    }
-}
-
-/// Find the value for `var.<property> = <value>` in an inline WHERE clause.
-///
-/// `property` may be a dotted leaf path (`stats.score`, ADR 0073), so the match goes
-/// through the same nested-aware extractor as anchor selection instead of
-/// pattern-matching a single access segment.
-fn find_equality_value_in_where(var: &str, property: &str, where_expr: &Expr) -> Option<ScanValue> {
-    let conjuncts = flatten_conjunction(where_expr);
-    for conjunct in &conjuncts {
-        if let ExprKind::Compare { left, op, right } = &conjunct.kind
-            && *op == CmpOp::Eq
-        {
-            if let Some((v, prop)) = anchor::extract_property_access(left)
-                && v == var
-                && prop == property
-            {
-                return Some(expr_to_scan_value(right));
-            }
-            if let Some((v, prop)) = anchor::extract_property_access(right)
-                && v == var
-                && prop == property
-            {
-                return Some(expr_to_scan_value(left));
-            }
-        }
-    }
-    None
 }
