@@ -14,7 +14,7 @@ use leaph_gql_planner::collect_expr_variables;
 
 use super::returning::{self, Added, Rows};
 use crate::error::{Construct, SqlError};
-use crate::interval;
+use crate::literal;
 use crate::syntax::ast as sql;
 
 /// A `FROM` item: a vertex label, an edge label or a graph table, read by one name.
@@ -277,10 +277,16 @@ pub(crate) struct EdgeRow {
     pub(crate) properties: Vec<PropertySetting>,
 }
 
+/// A property that the schema declares: a column of its label.
+struct Property {
+    name: String,
+    value_type: ValueType,
+}
+
 /// The columns of a label, as the schema knows them.
 enum Columns {
     /// The schema declares these properties, in its order.
-    Declared(Vec<String>),
+    Declared(Vec<Property>),
     /// The schema declares none: any column name reads a property of that name.
     Open,
 }
@@ -350,7 +356,7 @@ impl Table {
                 if schema.edge_is_undirected(&edge) == Some(true) {
                     return Err(SqlError::UndirectedEdgeTable(edge));
                 }
-                let declared = names(schema.edge_property_types(&edge));
+                let declared = properties(schema.edge_property_types(&edge));
                 // A declared edge type says which way it points, also when it has no
                 // properties.
                 let columns = if declared.is_empty() && schema.edge_is_undirected(&edge).is_none() {
@@ -370,7 +376,7 @@ impl Table {
             }
             (vertex, None) => {
                 let label = vertex.unwrap_or_else(|| label.written.clone());
-                let declared = names(schema.node_property_types(std::slice::from_ref(&label)));
+                let declared = properties(schema.node_property_types(std::slice::from_ref(&label)));
                 let columns = if declared.is_empty() {
                     Columns::Open
                 } else {
@@ -665,7 +671,7 @@ impl Table {
     /// Whether this table declares a column whose name `is_named`.
     fn has(&self, is_named: impl Fn(&String) -> bool) -> bool {
         self.declared()
-            .is_some_and(|declared| declared.iter().any(is_named))
+            .is_some_and(|declared| declared.iter().any(|property| is_named(&property.name)))
     }
 
     /// The implicit columns this table has by their own names: all but an `id` that it declares
@@ -801,7 +807,7 @@ impl Table {
     }
 
     /// The properties a label declares, in the schema's order; none for an open label.
-    fn declared(&self) -> Option<&[String]> {
+    fn declared(&self) -> Option<&[Property]> {
         match &self.source {
             Source::Label {
                 columns: Columns::Declared(declared),
@@ -932,8 +938,8 @@ impl Table {
                 self.declared()
                     .unwrap_or_default()
                     .iter()
-                    .filter(|declared| column.names(declared))
-                    .cloned(),
+                    .filter(|declared| column.names(&declared.name))
+                    .map(|declared| declared.name.clone()),
                 column,
             )?
             .ok_or_else(|| self.unknown(column)),
@@ -947,16 +953,26 @@ impl Table {
         }
     }
 
-    /// `value` as it is written to the property `column`: a text in PostgreSQL's words for an
-    /// interval, where the column is one, is that interval.
-    pub(crate) fn stored(&self, schema: &dyn PropertySchema, column: &str, value: Expr) -> Expr {
-        let declared = match &self.source {
-            Source::Graph { .. } => Vec::new(),
-            Source::Label { label, .. } => schema.node_property_types(std::slice::from_ref(label)),
-            Source::Edge { label, .. } => schema.edge_property_types(label),
-        };
-        match declared.iter().find(|(name, ..)| name == column) {
-            Some((_, declared, _)) => interval::said(value, declared),
+    /// The type that is declared for the property `column`.
+    fn type_of_property(&self, column: &str) -> Option<&ValueType> {
+        let mut declared = self.declared()?.iter();
+        let property = declared.find(|property| property.name == column)?;
+        Some(&property.value_type)
+    }
+
+    /// The type that is declared for the column `column`, if it is a property.
+    pub(crate) fn type_of(&self, column: &sql::Name) -> Option<&ValueType> {
+        if self.implicit_named(column).is_some() {
+            return None;
+        }
+        self.type_of_property(&self.property(column).ok()?)
+    }
+
+    /// `value` as it is written to the property `column`: a quoted literal is what PostgreSQL
+    /// reads in it for a column of that type.
+    pub(crate) fn stored(&self, column: &str, value: Expr) -> Expr {
+        match self.type_of_property(column) {
+            Some(declared) => literal::said(value, declared),
             None => value,
         }
     }
@@ -968,7 +984,7 @@ impl Table {
             Source::Graph { .. } => Err(SqlError::NotLabel(self.name.clone())),
             Source::Label { .. } | Source::Edge { .. } => self
                 .declared()
-                .map(<[String]>::to_vec)
+                .map(property_names)
                 .ok_or_else(|| SqlError::NoColumns {
                     table: self.name.clone(),
                 }),
@@ -977,7 +993,7 @@ impl Table {
 
     /// The properties a label declares, in the schema's order; none for an open label.
     pub(crate) fn declared_properties(&self) -> Vec<String> {
-        self.declared().map(<[String]>::to_vec).unwrap_or_default()
+        self.declared().map(property_names).unwrap_or_default()
     }
 
     /// Every column of this table with its name: the implicit ones, then the declared ones in
@@ -1329,10 +1345,17 @@ fn both(inner: Option<Expr>, outer: Option<Expr>) -> Option<Expr> {
     }
 }
 
-/// The names of `properties`, in their order.
-fn names(properties: Vec<(String, ValueType, bool)>) -> Vec<String> {
-    let names = properties.into_iter().map(|(property, _, _)| property);
+/// The names of `declared`.
+fn property_names(declared: &[Property]) -> Vec<String> {
+    let names = declared.iter().map(|property| property.name.clone());
     names.collect()
+}
+
+/// The names of `properties`, in their order.
+fn properties(declared: Vec<(String, ValueType, bool)>) -> Vec<Property> {
+    let all = declared.into_iter();
+    all.map(|(name, value_type, _)| Property { name, value_type })
+        .collect()
 }
 
 /// The source of a graph table: its columns named as SQL/PGQ names them.

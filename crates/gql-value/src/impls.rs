@@ -197,14 +197,17 @@ impl fmt::Display for Value {
             Self::Time(v) | Self::LocalTime(v) => {
                 write!(f, "{}", crate::temporal::format_time(*v))
             }
-            Self::DateTime(s, n) | Self::LocalDateTime(s, n) => {
+            Self::DateTime(s, n) => {
                 write!(f, "{}", crate::temporal::format_datetime(*s, *n))
+            }
+            Self::LocalDateTime(s, n) => {
+                write!(f, "{}", crate::temporal::format_local_datetime(*s, *n))
             }
             Self::ZonedDateTime(s, n, tz) => {
                 write!(
                     f,
                     "{}{}",
-                    crate::temporal::format_datetime(*s, *n),
+                    crate::temporal::format_local_datetime(s.saturating_add(i64::from(*tz)), *n),
                     format_tz_offset(*tz)
                 )
             }
@@ -1661,14 +1664,14 @@ mod tests {
                 "{}",
                 Value::LocalDateTime(19797 * 86400 + 14 * 3600 + 30 * 60, 0)
             ),
-            "2024-03-15T14:30:00Z"
+            "2024-03-15T14:30:00"
         );
         // ZonedDateTime with positive offset
         let zdt = format!("{}", Value::ZonedDateTime(0, 0, 9 * 3600));
-        assert!(zdt.contains("+09:00"));
+        assert_eq!(zdt, "1970-01-01T09:00:00+09:00");
         // ZonedDateTime with zero offset uses Z
         let zdt_z = format!("{}", Value::ZonedDateTime(0, 0, 0));
-        assert!(zdt_z.contains('Z'));
+        assert_eq!(zdt_z, "1970-01-01T00:00:00Z");
         // ZonedTime with negative offset
         let zt = format!("{}", Value::ZonedTime(52_200_000_000_000, -5 * 3600));
         assert!(zt.contains("-05:00"));

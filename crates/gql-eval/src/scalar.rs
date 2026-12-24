@@ -1,4 +1,4 @@
-//! Operators, functions and casts over values, with GQL's three-valued logic.
+//! Operators and functions over values, with GQL's three-valued logic.
 //!
 //! Operands arrive evaluated. Unless a function says otherwise, a `NULL` operand makes the result
 //! `NULL` and an operand of the wrong kind is [`ExprEvaluationError::InvalidValue`].
@@ -963,18 +963,11 @@ fn cast_decimal(
     Ok(Value::Decimal(rounded))
 }
 
-/// `CAST(value AS target)` between numeric types.
-///
-/// # Errors
-///
-/// Returns the [`ExprEvaluationError`] that names what the operands or the result violate.
-pub fn eval_cast_expr(value: Value, target: &ValueType) -> Result<Value, ExprEvaluationError> {
-    if value == Value::Null {
-        return Ok(Value::Null);
-    }
-    if !value.is_numeric() {
-        return invalid_expr_value();
-    }
+/// `value`, a number, as the numeric type `target`.
+pub(crate) fn convert_number(
+    value: Value,
+    target: &ValueType,
+) -> Result<Value, ExprEvaluationError> {
     match target {
         ValueType::Float32 { .. } => numeric_unary_f32(value, |v| v),
         ValueType::Float64 { .. } => cast_to_float64(value),
@@ -1145,6 +1138,7 @@ fn invalid_expr_value() -> Result<Value, ExprEvaluationError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cast::eval_cast_expr;
     use leaph_gql::types::{Decimal, Int256, Uint256};
 
     #[test]

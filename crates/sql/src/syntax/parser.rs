@@ -25,7 +25,7 @@ use super::ast::{
 };
 use super::lexer::{self, Kind, Symbol, Token};
 use crate::error::{Construct, Location, SqlError};
-use crate::interval;
+use crate::literal;
 use crate::schema::{
     Generated, Mode, Nullability, OnDelete, OnExisting, OnMissing, Storage, Uniqueness,
 };
@@ -1699,13 +1699,20 @@ const TYPED: &[&str] = &[
     "timetz",
 ];
 
-/// `inner` as a `target`. PostgreSQL has words of its own for an interval, which GQL does not
-/// read: a literal is taken for what it says at once.
+/// `inner` as a `target`. PostgreSQL has words of its own for some types, which GQL does not read:
+/// a literal is taken for what it says at once.
 fn cast(inner: Expr, target: ValueType) -> ExprKind {
     if let ExprKind::Literal(literal) = &inner.kind
-        && let Some(interval) = interval::of_literal(literal, &target)
+        && let Value::Text(spelt) = literal
+        && let Some(said) = literal::read(spelt, &target)
     {
-        return ExprKind::Literal(interval);
+        let is_whole = matches!(said, Value::Duration(..));
+        let kind = ExprKind::Literal(said);
+        if is_whole {
+            return kind;
+        }
+        let at = inner.at;
+        return ExprKind::Cast(Box::new(Expr { kind, at }), target);
     }
     ExprKind::Cast(Box::new(inner), target)
 }

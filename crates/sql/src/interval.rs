@@ -2,9 +2,6 @@
 //!
 //! It is months and nanoseconds, as [`leaph_gql::Value::Duration`] has it: a day is 24 hours.
 
-use leaph_gql::Value;
-use leaph_gql::ast::{Expr, ExprKind, ValueType};
-
 const SECOND: i64 = 1_000_000_000;
 const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
@@ -79,26 +76,6 @@ pub fn read(spelt: &str) -> Option<(i32, i64)> {
         }
     }
     Some((months, nanos))
-}
-
-/// The interval that `literal` says as a value of type `target`, if it is a text in such words and
-/// that is one. GQL reads others.
-pub(crate) fn of_literal(literal: &Value, target: &ValueType) -> Option<Value> {
-    let (Value::Text(spelt), ValueType::Duration) = (literal, target) else {
-        return None;
-    };
-    read(spelt).map(|(months, nanos)| Value::Duration(months, nanos))
-}
-
-/// `value`, or the interval that it says as a `target`, as [`of_literal`] has it.
-pub(crate) fn said(value: Expr, target: &ValueType) -> Expr {
-    let ExprKind::Literal(literal) = &value.kind else {
-        return value;
-    };
-    match of_literal(literal, target) {
-        Some(interval) => Expr::new(ExprKind::Literal(interval)),
-        None => value,
-    }
 }
 
 /// `[+-]HH:MM[:SS[.fraction]]`.

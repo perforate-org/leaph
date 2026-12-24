@@ -1,11 +1,12 @@
 //! SQL value expressions as GQL expressions.
 
-use leaph_gql::ast::{AggregateFunc, CmpOp, Expr, ExprKind, WhenClause};
+use leaph_gql::ast::{AggregateFunc, CmpOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::token::Span;
 
 use super::subquery::Subqueries;
 use super::table::Table;
 use crate::error::{Construct, SqlError};
+use crate::literal;
 use crate::syntax::ast as sql;
 
 /// The tables an expression may read columns from.
@@ -68,19 +69,25 @@ impl<'a> Scope<'a> {
         table: Option<&String>,
         column: &sql::Name,
     ) -> Result<(Expr, String), SqlError> {
+        self.owner(table, column)?.column(column)
+    }
+
+    /// The table that [`Scope::column`] reads `column` from.
+    fn owner(self, table: Option<&String>, column: &sql::Name) -> Result<&'a Table, SqlError> {
         if let Some(table) = table {
-            return self.table(table.clone())?.column(column);
+            return self.table(table.clone());
         }
         let mut candidates = self.tables.iter().filter(|table| table.may_have(column));
         match (candidates.next(), candidates.next()) {
-            (Some(table), None) => table.column(column),
+            (Some(table), None) => Ok(table),
             (Some(_), Some(_)) => Err(SqlError::AmbiguousColumn(column.written.clone())),
             (None, _) => {
-                if let Some(found) = self.outer.and_then(|outer| outer.column(None, column).ok()) {
-                    return Ok(found);
+                let outer = self.outer.and_then(|outer| outer.owner(None, column).ok());
+                if let Some(table) = outer.filter(|table| table.may_have(column)) {
+                    return Ok(table);
                 }
                 match self.tables {
-                    [table] => table.column(column),
+                    [table] => Ok(table),
                     _ => Err(SqlError::NoTable {
                         name: column.written.clone(),
                     }),
@@ -137,7 +144,7 @@ impl<'a> Scope<'a> {
                 expr: self.boxed(inner)?,
                 list: list
                     .iter()
-                    .map(|item| self.expr(item))
+                    .map(|item| self.beside(item, inner))
                     .collect::<Result<_, _>>()?,
                 negated: matches!(negation, sql::Negation::Negated),
             },
@@ -149,8 +156,8 @@ impl<'a> Scope<'a> {
             } => {
                 let value = self.expr(expr)?;
                 let within = ExprKind::And(
-                    Box::new(compare(value.clone(), CmpOp::Ge, self.expr(low)?)),
-                    Box::new(compare(value, CmpOp::Le, self.expr(high)?)),
+                    Box::new(compare(value.clone(), CmpOp::Ge, self.beside(low, expr)?)),
+                    Box::new(compare(value, CmpOp::Le, self.beside(high, expr)?)),
                 );
                 match negation {
                     sql::Negation::Plain => within,
@@ -202,7 +209,17 @@ impl<'a> Scope<'a> {
         op: sql::Operator,
         right: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
-        let (left, right) = (self.boxed(left)?, self.boxed(right)?);
+        let (left, right) = match op {
+            sql::Operator::Compare(_) => {
+                let (of_left, of_right) = (self.beside(left, right)?, self.beside(right, left)?);
+                (Box::new(of_left), Box::new(of_right))
+            }
+            sql::Operator::Arithmetic(_)
+            | sql::Operator::Modulo
+            | sql::Operator::And
+            | sql::Operator::Or
+            | sql::Operator::Concat => (self.boxed(left)?, self.boxed(right)?),
+        };
         Ok(match op {
             sql::Operator::Arithmetic(op) => ExprKind::BinaryOp { left, op, right },
             sql::Operator::Compare(op) => ExprKind::Compare { left, op, right },
@@ -242,6 +259,34 @@ impl<'a> Scope<'a> {
                 else_clause,
             },
         })
+    }
+
+    /// `sql`, which is compared with `other`: a quoted literal is of the type of that.
+    fn beside(self, sql: &sql::Expr, other: &sql::Expr) -> Result<Expr, SqlError> {
+        let value = self.expr(sql)?;
+        Ok(match self.type_of(other) {
+            Some(declared) => literal::beside(value, declared),
+            None => value,
+        })
+    }
+
+    /// The type that `sql` says it is of: that of a cast or of a column.
+    fn type_of<'b>(self, sql: &'b sql::Expr) -> Option<&'b ValueType>
+    where
+        'a: 'b,
+    {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "what is computed says no type of its own"
+        )]
+        match &sql.kind {
+            sql::ExprKind::Paren(inner) => self.type_of(inner),
+            sql::ExprKind::Cast(_, target) => Some(target),
+            sql::ExprKind::Column { table, column } => {
+                self.owner(table.as_ref(), column).ok()?.type_of(column)
+            }
+            _ => None,
+        }
     }
 
     /// `sql` lowered and boxed.
