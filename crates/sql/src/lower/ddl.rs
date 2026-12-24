@@ -1,8 +1,9 @@
 //! `CREATE TABLE`, `ALTER TABLE` and `DROP TABLE` as changes to the graph's schema.
 //!
 //! A table's name and its columns' names are stored as SQL folds them (`CREATE TABLE Person`
-//! declares `person`; a quoted name keeps its case). A name that refers to a declared label
-//! (an edge table's endpoints, the table an `ALTER` or `DROP` names) matches the catalog in any
+//! declares `person`; a quoted name keeps its case). A name that refers to a label the catalog
+//! knows (an edge table's endpoints, the table an `ALTER` or `DROP` names, or the table a
+//! `CREATE` declares for vertices or edges that are there already) matches the catalog in any
 //! case, like every other name SQL reads.
 
 use leaph_gql::type_check::PropertySchema;
@@ -27,6 +28,7 @@ pub(crate) fn create_table(
     create: &sql::CreateTable,
     schema: &dyn PropertySchema,
 ) -> Result<SchemaChange, SqlError> {
+    let name = label(&create.name, schema)?;
     let (shape, implicit) = match &create.shape {
         sql::TableShape::Vertex => (Shape::Vertex, VERTEX_COLUMNS),
         sql::TableShape::Edge {
@@ -37,8 +39,8 @@ pub(crate) fn create_table(
                 .iter()
                 .map(|(from, to)| {
                     Ok(Connection {
-                        from: label(from, schema)?,
-                        to: label(to, schema)?,
+                        from: vertex_label(from, schema)?,
+                        to: vertex_label(to, schema)?,
                     })
                 })
                 .collect::<Result<_, SqlError>>()?;
@@ -75,29 +77,29 @@ pub(crate) fn create_table(
     };
     let mut columns: Vec<Column> = Vec::with_capacity(create.columns.len());
     for definition in &create.columns {
-        let name = &definition.name.folded;
+        let column_name = &definition.name.folded;
         if implicit
             .iter()
-            .any(|implicit| implicit.eq_ignore_ascii_case(name))
+            .any(|implicit| implicit.eq_ignore_ascii_case(column_name))
         {
             return Err(SqlError::ImplicitColumn(definition.name.written.clone()));
         }
         if columns
             .iter()
-            .any(|column| column.name.eq_ignore_ascii_case(name))
+            .any(|column| column.name.eq_ignore_ascii_case(column_name))
         {
             return Err(SqlError::RedeclaredColumn(definition.name.written.clone()));
         }
         let mut column = column(definition)?;
         // The primary key identifies a vertex, so it is never null and never shared.
-        if primary_key.as_deref() == Some(name.as_str()) {
+        if primary_key.as_deref() == Some(column_name.as_str()) {
             column.nullability = Nullability::NotNull;
             column.uniqueness = Uniqueness::Unique;
         }
         columns.push(column);
     }
     Ok(SchemaChange::CreateTable(Table {
-        name: create.name.folded.clone(),
+        name,
         existing: create.existing,
         shape,
         columns,
@@ -169,12 +171,20 @@ fn column(definition: &sql::ColumnDef) -> Result<Column, SqlError> {
     })
 }
 
-/// The label `name` refers to: the one the catalog holds in any case, or else the name as SQL
-/// folds it.
+/// The label of vertices or edges `name` refers to, as [`vertex_label`].
 fn label(name: &sql::Name, schema: &dyn PropertySchema) -> Result<String, SqlError> {
-    let known = schema
-        .node_labels()
-        .into_iter()
-        .filter(|known| name.names(known));
+    let known = schema.node_labels().into_iter().chain(schema.edge_labels());
+    referred(known, name)
+}
+
+/// The label of vertices `name` refers to: the one the catalog holds in any case, or else the
+/// name as SQL folds it.
+fn vertex_label(name: &sql::Name, schema: &dyn PropertySchema) -> Result<String, SqlError> {
+    referred(schema.node_labels().into_iter(), name)
+}
+
+/// The one of `known` that `name` refers to, or else the name as SQL folds it.
+fn referred(known: impl Iterator<Item = String>, name: &sql::Name) -> Result<String, SqlError> {
+    let known = known.filter(|known| name.names(known));
     Ok(one_of(known, name)?.unwrap_or_else(|| name.folded.clone()))
 }
