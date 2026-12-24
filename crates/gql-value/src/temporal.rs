@@ -9,14 +9,14 @@ use jiff::{Span, Timestamp, Zoned, civil, tz};
 /// Parse "YYYY-MM-DD" -> days since 1970-01-01.
 #[must_use]
 pub fn parse_date(s: &str) -> Option<i32> {
-    let b = s.as_bytes();
-    if b.len() < 10 || b[4] != b'-' || b[7] != b'-' {
+    let mut parts = s.split('-');
+    let year = number(parts.next()?, 4)?;
+    let month = number(parts.next()?, 2)?;
+    let day = number(parts.next()?, 2)?;
+    if parts.next().is_some() {
         return None;
     }
-    let y: i32 = s[..4].parse().ok()?;
-    let m: u32 = s[5..7].parse().ok()?;
-    let d: u32 = s[8..10].parse().ok()?;
-    ymd_to_days(y, m, d)
+    ymd_to_days(i32::try_from(year).ok()?, month, day)
 }
 
 /// Parse "HH:MM:SS[.nanos]" -> nanoseconds since midnight.
@@ -25,29 +25,20 @@ pub fn parse_date(s: &str) -> Option<i32> {
 /// `LOCAL_TIME`; callers decide which `Value` variant to construct.
 #[must_use]
 pub fn parse_time(s: &str) -> Option<u64> {
-    let b = s.as_bytes();
-    if b.len() < 8 || b[2] != b':' || b[5] != b':' {
+    let (whole, fraction) = match s.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (s, None),
+    };
+    let mut parts = whole.split(':');
+    let hour = number(parts.next()?, 2)?;
+    let minute = number(parts.next()?, 2)?;
+    let second = number(parts.next()?, 2)?;
+    if parts.next().is_some() || hour >= 24 || minute >= 60 || second >= 60 {
         return None;
     }
-    let h: u64 = s[..2].parse().ok()?;
-    let min: u64 = s[3..5].parse().ok()?;
-    let sec: u64 = s[6..8].parse().ok()?;
-    if h >= 24 || min >= 60 || sec >= 60 {
-        return None;
-    }
-    let mut nanos = (h * 3600 + min * 60 + sec) * 1_000_000_000;
-    if b.len() > 8 && b[8] == b'.' {
-        let frac = &s[9..];
-        if frac.is_empty() || frac.len() > 9 {
-            return None;
-        }
-        let mut frac_val: u64 = frac.parse().ok()?;
-        for _ in 0..(9 - frac.len()) {
-            frac_val *= 10;
-        }
-        nanos += frac_val;
-    }
-    Some(nanos)
+    let seconds = u64::from(hour) * 3600 + u64::from(minute) * 60 + u64::from(second);
+    let nanos = fraction.map_or(Some(0), nanos)?;
+    Some(seconds * 1_000_000_000 + u64::from(nanos))
 }
 
 /// Parse "HH:MM:SS[.nanos]" as a local time.
@@ -60,147 +51,83 @@ pub fn parse_local_time(s: &str) -> Option<u64> {
     parse_time(s)
 }
 
-/// Parse `YYYY-MM-DDTHH:MM:SS[.frac][Z|+HH:MM|-HH:MM]` -> (`unix_seconds`, `subsec_nanos`).
+/// Parse `YYYY-MM-DDTHH:MM:SS[.frac][Z|+HH:MM|-HH:MM]` -> (`unix_seconds`, `subsec_nanos`),
+/// with a `T` or a space between the date and the time.
 ///
 /// Returns UTC-normalized seconds. For local datetimes (no timezone suffix),
 /// the result is treated as UTC.
 #[must_use]
 pub fn parse_datetime(s: &str) -> Option<(i64, u32)> {
-    if s.len() < 19 {
-        return None;
-    }
-    let date_part = &s[..10];
-    if s.as_bytes()[10] != b'T' && s.as_bytes()[10] != b't' {
-        return None;
-    }
-    let days = parse_date(date_part)?;
-
-    let rest = &s[11..];
-    let (time_str, tz_str) = split_time_tz(rest)?;
-    let time_nanos = parse_time(time_str)?;
-
-    let offset_secs = parse_tz_offset(tz_str)?;
-
-    let total_secs = i64::from(days) * 86400 + (time_nanos / 1_000_000_000) as i64 - offset_secs;
-    let subsec = (time_nanos % 1_000_000_000) as u32;
-    Some((total_secs, subsec))
+    let (secs, subsec, _) = parse_zoned_datetime(s)?;
+    Some((secs, subsec))
 }
 
-/// Parse "YYYY-MM-DDTHH:MM:SS[.frac]" as a local datetime (no timezone conversion).
+/// Parse "YYYY-MM-DDTHH:MM:SS[.frac]" as a local datetime (no timezone conversion), with a `T`
+/// or a space between the date and the time.
 /// Returns (`unix_seconds_as_if_utc`, `subsec_nanos`).
 #[must_use]
 pub fn parse_local_datetime(s: &str) -> Option<(i64, u32)> {
-    if s.len() < 19 {
-        return None;
-    }
-    let date_part = &s[..10];
-    if s.as_bytes()[10] != b'T' && s.as_bytes()[10] != b't' {
-        return None;
-    }
-    let days = parse_date(date_part)?;
-    let time_str = &s[11..];
-    let time_nanos = parse_time(time_str)?;
-
-    let total_secs = i64::from(days) * 86400 + (time_nanos / 1_000_000_000) as i64;
-    let subsec = (time_nanos % 1_000_000_000) as u32;
-    Some((total_secs, subsec))
+    let (date, time) = s.split_once(['T', 't', ' '])?;
+    let days = parse_date(date)?;
+    let nanos = parse_time(time)?;
+    let secs = i64::from(days) * 86400 + i64::try_from(nanos / 1_000_000_000).ok()?;
+    let subsec = u32::try_from(nanos % 1_000_000_000).ok()?;
+    Some((secs, subsec))
 }
 
-/// Parse `YYYY-MM-DDTHH:MM:SS[.frac][+HH:MM|-HH:MM|Z]` as a zoned datetime.
+/// Parse `YYYY-MM-DDTHH:MM:SS[.frac][+HH:MM|-HH:MM|Z]` as a zoned datetime, with a `T` or a
+/// space between the date and the time.
 /// Returns (`unix_seconds_utc`, `subsec_nanos`, `tz_offset_seconds`).
 #[must_use]
 pub fn parse_zoned_datetime(s: &str) -> Option<(i64, u32, i32)> {
-    if s.len() < 19 {
-        return None;
-    }
-    let date_part = &s[..10];
-    if s.as_bytes()[10] != b'T' && s.as_bytes()[10] != b't' {
-        return None;
-    }
-    let days = parse_date(date_part)?;
-
-    let rest = &s[11..];
-    let (time_str, tz_str) = split_time_tz(rest)?;
-    let time_nanos = parse_time(time_str)?;
-    let offset_secs = parse_tz_offset(tz_str)?;
-
-    let total_secs = i64::from(days) * 86400 + (time_nanos / 1_000_000_000) as i64 - offset_secs;
-    let subsec = (time_nanos % 1_000_000_000) as u32;
-    Some((total_secs, subsec, offset_secs as i32))
+    let (date, time) = s.split_once(['T', 't', ' '])?;
+    let days = parse_date(date)?;
+    let (nanos, offset) = parse_zoned_time(time)?;
+    let secs = i64::from(days) * 86400 + i64::try_from(nanos / 1_000_000_000).ok()?;
+    let subsec = u32::try_from(nanos % 1_000_000_000).ok()?;
+    Some((secs - i64::from(offset), subsec, offset))
 }
 
 /// Parse `HH:MM:SS[.frac][+HH:MM|-HH:MM|Z]` as a zoned time.
 /// Returns (`nanos_since_midnight_local`, `tz_offset_seconds`).
 #[must_use]
 pub fn parse_zoned_time(s: &str) -> Option<(u64, i32)> {
-    let (time_str, tz_str) = split_time_tz(s)?;
-    let nanos = parse_time(time_str)?;
-    let offset_secs = parse_tz_offset(tz_str)?;
-    Some((nanos, offset_secs as i32))
+    let end = s.find(['Z', 'z', '+', '-']).unwrap_or(s.len());
+    let (time, offset) = s.split_at(end);
+    Some((parse_time(time)?, parse_tz_offset(offset)?))
 }
 
 /// Parse ISO-8601 duration `P[nY][nM][nD][T[nH][nM][nS]]` -> (months, nanos).
 #[must_use]
 pub fn parse_duration(s: &str) -> Option<(i32, i64)> {
-    let b = s.as_bytes();
-    if b.is_empty() || b[0] != b'P' {
-        return None;
+    let (date, time) = match s.strip_prefix('P')?.split_once('T') {
+        Some((date, time)) => (date, time),
+        None => (s.strip_prefix('P')?, ""),
+    };
+    let mut months = 0_i32;
+    let mut nanos = 0_i64;
+    let mut rest = date;
+    while !rest.is_empty() {
+        let (count, designator, after) = component(rest)?;
+        match designator {
+            'Y' => months = months.checked_add(count.parse::<i32>().ok()?.checked_mul(12)?)?,
+            'M' => months = months.checked_add(count.parse().ok()?)?,
+            'D' => nanos = nanos.checked_add(times(count, 86_400_000_000_000)?)?,
+            _ => return None,
+        }
+        rest = after;
     }
-    let mut i = 1;
-    let mut months: i32 = 0;
-    let mut nanos: i64 = 0;
-    let mut in_time = false;
-
-    while i < b.len() {
-        if b[i] == b'T' {
-            in_time = true;
-            i += 1;
-            continue;
-        }
-        let start = i;
-        while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
-            i += 1;
-        }
-        if i == start || i >= b.len() {
-            return None;
-        }
-        let num_str = &s[start..i];
-        let designator = b[i];
-        i += 1;
-
-        if in_time {
-            match designator {
-                b'H' => {
-                    let v: f64 = num_str.parse().ok()?;
-                    nanos += (v * 3_600_000_000_000.0) as i64;
-                }
-                b'M' => {
-                    let v: f64 = num_str.parse().ok()?;
-                    nanos += (v * 60_000_000_000.0) as i64;
-                }
-                b'S' => {
-                    let v: f64 = num_str.parse().ok()?;
-                    nanos += (v * 1_000_000_000.0) as i64;
-                }
-                _ => return None,
-            }
-        } else {
-            match designator {
-                b'Y' => {
-                    let v: i32 = num_str.parse().ok()?;
-                    months += v * 12;
-                }
-                b'M' => {
-                    let v: i32 = num_str.parse().ok()?;
-                    months += v;
-                }
-                b'D' => {
-                    let v: f64 = num_str.parse().ok()?;
-                    nanos += (v * 86_400_000_000_000.0) as i64;
-                }
-                _ => return None,
-            }
-        }
+    rest = time;
+    while !rest.is_empty() {
+        let (count, designator, after) = component(rest)?;
+        let unit = match designator {
+            'H' => 3_600_000_000_000,
+            'M' => 60_000_000_000,
+            'S' => 1_000_000_000,
+            _ => return None,
+        };
+        nanos = nanos.checked_add(times(count, unit)?)?;
+        rest = after;
     }
     Some((months, nanos))
 }
@@ -393,40 +320,64 @@ pub fn days_to_ymd(days: i32) -> (i32, u32, u32) {
 
 // ---- Internal helpers ----
 
-/// Split time string from timezone suffix.
-fn split_time_tz(s: &str) -> Option<(&str, &str)> {
-    let b = s.as_bytes();
-    if b.len() < 8 {
+/// The number that `text` is, if it is `width` decimal digits.
+fn number(text: &str, width: usize) -> Option<u32> {
+    let is_number = text.len() == width && text.bytes().all(|b| b.is_ascii_digit());
+    is_number.then(|| text.parse().ok())?
+}
+
+/// The nanoseconds that `fraction`, the digits after the point of a second, are.
+fn nanos(fraction: &str) -> Option<u32> {
+    if !(1..=9).contains(&fraction.len()) {
         return None;
     }
-    let mut i = 8;
-    if i < b.len() && b[i] == b'.' {
-        i += 1;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
+    number(&format!("{fraction:0<9}"), 9)
+}
+
+/// The first component of a duration, its number (perhaps signed) and its designator, and the
+/// components after it.
+fn component(s: &str) -> Option<(&str, char, &str)> {
+    let is_of_number = |c: char| c.is_ascii_digit() || c == '.' || c == '-';
+    let end = s.find(|c| !is_of_number(c))?;
+    let (count, rest) = s.split_at(end);
+    let mut rest = rest.chars();
+    let designator = rest.next()?;
+    Some((count, designator, rest.as_str()))
+}
+
+/// `count`, a decimal number, of `unit` nanoseconds, and what of it is less than one cut off.
+fn times(count: &str, unit: i64) -> Option<i64> {
+    let (sign, count) = match count.strip_prefix('-') {
+        Some(count) => (-1, count),
+        None => (1, count),
+    };
+    let (whole, fraction) = count.split_once('.').unwrap_or((count, "0"));
+    let is_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !is_digits(whole) || !is_digits(fraction) || fraction.len() > 18 {
+        return None;
     }
-    Some((&s[..i], &s[i..]))
+    let scale = 10_i128.checked_pow(u32::try_from(fraction.len()).ok()?)?;
+    let part = fraction.parse::<i128>().ok()? * i128::from(unit) / scale;
+    let whole = whole.parse::<i64>().ok()?.checked_mul(unit)?;
+    let all = i128::from(whole).checked_add(part)?.checked_mul(sign)?;
+    i64::try_from(all).ok()
 }
 
 /// Parse timezone offset: "" -> 0, "Z" -> 0, "+HH:MM" -> secs, "-HH:MM" -> -secs.
-fn parse_tz_offset(s: &str) -> Option<i64> {
-    if s.is_empty() || s == "Z" || s == "z" {
-        return Some(0);
-    }
-    let b = s.as_bytes();
-    let sign: i64 = match b[0] {
-        b'+' => 1,
-        b'-' => -1,
-        _ => return None,
+fn parse_tz_offset(s: &str) -> Option<i32> {
+    let (sign, rest) = match s.chars().next() {
+        None => return Some(0),
+        Some('Z' | 'z') if s.len() == 1 => return Some(0),
+        Some('+') => (1, s.strip_prefix('+')?),
+        Some('-') => (-1, s.strip_prefix('-')?),
+        Some(_) => return None,
     };
-    let rest = &s[1..];
-    if rest.len() < 5 || rest.as_bytes()[2] != b':' {
+    let (hours, minutes) = rest.split_once(':')?;
+    let (hours, minutes) = (number(hours, 2)?, number(minutes, 2)?);
+    if hours >= 24 || minutes >= 60 {
         return None;
     }
-    let h: i64 = rest[..2].parse().ok()?;
-    let m: i64 = rest[3..5].parse().ok()?;
-    Some(sign * (h * 3600 + m * 60))
+    Some(sign * i32::try_from(hours * 3600 + minutes * 60).ok()?)
 }
 
 // ---- jiff interop helpers ----
@@ -784,7 +735,7 @@ mod tests {
         // Too short
         assert!(parse_datetime("2024-03-15").is_none());
         // No T separator
-        assert!(parse_datetime("2024-03-15 14:30:00Z").is_none());
+        assert!(parse_datetime("2024-03-15_14:30:00Z").is_none());
         // Invalid date component
         assert!(parse_datetime("2024-13-15T14:30:00Z").is_none());
         // Invalid time component
@@ -823,7 +774,7 @@ mod tests {
         // Too short
         assert!(parse_local_datetime("2024-03-15").is_none());
         // No T separator
-        assert!(parse_local_datetime("2024-03-15 14:30:00").is_none());
+        assert!(parse_local_datetime("2024-03-15_14:30:00").is_none());
         // Invalid date
         assert!(parse_local_datetime("2024-13-15T14:30:00").is_none());
         // Invalid time
@@ -848,7 +799,7 @@ mod tests {
         // Too short
         assert!(parse_zoned_datetime("2024-03-15").is_none());
         // No T separator
-        assert!(parse_zoned_datetime("2024-03-15 14:30:00Z").is_none());
+        assert!(parse_zoned_datetime("2024-03-15_14:30:00Z").is_none());
         // Invalid date
         assert!(parse_zoned_datetime("2024-13-15T14:30:00Z").is_none());
         // Invalid time
@@ -1090,21 +1041,63 @@ mod tests {
     }
 
     #[test]
-    fn split_time_tz_with_frac_and_tz() {
-        let (time, tz) = split_time_tz("14:30:00.5+09:00").unwrap();
-        assert_eq!(time, "14:30:00.5");
-        assert_eq!(tz, "+09:00");
+    fn a_time_keeps_its_fraction_and_its_offset() {
+        assert_eq!(
+            parse_zoned_time("14:30:00.5+09:00"),
+            Some((52_200_500_000_000, 9 * 3600))
+        );
+        assert_eq!(parse_zoned_time("14:30:00Z"), Some((52_200_000_000_000, 0)));
+        assert_eq!(parse_zoned_time("14:30"), None);
     }
 
     #[test]
-    fn split_time_tz_no_frac() {
-        let (time, tz) = split_time_tz("14:30:00Z").unwrap();
-        assert_eq!(time, "14:30:00");
-        assert_eq!(tz, "Z");
+    fn text_that_is_no_date_or_time_is_refused_whatever_it_is() {
+        for text in [
+            "",
+            "日本語の日付です",
+            "2024-03-1é",
+            "2024-03-15T",
+            "2024-03-15T14:30:0é",
+            "2024-03-15 14:30:00+9:00",
+            "2024-03-15 14:30:00+24:00",
+            "2024-03-15x",
+            "14:30:00x",
+            "14:30:00.",
+            "+1:30:00",
+            "P9999999999Y",
+            "P999999999Y",
+            "P99999999999999D",
+            "P1.2.3D",
+            "Pé",
+            "P1",
+        ] {
+            assert_eq!(parse_date(text), None, "{text}");
+            assert_eq!(parse_time(text), None, "{text}");
+            assert_eq!(parse_zoned_time(text), None, "{text}");
+            assert_eq!(parse_datetime(text), None, "{text}");
+            assert_eq!(parse_local_datetime(text), None, "{text}");
+            assert_eq!(parse_zoned_datetime(text), None, "{text}");
+            assert_eq!(parse_duration(text), None, "{text}");
+        }
     }
 
     #[test]
-    fn split_time_tz_too_short() {
-        assert!(split_time_tz("14:30").is_none());
+    fn a_space_may_stand_between_a_date_and_a_time() {
+        assert_eq!(
+            parse_zoned_datetime("2024-03-15 14:30:00.25-01:30"),
+            parse_zoned_datetime("2024-03-15T14:30:00.25-01:30")
+        );
+        assert_eq!(
+            parse_local_datetime("2024-03-15 14:30:00"),
+            parse_local_datetime("2024-03-15T14:30:00")
+        );
+    }
+
+    #[test]
+    fn a_duration_is_read_as_it_is_written() {
+        for (months, nanos) in [(0, 0), (-14, 5), (3, -90_061_000_000_001), (1, 1)] {
+            let text = format_duration(months, nanos);
+            assert_eq!(parse_duration(&text), Some((months, nanos)), "{text}");
+        }
     }
 }

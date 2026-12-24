@@ -102,6 +102,33 @@ pub fn format_graph_type_definition(
     f.graph_type_definition(definition)
 }
 
+/// `value_type` as [`format_program`] would print it, for a host that stores a declared type as
+/// source text; [`crate::parser::parse_value_type`] reads it back.
+///
+/// # Errors
+///
+/// [`FormatError::InvalidOptions`] for unusable options, and [`FormatError::Unsupported`] for a
+/// type the formatter does not print.
+pub fn format_value_type(
+    value_type: &ValueType,
+    options: &FormatOptions,
+) -> Result<String, FormatError> {
+    validate_options(options)?;
+    Formatter { options }.value_type(value_type)
+}
+
+/// `expr` as [`format_program`] would print it, for a host that stores a declared default as
+/// source text; [`crate::parser::parse_expr`] reads it back.
+///
+/// # Errors
+///
+/// [`FormatError::InvalidOptions`] for unusable options, and [`FormatError::Unsupported`] for an
+/// expression the formatter does not print.
+pub fn format_expr(expr: &Expr, options: &FormatOptions) -> Result<String, FormatError> {
+    validate_options(options)?;
+    Formatter { options }.expr(expr)
+}
+
 /// Appends `args` to `out`.
 ///
 /// `fmt::Write for String` never returns an error, so there is nothing to propagate.
@@ -3107,20 +3134,10 @@ impl Formatter<'_> {
             ValueType::Timestamp => self.kw("TIMESTAMP"),
             ValueType::Duration => self.kw("DURATION"),
             ValueType::DurationYearToMonth => {
-                format!(
-                    "{} {} {}",
-                    self.kw("DURATION"),
-                    self.kw("YEAR TO"),
-                    self.kw("MONTH")
-                )
+                format!("{}({})", self.kw("DURATION"), self.kw("YEAR TO MONTH"))
             }
             ValueType::DurationDayToSecond => {
-                format!(
-                    "{} {} {}",
-                    self.kw("DURATION"),
-                    self.kw("DAY TO"),
-                    self.kw("SECOND")
-                )
+                format!("{}({})", self.kw("DURATION"), self.kw("DAY TO SECOND"))
             }
             ValueType::List {
                 keyword,
@@ -3130,7 +3147,7 @@ impl Formatter<'_> {
                 "{}<{}>{}",
                 self.kw(&keyword.0),
                 self.value_type(element_type)?,
-                length_suffix(*max_length)
+                max_length.map_or_else(String::new, |most| format!("[{most}]"))
             ),
             ValueType::Path => self.kw("PATH"),
             ValueType::Record {

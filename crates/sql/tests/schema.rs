@@ -393,3 +393,32 @@ fn a_schema_change_is_an_alter_graph_program() {
     assert!(matches!(&alter.target, AlteredType::OfGraph(name) if name.parts == ["g"]));
     assert_eq!(alter.alterations.len(), 1);
 }
+
+#[test]
+fn a_table_takes_the_name_that_its_label_has_in_the_graph() {
+    let schema = schema_of(&[
+        created(r#"CREATE TABLE "Person" (name text)"#),
+        created(r#"CREATE EDGE TABLE "KNOWS" (FROM "Person" TO "Person", since date)"#),
+    ]);
+    let table = |sql: &str| match change_in(sql, &schema) {
+        SchemaChange::CreateTable(table) => table.name().to_owned(),
+        SchemaChange::AddColumn(add) => add.table().to_owned(),
+        SchemaChange::DropColumn(drop) => format!("{}.{}", drop.table(), drop.column()),
+        SchemaChange::DropTable(drop) => drop.table().to_owned(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        table("CREATE TABLE IF NOT EXISTS person (name text)"),
+        "Person"
+    );
+    assert_eq!(
+        table("CREATE EDGE TABLE knows (FROM person TO person)"),
+        "KNOWS"
+    );
+    assert_eq!(table("ALTER TABLE knows ADD COLUMN note text"), "KNOWS");
+    assert_eq!(table("ALTER TABLE knows DROP COLUMN SINCE"), "KNOWS.since");
+    assert_eq!(table("DROP TABLE knows"), "KNOWS");
+    assert_eq!(table("CREATE TABLE place (name text)"), "place");
+    // No graph holds two labels that differ in case alone, so quotes make no other.
+    assert_eq!(table(r#"CREATE TABLE "person" (name text)"#), "Person");
+}

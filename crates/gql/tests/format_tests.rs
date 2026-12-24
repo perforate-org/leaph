@@ -931,3 +931,39 @@ fn graph_type_sources_keep_their_spelling() {
         "CREATE GRAPH TYPE t AS {}"
     );
 }
+
+#[test]
+fn a_type_or_an_expression_on_its_own_reads_back_as_itself() {
+    let options = FormatOptions::default();
+    for text in [
+        "INT32",
+        "BIGINT",
+        "DECIMAL(10, 2)",
+        "VARCHAR(20) NOT NULL",
+        "TIMESTAMP WITH TIME ZONE",
+        "DOUBLE PRECISION",
+        "LIST<STRING NOT NULL>[3]",
+        "RECORD {a INT32, b LIST<DATE>}",
+        "INT32 | STRING",
+        "DURATION(YEAR TO MONTH)",
+    ] {
+        let declared = leaph_gql::parser::parse_value_type(text).unwrap();
+        let printed = leaph_gql::format::format_value_type(&declared, &options).unwrap();
+        let read = leaph_gql::parser::parse_value_type(&printed).unwrap();
+        assert_eq!(
+            leaph_gql::format::format_value_type(&read, &options).unwrap(),
+            printed,
+            "{text}"
+        );
+    }
+    for text in ["1", "'it''s'", "-1.5", "1 + 2 * 3", "TRUE", "[1, 2]"] {
+        let value = leaph_gql::parser::parse_expr(text).unwrap();
+        let printed = leaph_gql::format::format_expr(&value, &options).unwrap();
+        let read = leaph_gql::parser::parse_expr(&printed).unwrap();
+        assert_eq!(
+            leaph_gql::format::format_expr(&read, &options).unwrap(),
+            printed,
+            "{text}"
+        );
+    }
+}

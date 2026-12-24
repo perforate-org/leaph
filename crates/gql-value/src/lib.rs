@@ -24,8 +24,6 @@
     clippy::expect_used,
     clippy::fn_params_excessive_bools,
     clippy::format_push_string,
-    clippy::indexing_slicing,
-    clippy::many_single_char_names,
     clippy::missing_panics_doc,
     clippy::struct_excessive_bools,
     clippy::too_many_lines,
@@ -38,6 +36,7 @@
     expect(
         clippy::allow_attributes,
         clippy::items_after_statements,
+        clippy::many_single_char_names,
         reason = "existing violations; remove each lint as the crate becomes clean of it"
     )
 )]

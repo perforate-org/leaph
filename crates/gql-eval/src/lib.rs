@@ -9,3 +9,4 @@
 pub mod aggregate;
 pub mod scalar;
 pub mod sort_order;
+pub mod store;
