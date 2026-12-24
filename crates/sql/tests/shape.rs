@@ -8,7 +8,7 @@
 use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::type_check::{PropertySchema, Type};
 
-/// `person(name, age, born)`, whose key is `name`, and `knows(since)` between persons, in a host
+/// `person(name, age, born, tags)`, whose key is `name`, and `knows(since)` between persons, in a host
 /// whose ids are numbers.
 struct Friends;
 
@@ -24,10 +24,16 @@ impl PropertySchema for Friends {
         let int = ValueType::Int64 {
             keyword: Keyword::new("INT64"),
         };
+        let tags = ValueType::List {
+            keyword: Keyword::new("LIST"),
+            element_type: Box::new(text.clone()),
+            max_length: None,
+        };
         vec![
             ("name".to_owned(), text, false),
             ("age".to_owned(), int, false),
             ("born".to_owned(), ValueType::Date, false),
+            ("tags".to_owned(), tags, true),
         ]
     }
 
@@ -109,7 +115,7 @@ fn takes(sql: &str, expected: &str) {
 fn a_parameter_is_of_the_column_it_is_held_against() {
     takes(
         "SELECT * FROM person WHERE name = $1 AND age > $2 LIMIT $3 OFFSET $4",
-        "1 text, 2 int8, 3 int8, 4 int8; id id, name text, age int8, born date",
+        "1 text, 2 int8, 3 int8, 4 int8; id id, name text, age int8, born date, tags text[]",
     );
     takes(
         "SELECT _id FROM person WHERE id = $1 AND name IN ('a', $2) AND age BETWEEN $3 AND $4",
@@ -183,6 +189,10 @@ fn a_parameter_that_something_is_held_against_each_of_is_a_list() {
     takes(
         "SELECT name FROM person WHERE name = ANY($1) AND age <> ALL ($2)",
         "1 text[], 2 int8[]; name text",
+    );
+    takes(
+        "INSERT INTO person (tags) VALUES ($1) RETURNING tags",
+        "1 text[]; tags text[]",
     );
     takes(
         "SELECT $1 = SOME ('{}'::int4[]) AS a, $2 AS b",

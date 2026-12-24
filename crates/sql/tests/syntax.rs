@@ -313,3 +313,19 @@ fn an_interval_is_read_in_words_of_postgresql() {
     let expr = returned("SELECT 'P1Y'::interval AS x");
     assert!(matches!(expr.kind, ExprKind::Cast { .. }), "{expr:?}");
 }
+
+#[test]
+fn what_begins_no_statement_is_no_sql() {
+    for sql in ["SELEC 1", "person", "1"] {
+        let err = refused(sql);
+        assert!(matches!(err, SqlError::Syntax { .. }), "{sql}: {err}");
+    }
+    for sql in ["TRUNCATE person", "EXPLAIN SELECT 1"] {
+        let err = refused(sql);
+        let construct = Construct::Statement;
+        assert!(
+            matches!(err, SqlError::Unsupported { construct: found, .. } if found == construct),
+            "{sql}: {err}"
+        );
+    }
+}

@@ -383,11 +383,7 @@ fn lookup_node_property(info: &NodeTypeInfo, property: &str, env: &TypeEnv<'_>) 
                 let props = env.schema.node_property_types(ls);
                 match props.iter().find(|(name, _, _)| name == property) {
                     Some((_, vt, required)) => {
-                        let ty = if *required {
-                            Type::NonNull(Box::new(Type::Scalar(vt.clone())))
-                        } else {
-                            Type::Scalar(vt.clone())
-                        };
+                        let ty = declared_type(vt, *required);
                         match &result_type {
                             None => result_type = Some(ty),
                             Some(existing) => {
@@ -424,13 +420,18 @@ fn property_from_list(props: &[(String, ValueType, bool)], property: &str) -> Ty
         .iter()
         .find(|(name, _, _)| name == property)
         .map_or(Type::Unknown, |(_, vt, required)| {
-            let base = Type::Scalar(vt.clone());
-            if *required {
-                Type::NonNull(Box::new(base))
-            } else {
-                base
-            }
+            declared_type(vt, *required)
         })
+}
+
+/// The type of a property that is declared to be of `value_type`.
+fn declared_type(value_type: &ValueType, required: bool) -> Type {
+    let base = Type::from_value_type(value_type);
+    if required && !matches!(base, Type::NonNull(_)) {
+        Type::NonNull(Box::new(base))
+    } else {
+        base
+    }
 }
 
 // ── Binary operations ──

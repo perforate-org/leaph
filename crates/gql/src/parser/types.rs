@@ -496,8 +496,12 @@ impl Parser<'_> {
             }
             Some(Token::Ident(s)) if kw_eq(s, "DURATION") => {
                 self.advance();
-                // GQL: temporalDurationType requires qualifier in parens.
-                // Bare DURATION is not a valid type.
+                // GQL has only the qualified types. Bare DURATION is a dialect's, for one of
+                // months and seconds both, which a `Value::Duration` is and SQL's INTERVAL.
+                #[cfg(feature = "gleaph")]
+                if self.peek() != Some(&Token::LParen) {
+                    return Ok(self.wrap_not_null(ValueType::Duration));
+                }
                 self.expect_token(&Token::LParen)?;
                 if self.eat_keyword("YEAR") {
                     self.expect_keyword("TO")?;
