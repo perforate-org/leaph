@@ -176,7 +176,7 @@ impl<'a> Subqueries<'a> {
         }
         let n = self.take();
         let name = format!("__q{n}");
-        let body = query_in(query, self.nest(&outer, n), Some(name.clone()))?;
+        let (body, _) = query_in(query, self.nest(&outer, n), Some(name.clone()))?;
         self.push(body, Rows::AtMostOne);
         Ok(ExprKind::Variable(name))
     }

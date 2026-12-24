@@ -13,6 +13,7 @@ use leaph_gql::ast::{
 use crate::error::Location;
 
 /// One statement.
+#[derive(Debug)]
 pub(crate) enum Statement {
     /// `SELECT …`
     Query(Box<Query>),
@@ -31,6 +32,7 @@ pub(crate) enum Statement {
 }
 
 /// `CREATE [EDGE] TABLE [IF NOT EXISTS] name ( … ) [ON DELETE …] [STRICT]`.
+#[derive(Debug)]
 pub(crate) struct CreateTable {
     /// The table.
     pub(crate) name: Name,
@@ -47,6 +49,7 @@ pub(crate) struct CreateTable {
 }
 
 /// The shape a `CREATE TABLE` gives its table.
+#[derive(Debug)]
 pub(crate) enum TableShape {
     /// `CREATE TABLE`: a vertex label.
     Vertex,
@@ -60,6 +63,7 @@ pub(crate) enum TableShape {
 }
 
 /// `name type [NOT NULL | NULL | PRIMARY KEY | UNIQUE | DEFAULT … | STORAGE …] …`.
+#[derive(Debug)]
 pub(crate) struct ColumnDef {
     /// Where the column's name is.
     pub(crate) at: Location,
@@ -80,7 +84,7 @@ pub(crate) struct ColumnDef {
 }
 
 /// Whether a column is its table's primary key.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum ColumnKey {
     /// It is not.
     Plain,
@@ -89,6 +93,7 @@ pub(crate) enum ColumnKey {
 }
 
 /// The value a column takes when a row leaves it out.
+#[derive(Debug)]
 pub(crate) enum DefaultDef {
     /// `DEFAULT expr`.
     Value(Expr),
@@ -97,6 +102,7 @@ pub(crate) enum DefaultDef {
 }
 
 /// `ALTER TABLE name ADD [COLUMN] … | DROP [COLUMN] name`.
+#[derive(Debug)]
 pub(crate) struct AlterTable {
     /// The table.
     pub(crate) name: Name,
@@ -105,6 +111,7 @@ pub(crate) struct AlterTable {
 }
 
 /// The change an `ALTER TABLE` makes.
+#[derive(Debug)]
 pub(crate) enum AlterAction {
     /// `ADD [COLUMN] …`
     AddColumn(ColumnDef),
@@ -113,6 +120,7 @@ pub(crate) enum AlterAction {
 }
 
 /// `DROP TABLE [IF EXISTS] name`.
+#[derive(Debug)]
 pub(crate) struct DropTable {
     /// The table.
     pub(crate) name: Name,
@@ -121,6 +129,7 @@ pub(crate) struct DropTable {
 }
 
 /// `SELECT … [FROM …] [WHERE …] [GROUP BY …] [HAVING …] [ORDER BY …] [LIMIT …] [OFFSET …]`.
+#[derive(Debug)]
 pub(crate) struct Query {
     /// Where `SELECT` is.
     pub(crate) at: Location,
@@ -145,6 +154,7 @@ pub(crate) struct Query {
 }
 
 /// One item of a select list.
+#[derive(Debug)]
 pub(crate) enum SelectItem {
     /// An expression, named by its alias when it has one.
     Expr {
@@ -160,6 +170,7 @@ pub(crate) enum SelectItem {
 }
 
 /// A `FROM` item and the tables joined to it.
+#[derive(Debug)]
 pub(crate) struct FromItem {
     /// The first table.
     pub(crate) first: TableRef,
@@ -168,6 +179,7 @@ pub(crate) struct FromItem {
 }
 
 /// One joined table.
+#[derive(Debug)]
 pub(crate) struct Join {
     /// Inner or left.
     pub(crate) kind: JoinKind,
@@ -178,7 +190,7 @@ pub(crate) struct Join {
 }
 
 /// How a table joins.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum JoinKind {
     /// `[INNER] JOIN` or `CROSS JOIN`.
     Inner,
@@ -187,6 +199,7 @@ pub(crate) enum JoinKind {
 }
 
 /// A table in `FROM`, or the table a change is aimed at.
+#[derive(Debug)]
 pub(crate) struct TableRef {
     /// Where it begins.
     pub(crate) at: Location,
@@ -197,6 +210,7 @@ pub(crate) struct TableRef {
 }
 
 /// Where a table's rows come from.
+#[derive(Debug)]
 pub(crate) enum TableSource {
     /// `label` or `graph.label`.
     Named {
@@ -210,6 +224,7 @@ pub(crate) enum TableSource {
 }
 
 /// One `ORDER BY` key.
+#[derive(Debug)]
 pub(crate) struct OrderKey {
     /// The key.
     pub(crate) expr: Expr,
@@ -220,6 +235,7 @@ pub(crate) struct OrderKey {
 }
 
 /// `INSERT INTO table [(columns)] VALUES (…), …`.
+#[derive(Debug)]
 pub(crate) struct Insert {
     /// The table.
     pub(crate) table: TableRef,
@@ -230,6 +246,7 @@ pub(crate) struct Insert {
 }
 
 /// `UPDATE table SET column = value, … [WHERE …]`.
+#[derive(Debug)]
 pub(crate) struct Update {
     /// The table.
     pub(crate) table: TableRef,
@@ -240,6 +257,7 @@ pub(crate) struct Update {
 }
 
 /// `DELETE FROM table [WHERE …]`.
+#[derive(Debug)]
 pub(crate) struct Delete {
     /// The table.
     pub(crate) table: TableRef,
@@ -248,6 +266,7 @@ pub(crate) struct Delete {
 }
 
 /// A value expression and where it begins.
+#[derive(Debug)]
 pub(crate) struct Expr {
     /// What it is.
     pub(crate) kind: ExprKind,
@@ -329,6 +348,7 @@ impl Expr {
 /// The catalog is matched without regard to ASCII case, since a graph never holds two labels
 /// (or two declared columns of a label) that differ only in case; a name the catalog does not
 /// hold, such as a property no schema declares, is read as written.
+#[derive(Debug)]
 pub(crate) struct Name {
     /// The name as SQL reads it: folded to lower case unless quoted.
     pub(crate) folded: String,
@@ -344,6 +364,7 @@ impl Name {
 }
 
 /// What a value expression is.
+#[derive(Debug)]
 pub(crate) enum ExprKind {
     /// `column` or `table.column`.
     Column {
@@ -419,7 +440,7 @@ pub(crate) enum ExprKind {
 
 /// Whether a match tells upper from lower case.
 #[cfg(feature = "cypher")]
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum LetterCase {
     /// `LIKE`
     Sensitive,
@@ -428,7 +449,7 @@ pub(crate) enum LetterCase {
 }
 
 /// A binary operator.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Operator {
     /// `+ - * /`
     Arithmetic(BinaryOp),
@@ -445,7 +466,7 @@ pub(crate) enum Operator {
 }
 
 /// Whether a predicate is negated.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Negation {
     /// `IS …`, `IN`, `BETWEEN`
     Plain,
@@ -454,6 +475,7 @@ pub(crate) enum Negation {
 }
 
 /// `name([DISTINCT] args) [FILTER (WHERE …)]`.
+#[derive(Debug)]
 pub(crate) struct Function {
     /// The function's name.
     pub(crate) name: String,
@@ -466,7 +488,7 @@ pub(crate) struct Function {
 }
 
 /// Whether an aggregate reads every value or each distinct value once.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Duplicates {
     /// Every value (`ALL`, the default).
     All,
@@ -475,6 +497,7 @@ pub(crate) enum Duplicates {
 }
 
 /// One argument of a call.
+#[derive(Debug)]
 pub(crate) enum Argument {
     /// `*`, as in `count(*)`.
     Star,

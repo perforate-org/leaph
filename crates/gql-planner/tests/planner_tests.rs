@@ -10336,3 +10336,52 @@ fn aggregates_without_group_by_are_grouped_by_the_other_items() {
         );
     }
 }
+
+#[test]
+fn rows_group_by_what_a_returned_column_named_as_the_key_is() {
+    let keys = |query: &str| {
+        let plan = plan_query(query);
+        let keys = plan.ops().iter().find_map(|op| match op {
+            PlanOp::Aggregate { group_by, .. } => Some(group_by.clone()),
+            _ => None,
+        });
+        keys.unwrap()
+    };
+    for query in [
+        "MATCH (n:Person) RETURN n.age / 10 AS decade, count(*) AS c GROUP BY decade",
+        "SELECT n.age / 10 AS decade, count(*) AS c FROM g MATCH (n:Person) GROUP BY decade",
+    ] {
+        let named = keys(query);
+        assert!(
+            !format!("{named:?}").contains("decade"),
+            "{query}: {named:?}"
+        );
+        assert!(format!("{named:?}").contains("age"), "{query}: {named:?}");
+    }
+    // What is made of a group is no key of it.
+    let counted = keys("MATCH (n:Person) RETURN count(*) AS c GROUP BY c");
+    assert!(format!("{counted:?}").contains("\"c\""), "{counted:?}");
+}
+
+#[test]
+fn the_planner_tells_the_names_it_made_up() {
+    use leaph_gql_planner::is_made_up;
+
+    let plan = plan_query("MATCH (a)-[]->()-[__k:KNOWS]->(__b) RETURN a, __k, __b");
+    let mut made_up = 0_usize;
+    for op in plan.ops() {
+        if let PlanOp::Expand { src, edge, dst, .. } = op {
+            let names = [src, edge, dst].into_iter();
+            made_up += names.filter(|name| is_made_up(name)).count();
+        }
+    }
+    assert_eq!(
+        made_up,
+        3,
+        "the edge, and the node as either end: {:?}",
+        plan.ops()
+    );
+    for name in ["a", "__k", "__b"] {
+        assert!(!is_made_up(name), "{name}");
+    }
+}

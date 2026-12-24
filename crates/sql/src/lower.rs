@@ -19,6 +19,7 @@ use leaph_gql::ast::{
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
+use leaph_gql_planner::for_each_immediate_child_expr;
 
 use self::expr::Scope;
 use self::subquery::Subqueries;
@@ -27,14 +28,15 @@ use crate::error::{Construct, Location, SqlError};
 use crate::schema::SchemaChange;
 use crate::syntax::ast as sql;
 
-/// The GQL statement that means `statement`.
+/// The GQL statement that means `statement`, and what SQL calls each column it returns.
 pub(crate) fn statement(
     statement: &sql::Statement,
     schema: &dyn PropertySchema,
-) -> Result<Statement, SqlError> {
+) -> Result<(Statement, Vec<String>), SqlError> {
     let parts = match statement {
         sql::Statement::Query(query) => {
-            return Ok(Statement::Query(Box::new(self::query(query, schema)?)));
+            let (query, columns) = self::query(query, schema)?;
+            return Ok((Statement::Query(Box::new(query)), columns));
         }
         sql::Statement::Insert(insert) => dml::insert(insert, schema)?,
         sql::Statement::Update(update) => dml::update(update, schema)?,
@@ -43,7 +45,8 @@ pub(crate) fn statement(
         | sql::Statement::AlterTable(_)
         | sql::Statement::DropTable(_) => return Err(SqlError::SchemaStatement),
     };
-    Ok(Statement::Query(Box::new(linear(parts, None))))
+    let change = Statement::Query(Box::new(linear(parts, None)));
+    Ok((change, Vec::new()))
 }
 
 /// The schema change `statement` makes, or `None` for a statement that reads or writes data.
@@ -90,8 +93,12 @@ struct Nest<'a> {
     naming: Naming,
 }
 
-/// A query: one `SELECT` with its `ORDER BY`, `LIMIT` and `OFFSET`.
-fn query(query: &sql::Query, schema: &dyn PropertySchema) -> Result<CompositeQueryExpr, SqlError> {
+/// A query: one `SELECT` with its `ORDER BY`, `LIMIT` and `OFFSET`; and what SQL calls each
+/// column.
+fn query(
+    query: &sql::Query,
+    schema: &dyn PropertySchema,
+) -> Result<(CompositeQueryExpr, Vec<String>), SqlError> {
     let next = Cell::new(0);
     let nest = Nest {
         schema,
@@ -102,12 +109,13 @@ fn query(query: &sql::Query, schema: &dyn PropertySchema) -> Result<CompositeQue
     query_in(query, nest, None)
 }
 
-/// `query` where `nest` says, its one column named `single` when given.
+/// `query` where `nest` says, its one column named `single` when given; and what SQL calls each
+/// column.
 fn query_in(
     query: &sql::Query,
     nest: Nest<'_>,
     single: Option<String>,
-) -> Result<CompositeQueryExpr, SqlError> {
+) -> Result<(CompositeQueryExpr, Vec<String>), SqlError> {
     let from = From::lower(query, nest)?;
     let scope = Scope::nested(&from.tables, nest.outer);
     let selecting = Subqueries::new(nest.schema, nest.next);
@@ -148,6 +156,25 @@ fn query_in(
         .as_ref()
         .map(|having| scope.expr(having))
         .transpose()?;
+    let grouped = Grouped {
+        keys: group_by.as_ref().map_or(&[], |keys| keys.items.as_slice()),
+        scope,
+    };
+    if group_by.is_some() || having.is_some() || selected.has_aggregate() {
+        let returned = selected.items.iter().map(|item| &item.expr);
+        let sorted = order_by.iter().flat_map(|order| &order.items);
+        let sorted = sorted.map(|key| &key.expr).filter(|key| {
+            let ExprKind::Variable(name) = &key.kind else {
+                return true;
+            };
+            let mut items = selected.items.iter();
+            !items.any(|item| item.alias.as_ref() == Some(name))
+        });
+        returned
+            .chain(&having)
+            .chain(sorted)
+            .try_for_each(|expr| grouped.check(expr))?;
+    }
     let parts = from.into_parts(query, nest, selecting.into_calls(), None)?;
     let body = ReturnBody::Items {
         items: selected.items,
@@ -157,14 +184,54 @@ fn query_in(
         limit,
         offset,
     };
-    Ok(linear(
+    let query = linear(
         parts,
         Some(ResultStatement::Return(Box::new(ReturnStatement {
             span: Span::DUMMY,
             set_quantifier: query.quantifier,
             body,
         }))),
-    ))
+    );
+    Ok((query, selected.names))
+}
+
+/// The rows of a query that stand for groups.
+struct Grouped<'a> {
+    /// What the rows are grouped by: nothing, when all of them are one group.
+    keys: &'a [Expr],
+    /// The tables the rows are of.
+    scope: Scope<'a>,
+}
+
+impl Grouped<'_> {
+    /// Refuses `expr` when it reads what may differ from row to row of a group.
+    fn check(&self, expr: &Expr) -> Result<(), SqlError> {
+        if self.keys.contains(expr) || matches!(expr.kind, ExprKind::Aggregate { .. }) {
+            return Ok(());
+        }
+        let (of, column) = if let ExprKind::PropertyAccess { expr: of, property } = &expr.kind {
+            (&of.kind, property.as_str())
+        } else if let ExprKind::ElementId(of) = &expr.kind {
+            (&of.kind, "id")
+        } else {
+            (&expr.kind, "")
+        };
+        if let ExprKind::Variable(name) = of
+            && self.scope.tables().iter().any(|table| table.binds(name))
+        {
+            return Err(SqlError::UngroupedColumn(match column {
+                "" => name.clone(),
+                column => format!("{name}.{column}"),
+            }));
+        }
+        let mut checked = Ok(());
+        for_each_immediate_child_expr(expr, |child| {
+            if checked.is_ok() {
+                checked = self.check(child);
+            }
+        });
+        checked
+    }
 }
 
 /// The `FROM` list: its tables in order, each with the condition that joins it.
@@ -590,8 +657,10 @@ fn all(conditions: Vec<Expr>) -> Option<Expr> {
 
 /// The select list, each item named as SQL names its column.
 struct Selected {
-    /// The returned items; every one has an alias.
+    /// The returned items; every one has an alias, and no two the same.
     items: Vec<ReturnItem>,
+    /// What SQL calls each, which may be what it calls another.
+    names: Vec<String>,
 }
 
 impl Selected {
@@ -628,62 +697,102 @@ impl Selected {
                 }
             }
         }
-        if let Some(duplicate) = lowered.iter().enumerate().find_map(|(index, item)| {
-            lowered
-                .get(..index)?
+        let names = lowered.iter().filter_map(|item| item.alias.clone());
+        let names: Vec<String> = names.collect();
+        for (index, item) in lowered.iter_mut().enumerate() {
+            let name = names.get(index);
+            if names
                 .iter()
-                .any(|earlier| earlier.alias == item.alias)
-                .then(|| item.alias.clone())
-                .flatten()
-        }) {
-            return Err(SqlError::DuplicateColumn(duplicate));
+                .take(index)
+                .any(|earlier| Some(earlier) == name)
+            {
+                item.alias = Some(format!("__c{index}"));
+            }
         }
-        Ok(Self { items: lowered })
+        Ok(Self {
+            items: lowered,
+            names,
+        })
+    }
+
+    /// Whether an item is made of a group of rows.
+    fn has_aggregate(&self) -> bool {
+        self.items.iter().any(|item| has_aggregate(&item.expr))
     }
 
     /// Names the one returned item `name`, as a scalar subquery returns its value.
     fn name_single(&mut self, name: String, at: Location) -> Result<(), SqlError> {
         match self.items.as_mut_slice() {
             [item] => {
-                item.alias = Some(name);
+                item.alias = Some(name.clone());
+                self.names = vec![name];
                 Ok(())
             }
             _ => Err(SqlError::unsupported(Construct::Subquery, at)),
         }
     }
 
-    /// The alias of the returned item that `key` names or computes, if any.
+    /// The one returned item called `column`, if any is.
     ///
-    /// A bare name matches an output column first, as `ORDER BY` and `GROUP BY` read it in
-    /// PostgreSQL; any other expression matches a returned item that computes the same.
+    /// Several may be, as long as they are the same.
+    fn named(&self, column: &sql::Name) -> Result<Option<&ReturnItem>, SqlError> {
+        let items = self.items.iter().zip(&self.names);
+        let mut called = items.filter(|(_, name)| **name == column.folded);
+        let Some((item, _)) = called.next() else {
+            return Ok(None);
+        };
+        if called.all(|(other, _)| other.expr == item.expr) {
+            Ok(Some(item))
+        } else {
+            Err(SqlError::AmbiguousColumn(column.written.clone()))
+        }
+    }
+
+    /// The alias of the returned item that the `ORDER BY` key `key` names or computes, if any.
+    ///
+    /// A bare name matches an output column first, as `ORDER BY` reads it in PostgreSQL; any
+    /// other expression matches a returned item that computes the same.
     fn alias_of(&self, key: &sql::Expr, scope: Scope<'_>) -> Result<Option<String>, SqlError> {
         if let sql::ExprKind::Column {
             table: None,
             column,
         } = &key.kind
-            && self
-                .items
-                .iter()
-                .any(|item| item.alias.as_deref() == Some(column.folded.as_str()))
+            && let Some(item) = self.named(column)?
         {
-            return Ok(Some(column.folded.clone()));
+            return Ok(item.alias.clone());
         }
         let lowered = scope.expr(key)?;
-        Ok(self
-            .items
-            .iter()
-            .find(|item| item.expr == lowered)
-            .and_then(|item| item.alias.clone()))
+        let same = self.items.iter().find(|item| item.expr == lowered);
+        Ok(same.and_then(|item| item.alias.clone()))
     }
 
-    /// The alias of the item at the 1-based `position`.
-    fn alias_at(&self, position: i64) -> Result<String, SqlError> {
+    /// What the `GROUP BY` key `key` groups by.
+    ///
+    /// A bare name is a column of a table first, as PostgreSQL reads it here, and an output
+    /// column when no table declares it; a number is the output column at that position.
+    fn key(&self, key: &sql::Expr, scope: Scope<'_>) -> Result<Expr, SqlError> {
+        if let sql::ExprKind::Literal(Value::Int64(position)) = &key.kind {
+            return Ok(self.item_at(*position)?.expr.clone());
+        }
+        if let sql::ExprKind::Column {
+            table: None,
+            column,
+        } = &key.kind
+            && !scope.tables().iter().any(|table| table.declares(column))
+            && let Some(item) = self.named(column)?
+        {
+            return Ok(item.expr.clone());
+        }
+        scope.expr(key)
+    }
+
+    /// The item at the 1-based `position`.
+    fn item_at(&self, position: i64) -> Result<&ReturnItem, SqlError> {
         usize::try_from(position)
             .ok()
             .and_then(|position| position.checked_sub(1))
             .and_then(|index| self.items.get(index))
-            .and_then(|item| item.alias.clone())
-            .ok_or_else(|| SqlError::OrderPosition(position.to_string()))
+            .ok_or_else(|| SqlError::Position(position.to_string()))
     }
 
     /// `ORDER BY`, reading output columns by name or position where it names them.
@@ -696,7 +805,10 @@ impl Selected {
             .iter()
             .map(|key| {
                 let expr = if let sql::ExprKind::Literal(Value::Int64(position)) = &key.expr.kind {
-                    variable(self.alias_at(*position)?)
+                    let item = self.item_at(*position)?;
+                    item.alias
+                        .clone()
+                        .map_or_else(|| item.expr.clone(), variable)
                 } else {
                     match self.alias_of(&key.expr, scope)? {
                         Some(alias) => variable(alias),
@@ -717,7 +829,7 @@ impl Selected {
         })
     }
 
-    /// `GROUP BY`, each key read as the returned item it names.
+    /// `GROUP BY`.
     fn group_by(
         &self,
         keys: &[sql::Expr],
@@ -726,19 +838,19 @@ impl Selected {
         if keys.is_empty() {
             return Ok(None);
         }
-        let items = keys
-            .iter()
-            .map(|key| {
-                self.alias_of(key, scope)?
-                    .map(variable)
-                    .ok_or(SqlError::UngroupedKey(key.at))
-            })
-            .collect::<Result<_, _>>()?;
+        let items = keys.iter().map(|key| self.key(key, scope));
         Ok(Some(GroupByClause {
             span: Span::DUMMY,
-            items,
+            items: items.collect::<Result<_, _>>()?,
         }))
     }
+}
+
+/// Whether `expr` is made of a group of rows.
+fn has_aggregate(expr: &Expr) -> bool {
+    let mut has = matches!(expr.kind, ExprKind::Aggregate { .. });
+    for_each_immediate_child_expr(expr, |child| has = has || has_aggregate(child));
+    has
 }
 
 /// The name SQL gives the column of an unaliased select item: a column keeps its name, a

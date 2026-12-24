@@ -4,11 +4,12 @@ use leaph_gql::ast::{
     CmpOp, EdgePattern, Expr, ExprKind, GraphPattern, GraphTable, InsertEdgePattern, InsertElement,
     InsertNodePattern, InsertPathPattern, InsertStatement, IsOrColon, MatchStatement, NodePattern,
     ObjectName, PathFactor, PathPattern, PathPatternExpr, PathPrimary, PathTerm, PropertySetting,
-    SearchStatement, SetItem, SetStatement, SimpleQueryStatement,
+    SearchStatement, SetItem, SetStatement, SimpleQueryStatement, ValueType,
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
+use leaph_gql_planner::collect_expr_variables;
 
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast as sql;
@@ -63,14 +64,14 @@ enum Source {
         /// The columns the label declares.
         columns: Columns,
     },
-    /// One row per edge with the label, which the graph type declares.
+    /// One row per edge with the label.
     Edge {
         /// The edge label.
         label: String,
         /// The graph that holds the label, when the query names one (`graph.label`).
         graph: Option<ObjectName>,
-        /// The properties the label declares, in the graph type's order.
-        columns: Vec<String>,
+        /// The columns the label declares.
+        columns: Columns,
         /// The vertex its source binds to.
         src: End,
         /// The vertex its destination binds to.
@@ -246,11 +247,14 @@ impl Table {
                 if schema.edge_is_undirected(&edge) == Some(true) {
                     return Err(SqlError::UndirectedEdgeTable(edge));
                 }
-                let columns = schema
-                    .edge_property_types(&edge)
-                    .into_iter()
-                    .map(|(property, _, _)| property)
-                    .collect();
+                let declared = names(schema.edge_property_types(&edge));
+                // A declared edge type says which way it points, also when it has no
+                // properties.
+                let columns = if declared.is_empty() && schema.edge_is_undirected(&edge).is_none() {
+                    Columns::Open
+                } else {
+                    Columns::Declared(declared)
+                };
                 Source::Edge {
                     label: edge,
                     graph,
@@ -261,11 +265,7 @@ impl Table {
             }
             (vertex, None) => {
                 let label = vertex.unwrap_or_else(|| label.written.clone());
-                let declared: Vec<String> = schema
-                    .node_property_types(std::slice::from_ref(&label))
-                    .into_iter()
-                    .map(|(property, _, _)| property)
-                    .collect();
+                let declared = names(schema.node_property_types(std::slice::from_ref(&label)));
                 let columns = if declared.is_empty() {
                     Columns::Open
                 } else {
@@ -598,7 +598,7 @@ impl Table {
         }
     }
 
-    /// The properties a label declares, in the schema's order; an open label declares none.
+    /// The properties a label declares, in the schema's order; none for an open label.
     fn declared(&self) -> Option<&[String]> {
         match &self.source {
             Source::Label {
@@ -606,9 +606,14 @@ impl Table {
                 ..
             }
             | Source::Edge {
-                columns: declared, ..
+                columns: Columns::Declared(declared),
+                ..
             } => Some(declared),
             Source::Label {
+                columns: Columns::Open,
+                ..
+            }
+            | Source::Edge {
                 columns: Columns::Open,
                 ..
             }
@@ -616,22 +621,53 @@ impl Table {
         }
     }
 
+    /// Whether this table's rows bind the GQL variable `name`.
+    pub(crate) fn binds(&self, name: &str) -> bool {
+        match &self.source {
+            Source::Label { .. } => self.variable == name,
+            Source::Edge { src, dst, .. } => {
+                let ends = [(Implicit::Src, src), (Implicit::Dst, dst)];
+                self.variable == name
+                    || ends.into_iter().any(|(end, bound)| match bound {
+                        End::Own => endpoint(&self.variable, end) == name,
+                        End::Joined { variable, .. } => variable == name,
+                    })
+            }
+            Source::Graph { columns, .. } => {
+                let mut columns = columns.iter();
+                columns.any(|(_, column)| {
+                    let read = collect_expr_variables(column);
+                    read.iter().any(|read| read == name)
+                })
+            }
+        }
+    }
+
+    /// Whether nothing declares this table's columns, so that it can have any.
+    fn is_open(&self) -> bool {
+        match &self.source {
+            Source::Label { columns, .. } | Source::Edge { columns, .. } => {
+                matches!(columns, Columns::Open)
+            }
+            Source::Graph { .. } => false,
+        }
+    }
+
+    /// Whether this table is known to have a column named `column`.
+    pub(crate) fn declares(&self, column: &sql::Name) -> bool {
+        self.implicit_named(column).is_some()
+            || match &self.source {
+                Source::Graph { columns, .. } => columns.iter().any(|(name, _)| column.names(name)),
+                Source::Label { .. } | Source::Edge { .. } => self
+                    .declared()
+                    .is_some_and(|declared| declared.iter().any(|declared| column.names(declared))),
+            }
+    }
+
     /// Whether this table can have a column named `column`: a label whose schema declares
     /// nothing can have any.
     pub(crate) fn may_have(&self, column: &sql::Name) -> bool {
-        if self.implicit_named(column).is_some() {
-            return true;
-        }
-        match &self.source {
-            Source::Label {
-                columns: Columns::Open,
-                ..
-            } => true,
-            Source::Graph { columns, .. } => columns.iter().any(|(name, _)| column.names(name)),
-            Source::Label { .. } | Source::Edge { .. } => self
-                .declared()
-                .is_some_and(|declared| declared.iter().any(|declared| column.names(declared))),
-        }
+        self.declares(column) || self.is_open()
     }
 
     /// The column `column` of this table and its name as the table spells it.
@@ -674,6 +710,10 @@ impl Table {
         }
         match &self.source {
             Source::Label {
+                columns: Columns::Open,
+                ..
+            }
+            | Source::Edge {
                 columns: Columns::Open,
                 ..
             } => Ok(column.written.clone()),
@@ -1039,6 +1079,12 @@ fn both(inner: Option<Expr>, outer: Option<Expr>) -> Option<Expr> {
         (Some(only), None) | (None, Some(only)) => Some(only),
         (None, None) => None,
     }
+}
+
+/// The names of `properties`, in their order.
+fn names(properties: Vec<(String, ValueType, bool)>) -> Vec<String> {
+    let names = properties.into_iter().map(|(property, _, _)| property);
+    names.collect()
 }
 
 /// The source of a graph table: its columns named as SQL/PGQ names them.

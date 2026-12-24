@@ -8,7 +8,7 @@
 use leaph_gql::ast::{ExprKind, Keyword, SimpleQueryStatement, Statement, ValueType};
 use leaph_gql::type_check::{NoSchema, PropertySchema};
 use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema, explain_plan};
-use leaph_sql::{Construct, SqlError};
+use leaph_sql::{Construct, Effect, Lowered, SqlError};
 
 /// `person(name, age, email, city)`; every other label is undeclared.
 struct People;
@@ -306,10 +306,55 @@ fn unsupported_constructs_are_refused() {
 }
 
 #[test]
-fn group_by_key_must_be_selected() {
-    let err =
-        leaph_sql::plan("SELECT count(*) FROM person GROUP BY city", &People, None).unwrap_err();
-    assert!(matches!(err, SqlError::UngroupedKey(_)), "{err}");
+fn rows_group_by_any_expression() {
+    same_plan(
+        "SELECT count(*) FROM person GROUP BY city",
+        "MATCH (person:person) RETURN count(*) AS count GROUP BY person.city",
+    );
+    // An output column by its name or its position is what it computes.
+    let decades = "MATCH (person:person) RETURN person.age / 10 AS decade, count(*) AS count \
+                   GROUP BY person.age / 10";
+    for key in ["decade", "1", "age / 10"] {
+        let sql = format!("SELECT age / 10 AS decade, count(*) FROM person GROUP BY {key}");
+        same_plan(&sql, decades);
+    }
+    // A column of the table comes before an output column of the same name.
+    same_plan(
+        "SELECT age / 10 AS age, count(*) FROM person GROUP BY age",
+        "MATCH (person:person) RETURN person.age / 10 AS age, count(*) AS count \
+         GROUP BY person.age",
+    );
+    for key in ["0", "3"] {
+        let sql = format!("SELECT city, count(*) FROM person GROUP BY {key}");
+        let err = leaph_sql::plan(&sql, &People, None).unwrap_err();
+        assert!(matches!(err, SqlError::Position(_)), "{err}");
+    }
+}
+
+#[test]
+fn columns_may_be_called_the_same() {
+    let sql = "SELECT a.name, b.name, a.age AS name FROM person a, person b ORDER BY 2";
+    let lowered = leaph_sql::lower(sql, &People).unwrap();
+    let Lowered::Gql { statement, columns } = lowered else {
+        panic!("it reads");
+    };
+    assert_eq!(columns, ["name"; 3], "as SQL calls them");
+    let plan = build_statement_plan_with_schema(&statement, None, &People).unwrap();
+    let apart = gql_plan(
+        "MATCH (a:person) MATCH (b:person) \
+         RETURN a.name AS name, b.name AS __c1, a.age AS __c2 ORDER BY __c1",
+        &People,
+    );
+    assert_eq!(explain_plan(&plan), explain_plan(&apart), "told apart");
+    let sorted = |key: &str| {
+        let sql = format!("SELECT a.name, {key} FROM person a, person b ORDER BY name");
+        leaph_sql::lower(&sql, &People)
+    };
+    assert!(sorted("a.name").is_ok(), "either is the same");
+    assert!(
+        matches!(sorted("b.name"), Err(SqlError::AmbiguousColumn(_))),
+        "it may be either"
+    );
 }
 
 #[test]
@@ -772,4 +817,101 @@ fn edge_rows_update_and_delete_the_edges() {
         "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) \
          WHERE ELEMENT_ID(__src_lives_in) = $ann DELETE lives_in",
     );
+}
+
+/// The vertex label `person` and the edge label `knows`, both of which are only in use.
+struct Used;
+
+impl PropertySchema for Used {
+    fn node_property_types(&self, _labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+
+    fn node_labels(&self) -> Vec<String> {
+        vec!["person".to_owned()]
+    }
+
+    fn edge_labels(&self) -> Vec<String> {
+        vec!["knows".to_owned()]
+    }
+
+    fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn an_edge_label_that_nothing_declares_has_any_column() {
+    let sql = "SELECT k.dst, k.\"sinceWhen\" FROM KNOWS k WHERE k.strength > 2";
+    let from_sql = leaph_sql::plan(sql, &Used, None).unwrap();
+    let from_gql = gql_plan(
+        "MATCH (__src_k)-[k:knows]->(__dst_k) WHERE k.strength > 2 \
+         RETURN ELEMENT_ID(__dst_k) AS dst, k.sinceWhen AS sinceWhen",
+        &Used,
+    );
+    assert_eq!(explain_plan(&from_sql), explain_plan(&from_gql), "{sql}");
+    let all = leaph_sql::plan("SELECT * FROM knows", &Used, None).unwrap_err();
+    assert!(matches!(all, SqlError::NoColumns { .. }), "{all}");
+}
+
+#[test]
+fn a_statement_says_what_it_is_for_before_its_names_mean_anything() {
+    let parsed = |sql: &str| leaph_sql::Parsed::of(sql).unwrap();
+    for (sql, effect) in [
+        ("SELECT name FROM nobody", Effect::Reads),
+        ("INSERT INTO nobody (name) VALUES ('ann')", Effect::Writes),
+        ("UPDATE nobody SET name = 'ann'", Effect::Writes),
+        ("DELETE FROM nobody", Effect::Writes),
+        ("CREATE TABLE nobody (name text)", Effect::Defines),
+        ("ALTER TABLE nobody ADD COLUMN age int", Effect::Defines),
+        ("DROP TABLE nobody", Effect::Defines),
+    ] {
+        assert_eq!(parsed(sql).effect(), effect, "{sql}");
+    }
+    // One that parsed once is lowered by any schema.
+    let select = parsed("SELECT NAME FROM Person");
+    let schemas: [(&dyn PropertySchema, _); 2] = [(&People, "person"), (&NoSchema, "Person")];
+    for (schema, label) in schemas {
+        let Ok(Lowered::Gql { statement, .. }) = select.lower(schema) else {
+            panic!("it reads");
+        };
+        assert!(
+            format!("{statement:?}").contains(&format!("{label:?}")),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn a_group_returns_only_what_its_rows_agree_on() {
+    for (sql, column) in [
+        ("SELECT name, count(*) FROM person", "person.name"),
+        ("SELECT name FROM person HAVING count(*) > 1", "person.name"),
+        ("SELECT name, city FROM person GROUP BY city", "person.name"),
+        ("SELECT id FROM person GROUP BY city", "person.id"),
+        (
+            "SELECT city FROM person GROUP BY city ORDER BY age",
+            "person.age",
+        ),
+        (
+            "SELECT city FROM person GROUP BY city HAVING age > 1",
+            "person.age",
+        ),
+        ("SELECT age * 2 FROM person GROUP BY age + 1", "person.age"),
+    ] {
+        let err = leaph_sql::plan(sql, &People, None).unwrap_err();
+        assert!(
+            matches!(&err, SqlError::UngroupedColumn(found) if found == column),
+            "{sql}: {err}"
+        );
+    }
+    for sql in [
+        "SELECT 1 AS one, count(*), max(age) + min(age) AS sum FROM person",
+        "SELECT upper(city), age * 2 AS twice FROM person GROUP BY city, age ORDER BY max(name), city",
+        "SELECT age + 1 FROM person GROUP BY age + 1 HAVING min(name) > 'b'",
+        "SELECT name, (SELECT count(*) + p.age FROM person q) FROM person p",
+    ] {
+        let planned = leaph_sql::plan(sql, &People, None);
+        assert!(planned.is_ok(), "{sql}: {:?}", planned.err());
+    }
 }

@@ -803,6 +803,18 @@ fn grouping_violation_detected() {
 }
 
 #[test]
+fn grouping_ok_when_grouped_by_the_name_of_a_returned_column() {
+    let warnings = |key: &str| {
+        let query =
+            format!("MATCH (n:Person) RETURN n.name AS who, COUNT(*) AS some GROUP BY {key}");
+        let program = parser::parse(&query).unwrap();
+        type_check_with_schema(&program, &TestSchema)
+    };
+    assert!(warnings("who").is_empty(), "got: {:?}", warnings("who"));
+    assert!(!warnings("whom").is_empty(), "another name is no key");
+}
+
+#[test]
 fn grouping_ok_when_grouped() {
     let warnings = parse_and_check_with_schema(
         "MATCH (n:Person) RETURN n.name, COUNT(*) GROUP BY n.name",
