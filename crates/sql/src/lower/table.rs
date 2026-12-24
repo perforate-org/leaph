@@ -525,9 +525,7 @@ impl Table {
                 ],
             });
         }
-        let filter = conditions
-            .into_iter()
-            .reduce(|all, next| Expr::new(ExprKind::And(Box::new(all), Box::new(next))));
+        let filter = super::all(conditions);
         let matched = SimpleQueryStatement::Match(MatchStatement {
             span: Span::DUMMY,
             optional: true,
@@ -602,9 +600,7 @@ impl Table {
                 value: setting.value,
             }));
         }
-        let filter = conditions
-            .into_iter()
-            .reduce(|all, next| Expr::new(ExprKind::And(Box::new(all), Box::new(next))));
+        let filter = super::all(conditions);
         let matched = SimpleQueryStatement::Match(MatchStatement {
             span: Span::DUMMY,
             optional: true,

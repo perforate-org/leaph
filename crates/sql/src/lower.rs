@@ -18,6 +18,7 @@ use leaph_gql::ast::{
     LinearQueryStatement, OffsetClause, OrderByClause, ResultStatement, ReturnBody, ReturnItem,
     ReturnStatement, SimpleQueryStatement, SortItem, Statement,
 };
+use leaph_gql::chain::balanced;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::for_each_immediate_child_expr;
@@ -678,11 +679,11 @@ fn conjuncts(condition: &sql::Expr) -> Vec<&sql::Expr> {
     }
 }
 
-/// `conditions` joined with `AND` from the left, or `None` when there are none.
+/// `conditions` joined with `AND`, or `None` when there are none.
 fn all(conditions: Vec<Expr>) -> Option<Expr> {
-    conditions
-        .into_iter()
-        .reduce(|left, right| Expr::new(ExprKind::And(Box::new(left), Box::new(right))))
+    balanced(conditions, |left, right| {
+        Expr::new(ExprKind::And(Box::new(left), Box::new(right)))
+    })
 }
 
 /// The select list, each item named as SQL names its column.
@@ -891,6 +892,7 @@ fn column_name(expr: &sql::Expr) -> String {
         sql::ExprKind::Function(function) => function.name.clone(),
         sql::ExprKind::Paren(inner) | sql::ExprKind::Cast(inner, _) => column_name(inner),
         sql::ExprKind::Case { .. } => String::from("case"),
+        sql::ExprKind::Array(_) => String::from("array"),
         sql::ExprKind::Exists(_) => String::from("exists"),
         sql::ExprKind::Subquery(query) => match query.items.as_slice() {
             [

@@ -32,6 +32,12 @@ pub enum SqlError {
         /// Where the construct begins.
         at: Location,
     },
+    /// The statement nests deeper, or chains more operators, than this front end follows.
+    #[error("the expression at {at} is too deep")]
+    TooDeep {
+        /// Where it goes too deep.
+        at: Location,
+    },
     /// A column the table's label does not declare.
     #[error("table {table} has no column {column}")]
     UnknownColumn {

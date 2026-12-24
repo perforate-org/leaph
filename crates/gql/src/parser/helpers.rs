@@ -1,5 +1,6 @@
 //! Parser utilities: the [`Parser`] struct and token-matching helpers.
 
+use crate::chain::MAX_HEIGHT;
 use crate::error::GqlError;
 use crate::token::{Span, Spanned, Token};
 pub use leaph_gql_keywords::{is_prereserved_keyword, is_reserved_keyword};
@@ -16,6 +17,8 @@ pub struct Parser<'a> {
     /// [`Parser::MAX_RECURSION_DEPTH`] via [`Parser::recurse`] so a maliciously
     /// nested input cannot overflow the native/wasm stack.
     depth: usize,
+    /// How high the trees are of the expressions that the innermost of them has parsed.
+    height: usize,
     /// The language the tokens are written in.
     #[cfg(feature = "opencypher")]
     language: crate::lexer::Language,
@@ -43,6 +46,7 @@ impl<'a> Parser<'a> {
             tokens,
             pos: 0,
             depth: 0,
+            height: 0,
             #[cfg(feature = "opencypher")]
             language: crate::lexer::Language::Gql,
         }
@@ -94,6 +98,33 @@ impl<'a> Parser<'a> {
         let result = f(self);
         self.depth -= 1;
         result
+    }
+
+    /// The expression that `f` parses, whose tree is not on top of those parsed before and is
+    /// refused beyond [`MAX_HEIGHT`].
+    pub(super) fn beside<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, GqlError>,
+    ) -> Result<T, GqlError> {
+        let before = std::mem::take(&mut self.height);
+        let parsed = f(self).and_then(|parsed| {
+            self.grow(1)?;
+            Ok(parsed)
+        });
+        self.height = self.height.max(before);
+        parsed
+    }
+
+    /// Counts what makes the tree of an expression higher by `levels`.
+    pub(super) fn grow(&mut self, levels: usize) -> Result<(), GqlError> {
+        self.height = self.height.saturating_add(levels);
+        if self.height > MAX_HEIGHT {
+            return Err(self.error(format!(
+                "query exceeds maximum nesting depth: an expression has more than {MAX_HEIGHT} \
+                 operators on top of each other"
+            )));
+        }
+        Ok(())
     }
 
     // ── Position ─────────────────────────────────────────────────────────

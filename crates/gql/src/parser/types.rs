@@ -12,10 +12,32 @@ impl Parser<'_> {
     /// This handles all predefined types, constructed types (list, record, path),
     /// dynamic union types, and closed dynamic union types (`T | U`).
     pub fn parse_value_type(&mut self) -> Result<ValueType, GqlError> {
-        let mut ty = self.parse_value_type_primary()?;
+        let mut ty = self.parse_value_type_postfix()?;
 
-        // Handle postfix LIST/ARRAY: `valueType LIST [max_len]`
+        // Handle closed dynamic union: `type | type`
+        if self.at_token(&Token::Pipe) {
+            let mut members = vec![ty];
+            while self.eat_token(&Token::Pipe) {
+                members.push(self.parse_value_type_postfix()?);
+            }
+            ty = ValueType::ClosedDynamicUnion(members);
+        }
+
+        Ok(ty)
+    }
+
+    /// Parses a non-union value type: a primary, and `LIST [max_len]` or `ARRAY [max_len]` any
+    /// number of times after it, as far as types may nest.
+    fn parse_value_type_postfix(&mut self) -> Result<ValueType, GqlError> {
+        let mut ty = self.parse_value_type_primary()?;
+        let mut levels = 0..Self::MAX_RECURSION_DEPTH;
         while self.at_keyword("LIST") || self.at_keyword("ARRAY") {
+            if levels.next().is_none() {
+                return Err(self.error(format!(
+                    "query exceeds maximum nesting depth of {}",
+                    Self::MAX_RECURSION_DEPTH
+                )));
+            }
             let list_kw = self.current_ident_upper();
             self.advance(); // consume LIST/ARRAY
             let max_length = self.try_parse_bracket_length()?;
@@ -29,32 +51,6 @@ impl Parser<'_> {
                 ty = ValueType::NotNull(Box::new(ty));
             }
         }
-
-        // Handle closed dynamic union: `type | type`
-        if self.at_token(&Token::Pipe) {
-            let mut members = vec![ty];
-            while self.eat_token(&Token::Pipe) {
-                let mut rhs = self.parse_value_type_primary()?;
-                // Handle postfix LIST/ARRAY on the rhs as well
-                while self.at_keyword("LIST") || self.at_keyword("ARRAY") {
-                    let list_kw = self.current_ident_upper();
-                    self.advance();
-                    let max_length = self.try_parse_bracket_length()?;
-                    let not_null = self.eat_not_null();
-                    rhs = ValueType::List {
-                        keyword: Keyword::new(list_kw),
-                        element_type: Box::new(rhs),
-                        max_length,
-                    };
-                    if not_null {
-                        rhs = ValueType::NotNull(Box::new(rhs));
-                    }
-                }
-                members.push(rhs);
-            }
-            ty = ValueType::ClosedDynamicUnion(members);
-        }
-
         Ok(ty)
     }
 

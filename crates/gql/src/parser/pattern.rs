@@ -12,6 +12,7 @@ use crate::ast::{
     PathQuantifier, PathTerm, PropertySetting, SearchPrefix, SimplifiedContents, SimplifiedElement,
     SimplifiedPathPattern,
 };
+use crate::chain::balanced;
 use crate::error::GqlError;
 use crate::token::Token;
 use crate::types::{EdgeDirection, LabelExpr};
@@ -928,22 +929,26 @@ impl Parser<'_> {
 
     /// Parses label OR: `a | b`
     fn parse_label_or(&mut self) -> Result<LabelExpr, GqlError> {
-        let mut left = self.parse_label_and()?;
+        let mut labels = vec![self.parse_label_and()?];
         while self.eat_token(&Token::Pipe) {
-            let right = self.parse_label_and()?;
-            left = LabelExpr::Or(Box::new(left), Box::new(right));
+            labels.push(self.parse_label_and()?);
         }
-        Ok(left)
+        balanced(labels, |left, right| {
+            LabelExpr::Or(Box::new(left), Box::new(right))
+        })
+        .ok_or_else(|| self.error("expected a label"))
     }
 
     /// Parses label AND: `a & b`
     fn parse_label_and(&mut self) -> Result<LabelExpr, GqlError> {
-        let mut left = self.parse_label_not()?;
+        let mut labels = vec![self.parse_label_not()?];
         while self.eat_label_conjunction() {
-            let right = self.parse_label_not()?;
-            left = LabelExpr::And(Box::new(left), Box::new(right));
+            labels.push(self.parse_label_not()?);
         }
-        Ok(left)
+        balanced(labels, |left, right| {
+            LabelExpr::And(Box::new(left), Box::new(right))
+        })
+        .ok_or_else(|| self.error("expected a label"))
     }
 
     /// Consumes the operator that joins two labels an element must both carry: `&`, which Cypher
@@ -957,7 +962,7 @@ impl Parser<'_> {
         if self.eat_token(&Token::Bang) {
             // ISO 16.8: `labelExpressionNegation : EXCLAMATION_MARK labelExpression`, so the
             // operand is a label expression and `!!A` is legal.
-            let inner = self.parse_label_not()?;
+            let inner = self.recurse(Self::parse_label_not)?;
             Ok(LabelExpr::Not(Box::new(inner)))
         } else {
             self.parse_label_primary()
@@ -970,7 +975,7 @@ impl Parser<'_> {
             return Ok(LabelExpr::Wildcard);
         }
         if self.eat_token(&Token::LParen) {
-            let expr = self.parse_label_expr()?;
+            let expr = self.recurse(Self::parse_label_expr)?;
             self.expect_token(&Token::RParen)?;
             return Ok(expr);
         }
@@ -1267,49 +1272,56 @@ impl Parser<'_> {
 
         // Check for union or multiset alternation.
         if self.at_token(&Token::Pipe) {
-            let mut left = first;
-            while self.eat_token(&Token::Pipe) {
-                let right = self.parse_simplified_term()?;
-                left = SimplifiedContents::Union(Box::new(left), Box::new(right));
-            }
-            return Ok(left);
+            return self.parse_simplified_chain(first, &Token::Pipe, SimplifiedContents::Union);
         }
-        if self.at_token(&Token::MultisetAlt) {
-            let mut left = first;
-            while self.eat_token(&Token::MultisetAlt) {
-                let right = self.parse_simplified_term()?;
-                left = SimplifiedContents::MultisetAlternation(Box::new(left), Box::new(right));
-            }
-            return Ok(left);
-        }
+        self.parse_simplified_chain(
+            first,
+            &Token::MultisetAlt,
+            SimplifiedContents::MultisetAlternation,
+        )
+    }
 
-        Ok(first)
+    /// Parses the rest of `first separator term separator term …` as a tree that stays low.
+    fn parse_simplified_chain(
+        &mut self,
+        first: SimplifiedContents,
+        separator: &Token,
+        join: impl Fn(Box<SimplifiedContents>, Box<SimplifiedContents>) -> SimplifiedContents,
+    ) -> Result<SimplifiedContents, GqlError> {
+        let mut terms = vec![first];
+        while self.eat_token(separator) {
+            terms.push(self.parse_simplified_term()?);
+        }
+        self.joined_simplified(terms, join)
+    }
+
+    fn joined_simplified(
+        &self,
+        terms: Vec<SimplifiedContents>,
+        join: impl Fn(Box<SimplifiedContents>, Box<SimplifiedContents>) -> SimplifiedContents,
+    ) -> Result<SimplifiedContents, GqlError> {
+        balanced(terms, |left, right| join(Box::new(left), Box::new(right)))
+            .ok_or_else(|| self.error("expected a label"))
     }
 
     /// Concatenation: juxtaposition of factorLows.
     /// A new term starts when we see a token that can begin a simplified
     /// primary (identifier, `!`, `(`, `%`, direction-override tokens).
     fn parse_simplified_term(&mut self) -> Result<SimplifiedContents, GqlError> {
-        let mut left = self.parse_simplified_factor_low()?;
-
+        let mut factors = vec![self.parse_simplified_factor_low()?];
         while self.at_simplified_primary_start() {
-            let right = self.parse_simplified_factor_low()?;
-            left = SimplifiedContents::Concatenation(Box::new(left), Box::new(right));
+            factors.push(self.parse_simplified_factor_low()?);
         }
-
-        Ok(left)
+        self.joined_simplified(factors, SimplifiedContents::Concatenation)
     }
 
     /// Conjunction: `factorHigh (& factorHigh)*`.
     fn parse_simplified_factor_low(&mut self) -> Result<SimplifiedContents, GqlError> {
-        let mut left = self.parse_simplified_factor_high()?;
-
+        let mut factors = vec![self.parse_simplified_factor_high()?];
         while self.eat_token(&Token::Ampersand) {
-            let right = self.parse_simplified_factor_high()?;
-            left = SimplifiedContents::Conjunction(Box::new(left), Box::new(right));
+            factors.push(self.parse_simplified_factor_high()?);
         }
-
-        Ok(left)
+        self.joined_simplified(factors, SimplifiedContents::Conjunction)
     }
 
     /// Quantified: `tertiary [quantifier | ?]`.
@@ -1417,7 +1429,7 @@ impl Parser<'_> {
             return Ok(SimplifiedContents::Label(LabelExpr::Wildcard));
         }
         if self.eat_token(&Token::LParen) {
-            let inner = self.parse_simplified_contents()?;
+            let inner = self.recurse(Self::parse_simplified_contents)?;
             self.expect_token(&Token::RParen)?;
             return Ok(SimplifiedContents::Group(Box::new(inner)));
         }

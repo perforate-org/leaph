@@ -1,4 +1,4 @@
-use rapidhash::RapidHashSet;
+use rapidhash::{RapidHashMap, RapidHashSet};
 
 use crate::plan::{PlanAnnotations, PlanOp};
 
@@ -10,7 +10,7 @@ use super::vars::collect_variables_ref;
 pub fn apply_filter_pushdown(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnotations) {
     // Build variable availability by position: which variables are produced
     // by ops[0..=i].
-    let var_sets = produced_vars_by_position(ops);
+    let produced = ProducedVars::of(ops);
 
     // Collect PropertyFilter indices and check if they can be moved earlier.
     let mut moves: Vec<(usize, usize)> = Vec::new(); // (from, to)
@@ -26,9 +26,7 @@ pub fn apply_filter_pushdown(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnota
             }
 
             // Find the earliest position where all referenced vars are available.
-            let earliest = (0..var_sets.len())
-                .find(|&i| var_sets.contains_all(i, &referenced))
-                .unwrap_or(idx);
+            let earliest = produced.earliest(&referenced).unwrap_or(idx);
 
             // +1 because we want to place after the op that produces the last var.
             let mut target = earliest + 1;
@@ -77,18 +75,6 @@ pub fn apply_filter_pushdown(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnota
     *ops = out;
 
     annotations.optimizer.filter_pushdown_stages = moves.iter().map(|(_, to)| *to).collect();
-}
-
-/// Compute which variables are available after each op in the plan.
-/// Uses a single cumulative `RapidHashSet` and shares it via `Arc` to avoid cloning.
-fn produced_vars_by_position(ops: &[PlanOp]) -> ProducedVars {
-    let mut pv = ProducedVars::new(ops.len());
-    let mut current = RapidHashSet::default();
-    for op in ops {
-        add_produced_vars(op, &mut current);
-        pv.push_snapshot(&current);
-    }
-    pv
 }
 
 /// Adds the variables `op` binds to `current`, the ones bound before it.
@@ -207,20 +193,11 @@ pub(crate) fn add_produced_vars(op: &PlanOp, current: &mut RapidHashSet<String>)
             sub_plan: Some(sub_ops),
             ..
         } => {
-            let sub_pv = produced_vars_by_position(sub_ops);
-            if let Some(last) = sub_pv.last() {
-                current.extend(last.iter().cloned());
-            }
+            current.extend(ProducedVars::of(sub_ops).into_last());
         }
         PlanOp::HashJoin { left, right, .. } | PlanOp::CartesianProduct { left, right } => {
-            let left_pv = produced_vars_by_position(left);
-            let right_pv = produced_vars_by_position(right);
-            if let Some(l) = left_pv.last() {
-                current.extend(l.iter().cloned());
-            }
-            if let Some(r) = right_pv.last() {
-                current.extend(r.iter().cloned());
-            }
+            current.extend(ProducedVars::of(left).into_last());
+            current.extend(ProducedVars::of(right).into_last());
         }
         PlanOp::WorstCaseOptimalJoin { variables, edges } => {
             for v in variables {
@@ -249,58 +226,61 @@ pub(crate) fn add_produced_vars(op: &PlanOp, current: &mut RapidHashSet<String>)
     }
 }
 
-/// Compact representation of per-position variable sets.
-/// Stores a flat Vec of variable names with index boundaries to avoid
-/// cloning BTreeSet/HashSet at every position.
+/// Where each variable of a plan becomes available, in space linear in the plan.
 struct ProducedVars {
-    /// All variable names, concatenated.
-    vars: Vec<String>,
-    /// `boundaries[i]` is the end index in `vars` for position `i`.
-    /// Position `i` has variables `vars[start..boundaries[i]]`
-    /// where `start = if i == 0 { 0 } else { boundaries[i-1] }`.
-    boundaries: Vec<usize>,
+    /// The stretches that a `Materialize` begins, and the one before the first. A variable stays
+    /// available up to the end of its stretch.
+    stretches: Vec<Stretch>,
+}
+
+/// Ops between two `Materialize`, the first of which is one unless the plan begins here.
+#[derive(Default)]
+struct Stretch {
+    /// The position of the first op.
+    start: usize,
+    /// The position of the op that first binds each variable.
+    bound_at: RapidHashMap<String, usize>,
 }
 
 impl ProducedVars {
-    fn new(capacity: usize) -> Self {
-        Self {
-            vars: Vec::with_capacity(capacity * 4),
-            boundaries: Vec::with_capacity(capacity),
+    fn of(ops: &[PlanOp]) -> Self {
+        let mut stretches = Vec::new();
+        let mut stretch = Stretch::default();
+        for (position, op) in ops.iter().enumerate() {
+            if position > 0 && matches!(op, PlanOp::Materialize { .. }) {
+                let next = Stretch {
+                    start: position,
+                    ..Stretch::default()
+                };
+                stretches.push(std::mem::replace(&mut stretch, next));
+            }
+            let mut bound = RapidHashSet::default();
+            add_produced_vars(op, &mut bound);
+            for variable in bound {
+                stretch.bound_at.entry(variable).or_insert(position);
+            }
         }
-    }
-
-    /// Snapshot the current cumulative set at this position.
-    fn push_snapshot(&mut self, current: &RapidHashSet<String>) {
-        // Append all variables in the cumulative set.
-        for v in current {
-            self.vars.push(v.clone());
+        if !ops.is_empty() {
+            stretches.push(stretch);
         }
-        self.boundaries.push(self.vars.len());
+        Self { stretches }
     }
 
-    /// Get the variable set at position `i`.
-    fn at(&self, i: usize) -> &[String] {
-        let start = if i == 0 { 0 } else { self.boundaries[i - 1] };
-        let end = self.boundaries[i];
-        &self.vars[start..end]
+    /// The first position after whose op all of `vars` are available.
+    fn earliest(&self, vars: &RapidHashSet<String>) -> Option<usize> {
+        self.stretches.iter().find_map(|stretch| {
+            vars.iter().try_fold(stretch.start, |latest, variable| {
+                let at = stretch.bound_at.get(variable)?;
+                Some(latest.max(*at))
+            })
+        })
     }
 
-    /// Check if all given variables are available at position `i`.
-    fn contains_all(&self, i: usize, vars: &RapidHashSet<String>) -> bool {
-        let slice = self.at(i);
-        vars.iter().all(|v| slice.iter().any(|s| s == v))
-    }
-
-    fn last(&self) -> Option<&[String]> {
-        if self.boundaries.is_empty() {
-            None
-        } else {
-            Some(self.at(self.boundaries.len() - 1))
-        }
-    }
-
-    fn len(&self) -> usize {
-        self.boundaries.len()
+    /// The variables available after the last op.
+    fn into_last(self) -> impl Iterator<Item = String> {
+        let last = self.stretches.into_iter().next_back();
+        last.into_iter()
+            .flat_map(|stretch| stretch.bound_at.into_keys())
     }
 }
 

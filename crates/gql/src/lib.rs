@@ -100,6 +100,7 @@ pub use leaph_gql_keywords::dialect;
 pub use leaph_gql_macros::define_gql_extension as gql_extension;
 
 pub mod ast;
+pub mod chain;
 pub mod error;
 pub mod extensions;
 #[cfg(feature = "format")]
