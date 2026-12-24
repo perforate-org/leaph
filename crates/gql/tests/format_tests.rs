@@ -932,6 +932,16 @@ fn graph_type_sources_keep_their_spelling() {
     );
 }
 
+#[cfg(feature = "gleaph")]
+#[test]
+fn a_duration_of_months_and_seconds_is_a_type_of_its_own() {
+    use leaph_gql::ast::ValueType;
+    let read = leaph_gql::parser::parse_value_type("DURATION").unwrap();
+    assert_eq!(read, ValueType::Duration);
+    let printed = leaph_gql::format::format_value_type(&read, &FormatOptions::default());
+    assert_eq!(printed.unwrap(), "DURATION");
+}
+
 #[test]
 fn a_type_or_an_expression_on_its_own_reads_back_as_itself() {
     let options = FormatOptions::default();

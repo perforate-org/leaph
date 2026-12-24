@@ -401,8 +401,10 @@ impl Parser<'_> {
             Err(self.unsupported(Construct::With))
         } else if self.is_any(&["values", "table"]) || self.is_symbol(Symbol::Open) {
             Err(self.unsupported(Construct::QueryBody))
-        } else {
+        } else if self.is_any(STATEMENTS) {
             Err(self.unsupported(Construct::Statement))
+        } else {
+            Err(self.error("a statement"))
         }
     }
 
@@ -1625,6 +1627,52 @@ fn value_type(text: &str) -> Result<ValueType, GqlError> {
     }
     leaph_gql::parser::parse_value_type(gql_type(text))
 }
+
+/// What begins the statements of PostgreSQL that are not read as one of a graph.
+const STATEMENTS: &[&str] = &[
+    "abort",
+    "analyze",
+    "begin",
+    "call",
+    "checkpoint",
+    "close",
+    "cluster",
+    "comment",
+    "commit",
+    "copy",
+    "deallocate",
+    "declare",
+    "discard",
+    "do",
+    "end",
+    "execute",
+    "explain",
+    "fetch",
+    "grant",
+    "import",
+    "listen",
+    "load",
+    "lock",
+    "merge",
+    "move",
+    "notify",
+    "prepare",
+    "reassign",
+    "refresh",
+    "reindex",
+    "release",
+    "reset",
+    "revoke",
+    "rollback",
+    "savepoint",
+    "security",
+    "set",
+    "show",
+    "start",
+    "truncate",
+    "unlisten",
+    "vacuum",
+];
 
 /// Names of types that a text may come after, which is then of the type.
 const TYPED: &[&str] = &[
