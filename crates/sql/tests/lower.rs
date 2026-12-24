@@ -8,7 +8,7 @@
 use leaph_gql::ast::{ExprKind, Keyword, SimpleQueryStatement, Statement, ValueType};
 use leaph_gql::type_check::{NoSchema, PropertySchema};
 use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema, explain_plan};
-use leaph_sql::{Construct, Effect, Lowered, SqlError};
+use leaph_sql::{Construct, Effect, Lowered, Parsed, Setting, SqlError};
 
 /// `person(name, age, email, city)`; every other label is undeclared.
 struct People;
@@ -874,7 +874,7 @@ fn an_edge_label_that_nothing_declares_has_any_column() {
 
 #[test]
 fn a_statement_says_what_it_is_for_before_its_names_mean_anything() {
-    let parsed = |sql: &str| leaph_sql::Parsed::of(sql).unwrap();
+    let parsed = |sql: &str| Parsed::of(sql).unwrap();
     for (sql, effect) in [
         ("SELECT name FROM nobody", Effect::Reads),
         ("INSERT INTO nobody (name) VALUES ('ann')", Effect::Writes),
@@ -1218,7 +1218,7 @@ fn edge_rows_are_returned_with_their_endpoints() {
 #[test]
 fn a_change_by_row_ends_in_a_row_for_each() {
     let by_row = |sql: &str, gql: &str| {
-        let parsed = leaph_sql::Parsed::of(sql).unwrap().by_row();
+        let parsed = Parsed::of(sql).unwrap().by_row();
         let Lowered::Gql { statement, columns } = parsed.lower(&People).unwrap() else {
             panic!("{sql} declares something");
         };
@@ -1262,7 +1262,7 @@ fn a_statement_says_what_it_does_and_whether_it_answers_with_rows() {
         ("ALTER TABLE t ADD COLUMN b TEXT", "ALTER TABLE", false),
         ("DROP TABLE t", "DROP TABLE", false),
     ] {
-        let parsed = leaph_sql::Parsed::of(sql).unwrap();
+        let parsed = Parsed::of(sql).unwrap();
         assert_eq!(parsed.verb().to_string(), verb, "{sql}");
         assert_eq!(parsed.returns(), returns, "{sql}");
     }
@@ -1455,5 +1455,64 @@ fn a_date_with_an_interval_is_a_timestamp() {
         let sql = format!("SELECT name FROM event e WHERE {condition}");
         let plan = format!("{:?}", leaph_sql::to_gql(&sql, &Events).unwrap());
         assert!(!plan.contains("Cast"), "{condition}");
+    }
+}
+
+#[test]
+fn the_session_and_the_clock_are_asked() {
+    let shape = |sql: &str| {
+        let shape = Parsed::of(sql).unwrap().shape(&NoSchema).unwrap();
+        assert!(shape.parameters.is_empty(), "{sql}");
+        shape.columns
+    };
+    let typed = |sql: &str| {
+        let columns = shape(sql);
+        let shown = columns.iter().map(|(name, one)| {
+            let one = format!("{one:?}");
+            let end = one.find([' ', ')']).unwrap_or(one.len());
+            format!("{name}: {}", &one[..end])
+        });
+        shown.collect::<Vec<_>>().join(", ")
+    };
+    assert_eq!(
+        typed("SELECT pg_catalog.version(), current_database(), current_catalog, current_schema"),
+        "version: Scalar(String, current_database: Scalar(String, \
+         current_catalog: Scalar(String, current_schema: Scalar(String",
+    );
+    assert_eq!(
+        typed("SELECT current_schema(), current_user, session_user, current_role, user"),
+        "current_schema: Scalar(String, current_user: Scalar(String, \
+         session_user: Scalar(String, current_role: Scalar(String, user: Scalar(String",
+    );
+    assert_eq!(
+        typed("SELECT now(), current_timestamp, localtimestamp, current_date"),
+        "now: Scalar(ZonedDateTime, current_timestamp: Scalar(ZonedDateTime, \
+         localtimestamp: Scalar(Timestamp, current_date: Scalar(Date",
+    );
+    assert_eq!(
+        typed("SELECT current_time, localtime"),
+        "current_time: Scalar(ZonedTime, localtime: Scalar(LocalTime",
+    );
+    let plan = |sql: &str| format!("{:?}", leaph_sql::to_gql(sql, &NoSchema).unwrap());
+    for setting in Setting::ALL {
+        let all = plan("SELECT version(), current_database(), current_schema()");
+        assert!(all.contains(setting.parameter()), "{setting:?}");
+    }
+    let since = |day: &str| plan(&format!("SELECT x FROM t WHERE now() > {day}"));
+    assert_eq!(
+        since("'2026-01-02'"),
+        since("'2026-01-02 00:00:00'::timestamptz")
+    );
+    // A column of such a name is quoted, or is of a table.
+    for column in ["\"user\"", "t.user"] {
+        let sql = format!("SELECT {column} FROM t");
+        assert!(!plan(&sql).contains("SessionUser"), "{column}");
+    }
+    for refused in [
+        "SELECT now(1)",
+        "SELECT other.version()",
+        "SELECT current_timestamp(3)",
+    ] {
+        assert!(leaph_sql::to_gql(refused, &NoSchema).is_err(), "{refused}");
     }
 }

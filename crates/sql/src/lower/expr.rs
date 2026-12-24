@@ -1,7 +1,9 @@
 //! SQL value expressions as GQL expressions.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{AggregateFunc, BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
+use leaph_gql::ast::{
+    AggregateFunc, BinaryOp, CmpOp, Expr, ExprKind, Keyword, ValueType, WhenClause,
+};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_temporal_vt;
 
@@ -9,6 +11,7 @@ use super::subquery::Subqueries;
 use super::table::Table;
 use crate::error::{Construct, SqlError};
 use crate::literal;
+use crate::session::Setting;
 use crate::syntax::ast as sql;
 
 /// The name of an element of a list in the predicate on it. It is never free in an expression that
@@ -332,6 +335,15 @@ impl<'a> Scope<'a> {
                 (by == ValueType::Duration && (is_temporal_vt(&when) || when == by))
                     .then(|| moved(when))
             }
+            sql::ExprKind::Function(function) => {
+                let Some(Called::Scalar(Scalar::Said(say))) = Called::named(&function.name) else {
+                    return None;
+                };
+                match say() {
+                    ExprKind::Cast { target, .. } => Some(target),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -473,6 +485,8 @@ enum Scalar {
     Coalesce,
     /// `nullif(value, value)`
     NullIf,
+    /// What the session or the clock says.
+    Said(fn() -> ExprKind),
     /// A function of one number.
     Unary(fn(Box<Expr>) -> ExprKind),
     /// A function of two numbers.
@@ -492,6 +506,31 @@ impl Called {
             "lower" => Self::Scalar(Scalar::Lower),
             "coalesce" => Self::Scalar(Scalar::Coalesce),
             "nullif" => Self::Scalar(Scalar::NullIf),
+            "version" => Self::Scalar(Scalar::Said(|| setting(Setting::Version))),
+            "current_database" | "current_catalog" => {
+                Self::Scalar(Scalar::Said(|| setting(Setting::Database)))
+            }
+            "current_schema" => Self::Scalar(Scalar::Said(|| setting(Setting::Schema))),
+            "current_user" | "current_role" | "session_user" | "user" => {
+                Self::Scalar(Scalar::Said(|| ExprKind::SessionUser))
+            }
+            "now" | "current_timestamp" | "transaction_timestamp" => {
+                Self::Scalar(Scalar::Said(|| {
+                    said(ExprKind::CurrentTimestamp, zoned_datetime())
+                }))
+            }
+            "localtimestamp" => Self::Scalar(Scalar::Said(|| {
+                said(ExprKind::CurrentLocalTimestamp, ValueType::Timestamp)
+            })),
+            "current_date" => Self::Scalar(Scalar::Said(|| {
+                said(ExprKind::CurrentDate, ValueType::Date)
+            })),
+            "current_time" => {
+                Self::Scalar(Scalar::Said(|| said(ExprKind::CurrentTime, zoned_time())))
+            }
+            "localtime" => Self::Scalar(Scalar::Said(|| {
+                said(ExprKind::CurrentLocalTime, local_time())
+            })),
             "abs" => Self::Scalar(Scalar::Unary(ExprKind::Abs)),
             "ceil" | "ceiling" => Self::Scalar(Scalar::Unary(ExprKind::Ceil)),
             "floor" => Self::Scalar(Scalar::Unary(ExprKind::Floor)),
@@ -511,6 +550,7 @@ impl Scalar {
     fn apply(self, values: Vec<Expr>) -> Option<ExprKind> {
         match self {
             Self::Coalesce if !values.is_empty() => Some(ExprKind::Coalesce(values)),
+            Self::Said(say) => values.is_empty().then(say),
             Self::Coalesce => None,
             Self::Upper | Self::Lower | Self::NullIf | Self::Unary(_) | Self::Binary(_) => {
                 let mut values = values.into_iter();
@@ -599,4 +639,42 @@ fn midnight(date: Expr) -> Expr {
         expr: Box::new(date),
         target: ValueType::Timestamp,
     })
+}
+
+/// `kind`, which the clock or the session says, as SQL has it: a `target`.
+fn said(kind: ExprKind, target: ValueType) -> ExprKind {
+    ExprKind::Cast {
+        expr: Box::new(Expr::new(kind)),
+        target,
+    }
+}
+
+/// What the host says of `setting`.
+fn setting(setting: Setting) -> ExprKind {
+    let text = ValueType::String {
+        min_length: None,
+        max_length: None,
+    };
+    said(ExprKind::Parameter(setting.parameter().to_owned()), text)
+}
+
+/// `TIMESTAMP WITH TIME ZONE`
+fn zoned_datetime() -> ValueType {
+    ValueType::ZonedDateTime {
+        keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+    }
+}
+
+/// `TIME WITH TIME ZONE`
+fn zoned_time() -> ValueType {
+    ValueType::ZonedTime {
+        keyword: Keyword::new("TIME WITH TIME ZONE"),
+    }
+}
+
+/// `TIME WITHOUT TIME ZONE`
+fn local_time() -> ValueType {
+    ValueType::LocalTime {
+        keyword: Keyword::new("TIME WITHOUT TIME ZONE"),
+    }
 }
