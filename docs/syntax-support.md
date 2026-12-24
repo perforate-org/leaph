@@ -95,6 +95,10 @@ rule at run time, so a plan that bypasses validation cannot overwrite a binding 
 reads only the incoming working record, not an earlier item of the same list (§14.7 SR 7): write
 `LET x = n.k + 1 LET y = x * 2`, not `LET x = n.k + 1, y = x * 2`.
 
+`INSERT` binds the variables it names, for the rest of the statement and for the one after `NEXT`. A node variable that
+is bound already, by the same `INSERT` too, is that node: it may not be given labels or properties
+again. An edge is always new, so its variable may not be bound.
+
 ## Not supported
 
 - **Plan-rejected:** path modes `SIMPLE`/`ACYCLIC`, `TRAIL` on a shortest-path search or written
@@ -110,7 +114,7 @@ reads only the incoming working record, not an earlier item of the same list (§
   Gleaph procedures (inline `CALL { ... }` runs); edge-property aggregates over a variable-length
   edge group.
 - **Parse errors** (valid ISO the parser does not accept yet, each a `Parse::Err` ledger row): bare
-  `{ ... }` blocks and juxtaposed statements without `NEXT`; `OPTIONAL { ... }`; `RETURN *` with
+  `{ ... }` blocks; `OPTIONAL { ... }`; `RETURN *` with
   `ORDER BY`/`GROUP BY`/`LIMIT`; `NEXT` chains inside procedure bodies; several graph-type element
   forms (`NODE TYPE`, `IMPLIES`, multi-label edge endpoints); `TABLE`/closed reference types and
   `PROPERTY VALUE`; relative catalog references (`../s/g`); `VARIABLE` object expressions;

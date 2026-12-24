@@ -130,7 +130,7 @@ fn build_composite_plan_from_branch_kinds_and_options(
 
     let mut plan = build_plan_core(
         &composite.left,
-        &branch_kinds[0],
+        (&branch_kinds[0]).into(),
         schema,
         options,
         &crate::planner::SeededBindings::default(),
@@ -139,7 +139,7 @@ fn build_composite_plan_from_branch_kinds_and_options(
     for (i, (set_op, right_query)) in composite.rest.iter().enumerate() {
         let right_plan = build_plan_core(
             right_query,
-            &branch_kinds[1 + i],
+            (&branch_kinds[1 + i]).into(),
             schema,
             options,
             &crate::planner::SeededBindings::default(),
@@ -163,7 +163,7 @@ fn build_composite_plan_from_branch_kinds(
 
     let mut plan = build_plan_core(
         &composite.left,
-        &branch_kinds[0],
+        (&branch_kinds[0]).into(),
         schema,
         PlanBuildOptions {
             stats,
@@ -175,7 +175,7 @@ fn build_composite_plan_from_branch_kinds(
     for (i, (set_op, right_query)) in composite.rest.iter().enumerate() {
         let right_plan = build_plan_core(
             right_query,
-            &branch_kinds[1 + i],
+            (&branch_kinds[1 + i]).into(),
             schema,
             PlanBuildOptions {
                 stats,

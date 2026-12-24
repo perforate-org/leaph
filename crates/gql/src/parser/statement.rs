@@ -176,25 +176,12 @@ impl Parser<'_> {
             ));
         }
 
-        // Data modification statements.
-        if self.at_keyword("INSERT") {
-            return Ok(Statement::Insert(self.parse_insert_statement()?));
-        }
-        if self.at_keyword("SET") {
-            return Ok(Statement::Set(self.parse_set_statement()?));
-        }
-        if self.at_keyword("REMOVE") {
-            return Ok(Statement::Remove(self.parse_remove_statement()?));
-        }
-        if self.at_keyword("DELETE") || self.at_keyword("DETACH") || self.at_keyword("NODETACH") {
-            return Ok(Statement::Delete(self.parse_delete_statement()?));
-        }
-
         // Otherwise it is a query statement (composite query expression).
         // This includes CALL / OPTIONAL CALL, MATCH / OPTIONAL MATCH, etc.
-        // which are parsed as simple query statement parts of a linear query.
+        // which are parsed as simple query statement parts of a linear query,
+        // and a data modification that more of a linear query follows.
         let cqe = self.parse_composite_query_expr()?;
-        Ok(Statement::Query(Box::new(cqe)))
+        Ok(statement_of(cqe))
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -3516,4 +3503,24 @@ mod grant_feature_boundary_tests {
     fn standard_gql_still_parses_without_gleaph_feature() {
         parser::parse("MATCH (n:Person) RETURN n").expect("standard GQL parses");
     }
+}
+
+/// The statement that `query` is: a data modification that stands alone is one of its own kind.
+fn statement_of(mut query: CompositeQueryExpr) -> Statement {
+    let linear = &mut query.left;
+    let is_alone = query.rest.is_empty()
+        && linear.at_schema.is_none()
+        && linear.prefix_bindings.is_empty()
+        && linear.result.is_none()
+        && linear.parts.len() == 1;
+    if is_alone {
+        match linear.parts.pop() {
+            Some(SimpleQueryStatement::Insert(insert)) => return Statement::Insert(insert),
+            Some(SimpleQueryStatement::Set(set)) => return Statement::Set(set),
+            Some(SimpleQueryStatement::Remove(remove)) => return Statement::Remove(remove),
+            Some(SimpleQueryStatement::Delete(delete)) => return Statement::Delete(delete),
+            part => linear.parts.extend(part),
+        }
+    }
+    Statement::Query(Box::new(query))
 }

@@ -510,7 +510,7 @@ pub fn build_plan_with_schema_and_options(
         infer_linear_query_binding_kinds_and_warnings_with_schema(query, schema);
     let mut plan = build_plan_core(
         query,
-        &binding_kinds,
+        (&binding_kinds).into(),
         schema,
         options,
         &SeededBindings::default(),
@@ -536,7 +536,7 @@ pub fn build_plan_with_schema(
         infer_linear_query_binding_kinds_and_warnings_with_schema(query, schema);
     let mut plan = build_plan_core(
         query,
-        &binding_kinds,
+        (&binding_kinds).into(),
         schema,
         PlanBuildOptions {
             stats,
@@ -663,7 +663,11 @@ pub(crate) fn build_plan_with_binding_kinds_and_options_seeded(
         Some(seed) => infer_linear_query_binding_kinds_with_seed(query, schema, seed),
         None => infer_linear_query_binding_kinds_with_schema(query, schema),
     };
-    let plan = build_plan_core(query, &binding_kinds, schema, options, seeded)?;
+    let kinds = QueryKinds {
+        begun: seed_binding_kinds,
+        all: &binding_kinds,
+    };
+    let plan = build_plan_core(query, kinds, schema, options, seeded)?;
     validate_plan(plan)
 }
 
@@ -677,9 +681,13 @@ fn build_plan_with_binding_kinds(
         Some(seed) => infer_linear_query_binding_kinds_with_seed(query, schema, seed),
         None => infer_linear_query_binding_kinds_with_schema(query, schema),
     };
+    let kinds = QueryKinds {
+        begun: seed_binding_kinds,
+        all: &binding_kinds,
+    };
     build_plan_core(
         query,
-        &binding_kinds,
+        kinds,
         schema,
         PlanBuildOptions {
             stats,
@@ -702,9 +710,45 @@ pub(crate) struct SeededBindings {
     pub optional: BTreeSet<String>,
 }
 
+/// The kinds of a query's variables.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct QueryKinds<'a> {
+    /// Those of the names its rows begin with, if any.
+    begun: Option<&'a BTreeMap<String, BindingKind>>,
+    /// Those of every name in it.
+    all: &'a BTreeMap<String, BindingKind>,
+}
+
+impl<'a> From<&'a BTreeMap<String, BindingKind>> for QueryKinds<'a> {
+    /// Those of a query whose rows begin with nothing.
+    fn from(all: &'a BTreeMap<String, BindingKind>) -> Self {
+        Self { begun: None, all }
+    }
+}
+
+impl QueryKinds<'_> {
+    /// Those of the names bound when part `stage` of `query` begins.
+    fn before(
+        self,
+        query: &LinearQueryStatement,
+        stage: usize,
+        schema: &dyn PropertySchema,
+    ) -> BTreeMap<String, BindingKind> {
+        let before = LinearQueryStatement {
+            span: query.span,
+            at_schema: query.at_schema.clone(),
+            prefix_bindings: query.prefix_bindings.clone(),
+            parts: query.parts.iter().take(stage).cloned().collect(),
+            result: None,
+        };
+        let nothing = BTreeMap::new();
+        infer_linear_query_binding_kinds_with_seed(&before, schema, self.begun.unwrap_or(&nothing))
+    }
+}
+
 fn build_plan_core(
     query: &LinearQueryStatement,
-    binding_kinds: &BTreeMap<String, BindingKind>,
+    kinds: QueryKinds<'_>,
     schema: &dyn PropertySchema,
     options: PlanBuildOptions<'_>,
     seeded: &SeededBindings,
@@ -732,7 +776,7 @@ fn build_plan_core(
     let inputs = PlanInputs {
         stats,
         conditional_candidates: &conditional_candidates,
-        binding_kinds,
+        binding_kinds: kinds.all,
         referenced_vars: &referenced_vars,
         schema,
         options,
@@ -760,10 +804,16 @@ fn build_plan_core(
     };
     // Sequential: process the remaining parts in order.
     for (stage, part) in query.parts.iter().enumerate().skip(sequential_from) {
+        // An insert needs the kinds as they are before it: a name that is bound by then is an
+        // element that exists, any other is a new one, which `kinds.all` has as well.
+        let before = inserts(part).then(|| kinds.before(query, stage, schema));
         plan_simple_statement(
             part,
             stage,
-            inputs,
+            PlanInputs {
+                binding_kinds: before.as_ref().unwrap_or(kinds.all),
+                ..inputs
+            },
             PlanVars {
                 bound: &mut bound_node_vars,
                 optional: &mut optional_node_vars,
@@ -832,6 +882,15 @@ fn build_plan_core(
         output,
         binding_layout,
     })
+}
+
+/// Whether `part` is an insert, in a graph of its own or not.
+fn inserts(part: &SimpleQueryStatement) -> bool {
+    match part {
+        SimpleQueryStatement::Insert(_) => true,
+        SimpleQueryStatement::Focused { body, .. } => body.as_deref().is_some_and(inserts),
+        _ => false,
+    }
 }
 
 fn annotate_use_graph_pushdown(ops: &[PlanOp], annotations: &mut PlanAnnotations) {

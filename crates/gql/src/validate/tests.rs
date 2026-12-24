@@ -1955,7 +1955,8 @@ fn invalid_insert_empty_patterns() {
         graph_name: None,
         patterns: vec![],
     };
-    let err = validate_insert(&ins).unwrap_err();
+    let err =
+        validate_insert(&ins, &mut RapidHashSet::default(), &RapidHashSet::default()).unwrap_err();
     assert!(
         err.to_string()
             .contains("INSERT must have at least one pattern")
@@ -2540,4 +2541,48 @@ fn set_all_properties_requires_a_property_map() {
         "unexpected message: {error}"
     );
     assert!(parse_and_validate("MATCH (n) SET n = { a: 1 }").is_ok());
+}
+
+// ── What an INSERT binds ──
+
+#[test]
+fn an_insert_binds_what_it_inserts() {
+    for text in [
+        "INSERT (a:P) RETURN a",
+        "INSERT (a)-[e:K]->(b) SET e.x = 1, b.y = 2 RETURN *",
+        "MATCH (a) INSERT (a)-[:K]->(b {n: a.n}), (b)-[:K]->(a) RETURN b",
+        "INSERT (a:P) NEXT INSERT (a)-[:K]->(b) NEXT MATCH (c) RETURN a, b, c",
+        "MATCH (a) CALL { INSERT (b) RETURN b } RETURN a, b",
+        "USE g INSERT (a) RETURN a",
+        "INSERT (a) RETURN a UNION ALL MATCH (a) RETURN a",
+    ] {
+        let checked = parse_and_validate(text);
+        assert!(checked.is_ok(), "{text}: {checked:?}");
+    }
+}
+
+#[test]
+fn an_insert_only_names_what_is_bound() {
+    for (text, why) in [
+        ("MATCH (a) INSERT (a:P)", "labels or properties to 'a'"),
+        ("MATCH (a) INSERT (a {x: 1})", "labels or properties to 'a'"),
+        ("INSERT (a:P), (a:Q)", "labels or properties to 'a'"),
+        ("MATCH ()-[e]->() INSERT ()-[e:K]->()", "variable 'e'"),
+        ("INSERT ()-[e:K]->()-[e:K]->()", "variable 'e'"),
+        ("INSERT (a {x: a.y})", "'a' is not in scope"),
+        ("INSERT ()-[:K {x: z}]->()", "'z' is not in scope"),
+        (
+            "INSERT (a) NEXT INSERT (a:P)",
+            "labels or properties to 'a'",
+        ),
+    ] {
+        let error = parse_and_validate(text).expect_err(text).to_string();
+        assert!(error.contains(why), "{text}: {error}");
+    }
+}
+
+#[test]
+fn a_delete_takes_a_variable() {
+    let error = parse_and_validate("MATCH (a) DELETE a.x").expect_err("it is no element");
+    assert!(error.to_string().contains("takes the variable"), "{error}");
 }

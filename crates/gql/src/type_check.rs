@@ -862,9 +862,27 @@ fn inline_procedure_body_type_env<'a>(
     }
 }
 
+/// Checks `ins` and binds what it inserts: a variable bound already names the node it did.
 fn check_insert(env: &mut TypeEnv<'_>, ins: &InsertStatement) {
     for path_pattern in &ins.patterns {
         check_insert_path(env, path_pattern);
+        for element in &path_pattern.elements {
+            let (variable, ty) = match element {
+                InsertElement::Node(node) => {
+                    let info = NodeTypeInfo::from_labels(node.labels.clone());
+                    (&node.variable, Type::Node(info))
+                }
+                InsertElement::Edge(edge) => {
+                    let info = EdgeTypeInfo::from_label(edge.labels.first().cloned());
+                    (&edge.variable, Type::Edge(info))
+                }
+            };
+            if let Some(variable) = variable
+                && !env.bindings.contains_key(variable)
+            {
+                env.bind(variable.clone(), ty);
+            }
+        }
     }
 }
 

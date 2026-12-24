@@ -123,7 +123,7 @@ fn validate_statement_with_scope(
         Statement::AlterGraphType(alter) => validate_drop_name(alter.target.name(), "ALTER GRAPH"),
 
         // — DML (§13) —
-        Statement::Insert(ins) => validate_insert(ins),
+        Statement::Insert(ins) => validate_insert(ins, &mut scope.clone(), graph_scope),
         Statement::Set(set) => validate_set_items(&set.items),
         Statement::Remove(rem) => validate_remove_items(&rem.items),
         Statement::Delete(del) => validate_delete(del),
@@ -148,8 +148,13 @@ fn statement_result_scopes(
         // A top-level data-modifying statement consumes the current binding table but
         // does not replace it. This is the statement-block equivalent of inline DML
         // in a linear query, and lets a following `NEXT CALL` use the matched graph
-        // element that the DML just updated.
-        Statement::Insert(_) | Statement::Set(_) | Statement::Remove(_) | Statement::Delete(_) => {
+        // element that the DML just updated. An INSERT adds what it inserted.
+        Statement::Insert(insert) => {
+            let mut scope = scope.clone();
+            scope.extend(insert.variables().cloned());
+            Ok((scope, graph_scope.clone()))
+        }
+        Statement::Set(_) | Statement::Remove(_) | Statement::Delete(_) => {
             Ok((scope.clone(), graph_scope.clone()))
         }
         _ => Ok((RapidHashSet::default(), RapidHashSet::default())),
