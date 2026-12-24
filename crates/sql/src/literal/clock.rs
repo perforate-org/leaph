@@ -1,0 +1,131 @@
+//! Dates and times as PostgreSQL reads them: the seconds may be missing, a zone may be of hours
+//! alone, a date alone is its midnight, and a type without a zone or a time passes over one.
+
+use leaph_gql::ast::ValueType;
+
+/// `spelt` as GQL spells a `declared`, a type of dates and times, unless it does already.
+pub(super) fn read(spelt: &str, declared: &ValueType) -> Option<String> {
+    let trimmed = spelt.trim();
+    let (date, time) = match trimmed.split_once(['T', 't', ' ']) {
+        Some((date, time)) if !date.contains(':') => (Some(date), Some(time)),
+        None if !trimmed.contains(':') => (Some(trimmed), None),
+        _ => (None, Some(trimmed)),
+    };
+    let midnight = "00:00:00";
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the caller names the types of dates and times"
+    )]
+    let read = match declared {
+        ValueType::Date => date?.to_owned(),
+        ValueType::Time | ValueType::LocalTime { .. } => Zoned::of(time?).seconds(),
+        ValueType::ZonedTime { .. } => Zoned::of(time?).whole(),
+        ValueType::LocalDateTime { .. } | ValueType::Timestamp => {
+            let time = Zoned::of(time.unwrap_or(midnight)).seconds();
+            format!("{} {time}", date?)
+        }
+        ValueType::DateTime | ValueType::ZonedDateTime { .. } => {
+            let time = Zoned::of(time.unwrap_or(midnight)).whole();
+            format!("{} {time}", date?)
+        }
+        _ => return None,
+    };
+    (read != spelt).then_some(read)
+}
+
+/// A time of day and the zone that follows it, which may be empty.
+#[derive(Clone, Copy)]
+struct Zoned<'a> {
+    time: &'a str,
+    zone: &'a str,
+}
+
+impl<'a> Zoned<'a> {
+    fn of(spelt: &'a str) -> Self {
+        let end = spelt.find(['Z', 'z', '+', '-']).unwrap_or(spelt.len());
+        let (time, zone) = spelt.split_at_checked(end).unwrap_or((spelt, ""));
+        Self {
+            time: time.trim(),
+            zone,
+        }
+    }
+
+    /// The time alone, with its seconds.
+    fn seconds(self) -> String {
+        let time = self.time;
+        if time.matches(':').count() == 1 {
+            format!("{time}:00")
+        } else {
+            time.to_owned()
+        }
+    }
+
+    /// The time and its zone, with the minutes of that.
+    fn whole(self) -> String {
+        let (time, zone) = (self.seconds(), self.zone);
+        match (zone.len(), zone.split_at_checked(3)) {
+            (3, _) => format!("{time}{zone}:00"),
+            (5, Some((hours, minutes))) => format!("{time}{hours}:{minutes}"),
+            _ => format!("{time}{zone}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read;
+    use leaph_gql::parser::parse_value_type;
+
+    #[test]
+    fn a_text_is_spelt_as_gql_has_it() {
+        for (declared, spelt, whole) in [
+            ("DATE", "2026-01-02 03:04:05+09", "2026-01-02"),
+            ("LOCAL TIME", "03:04", "03:04:00"),
+            ("LOCAL TIME", "2026-01-02 03:04:05.5Z", "03:04:05.5"),
+            ("ZONED TIME", "03:04+09", "03:04:00+09:00"),
+            ("LOCAL DATETIME", "2026-01-02", "2026-01-02 00:00:00"),
+            (
+                "LOCAL DATETIME",
+                "2026-01-02T03:04:05-0330",
+                "2026-01-02 03:04:05",
+            ),
+            ("ZONED DATETIME", "2026-01-02", "2026-01-02 00:00:00"),
+            (
+                "ZONED DATETIME",
+                "2026-01-02 03:04:05-0330",
+                "2026-01-02 03:04:05-03:30",
+            ),
+            (
+                "ZONED DATETIME",
+                "2026-01-02 03:04:05 +09",
+                "2026-01-02 03:04:05+09:00",
+            ),
+            (
+                "ZONED DATETIME",
+                "2026-01-02 03:04z",
+                "2026-01-02 03:04:00z",
+            ),
+        ] {
+            let declared = parse_value_type(declared).unwrap();
+            let read = read(spelt, &declared);
+            assert_eq!(read.as_deref(), Some(whole), "{spelt}");
+        }
+    }
+
+    #[test]
+    fn what_gql_reads_or_nobody_does_is_left() {
+        for (declared, spelt) in [
+            ("DATE", "2026-01-02"),
+            ("DATE", "03:04"),
+            ("LOCAL TIME", "03:04:05"),
+            ("LOCAL TIME", "2026-01-02"),
+            ("ZONED TIME", "2026-01-02"),
+            ("LOCAL DATETIME", "03:04:05"),
+            ("ZONED DATETIME", "03:04:05"),
+            ("ZONED DATETIME", "2026-01-02 03:04:05+09:00"),
+        ] {
+            let kind = parse_value_type(declared).unwrap();
+            assert_eq!(read(spelt, &kind), None, "{spelt} as {declared}");
+        }
+    }
+}

@@ -1303,3 +1303,95 @@ fn an_interval_is_written_in_words_of_postgresql() {
     let kept = leaph_sql::to_gql("INSERT INTO task VALUES ('a', 'P1Y')", &Tasks).unwrap();
     assert!(format!("{kept:?}").contains("P1Y"), "{kept:?}");
 }
+
+/// `event(day, at, cost, tags, name, raw)`, of a type each.
+struct Events;
+
+impl PropertySchema for Events {
+    fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        if labels != ["event"] {
+            return Vec::new();
+        }
+        let columns = [
+            ("day", "DATE"),
+            ("at", "TIMESTAMP WITH TIME ZONE NOT NULL"),
+            ("cost", "DECIMAL(5, 1)"),
+            ("tags", "LIST<INT32>"),
+            ("name", "VARCHAR(3)"),
+            ("raw", "BYTES"),
+        ];
+        let columns = columns.map(|(name, declared)| {
+            let declared = leaph_gql::parser::parse_value_type(declared).unwrap();
+            (name.to_owned(), declared, false)
+        });
+        columns.into()
+    }
+
+    fn node_labels(&self) -> Vec<String> {
+        vec!["event".to_owned()]
+    }
+
+    fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+
+    fn edge_labels(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn a_quoted_literal_is_of_the_type_that_it_is_compared_with() {
+    for (condition, cast) in [
+        ("day = '2026-01-02'", "day = '2026-01-02'::date"),
+        ("'2026-01-02' < e.day", "'2026-01-02'::date < e.day"),
+        (
+            "at > '2026-01-02'",
+            "at > '2026-01-02 00:00:00'::timestamptz",
+        ),
+        (
+            "day IN ('2026-01-02', DATE '2026-01-03')",
+            "day IN ('2026-01-02'::date, '2026-01-03'::date)",
+        ),
+        (
+            "day BETWEEN '2026-01-02' AND '2026-01-03'",
+            "day BETWEEN '2026-01-02'::date AND '2026-01-03'::date",
+        ),
+        ("cost = '1.25'", "cost = '1.25'::decimal"),
+        ("cost::int4 = '1'", "cost::int4 = '1'::int4"),
+        ("(day) = '2026-01-02'", "(day) = '2026-01-02'::date"),
+        (
+            "EXISTS (SELECT 1 FROM event f WHERE f.cost = 1 AND day = '2026-01-02')",
+            "EXISTS (SELECT 1 FROM event f WHERE f.cost = 1 AND day = '2026-01-02'::date)",
+        ),
+    ] {
+        let plan = |condition: &str| {
+            let sql = format!("SELECT name FROM event e WHERE {condition}");
+            let gql = leaph_sql::to_gql(&sql, &Events).unwrap();
+            format!("{gql:?}")
+        };
+        assert_eq!(plan(condition), plan(cast));
+        assert!(plan(condition).contains("Cast"), "{condition}");
+    }
+    // A text is compared whole, and what has no declared type as it is.
+    for condition in ["name = 'abcd'", "name || 'x' = 'abcx'", "_id = '5'"] {
+        let sql = format!("SELECT name FROM event WHERE {condition}");
+        let gql = leaph_sql::to_gql(&sql, &Events).unwrap();
+        assert!(!format!("{gql:?}").contains("Cast"), "{condition}");
+    }
+}
+
+#[test]
+fn a_quoted_literal_is_written_as_its_column_reads_it() {
+    let sql = r"INSERT INTO event (day, at, tags, raw)
+        VALUES ('2026-01-02 03:04', '2026-01-02', '{1,NULL}', '\x01ff')";
+    let gql = format!("{:?}", leaph_sql::to_gql(sql, &Events).unwrap());
+    for written in [
+        r#"Text("2026-01-02")"#,
+        r#"Text("2026-01-02 00:00:00")"#,
+        "List(len=2)",
+        "Bytes(len=2)",
+    ] {
+        assert!(gql.contains(written), "{written} in {gql}");
+    }
+}

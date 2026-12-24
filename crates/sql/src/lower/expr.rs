@@ -1,12 +1,18 @@
 //! SQL value expressions as GQL expressions.
 
-use leaph_gql::ast::{AggregateFunc, CmpOp, Expr, ExprKind, WhenClause};
+use leaph_gql::ast::{AggregateFunc, CmpOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::token::Span;
 
 use super::subquery::Subqueries;
 use super::table::Table;
 use crate::error::{Construct, SqlError};
+use crate::literal;
 use crate::syntax::ast as sql;
+
+/// The name of an element of a list in the predicate on it. It is never free in an expression that
+/// is lowered: one inside it is out of its scope there.
+#[cfg(feature = "cypher")]
+const EACH: &str = "__each";
 
 /// The tables an expression may read columns from.
 #[derive(Clone, Copy)]
@@ -68,19 +74,25 @@ impl<'a> Scope<'a> {
         table: Option<&String>,
         column: &sql::Name,
     ) -> Result<(Expr, String), SqlError> {
+        self.owner(table, column)?.column(column)
+    }
+
+    /// The table that [`Scope::column`] reads `column` from.
+    fn owner(self, table: Option<&String>, column: &sql::Name) -> Result<&'a Table, SqlError> {
         if let Some(table) = table {
-            return self.table(table.clone())?.column(column);
+            return self.table(table.clone());
         }
         let mut candidates = self.tables.iter().filter(|table| table.may_have(column));
         match (candidates.next(), candidates.next()) {
-            (Some(table), None) => table.column(column),
+            (Some(table), None) => Ok(table),
             (Some(_), Some(_)) => Err(SqlError::AmbiguousColumn(column.written.clone())),
             (None, _) => {
-                if let Some(found) = self.outer.and_then(|outer| outer.column(None, column).ok()) {
-                    return Ok(found);
+                let outer = self.outer.and_then(|outer| outer.owner(None, column).ok());
+                if let Some(table) = outer.filter(|table| table.may_have(column)) {
+                    return Ok(table);
                 }
                 match self.tables {
-                    [table] => table.column(column),
+                    [table] => Ok(table),
                     _ => Err(SqlError::NoTable {
                         name: column.written.clone(),
                     }),
@@ -133,11 +145,15 @@ impl<'a> Scope<'a> {
                 value: *value,
                 negated: matches!(negation, sql::Negation::Negated),
             },
+            sql::ExprKind::Array(entries) => {
+                let entries = entries.iter().map(|entry| self.expr(entry));
+                ExprKind::ListLiteral(entries.collect::<Result<_, _>>()?)
+            }
             sql::ExprKind::InList(inner, list, negation) => ExprKind::InList {
                 expr: self.boxed(inner)?,
                 list: list
                     .iter()
-                    .map(|item| self.expr(item))
+                    .map(|item| self.beside(item, inner))
                     .collect::<Result<_, _>>()?,
                 negated: matches!(negation, sql::Negation::Negated),
             },
@@ -147,11 +163,13 @@ impl<'a> Scope<'a> {
                 high,
                 negation,
             } => {
-                let value = self.expr(expr)?;
-                let within = ExprKind::And(
-                    Box::new(compare(value.clone(), CmpOp::Ge, self.expr(low)?)),
-                    Box::new(compare(value, CmpOp::Le, self.expr(high)?)),
-                );
+                let ends = (self.beside(low, expr)?, self.beside(high, expr)?);
+                // Without a list to hold it, what is computed is written twice.
+                #[cfg(not(feature = "cypher"))]
+                if expr.any(&|sql| matches!(sql.kind, sql::ExprKind::Between { .. })) {
+                    return Err(SqlError::unsupported(Construct::Expression, sql.at));
+                }
+                let within = between(self.expr(expr)?, ends);
                 match negation {
                     sql::Negation::Plain => within,
                     sql::Negation::Negated => ExprKind::Not(Box::new(Expr::new(ExprKind::Paren(
@@ -202,7 +220,17 @@ impl<'a> Scope<'a> {
         op: sql::Operator,
         right: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
-        let (left, right) = (self.boxed(left)?, self.boxed(right)?);
+        let (left, right) = match op {
+            sql::Operator::Compare(_) => {
+                let (of_left, of_right) = (self.beside(left, right)?, self.beside(right, left)?);
+                (Box::new(of_left), Box::new(of_right))
+            }
+            sql::Operator::Arithmetic(_)
+            | sql::Operator::Modulo
+            | sql::Operator::And
+            | sql::Operator::Or
+            | sql::Operator::Concat => (self.boxed(left)?, self.boxed(right)?),
+        };
         Ok(match op {
             sql::Operator::Arithmetic(op) => ExprKind::BinaryOp { left, op, right },
             sql::Operator::Compare(op) => ExprKind::Compare { left, op, right },
@@ -244,6 +272,34 @@ impl<'a> Scope<'a> {
         })
     }
 
+    /// `sql`, which is compared with `other`: a quoted literal is of the type of that.
+    fn beside(self, sql: &sql::Expr, other: &sql::Expr) -> Result<Expr, SqlError> {
+        let value = self.expr(sql)?;
+        Ok(match self.type_of(other) {
+            Some(declared) => literal::beside(value, declared),
+            None => value,
+        })
+    }
+
+    /// The type that `sql` says it is of: that of a cast or of a column.
+    fn type_of<'b>(self, sql: &'b sql::Expr) -> Option<&'b ValueType>
+    where
+        'a: 'b,
+    {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "what is computed says no type of its own"
+        )]
+        match &sql.kind {
+            sql::ExprKind::Paren(inner) => self.type_of(inner),
+            sql::ExprKind::Cast(_, target) => Some(target),
+            sql::ExprKind::Column { table, column } => {
+                self.owner(table.as_ref(), column).ok()?.type_of(column)
+            }
+            _ => None,
+        }
+    }
+
     /// `sql` lowered and boxed.
     fn boxed(self, sql: &sql::Expr) -> Result<Box<Expr>, SqlError> {
         self.expr(sql).map(Box::new)
@@ -259,9 +315,6 @@ impl<'a> Scope<'a> {
         array: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
         use leaph_gql::ast::ListQuantifier;
-        /// The name of an element, which is never free in `left`: one inside it is out of its
-        /// scope there.
-        const EACH: &str = "__each";
         let left = self.boxed(left)?;
         let right = Box::new(Expr::new(ExprKind::Variable(String::from(EACH))));
         Ok(ExprKind::ListPredicate {
@@ -440,6 +493,43 @@ impl Scalar {
             }
         }
     }
+}
+
+/// Whether `value` is read and not computed.
+#[cfg(feature = "cypher")]
+fn is_read(value: &Expr) -> bool {
+    if let ExprKind::Paren(inner) | ExprKind::PropertyAccess { expr: inner, .. } = &value.kind {
+        return is_read(inner);
+    }
+    matches!(
+        value.kind,
+        ExprKind::Variable(_) | ExprKind::Literal(_) | ExprKind::Parameter(_)
+    )
+}
+
+/// Whether `value` is from `low` to `high`.
+///
+/// A column, which an index may be read by, is compared with each. What is computed is computed
+/// once where the `cypher` dialect has predicates on lists, as the one element of one: were it
+/// written twice, one inside another would be written four times, and so on.
+fn between(value: Expr, (low, high): (Expr, Expr)) -> ExprKind {
+    let within = |value: Expr| {
+        ExprKind::And(
+            Box::new(compare(value.clone(), CmpOp::Ge, low)),
+            Box::new(compare(value, CmpOp::Le, high)),
+        )
+    };
+    #[cfg(feature = "cypher")]
+    if !is_read(&value) {
+        let each = Expr::new(ExprKind::Variable(String::from(EACH)));
+        return ExprKind::ListPredicate {
+            quantifier: leaph_gql::ast::ListQuantifier::Any,
+            variable: String::from(EACH),
+            list: Box::new(Expr::new(ExprKind::ListLiteral(vec![value]))),
+            predicate: Box::new(Expr::new(within(each))),
+        };
+    }
+    within(value)
 }
 
 /// `left op right`.

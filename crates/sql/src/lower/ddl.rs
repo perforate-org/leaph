@@ -11,7 +11,7 @@ use leaph_gql::type_check::PropertySchema;
 use super::expr::Scope;
 use super::table::one_of;
 use crate::error::{Construct, SqlError};
-use crate::interval;
+use crate::literal;
 use crate::schema::{
     AddColumn, Column, ColumnDefault, Connection, DropColumn, DropTable, EdgeShape, Nullability,
     SchemaChange, Shape, Table, Uniqueness,
@@ -172,7 +172,7 @@ fn column(definition: &sql::ColumnDef) -> Result<Column, SqlError> {
         None => None,
         Some(sql::DefaultDef::Value(value)) => {
             let value = Scope::new(&[]).expr(value)?;
-            let value = interval::said(value, &definition.value_type);
+            let value = literal::said(value, &definition.value_type);
             Some(ColumnDefault::Value(value))
         }
         Some(sql::DefaultDef::Generated(generated)) => Some(ColumnDefault::Generated(*generated)),

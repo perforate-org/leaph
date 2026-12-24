@@ -5,6 +5,7 @@ use crate::ast::{
     AggregateFunc, BinaryOp, CmpOp, DurationQualifier, Expr, ExprKind, Keyword, LetBinding,
     NormalForm, ObjectName, StringFoldKind, TrimSpec, TruthValue, UnaryOp, WhenClause,
 };
+use crate::chain::{balanced, height_of};
 use crate::error::GqlError;
 use crate::token::Token;
 #[cfg(feature = "decimal")]
@@ -49,7 +50,7 @@ impl Parser<'_> {
     /// parentheses or `NOT`/unary chains) fail with a bounded parse error
     /// instead of overflowing the stack.
     fn parse_expr_prec(&mut self, min_prec: Prec) -> Result<Expr, GqlError> {
-        self.recurse(|p| p.parse_expr_prec_inner(min_prec))
+        self.recurse(|p| p.beside(|p| p.parse_expr_prec_inner(min_prec)))
     }
 
     fn parse_expr_prec_inner(&mut self, min_prec: Prec) -> Result<Expr, GqlError> {
@@ -88,7 +89,11 @@ impl Parser<'_> {
         };
 
         // ── Infix / postfix loop ────────────────────────────────────────
+        let mut unary = 0;
         loop {
+            // What came before is an operand of whatever comes now.
+            self.grow(std::mem::replace(&mut unary, 1))?;
+
             // Property access: expr.prop
             if self.at_token(&Token::Dot) && min_prec <= Prec::Postfix {
                 self.advance();
@@ -381,12 +386,7 @@ impl Parser<'_> {
 
             // OR
             if self.at_keyword("OR") && min_prec <= Prec::Or {
-                self.advance();
-                let rhs = self.parse_expr_prec(Prec::And)?;
-                lhs = Expr {
-                    span: self.span_since(start),
-                    kind: ExprKind::Or(Box::new(lhs), Box::new(rhs)),
-                };
+                lhs = self.parse_chain(lhs, "OR", Prec::And, ExprKind::Or)?;
                 continue;
             }
 
@@ -403,12 +403,7 @@ impl Parser<'_> {
 
             // AND
             if self.at_keyword("AND") && min_prec <= Prec::And {
-                self.advance();
-                let rhs = self.parse_expr_prec(Prec::Not)?;
-                lhs = Expr {
-                    span: self.span_since(start),
-                    kind: ExprKind::And(Box::new(lhs), Box::new(rhs)),
-                };
+                lhs = self.parse_chain(lhs, "AND", Prec::Not, ExprKind::And)?;
                 continue;
             }
 
@@ -507,6 +502,27 @@ impl Parser<'_> {
         }
 
         Ok(lhs)
+    }
+
+    /// Parses the rest of `first word … word …`, whose operands are of `prec`, as a tree that
+    /// stays low however long it is.
+    fn parse_chain(
+        &mut self,
+        first: Expr,
+        word: &str,
+        prec: Prec,
+        join: impl Fn(Box<Expr>, Box<Expr>) -> ExprKind,
+    ) -> Result<Expr, GqlError> {
+        let mut operands = vec![first];
+        while self.eat_keyword(word) {
+            operands.push(self.parse_expr_prec(prec)?);
+        }
+        self.grow(height_of(operands.len()))?;
+        let whole = balanced(operands, |left, right| Expr {
+            span: left.span.merge(right.span),
+            kind: join(Box::new(left), Box::new(right)),
+        });
+        whole.ok_or_else(|| self.error(format!("expected an operand of {word}")))
     }
 
     // ════════════════════════════════════════════════════════════════════════

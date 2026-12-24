@@ -282,6 +282,54 @@ mod tests {
     }
 
     #[test]
+    fn every_production_that_nests_or_chains_has_a_limit() {
+        let deep = 50_000;
+        for (before, open, middle, close, after) in [
+            ("RETURN ", "", "1", " + 1", ""),
+            ("RETURN ", "", "1", " * 1", ""),
+            ("RETURN ", "", "'a'", " || 'a'", ""),
+            ("RETURN ", "", "TRUE", " XOR TRUE", ""),
+            ("RETURN ", "", "1", " IS NULL", ""),
+            ("RETURN ", "", "x", ".a", ""),
+            ("RETURN ", "- ", "1", "", ""),
+            ("MATCH (x:", "!", "A", "", ") RETURN x"),
+            ("MATCH (x:", "(", "A", ")", ") RETURN x"),
+            ("MATCH (x)-/", "(", "A", ")", "/->(y) RETURN x"),
+            ("RETURN 1 IS TYPED ", "", "INT", " LIST", ""),
+            ("RETURN 1 IS TYPED ", "LIST<", "INT", ">", ""),
+        ] {
+            let text = |count| {
+                let (open, close) = (open.repeat(count), close.repeat(count));
+                format!("{before}{open}{middle}{close}{after}")
+            };
+            assert!(parse(&text(10)).is_ok(), "{}", text(10));
+            assert_depth_error(&text(deep));
+        }
+    }
+
+    #[test]
+    fn a_long_chain_of_what_is_associative_is_not_deep() {
+        let long = 20_000;
+        for (before, link, between, after) in [
+            ("RETURN ", "TRUE", " OR ", ""),
+            ("RETURN ", "1 + x.a = 2", " AND ", ""),
+            ("MATCH (x:", "A", "|", ") RETURN x"),
+            ("MATCH (x:", "A", "&", ") RETURN x"),
+            ("MATCH (x)-/", "A", " | ", "/->(y) RETURN x"),
+            ("MATCH (x)-/", "A", " ", "/->(y) RETURN x"),
+        ] {
+            let chain = vec![link; long].join(between);
+            assert!(
+                parse(&format!("{before}{chain}{after}")).is_ok(),
+                "{link}{between}"
+            );
+        }
+        // The height of one expression is not that of the next.
+        let items = vec!["1 + 1 + 1"; 1000].join(", ");
+        assert!(parse(&format!("RETURN [{items}]")).is_ok());
+    }
+
+    #[test]
     fn moderately_nested_expression_still_parses() {
         // Comfortably below MAX_RECURSION_DEPTH: must not be falsely rejected.
         let depth = Parser::MAX_RECURSION_DEPTH / 4;

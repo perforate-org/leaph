@@ -7,6 +7,7 @@
 #![cfg_attr(test, feature(f128))]
 
 pub mod aggregate;
+pub mod cast;
 pub mod scalar;
 pub mod sort_order;
 pub mod store;

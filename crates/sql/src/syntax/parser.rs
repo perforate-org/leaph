@@ -13,6 +13,7 @@ use leaph_gql::ast::{
     BinaryOp, CmpOp, Keyword, NullOrder, SetQuantifier, SortDirection, TruthValue, UnaryOp,
     ValueType,
 };
+use leaph_gql::chain::{MAX_HEIGHT, balanced, height_of};
 use leaph_gql::{GqlError, Value};
 
 use super::ast::{
@@ -25,7 +26,7 @@ use super::ast::{
 };
 use super::lexer::{self, Kind, Symbol, Token};
 use crate::error::{Construct, Location, SqlError};
-use crate::interval;
+use crate::literal;
 use crate::schema::{
     Generated, Mode, Nullability, OnDelete, OnExisting, OnMissing, Storage, Uniqueness,
 };
@@ -189,6 +190,10 @@ struct Parser<'s> {
     tokens: Vec<Token>,
     /// The index of the next token.
     next: usize,
+    /// How many expressions the next token is inside.
+    depth: usize,
+    /// How high the trees are of what the innermost of them has parsed.
+    height: usize,
 }
 
 impl<'s> Parser<'s> {
@@ -198,6 +203,8 @@ impl<'s> Parser<'s> {
             sql,
             tokens: lexer::tokens(sql)?,
             next: 0,
+            depth: 0,
+            height: 0,
         })
     }
 
@@ -215,6 +222,48 @@ impl<'s> Parser<'s> {
 }
 
 impl Parser<'_> {
+    /// How deep expressions may nest. The limit of `leaph_gql` is the same.
+    const MAX_DEPTH: usize = 32;
+
+    /// What `parse` reads, one level deeper. The parser is a recursion, and so is every pass over
+    /// what it returns: a text that nests without end must not use up the stack.
+    fn deeper<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, SqlError>,
+    ) -> Result<T, SqlError> {
+        if self.depth >= Self::MAX_DEPTH {
+            return Err(SqlError::TooDeep { at: self.at() });
+        }
+        self.depth = self.depth.saturating_add(1);
+        let parsed = self.beside(|parser| {
+            let parsed = parse(parser)?;
+            parser.grow(1)?;
+            Ok(parsed)
+        });
+        self.depth = self.depth.saturating_sub(1);
+        parsed
+    }
+
+    /// What `parse` reads, whose tree is not on top of what was read before.
+    fn beside<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, SqlError>,
+    ) -> Result<T, SqlError> {
+        let before = std::mem::take(&mut self.height);
+        let parsed = parse(self);
+        self.height = self.height.max(before);
+        parsed
+    }
+
+    /// Counts what makes the tree of an expression higher by `levels`.
+    fn grow(&mut self, levels: usize) -> Result<(), SqlError> {
+        self.height = self.height.saturating_add(levels);
+        if self.height > MAX_HEIGHT {
+            return Err(SqlError::TooDeep { at: self.at() });
+        }
+        Ok(())
+    }
+
     // ---- Tokens ----
 
     /// The kind of the token `ahead` places after the next one.
@@ -1019,29 +1068,39 @@ impl Parser<'_> {
 
     /// A value expression.
     fn expr(&mut self) -> Result<Expr, SqlError> {
-        let mut left = self.and()?;
-        while self.eat("or") {
-            let right = self.and()?;
-            left = binary(left, Operator::Or, right);
+        self.deeper(|parser| parser.joined("or", Operator::Or, Self::and))
+    }
+
+    /// `… word …`, any number of what `part` reads joined by the operator `op`, which `word` is.
+    fn joined(
+        &mut self,
+        word: &str,
+        op: Operator,
+        part: impl Fn(&mut Self) -> Result<Expr, SqlError>,
+    ) -> Result<Expr, SqlError> {
+        let first = self.beside(&part)?;
+        if !self.is_word(0, word) {
+            return Ok(first);
         }
-        Ok(left)
+        let mut parts = vec![first];
+        while self.eat(word) {
+            parts.push(self.beside(&part)?);
+        }
+        self.grow(height_of(parts.len()))?;
+        balanced(parts, |left, right| binary(left, op, right))
+            .ok_or_else(|| self.error("an expression"))
     }
 
     /// `… AND …`
     fn and(&mut self) -> Result<Expr, SqlError> {
-        let mut left = self.not()?;
-        while self.eat("and") {
-            let right = self.not()?;
-            left = binary(left, Operator::And, right);
-        }
-        Ok(left)
+        self.joined("and", Operator::And, Self::not)
     }
 
     /// `NOT …`
     fn not(&mut self) -> Result<Expr, SqlError> {
         let at = self.at();
         if self.eat("not") {
-            let inner = self.not()?;
+            let inner = self.deeper(Self::not)?;
             return Ok(Expr {
                 kind: ExprKind::Not(Box::new(inner)),
                 at,
@@ -1054,6 +1113,7 @@ impl Parser<'_> {
     fn is(&mut self) -> Result<Expr, SqlError> {
         let mut left = self.comparison()?;
         while self.eat("is") {
+            self.grow(1)?;
             let negation = if self.eat("not") {
                 Negation::Negated
             } else {
@@ -1151,6 +1211,7 @@ impl Parser<'_> {
             } else {
                 return Ok(left);
             };
+            self.grow(1)?;
             left = Expr { kind, at };
         }
     }
@@ -1160,9 +1221,10 @@ impl Parser<'_> {
         let mut left = self.additive()?;
         loop {
             if self.eat_symbol(Symbol::Concat) {
+                self.grow(1)?;
                 let right = self.additive()?;
                 left = binary(left, Operator::Concat, right);
-            } else if matches!(self.kind(0), Kind::Other(_)) {
+            } else if matches!(self.kind(0), Kind::Other(other) if *other != ']') {
                 return Err(self.unsupported(Construct::Expression));
             } else {
                 return Ok(left);
@@ -1181,6 +1243,7 @@ impl Parser<'_> {
             } else {
                 return Ok(left);
             };
+            self.grow(1)?;
             let right = self.multiplicative()?;
             left = binary(left, Operator::Arithmetic(op), right);
         }
@@ -1195,12 +1258,14 @@ impl Parser<'_> {
             } else if self.eat_symbol(Symbol::Slash) {
                 BinaryOp::Div
             } else if self.eat_symbol(Symbol::Percent) {
+                self.grow(1)?;
                 let right = self.unary()?;
                 left = binary(left, Operator::Modulo, right);
                 continue;
             } else {
                 return Ok(left);
             };
+            self.grow(1)?;
             let right = self.unary()?;
             left = binary(left, Operator::Arithmetic(op), right);
         }
@@ -1216,6 +1281,7 @@ impl Parser<'_> {
         } else {
             let mut primary = self.primary()?;
             while self.eat_symbol(Symbol::Cast) {
+                self.grow(1)?;
                 let target = self.postfix_type()?;
                 primary = Expr {
                     kind: cast(primary, target),
@@ -1224,7 +1290,7 @@ impl Parser<'_> {
             }
             return Ok(primary);
         };
-        let inner = self.unary()?;
+        let inner = self.deeper(Self::unary)?;
         Ok(Expr {
             kind: ExprKind::Unary(op, Box::new(inner)),
             at,
@@ -1287,6 +1353,10 @@ impl Parser<'_> {
                     self.expect_symbol(Symbol::Close, ")")?;
                     cast(inner, target)
                 }
+                "array" if matches!(self.kind(1), Kind::Other('[')) => {
+                    self.bump();
+                    self.array()?
+                }
                 "array" | "row" => {
                     return Err(self.unsupported(Construct::Expression));
                 }
@@ -1302,10 +1372,36 @@ impl Parser<'_> {
                 _ => return self.named(at),
             },
             Kind::Quoted(_) => return self.named(at),
+            Kind::Symbol(_) | Kind::Other(']') | Kind::End => {
+                return Err(self.error("an expression"));
+            }
             Kind::Other(_) => return Err(self.unsupported(Construct::Expression)),
-            Kind::Symbol(_) | Kind::End => return Err(self.error("an expression")),
         };
         Ok(Expr { kind, at })
+    }
+
+    /// `[…]` after `ARRAY`: its entries, which may be such arrays without that word.
+    fn array(&mut self) -> Result<ExprKind, SqlError> {
+        self.bump();
+        let mut entries = Vec::new();
+        if !matches!(self.kind(0), Kind::Other(']')) {
+            entries = self.list(Self::entry)?;
+        }
+        if !matches!(self.kind(0), Kind::Other(']')) {
+            return Err(self.error("]"));
+        }
+        self.bump();
+        Ok(ExprKind::Array(entries))
+    }
+
+    /// An entry of an array.
+    fn entry(&mut self) -> Result<Expr, SqlError> {
+        let at = self.at();
+        if matches!(self.kind(0), Kind::Other('[')) {
+            let kind = self.deeper(Self::array)?;
+            return Ok(Expr { kind, at });
+        }
+        self.expr()
     }
 
     /// Whether a text comes after the name of a type, which is next, and after `with[out] time
@@ -1485,7 +1581,11 @@ impl Parser<'_> {
         while self.is_any(&["precision", "varying", "with", "without", "time", "zone"]) {
             self.bump();
         }
+        let mut dimensions = 0..Self::MAX_DEPTH;
         while matches!(self.kind(0), Kind::Other('[')) {
+            if dimensions.next().is_none() {
+                return Err(SqlError::TooDeep { at: self.at() });
+            }
             self.bump();
             if matches!(self.kind(0), Kind::Number(_)) {
                 self.bump();
@@ -1699,13 +1799,20 @@ const TYPED: &[&str] = &[
     "timetz",
 ];
 
-/// `inner` as a `target`. PostgreSQL has words of its own for an interval, which GQL does not
-/// read: a literal is taken for what it says at once.
+/// `inner` as a `target`. PostgreSQL has words of its own for some types, which GQL does not read:
+/// a literal is taken for what it says at once.
 fn cast(inner: Expr, target: ValueType) -> ExprKind {
     if let ExprKind::Literal(literal) = &inner.kind
-        && let Some(interval) = interval::of_literal(literal, &target)
+        && let Value::Text(spelt) = literal
+        && let Some(said) = literal::read(spelt, &target)
     {
-        return ExprKind::Literal(interval);
+        let is_whole = matches!(said, Value::Duration(..));
+        let kind = ExprKind::Literal(said);
+        if is_whole {
+            return kind;
+        }
+        let at = inner.at;
+        return ExprKind::Cast(Box::new(Expr { kind, at }), target);
     }
     ExprKind::Cast(Box::new(inner), target)
 }

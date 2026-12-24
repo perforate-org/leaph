@@ -312,6 +312,7 @@ impl Expr {
             | ExprKind::Cast(inner, _)
             | ExprKind::InQuery(inner, ..) => vec![&**inner],
             ExprKind::Binary(left, _, right) => vec![&**left, &**right],
+            ExprKind::Array(entries) => entries.iter().collect(),
             ExprKind::InList(inner, list, _) => std::iter::once(&**inner).chain(list).collect(),
             ExprKind::Between {
                 expr, low, high, ..
@@ -421,6 +422,8 @@ pub(crate) enum ExprKind {
         /// `ELSE`.
         otherwise: Option<Box<Expr>>,
     },
+    /// `ARRAY[…]`
+    Array(Vec<Expr>),
     /// `CAST(expr AS type)` or `expr::type`
     Cast(Box<Expr>, ValueType),
     /// `EXISTS (SELECT …)`

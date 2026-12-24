@@ -19,7 +19,7 @@ use leaph_gql::value::cmp::compare_values;
 use std::cmp::Ordering;
 use std::fmt;
 
-use crate::scalar::eval_cast_expr;
+use crate::scalar::convert_number;
 
 /// Why a value cannot be kept as the type that is declared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,7 +188,7 @@ fn number(value: Value, declared: &ValueType, rounding: Rounding) -> Result<Valu
     if !value.is_numeric() {
         return Err(NotStored::Mistyped);
     }
-    let kept = eval_cast_expr(value.clone(), declared).map_err(|_| NotStored::OutOfRange)?;
+    let kept = convert_number(value.clone(), declared).map_err(|_| NotStored::OutOfRange)?;
     let is_same = || compare_values(&value, &kept) == Some(Ordering::Equal);
     if rounding == Rounding::Allowed || is_same() {
         Ok(kept)

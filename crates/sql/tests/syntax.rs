@@ -131,7 +131,7 @@ fn unsupported_forms_are_refused_where_they_begin() {
             Construct::Expression,
             25,
         ),
-        ("SELECT ARRAY[1] FROM t", Construct::Expression, 8),
+        ("SELECT ARRAY(SELECT 1) FROM t", Construct::Expression, 8),
         (
             "SELECT x FROM t WHERE EXISTS (VALUES (1))",
             Construct::Subquery,
@@ -327,5 +327,116 @@ fn what_begins_no_statement_is_no_sql() {
             matches!(err, SqlError::Unsupported { construct: found, .. } if found == construct),
             "{sql}: {err}"
         );
+    }
+}
+
+#[test]
+fn an_array_is_a_list_of_its_entries() {
+    let expr = returned("SELECT ARRAY[1, x, 'a'] FROM t");
+    let ExprKind::ListLiteral(entries) = expr.kind else {
+        panic!("{expr:?}");
+    };
+    assert_eq!(entries.len(), 3);
+    let expr = returned("SELECT ARRAY[[1, 2], [], ARRAY[3]]::int[][] AS x");
+    let ExprKind::Cast { expr, .. } = expr.kind else {
+        panic!("{expr:?}");
+    };
+    let ExprKind::ListLiteral(entries) = expr.kind else {
+        panic!("{expr:?}");
+    };
+    let lengths = entries.iter().map(|entry| {
+        let ExprKind::ListLiteral(entries) = &entry.kind else {
+            panic!("{entry:?}");
+        };
+        entries.len()
+    });
+    assert_eq!(lengths.collect::<Vec<_>>(), [2, 0, 1]);
+    assert!(lowered("SELECT ARRAY[1]").contains("\"array\""));
+    for sql in ["SELECT ARRAY[1", "SELECT ARRAY[1,]", "SELECT ARRAY[1 2]"] {
+        assert!(matches!(refused(sql), SqlError::Syntax { .. }), "{sql}");
+    }
+}
+
+#[test]
+fn what_nests_too_deep_is_refused() {
+    let nested = |open: &str, close: &str, count: usize| {
+        format!("SELECT {}1{} AS x", open.repeat(count), close.repeat(count))
+    };
+    for (open, close) in [
+        ("(", ")"),
+        ("NOT ", ""),
+        ("- ", ""),
+        ("CASE WHEN true THEN ", " END"),
+        ("abs(", ")"),
+        ("ARRAY[", "]"),
+        ("CAST(", " AS int)"),
+        ("", "::int"),
+        ("", " + 1"),
+        ("", " * 1"),
+        ("", " % 1"),
+        ("", " || 'a'"),
+        ("", " IS NULL"),
+        #[cfg(feature = "cypher")]
+        ("", " BETWEEN 1 AND 2"),
+    ] {
+        for count in [20, 250] {
+            let _read = leaph_sql::plan(&nested(open, close, count), &NoSchema, None);
+        }
+        assert!(
+            leaph_sql::plan(&nested(open, close, 20), &NoSchema, None).is_ok(),
+            "{open}{close}"
+        );
+        let deep = refused(&nested(open, close, 50_000));
+        assert!(matches!(deep, SqlError::TooDeep { .. }), "{open}{close}");
+    }
+    let nested = format!(
+        "SELECT x FROM t WHERE {}x = 1{}",
+        "EXISTS (SELECT 1 FROM t WHERE ".repeat(50_000),
+        ")".repeat(50_000)
+    );
+    assert!(matches!(refused(&nested), SqlError::TooDeep { .. }));
+    let nested = format!(
+        "SELECT ARRAY{}{} AS x",
+        "[".repeat(50_000),
+        "]".repeat(50_000)
+    );
+    assert!(matches!(refused(&nested), SqlError::TooDeep { .. }));
+    let deep = format!("SELECT 1::int{} AS x", "[]".repeat(50_000));
+    assert!(matches!(refused(&deep), SqlError::TooDeep { .. }));
+}
+
+#[test]
+fn a_long_condition_and_many_expressions_are_not_deep() {
+    for joiner in [" OR ", " AND "] {
+        let condition = vec!["x = 1"; 20_000].join(joiner);
+        let sql = format!("SELECT x FROM t WHERE {condition}");
+        assert!(leaph_sql::plan(&sql, &NoSchema, None).is_ok());
+    }
+    let _read = lowered(&format!(
+        "SELECT x FROM t WHERE x IN ({})",
+        ["1 + 1"; 200].join(", ")
+    ));
+    let items = (0..1000).map(|at| format!("x + 1 AS c{at}"));
+    let items = items.collect::<Vec<_>>().join(", ");
+    let _read = lowered(&format!("SELECT {items} FROM t"));
+}
+
+#[test]
+fn what_is_computed_and_tested_with_between_is_written_once() {
+    let written = |sql: &str| lowered(sql).matches("\"abs\"").count();
+    // A column is read twice, so that an index may be.
+    let twice = lowered("SELECT x FROM t WHERE \"abs\" BETWEEN 1 AND 2");
+    assert_eq!(twice.matches("property: \"abs\"").count(), 2);
+    #[cfg(feature = "cypher")]
+    {
+        let once = written("SELECT x FROM t WHERE t.\"abs\" + 1 BETWEEN 1 AND 2");
+        assert_eq!(once, 1);
+    }
+    #[cfg(not(feature = "cypher"))]
+    {
+        let twice = written("SELECT x FROM t WHERE t.\"abs\" + 1 BETWEEN 1 AND 2");
+        assert_eq!(twice, 2);
+        let nested = refused("SELECT 1 BETWEEN 1 AND 2 BETWEEN 1 AND 2");
+        assert!(matches!(nested, SqlError::Unsupported { .. }), "{nested:?}");
     }
 }
