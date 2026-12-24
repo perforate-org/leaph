@@ -43,6 +43,34 @@ pub enum Session {
     Deallocate(Option<String>),
 }
 
+/// What a statement asks of the host and the connection, which the host answers: the lowered
+/// statement reads each as a parameter of a name that no `$` in SQL can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Setting {
+    /// `version()`: what the host is, and which version of it.
+    Version,
+    /// `current_database()`, or `current_catalog`: the database that the client is connected to.
+    Database,
+    /// `current_schema()`: the schema whose tables need no other name than their own.
+    Schema,
+}
+
+impl Setting {
+    /// All of them.
+    pub const ALL: [Self; 3] = [Self::Version, Self::Database, Self::Schema];
+
+    /// The parameter that a host is to give a statement for it, a text.
+    #[must_use]
+    pub const fn parameter(self) -> &'static str {
+        match self {
+            Self::Version => "session.version",
+            Self::Database => "session.database",
+            Self::Schema => "session.schema",
+        }
+    }
+}
+
 /// What a transaction may do, as its modes say. Those of isolation are left out: a host gives
 /// one that is at least as strong, or says that it does not.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

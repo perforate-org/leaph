@@ -269,6 +269,17 @@ fn case_cast_and_modulo() {
 }
 
 #[test]
+fn any_word_names_a_result_after_as() {
+    let name = |sql: &str| format!("{:?}", leaph_sql::to_gql(sql, &NoSchema).unwrap());
+    for word in ["some", "order", "from"] {
+        let quoted = name(&format!("SELECT x AS \"{word}\" FROM t"));
+        assert_eq!(name(&format!("SELECT x AS {word} FROM t")), quoted);
+    }
+    assert!(leaph_sql::to_gql("SELECT x AS 1 FROM t", &NoSchema).is_err());
+    assert!(leaph_sql::to_gql("SELECT x FROM t AS order", &NoSchema).is_err());
+}
+
+#[test]
 fn a_type_before_a_text_casts_it() {
     for (sql, cast) in [
         ("DATE '2026-01-02'", "'2026-01-02'::date"),

@@ -32,6 +32,21 @@ use crate::schema::{
 };
 use crate::session::Session;
 
+/// Functions that are called by their name alone, without `( )`.
+const CALLED: &[&str] = &[
+    "current_catalog",
+    "current_date",
+    "current_role",
+    "current_schema",
+    "current_time",
+    "current_timestamp",
+    "current_user",
+    "localtime",
+    "localtimestamp",
+    "session_user",
+    "user",
+];
+
 /// Words that are never a name unless quoted, so that a clause keyword is never read as an
 /// alias. PostgreSQL's reserved words, with `set` (so `UPDATE t SET` has no alias).
 const RESERVED: &[&str] = &[
@@ -395,6 +410,20 @@ impl Parser<'_> {
             | Kind::Other(_)
             | Kind::End => Err(self.error("a name")),
         }
+    }
+
+    /// The name after `AS` in a `SELECT` list, which may be any word, also a reserved one.
+    fn label(&mut self) -> Result<String, SqlError> {
+        if let Some(Token {
+            kind: Kind::Word(word),
+            ..
+        }) = self.tokens.get(self.next)
+        {
+            let word = word.clone();
+            self.bump();
+            return Ok(word);
+        }
+        self.name()
     }
 
     /// A name the catalog resolves, which must come next, with its spelling as written.
@@ -820,7 +849,11 @@ impl Parser<'_> {
             return Ok(SelectItem::TableStar(table));
         }
         let expr = self.expr()?;
-        let alias = self.alias()?;
+        let alias = if self.eat("as") {
+            Some(self.label()?)
+        } else {
+            self.alias()?
+        };
         Ok(SelectItem::Expr { expr, alias })
     }
 
@@ -1619,14 +1652,31 @@ impl Parser<'_> {
 
     /// A column `[table.]column` or a call `name(…)`, beginning at `at`.
     fn named(&mut self, at: Location) -> Result<Expr, SqlError> {
+        let is_quoted = matches!(self.kind(0), Kind::Quoted(_));
         let first = self.catalog_name()?;
         if self.is_symbol(Symbol::Open) {
             return self.call(first.folded, at);
         }
+        let is_called = !is_quoted && CALLED.contains(&first.folded.as_str());
+        if is_called && !self.is_symbol(Symbol::Dot) {
+            let function = Function {
+                name: first.folded,
+                duplicates: Duplicates::All,
+                args: Vec::new(),
+                filter: None,
+            };
+            let kind = ExprKind::Function(function);
+            return Ok(Expr { kind, at });
+        }
         let kind = if self.eat_symbol(Symbol::Dot) {
             let column = self.catalog_name()?;
             if self.is_symbol(Symbol::Open) {
-                return Err(SqlError::unsupported(Construct::Function, at));
+                // Where PostgreSQL has the functions of its own.
+                return if first.folded == "pg_catalog" {
+                    self.call(column.folded, at)
+                } else {
+                    Err(SqlError::unsupported(Construct::Function, at))
+                };
             }
             if self.is_symbol(Symbol::Dot) {
                 return Err(SqlError::unsupported(Construct::Expression, at));

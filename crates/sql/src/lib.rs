@@ -75,7 +75,8 @@
 //!
 //! What a client that holds a connection says of its session, such as `BEGIN` and `SET`, means
 //! nothing to a planner: [`Session`] reads it, and [`split`] takes a text of several statements
-//! apart.
+//! apart. What a statement asks of the session, such as `current_database()`, the host gives as
+//! the parameter of a [`Setting`].
 
 mod error;
 pub mod interval;
@@ -86,7 +87,7 @@ mod session;
 mod syntax;
 
 pub use error::{Construct, Location, SqlError};
-pub use session::{Access, Session, split};
+pub use session::{Access, Session, Setting, split};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -277,6 +278,8 @@ impl Parsed {
             infer_statement_block_output_types_with_parameters(block, schema, &parameters)
         });
         let types = types.into_iter().flatten().map(|(_, one)| one);
+        // Those of the session are for the host to know.
+        parameters.retain(|name, _| self.parameters.contains(name));
         Ok(Shape {
             parameters,
             columns: columns.into_iter().zip(types).collect(),
