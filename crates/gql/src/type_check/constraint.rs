@@ -67,6 +67,11 @@ pub struct ConstraintSet {
     /// Accumulated constraints.
     constraints: Vec<TypedConstraint>,
     parameter_types: BTreeMap<String, Type>,
+    /// What a parameter is reckoned with or cast to: no constraint, as a value of another type
+    /// may do as well.
+    likely_types: BTreeMap<String, Type>,
+    /// The parameter that a variable of `LET` stands for.
+    bound: BTreeMap<String, String>,
 }
 
 impl Default for ConstraintSet {
@@ -82,6 +87,8 @@ impl ConstraintSet {
             types: Vec::new(),
             constraints: Vec::new(),
             parameter_types: BTreeMap::new(),
+            likely_types: BTreeMap::new(),
+            bound: BTreeMap::new(),
         }
     }
 
@@ -107,6 +114,118 @@ impl ConstraintSet {
     #[must_use]
     pub fn parameter_types(&self) -> &BTreeMap<String, Type> {
         &self.parameter_types
+    }
+
+    /// [`Self::parameter_types`], and the likely types of the parameters that are not among them.
+    pub(super) fn into_likely_types(self) -> BTreeMap<String, Type> {
+        let mut types = self.likely_types;
+        types.extend(self.parameter_types);
+        types
+    }
+
+    /// Takes `ty` for the likely type of `expr` if that is a parameter.
+    fn record_likely_type(&mut self, expr: &Expr, ty: Type) {
+        if let Some(name) = parameter_name(expr) {
+            self.likely_types.entry(name.to_owned()).or_insert(ty);
+        }
+    }
+
+    /// Takes the types of `left` and `right`, which `op` reckons with, for likely ones of each
+    /// other where they are numbers.
+    fn record_operands(&mut self, env: &TypeEnv<'_>, left: &Expr, right: &Expr) {
+        for (one, other) in [(left, right), (right, left)] {
+            let ty = infer_expr(env, other);
+            if is_numeric(unwrap_nonnull(&ty)) {
+                self.record_likely_type(one, unwrap_nonnull(&ty).clone());
+            }
+        }
+    }
+
+    /// `count`, of a `LIMIT` or an `OFFSET`, is a whole number.
+    fn collect_from_count(&mut self, env: &TypeEnv<'_>, count: &Expr) {
+        self.collect_from_expr_constraints(env, count);
+        if let Some(name) = parameter_name(count) {
+            self.merge_parameter_type(name, count_type());
+        }
+    }
+
+    /// A parameter that is the `value` of `property` has the type that `declared` gives that.
+    fn collect_from_value(
+        &mut self,
+        env: &TypeEnv<'_>,
+        declared: &[(String, ValueType, bool)],
+        (property, value): (&str, &Expr),
+    ) {
+        self.collect_from_expr_constraints(env, value);
+        let name = match &value.kind {
+            ExprKind::Variable(variable) => self.bound.get(variable).map(String::as_str),
+            _ => parameter_name(value),
+        };
+        let declared = declared.iter().find(|(name, _, _)| name == property);
+        let (Some(name), Some((_, declared, not_null))) = (name.map(str::to_owned), declared)
+        else {
+            return;
+        };
+        let mut ty = Type::from_value_type(declared);
+        if *not_null && !matches!(ty, Type::NonNull(_)) {
+            ty = Type::NonNull(Box::new(ty));
+        }
+        self.merge_parameter_type(&name, ty);
+    }
+
+    pub(super) fn collect_from_insert(&mut self, env: &TypeEnv<'_>, insert: &InsertStatement) {
+        for path in &insert.patterns {
+            self.collect_from_insert_path(env, path);
+        }
+    }
+
+    fn collect_from_insert_path(&mut self, env: &TypeEnv<'_>, path: &InsertPathPattern) {
+        for element in &path.elements {
+            let (declared, properties) = match element {
+                InsertElement::Node(node) => (
+                    env.schema.node_property_types(&node.labels),
+                    &node.properties,
+                ),
+                InsertElement::Edge(edge) => {
+                    let label = edge.labels.first();
+                    let declared = label.map(|label| env.schema.edge_property_types(label));
+                    (declared.unwrap_or_default(), &edge.properties)
+                }
+            };
+            for setting in properties {
+                self.collect_from_value(env, &declared, (&setting.name, &setting.value));
+            }
+        }
+    }
+
+    pub(super) fn collect_from_set_items(&mut self, env: &TypeEnv<'_>, items: &[SetItem]) {
+        for item in items {
+            match item {
+                SetItem::Property {
+                    variable,
+                    property,
+                    value,
+                    ..
+                } => {
+                    let mut declared = env.declared_properties(variable);
+                    // Those of a label that it is given beside them.
+                    let given = items.iter().filter_map(|item| match item {
+                        SetItem::Label {
+                            variable: to,
+                            label,
+                            ..
+                        } if to == variable => Some(label.clone()),
+                        _ => None,
+                    });
+                    declared.extend(env.schema.node_property_types(&given.collect::<Vec<_>>()));
+                    self.collect_from_value(env, &declared, (property, value));
+                }
+                SetItem::AllProperties { value, .. } => {
+                    self.collect_from_expr_constraints(env, value);
+                }
+                SetItem::Label { .. } => {}
+            }
+        }
     }
 
     fn record_parameter_constraint(&mut self, env: &TypeEnv<'_>, left: &Expr, right: &Expr) {
@@ -184,6 +303,9 @@ impl ConstraintSet {
             SimpleQueryStatement::Let(l) => {
                 for binding in &l.bindings {
                     self.collect_from_expr_constraints(env, &binding.value);
+                    if let Some(name) = parameter_name(&binding.value) {
+                        self.bound.insert(binding.variable.clone(), name.to_owned());
+                    }
                 }
             }
             SimpleQueryStatement::For(f) => {
@@ -205,6 +327,19 @@ impl ConstraintSet {
             }
             SimpleQueryStatement::InlineProcedureCall(ipc) => {
                 self.collect_from_composite_query(env, &ipc.body);
+            }
+            SimpleQueryStatement::Focused {
+                body: Some(body), ..
+            } => self.collect_from_simple_query(env, body),
+            SimpleQueryStatement::Limit(limit) => self.collect_from_count(env, &limit.count),
+            SimpleQueryStatement::Offset(offset) => self.collect_from_count(env, &offset.count),
+            SimpleQueryStatement::Insert(insert) => self.collect_from_insert(env, insert),
+            SimpleQueryStatement::Set(set) => self.collect_from_set_items(env, &set.items),
+            #[cfg(feature = "cypher")]
+            SimpleQueryStatement::Merge(merge) => {
+                self.collect_from_insert_path(env, &merge.pattern);
+                self.collect_from_set_items(env, &merge.on_match);
+                self.collect_from_set_items(env, &merge.on_create);
             }
             _ => {}
         }
@@ -314,51 +449,63 @@ impl ConstraintSet {
                 .unwrap_or_default(),
         };
         for setting in properties {
-            self.collect_from_expr_constraints(env, &setting.value);
-            let Some(name) = parameter_name(&setting.value) else {
-                continue;
-            };
-            let Some((_, declared_type, not_null)) = declared
-                .iter()
-                .find(|(property, _, _)| property == &setting.name)
-            else {
-                continue;
-            };
-            let mut ty = Type::from_value_type(declared_type);
-            if *not_null && !matches!(ty, Type::NonNull(_)) {
-                ty = Type::NonNull(Box::new(ty));
-            }
-            self.merge_parameter_type(name, ty);
+            self.collect_from_value(env, &declared, (&setting.name, &setting.value));
         }
     }
 
     fn collect_from_result(&mut self, env: &TypeEnv<'_>, result: &ResultStatement) {
         match result {
             ResultStatement::Return(ret) => {
-                if let ReturnBody::Items { items, having, .. } = &ret.body {
+                if let ReturnBody::Items {
+                    items,
+                    having,
+                    limit,
+                    offset,
+                    ..
+                } = &ret.body
+                {
                     for item in items {
                         self.collect_from_expr_constraints(env, &item.expr);
                     }
                     if let Some(h) = having {
+                        self.collect_from_expr_constraints(env, h);
                         let id = self.alloc(infer_expr(env, h));
                         self.add(TypedConstraint::MustBeBoolean {
                             expr: id,
                             span: h.span,
                         });
+                    }
+                    let limit = limit.as_ref().map(|limit| &limit.count);
+                    let offset = offset.as_ref().map(|offset| &offset.count);
+                    for count in limit.into_iter().chain(offset) {
+                        self.collect_from_count(env, count);
                     }
                 }
             }
             ResultStatement::Select(sel) => {
-                if let SelectBody::Items { items, having, .. } = &sel.body {
+                if let SelectBody::Items {
+                    items,
+                    having,
+                    limit,
+                    offset,
+                    ..
+                } = &sel.body
+                {
                     for item in items {
                         self.collect_from_expr_constraints(env, &item.expr);
                     }
                     if let Some(h) = having {
+                        self.collect_from_expr_constraints(env, h);
                         let id = self.alloc(infer_expr(env, h));
                         self.add(TypedConstraint::MustBeBoolean {
                             expr: id,
                             span: h.span,
                         });
+                    }
+                    let limit = limit.as_ref().map(|limit| &limit.count);
+                    let offset = offset.as_ref().map(|offset| &offset.count);
+                    for count in limit.into_iter().chain(offset) {
+                        self.collect_from_count(env, count);
                     }
                 }
             }
@@ -372,6 +519,7 @@ impl ConstraintSet {
             ExprKind::BinaryOp { op, left, right } => {
                 self.collect_from_expr_constraints(env, left);
                 self.collect_from_expr_constraints(env, right);
+                self.record_operands(env, left, right);
                 let lt = self.alloc(infer_expr(env, left));
                 let rt = self.alloc(infer_expr(env, right));
                 self.add(TypedConstraint::Arithmetic {
@@ -470,6 +618,7 @@ impl ConstraintSet {
                 else_clause,
             } => {
                 for wc in when_clauses {
+                    self.collect_from_expr_constraints(env, &wc.condition);
                     let id = self.alloc(infer_expr(env, &wc.condition));
                     self.add(TypedConstraint::MustBeBoolean {
                         expr: id,
@@ -505,12 +654,25 @@ impl ConstraintSet {
                     self.record_parameter_constraint(env, escape, target);
                 }
             }
+            ExprKind::InList { expr, list, .. } => {
+                self.collect_from_expr_constraints(env, expr);
+                for one in list {
+                    self.collect_from_expr_constraints(env, one);
+                    self.record_parameter_constraint(env, expr, one);
+                }
+            }
             ExprKind::Concat(l, r) | ExprKind::NullIf(l, r) => {
                 self.collect_from_expr_constraints(env, l);
                 self.collect_from_expr_constraints(env, r);
             }
-            ExprKind::Cast { expr: inner, .. }
-            | ExprKind::PropertyAccess { expr: inner, .. }
+            ExprKind::Cast {
+                expr: inner,
+                target,
+            } => {
+                self.collect_from_expr_constraints(env, inner);
+                self.record_likely_type(inner, Type::from_value_type(target));
+            }
+            ExprKind::PropertyAccess { expr: inner, .. }
             | ExprKind::Paren(inner)
             | ExprKind::IsLabeled { expr: inner, .. }
             | ExprKind::IsTyped { expr: inner, .. }
@@ -711,6 +873,13 @@ impl ConstraintSet {
             }
         }
     }
+}
+
+/// The type of how many rows there are to be.
+fn count_type() -> Type {
+    Type::Scalar(ValueType::Int64 {
+        keyword: Keyword::new("INT64"),
+    })
 }
 
 /// The canonical parameter name of an expression (`$x` and `($x)` both answer `x`).

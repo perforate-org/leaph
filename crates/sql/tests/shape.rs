@@ -1,0 +1,171 @@
+//! What a statement takes and gives, before it runs.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "the helpers fail the test that calls them by panicking"
+)]
+
+use leaph_gql::ast::{Keyword, ValueType};
+use leaph_gql::type_check::{PropertySchema, Type};
+
+/// `person(name, age, born)`, whose key is `name`, and `knows(since)` between persons, in a host
+/// whose ids are numbers.
+struct Friends;
+
+impl PropertySchema for Friends {
+    fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        if labels != ["person"] {
+            return Vec::new();
+        }
+        let text = ValueType::String {
+            min_length: None,
+            max_length: None,
+        };
+        let int = ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        };
+        vec![
+            ("name".to_owned(), text, false),
+            ("age".to_owned(), int, false),
+            ("born".to_owned(), ValueType::Date, false),
+        ]
+    }
+
+    fn node_labels(&self) -> Vec<String> {
+        vec!["person".to_owned()]
+    }
+
+    fn node_key(&self, _label: &str) -> Option<String> {
+        Some("name".to_owned())
+    }
+
+    fn edge_labels(&self) -> Vec<String> {
+        vec!["knows".to_owned()]
+    }
+
+    fn element_id_type(&self) -> ValueType {
+        ValueType::Uint64 {
+            keyword: Keyword::new("UINT64"),
+        }
+    }
+
+    fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
+        vec![("since".to_owned(), ValueType::Date, false)]
+    }
+
+    fn edge_endpoint_types(&self, _label: &str) -> Vec<(Vec<String>, Vec<String>)> {
+        vec![(vec!["person".to_owned()], vec!["person".to_owned()])]
+    }
+}
+
+/// `ty` in a word.
+fn word(ty: &Type) -> &'static str {
+    let ty = if let Type::NonNull(inner) = ty {
+        inner
+    } else {
+        ty
+    };
+    let Type::Scalar(scalar) = ty else {
+        assert_eq!(*ty, Type::Unknown);
+        return "?";
+    };
+    if matches!(scalar, ValueType::String { .. }) {
+        "text"
+    } else if matches!(scalar, ValueType::Int32 { .. }) {
+        "int4"
+    } else if matches!(scalar, ValueType::Int64 { .. }) {
+        "int8"
+    } else if matches!(scalar, ValueType::Uint64 { .. }) {
+        "id"
+    } else if matches!(scalar, ValueType::Float64 { .. }) {
+        "float8"
+    } else if matches!(scalar, ValueType::Decimal { .. }) {
+        "numeric"
+    } else {
+        assert_eq!(*scalar, ValueType::Date);
+        "date"
+    }
+}
+
+/// `sql` takes and gives `expected`: `n type …; column type …`.
+fn takes(sql: &str, expected: &str) {
+    let shape = leaph_sql::Parsed::of(sql).unwrap().shape(&Friends).unwrap();
+    let said = |(name, ty): (&String, &Type)| format!("{name} {}", word(ty));
+    let parameters: Vec<_> = shape.parameters.iter().map(said).collect();
+    let columns = shape.columns.iter().map(|(name, ty)| said((name, ty)));
+    let columns: Vec<_> = columns.collect();
+    let all = format!("{}; {}", parameters.join(", "), columns.join(", "));
+    assert_eq!(all, expected, "{sql}");
+}
+
+#[test]
+fn a_parameter_is_of_the_column_it_is_held_against() {
+    takes(
+        "SELECT * FROM person WHERE name = $1 AND age > $2 LIMIT $3 OFFSET $4",
+        "1 text, 2 int8, 3 int8, 4 int8; id id, name text, age int8, born date",
+    );
+    takes(
+        "SELECT _id FROM person WHERE id = $1 AND name IN ('a', $2) AND age BETWEEN $3 AND $4",
+        "1 id, 2 text, 3 int8, 4 int8; _id id",
+    );
+    takes(
+        "SELECT p.name, k.since FROM person p JOIN knows k ON k.src = p.name WHERE k.since > $1",
+        "1 date; name text, since date",
+    );
+    takes(
+        "SELECT name FROM person GROUP BY name HAVING count(*) > $1",
+        "1 int8; name text",
+    );
+    takes(
+        "SELECT CASE WHEN age > $1 THEN 1 ELSE 2 END AS a FROM person",
+        "1 int8; a int8",
+    );
+}
+
+#[test]
+fn a_parameter_is_of_the_column_it_is_written_to() {
+    takes(
+        "INSERT INTO person (name, age, born) VALUES ($1, $2, $3), ($4, $5, $6)",
+        "1 text, 2 int8, 3 date, 4 text, 5 int8, 6 date; ",
+    );
+    takes(
+        "INSERT INTO person (id, age) VALUES ($1, $2)",
+        "1 id, 2 int8; ",
+    );
+    takes(
+        "INSERT INTO knows (src, dst, since) VALUES ($1, $2, $3) RETURNING since, _src",
+        "1 text, 2 text, 3 date; since date, _src id",
+    );
+    takes(
+        "UPDATE person SET age = $1 WHERE name = $2 RETURNING age",
+        "1 int8, 2 text; age int8",
+    );
+    // Two of them pass through a LET each.
+    takes("UPDATE person SET age = $1, born = $2", "1 int8, 2 date; ");
+    takes("UPDATE knows SET since = $1", "1 date; ");
+    takes(
+        "DELETE FROM person WHERE age = $1 RETURNING name, born",
+        "1 int8; name text, born date",
+    );
+}
+
+#[test]
+fn a_parameter_is_likely_what_it_is_reckoned_with_or_cast_to() {
+    takes("UPDATE person SET age = age + $1", "1 int8; ");
+    takes(
+        "SELECT $1::int4 AS a, CAST($2 AS TEXT) AS b, $3 AS c",
+        "1 int4, 2 text; a int4, b text, c ?",
+    );
+    // What it is held against says more.
+    takes(
+        "SELECT $1::int4 AS a FROM person WHERE name = $1",
+        "1 text; a int4",
+    );
+    takes("SELECT 1.5 * $1 AS a", "1 float8; a float8");
+    takes("SELECT age / $1 AS a FROM person", "1 int8; a numeric");
+}
+
+#[test]
+fn a_declaration_takes_and_gives_nothing() {
+    takes("CREATE TABLE city (name TEXT)", "; ");
+}

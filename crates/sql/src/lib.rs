@@ -85,11 +85,15 @@ mod syntax;
 pub use error::{Construct, Location, SqlError};
 pub use session::{Access, Session, split};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use leaph_gql::ast::{GqlProgram, Statement, StatementBlock, TransactionActivity};
 use leaph_gql::token::Span;
-use leaph_gql::type_check::PropertySchema;
+use leaph_gql::type_check::{
+    PropertySchema, Type, guess_parameter_types_with_schema,
+    infer_statement_block_output_types_with_parameters,
+};
 use leaph_gql_planner::PhysicalPlan;
 use leaph_gql_planner::stats::GraphStats;
 
@@ -131,6 +135,40 @@ pub enum Effect {
     Defines,
 }
 
+/// What a statement says to do, as PostgreSQL names it once it is done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Verb {
+    /// Any query, also one that begins with `WITH` or `VALUES`.
+    Select,
+    /// `INSERT`
+    Insert,
+    /// `UPDATE`
+    Update,
+    /// `DELETE`
+    Delete,
+    /// `CREATE TABLE`, of an edge table too.
+    CreateTable,
+    /// `ALTER TABLE`
+    AlterTable,
+    /// `DROP TABLE`
+    DropTable,
+}
+
+impl fmt::Display for Verb {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Select => "SELECT",
+            Self::Insert => "INSERT",
+            Self::Update => "UPDATE",
+            Self::Delete => "DELETE",
+            Self::CreateTable => "CREATE TABLE",
+            Self::AlterTable => "ALTER TABLE",
+            Self::DropTable => "DROP TABLE",
+        })
+    }
+}
+
 impl Parsed {
     /// The one statement that `sql` holds.
     ///
@@ -162,17 +200,41 @@ impl Parsed {
         }
     }
 
+    /// What it says to do.
+    #[must_use]
+    pub const fn verb(&self) -> Verb {
+        match &self.statement {
+            syntax::ast::Statement::Query(_) => Verb::Select,
+            syntax::ast::Statement::Insert(_) => Verb::Insert,
+            syntax::ast::Statement::Update(_) => Verb::Update,
+            syntax::ast::Statement::Delete(_) => Verb::Delete,
+            syntax::ast::Statement::CreateTable(_) => Verb::CreateTable,
+            syntax::ast::Statement::AlterTable(_) => Verb::AlterTable,
+            syntax::ast::Statement::DropTable(_) => Verb::DropTable,
+        }
+    }
+
     /// What it is for.
     #[must_use]
     pub const fn effect(&self) -> Effect {
+        match self.verb() {
+            Verb::Select => Effect::Reads,
+            Verb::Insert | Verb::Update | Verb::Delete => Effect::Writes,
+            Verb::CreateTable | Verb::AlterTable | Verb::DropTable => Effect::Defines,
+        }
+    }
+
+    /// Whether it answers with rows: a query does, and a change with `RETURNING`.
+    #[must_use]
+    pub const fn returns(&self) -> bool {
         match &self.statement {
-            syntax::ast::Statement::Query(_) => Effect::Reads,
-            syntax::ast::Statement::Insert(_)
-            | syntax::ast::Statement::Update(_)
-            | syntax::ast::Statement::Delete(_) => Effect::Writes,
+            syntax::ast::Statement::Query(_) => true,
+            syntax::ast::Statement::Insert(insert) => !insert.returning.is_empty(),
+            syntax::ast::Statement::Update(update) => !update.returning.is_empty(),
+            syntax::ast::Statement::Delete(delete) => !delete.returning.is_empty(),
             syntax::ast::Statement::CreateTable(_)
             | syntax::ast::Statement::AlterTable(_)
-            | syntax::ast::Statement::DropTable(_) => Effect::Defines,
+            | syntax::ast::Statement::DropTable(_) => false,
         }
     }
 
@@ -188,6 +250,40 @@ impl Parsed {
         let (statement, columns) = lower::statement(&self.statement, schema, self.rows)?;
         Ok(Lowered::Gql { statement, columns })
     }
+
+    /// What it takes and gives, by what is declared in `schema`.
+    ///
+    /// # Errors
+    ///
+    /// The lowering errors of [`SqlError`].
+    pub fn shape(&self, schema: &dyn PropertySchema) -> Result<Shape, SqlError> {
+        let Lowered::Gql { statement, columns } = self.lower(schema)? else {
+            return Ok(Shape::default());
+        };
+        let program = program(statement);
+        let parameters = guess_parameter_types_with_schema(&program, schema);
+        let block = program.transaction_activity.as_ref();
+        let block = block.and_then(|activity| activity.body.as_ref());
+        let types = block.map(|block| {
+            infer_statement_block_output_types_with_parameters(block, schema, &parameters)
+        });
+        let types = types.into_iter().flatten().map(|(_, one)| one);
+        Ok(Shape {
+            parameters,
+            columns: columns.into_iter().zip(types).collect(),
+        })
+    }
+}
+
+/// What a statement takes and gives, as far as it can be told before the statement runs.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct Shape {
+    /// The type that each parameter `$n` is used as, by the `n`. One of which nothing is known
+    /// is left out.
+    pub parameters: BTreeMap<String, Type>,
+    /// What SQL calls each column that the statement returns, and its type.
+    pub columns: Vec<(String, Type)>,
 }
 
 /// Lowers one SQL statement: a query or a change to data to the GQL statement that means the

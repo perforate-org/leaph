@@ -11,7 +11,7 @@ pub(crate) fn infer_expr(env: &TypeEnv<'_>, expr: &Expr) -> Type {
     match &expr.kind {
         ExprKind::Literal(v) => infer_literal(v),
         ExprKind::Variable(name) => env.get(name),
-        ExprKind::Parameter(_name) => Type::Unknown,
+        ExprKind::Parameter(name) => env.parameter(name),
         ExprKind::Paren(inner) => infer_expr(env, inner),
 
         ExprKind::PropertyAccess {
@@ -185,11 +185,7 @@ pub(crate) fn infer_expr(env: &TypeEnv<'_>, expr: &Expr) -> Type {
         // returns one element id per hop in traversal order (empty group → empty list), so
         // the inferred column type is a list of the singleton encoding.
         ExprKind::ElementId(arg) => {
-            let singleton = || {
-                Type::NonNull(Box::new(Type::Scalar(ValueType::Bytes {
-                    max_length: None,
-                })))
-            };
+            let singleton = || Type::NonNull(Box::new(Type::Scalar(env.schema.element_id_type())));
             match infer_expr(env, arg) {
                 Type::TypedList(_) => {
                     Type::NonNull(Box::new(Type::TypedList(Box::new(singleton()))))
@@ -453,7 +449,18 @@ fn infer_binary_op(env: &TypeEnv<'_>, op: BinaryOp, left: &Expr, right: &Expr) -
     match op {
         BinaryOp::Add => infer_add(&lt, &rt),
         BinaryOp::Sub => infer_sub(&lt, &rt),
-        BinaryOp::Mul | BinaryOp::Div => infer_mul_div(&lt, &rt),
+        BinaryOp::Mul => infer_mul_div(&lt, &rt),
+        BinaryOp::Div => match infer_mul_div(&lt, &rt) {
+            // Whole numbers divide to an exact one that need not be whole.
+            Type::Scalar(quotient) if is_integer_vt(&quotient) => {
+                Type::Scalar(ValueType::Decimal {
+                    keyword: Keyword::new("DECIMAL"),
+                    precision: None,
+                    scale: None,
+                })
+            }
+            quotient => quotient,
+        },
     }
 }
 

@@ -1226,3 +1226,24 @@ fn a_change_by_row_ends_in_a_row_for_each() {
         "MATCH (person:person) SET person.age = 1",
     );
 }
+
+#[test]
+fn a_statement_says_what_it_does_and_whether_it_answers_with_rows() {
+    for (sql, verb, returns) in [
+        ("SELECT 1 AS one", "SELECT", true),
+        ("INSERT INTO t (a) VALUES (1)", "INSERT", false),
+        ("INSERT INTO t (a) VALUES (1) RETURNING a", "INSERT", true),
+        ("UPDATE t SET a = 1", "UPDATE", false),
+        ("UPDATE t SET a = 1 RETURNING a", "UPDATE", true),
+        ("DELETE FROM t", "DELETE", false),
+        ("DELETE FROM t RETURNING a", "DELETE", true),
+        ("CREATE TABLE t (a TEXT)", "CREATE TABLE", false),
+        ("CREATE EDGE TABLE e (FROM t TO t)", "CREATE TABLE", false),
+        ("ALTER TABLE t ADD COLUMN b TEXT", "ALTER TABLE", false),
+        ("DROP TABLE t", "DROP TABLE", false),
+    ] {
+        let parsed = leaph_sql::Parsed::of(sql).unwrap();
+        assert_eq!(parsed.verb().to_string(), verb, "{sql}");
+        assert_eq!(parsed.returns(), returns, "{sql}");
+    }
+}

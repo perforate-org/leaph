@@ -44,17 +44,34 @@ pub fn infer_parameter_types_with_schema(
     program: &GqlProgram,
     schema: &dyn PropertySchema,
 ) -> BTreeMap<String, Type> {
+    parameter_constraints(program, schema)
+        .parameter_types()
+        .clone()
+}
+
+/// As [`infer_parameter_types_with_schema`], and for a parameter that has no constraint the type
+/// that it most likely has: of the number that it is reckoned with, or that it is cast to.
+///
+/// For a host that must read a value by one type and is told none, as one with SQL clients is.
+pub fn guess_parameter_types_with_schema(
+    program: &GqlProgram,
+    schema: &dyn PropertySchema,
+) -> BTreeMap<String, Type> {
+    parameter_constraints(program, schema).into_likely_types()
+}
+
+fn parameter_constraints(
+    program: &GqlProgram,
+    schema: &dyn PropertySchema,
+) -> constraint::ConstraintSet {
     let mut env = TypeEnv::new(schema);
     check_program(&mut env, program);
-    let Some(transaction) = &program.transaction_activity else {
-        return BTreeMap::new();
-    };
-    let Some(body) = &transaction.body else {
-        return BTreeMap::new();
-    };
     let mut constraints = constraint::ConstraintSet::new();
-    collect_constraints_from_block(&mut constraints, &env, body);
-    constraints.parameter_types().clone()
+    let transaction = program.transaction_activity.as_ref();
+    if let Some(body) = transaction.and_then(|transaction| transaction.body.as_ref()) {
+        collect_constraints_from_block(&mut constraints, &env, body);
+    }
+    constraints
 }
 
 #[must_use]
@@ -227,8 +244,11 @@ fn collect_constraints_from_statement(
     env: &TypeEnv<'_>,
     stmt: &Statement,
 ) {
-    if let Statement::Query(cq) = stmt {
-        cset.collect_from_composite_query(env, cq);
+    match stmt {
+        Statement::Query(cq) => cset.collect_from_composite_query(env, cq),
+        Statement::Insert(insert) => cset.collect_from_insert(env, insert),
+        Statement::Set(set) => cset.collect_from_set_items(env, &set.items),
+        _ => {}
     }
 }
 
@@ -359,6 +379,34 @@ mod parameter_inference_tests {
                 keyword: Keyword::new("FLOAT64"),
             }))))
         );
+    }
+
+    #[test]
+    fn infers_parameter_types_from_what_is_written() {
+        let int = Type::NonNull(Box::new(Type::Scalar(ValueType::Int32 {
+            keyword: Keyword::new("INT32"),
+        })));
+        for text in [
+            "INSERT (:User {age: $x})",
+            "MATCH (u:User) SET u.age = $x",
+            "USE g INSERT (:User {age: $x})",
+            "MATCH (u:User) LET x = $x SET u.age = x",
+        ] {
+            let program = crate::parser::parse(text).expect("query should parse");
+            let inferred = infer_parameter_types_with_schema(&program, &UserSchema);
+            assert_eq!(inferred.get("x"), Some(&int), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_parameter_that_is_reckoned_with_is_only_guessed() {
+        let program =
+            crate::parser::parse("MATCH (g:Genre) RETURN 1 + $x AS a, CAST($y AS DATE) AS b")
+                .expect("query should parse");
+        assert!(infer_parameter_types_with_schema(&program, &UserSchema).is_empty());
+        let guessed = guess_parameter_types_with_schema(&program, &UserSchema);
+        assert!(matches!(guessed.get("x"), Some(Type::Scalar(_))));
+        assert_eq!(guessed.get("y"), Some(&Type::Scalar(ValueType::Date)));
     }
 
     #[test]
