@@ -212,7 +212,7 @@ impl Grouped<'_> {
         let (of, column) = if let ExprKind::PropertyAccess { expr: of, property } = &expr.kind {
             (&of.kind, property.as_str())
         } else if let ExprKind::ElementId(of) = &expr.kind {
-            (&of.kind, "id")
+            (&of.kind, "_id")
         } else {
             (&expr.kind, "")
         };
@@ -346,7 +346,7 @@ impl<'q> From<'q> {
             let Ok(lowered) = Scope::nested(self.through(through)?, outer).expr(condition) else {
                 continue;
             };
-            let Some((left, right)) = equated(&lowered) else {
+            let Some([(left, own), (right, others)]) = equated(&lowered) else {
                 continue;
             };
             let (Some(left), Some(right)) =
@@ -354,19 +354,27 @@ impl<'q> From<'q> {
             else {
                 continue;
             };
+            let is_same = match (own, others) {
+                (None, None) => true,
+                (Some(own), Some(others)) => left.vertex.is_same_by(own, &right.vertex, others),
+                (Some(_), None) | (None, Some(_)) => false,
+            };
+            if !is_same {
+                continue;
+            }
             // The endpoint to bind: an edge's own one, the later one when both are.
             let (joined, onto) = match (&left.vertex, &right.vertex) {
-                (Vertex::End, Vertex::End) if left.table < right.table => (right, left),
-                (Vertex::End, _) => (left, right),
-                (_, Vertex::End) => (right, left),
-                (Vertex::Row(_), Vertex::Row(_)) => continue,
+                (Vertex::End(_), Vertex::End(_)) if left.table < right.table => (right, left),
+                (Vertex::End(_), _) => (left, right),
+                (_, Vertex::End(_)) => (right, left),
+                (Vertex::Row(..), Vertex::Row(..)) => continue,
             };
             if !self.may_join(joined.table, onto.table, through, presence) {
                 continue;
             }
             let label = match &onto.vertex {
-                Vertex::Row(label) => Some(label),
-                Vertex::End => None,
+                Vertex::Row(label, _) => Some(label),
+                Vertex::End(_) => None,
             };
             // Every endpoint already bound to the one being bound moves with it.
             for table in &mut self.tables {
@@ -374,6 +382,22 @@ impl<'q> From<'q> {
             }
         }
         Ok(())
+    }
+
+    /// Whether `condition` compares an element with itself, which a join that bound an endpoint
+    /// to the vertex it equates leaves behind. A table a `LEFT JOIN` adds may have no element
+    /// there, and then the condition does not hold.
+    fn is_identity(&self, condition: &Expr) -> bool {
+        let is_there = |(variable, column): (&str, Option<&str>)| {
+            let mut tables = self.tables.iter().zip(&self.joins);
+            tables.any(|(table, joined)| {
+                matches!(joined.presence, Presence::Required)
+                    && table
+                        .vertex_named(variable)
+                        .is_some_and(|vertex| vertex.is_named_by(column))
+            })
+        };
+        equated(condition).is_some_and(|[left, right]| left == right && is_there(left))
     }
 
     /// The vertex a table through the one at `last` binds to `variable`.
@@ -452,7 +476,7 @@ impl<'q> From<'q> {
             let scope = Scope::nested(self.through(index)?, outer);
             for condition in conjuncts(on) {
                 let lowered = scope.expr(condition)?;
-                if is_identity(&lowered) {
+                if self.is_identity(&lowered) {
                     continue;
                 }
                 match joined.presence {
@@ -483,7 +507,7 @@ impl<'q> From<'q> {
                         .push(scope.lowering(filtering).condition(condition)?);
                 } else {
                     let lowered = scope.expr(condition)?;
-                    if is_identity(&lowered) {
+                    if self.is_identity(&lowered) {
                         continue;
                     }
                     let from = self.reads_through(condition, &lowered, last, outer)?;
@@ -608,8 +632,9 @@ struct Found {
     vertex: Vertex,
 }
 
-/// The two variables `condition` says are the same element: `ELEMENT_ID(a) = ELEMENT_ID(b)`.
-fn equated(condition: &Expr) -> Option<(&str, &str)> {
+/// The two elements `condition` compares: `ELEMENT_ID(a) = ELEMENT_ID(b)`, or `a.x = b.y`,
+/// each a variable and the property that is read of it, if one is.
+fn equated(condition: &Expr) -> Option<[(&str, Option<&str>); 2]> {
     let ExprKind::Compare {
         left,
         op: CmpOp::Eq,
@@ -618,23 +643,23 @@ fn equated(condition: &Expr) -> Option<(&str, &str)> {
     else {
         return None;
     };
-    Some((element_of(left)?, element_of(right)?))
+    Some([read_of(left)?, read_of(right)?])
 }
 
-/// The variable `ELEMENT_ID(variable)` reads, if `expr` is one.
-fn element_of(expr: &Expr) -> Option<&str> {
-    if let ExprKind::ElementId(element) = &expr.kind
-        && let ExprKind::Variable(name) = &element.kind
-    {
-        return Some(name.as_str());
+/// The variable whose element id, or a property of which, `expr` reads.
+fn read_of(expr: &Expr) -> Option<(&str, Option<&str>)> {
+    let (element, property) = if let ExprKind::ElementId(element) = &expr.kind {
+        (element, None)
+    } else if let ExprKind::PropertyAccess { expr, property } = &expr.kind {
+        (expr, Some(property.as_str()))
+    } else {
+        return None;
+    };
+    if let ExprKind::Variable(name) = &element.kind {
+        Some((name.as_str(), property))
+    } else {
+        None
     }
-    None
-}
-
-/// Whether `condition` compares an element with itself, which a join that bound an endpoint
-/// to the vertex it equates leaves behind.
-fn is_identity(condition: &Expr) -> bool {
-    equated(condition).is_some_and(|(left, right)| left == right)
 }
 
 /// The conditions `sql` joins with `AND`, in order.

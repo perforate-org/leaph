@@ -17,11 +17,22 @@ use crate::schema::{
 };
 use crate::syntax::ast as sql;
 
-/// The columns every vertex table has without declaring them.
-const VERTEX_COLUMNS: &[&str] = &["id"];
+/// The names no vertex table may declare: that of the element id, which `id` reads too unless
+/// the table declares a column of that name.
+const VERTEX_COLUMNS: &[&str] = &["_id"];
 
-/// The columns every edge table has without declaring them.
-const EDGE_COLUMNS: &[&str] = &["id", "src", "dst"];
+/// The names no edge table may declare: those of its endpoints too.
+const EDGE_COLUMNS: &[&str] = &["_id", "_src", "_dst", "src", "dst"];
+
+/// Refuses the column `name` when it is one of `implicit`.
+fn declarable(name: &sql::Name, implicit: &[&str]) -> Result<(), SqlError> {
+    let mut implicit = implicit.iter();
+    if implicit.any(|implicit| implicit.eq_ignore_ascii_case(&name.folded)) {
+        Err(SqlError::ImplicitColumn(name.written.clone()))
+    } else {
+        Ok(())
+    }
+}
 
 /// The schema change `CREATE [EDGE] TABLE` makes.
 pub(crate) fn create_table(
@@ -78,12 +89,7 @@ pub(crate) fn create_table(
     let mut columns: Vec<Column> = Vec::with_capacity(create.columns.len());
     for definition in &create.columns {
         let column_name = &definition.name.folded;
-        if implicit
-            .iter()
-            .any(|implicit| implicit.eq_ignore_ascii_case(column_name))
-        {
-            return Err(SqlError::ImplicitColumn(definition.name.written.clone()));
-        }
+        declarable(&definition.name, implicit)?;
         if columns
             .iter()
             .any(|column| column.name.eq_ignore_ascii_case(column_name))
@@ -119,6 +125,13 @@ pub(crate) fn alter_table(
             if matches!(definition.key, sql::ColumnKey::Primary) {
                 return Err(SqlError::unsupported(Construct::Constraint, definition.at));
             }
+            let is_edge = schema.edge_labels().contains(&table);
+            let implicit = if is_edge {
+                EDGE_COLUMNS
+            } else {
+                VERTEX_COLUMNS
+            };
+            declarable(&definition.name, implicit)?;
             Ok(SchemaChange::AddColumn(AddColumn {
                 table,
                 column: column(definition)?,

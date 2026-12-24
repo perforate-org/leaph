@@ -21,10 +21,24 @@ rules both must agree on from `leaph-gql-eval`.
 SQL and GQL are equal entry points to the same data. A vertex label reads as a table whose columns
 are its properties, and a SQL/PGQ `GRAPH_TABLE ( … MATCH … COLUMNS ( … ) )` reads one row per
 match of a GQL pattern (its operand is parsed by `leaph-gql` with the `sql-pgq` feature).
-`leaph-sql` parses SQL with `sqlparser` and lowers it to the GQL AST, so one planner serves both.
+`leaph-sql` parses SQL and lowers it to the GQL AST, so one planner serves both.
 On a point read (`benches/point_query.rs`) parsing, lowering and planning SQL takes about 16 µs
 against 12 µs for the same read written in GQL; a one-hop `GRAPH_TABLE` read takes about 31 µs
 against 18 µs.
+
+A table may declare a column called `id`, usually as its key. What each name reads:
+
+| | `id` declared | `id` not declared |
+| --- | --- | --- |
+| SQL `p.id` | the column | the element id kept by the database |
+| SQL `p._id` | the element id | the element id |
+| GQL `p.id` | the column, as a property | nothing: there is no such property |
+| GQL `ELEMENT_ID(p)` | the element id | the element id |
+
+`_id` cannot be declared or changed, and neither can `_src` and `_dst`, the element ids of an edge's
+ends. The columns `src` and `dst` of an edge table read the declared `id` of the ends where that is
+the primary key of the one table they may be rows of, and their element ids otherwise. A table that
+declares no columns at all reads `id` as a property.
 
 Cypher is a third entry point. With the `opencypher` feature, `leaph_gql::parser::parse_cypher`
 reads an openCypher query into the GQL AST that means the same, so it plans exactly as that GQL
