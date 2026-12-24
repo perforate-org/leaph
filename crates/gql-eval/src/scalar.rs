@@ -24,6 +24,8 @@ use leaph_gql::value::cmp::compare_values;
 use std::cmp::Ordering;
 use std::fmt;
 
+use crate::temporal::{combined, is_temporal, negated};
+
 /// Why an operator, function or cast has no value for its operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
@@ -337,7 +339,13 @@ pub fn eval_concat_expr(left: Value, right: Value) -> Result<Value, ExprEvaluati
 ///
 /// Returns the [`ExprEvaluationError`] that names what the operands or the result violate.
 pub fn eval_unary_expr(op: UnaryOp, value: Value) -> Result<Value, ExprEvaluationError> {
-    eval_unary_numeric(op, value).map_err(map_numeric_op_err)
+    match (op, value) {
+        (UnaryOp::Pos, value @ Value::Duration(..)) => Ok(value),
+        (UnaryOp::Neg, Value::Duration(months, nanos)) => {
+            negated((months, nanos)).map(|(months, nanos)| Value::Duration(months, nanos))
+        }
+        (op, value) => eval_unary_numeric(op, value).map_err(map_numeric_op_err),
+    }
 }
 
 /// `ABS(value)`, widening where the magnitude does not fit.
@@ -836,7 +844,7 @@ fn decimal_to_u128(d: leaph_gql::types::Decimal) -> Result<u128, ExprEvaluationE
     clippy::cast_precision_loss,
     reason = "the value is checked against the range of `i128` first"
 )]
-fn numeric_to_i128(value: &Value) -> Result<i128, ExprEvaluationError> {
+pub(crate) fn numeric_to_i128(value: &Value) -> Result<i128, ExprEvaluationError> {
     if let Some(v) = value.as_i128() {
         return Ok(v);
     }
@@ -1100,6 +1108,10 @@ pub fn eval_power_expr(left: Value, right: Value) -> Result<Value, ExprEvaluatio
 
 /// Arithmetic `left op right`; `+` also joins two texts.
 ///
+/// A duration is added to a date or a time or taken from it, which stays of its type; it is added
+/// to another, and multiplied or divided by a number. `-` of two dates or times is the duration
+/// between them.
+///
 /// # Errors
 ///
 /// Returns the [`ExprEvaluationError`] that names what the operands or the result violate.
@@ -1116,6 +1128,10 @@ pub fn eval_binary_expr(
         && let (Value::Text(left), Value::Text(right)) = (&left, &right)
     {
         return Ok(Value::Text(format!("{left}{right}")));
+    }
+
+    if is_temporal(&left) || is_temporal(&right) {
+        return combined(&left, op, &right);
     }
 
     eval_binary_numeric(left, op, right).map_err(map_numeric_op_err)

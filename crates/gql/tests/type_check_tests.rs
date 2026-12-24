@@ -2264,6 +2264,29 @@ fn infers_cypher_list_and_string_functions() {
 }
 
 #[test]
+fn null_beside_others_is_of_their_type() {
+    let program = parser::parse("RETURN [1, NULL] AS l, COALESCE(NULL, 'a') AS c, [NULL] AS n")
+        .expect("parse");
+    validate(&program).expect("validate");
+    let block = program
+        .transaction_activity
+        .as_ref()
+        .and_then(|activity| activity.body.as_ref())
+        .expect("statement block");
+    let columns = infer_statement_block_output_types_with_schema(block, &NoSchema);
+    let shown: Vec<String> = columns.iter().map(|(_, ty)| format!("{ty:?}")).collect();
+    let int = r#"Scalar(Int64 { keyword: Keyword("INT64") })"#;
+    assert_eq!(
+        shown,
+        [
+            format!("TypedList({int})").as_str(),
+            "Scalar(String { min_length: None, max_length: None })",
+            "TypedList(Scalar(Null))",
+        ]
+    );
+}
+
+#[test]
 #[cfg(feature = "cypher")]
 fn refuses_cypher_functions_with_the_wrong_arity() {
     let check = |query: &str| validate(&parser::parse(query).expect("parse"));

@@ -524,8 +524,15 @@ pub fn flatten_union(t: &Type) -> Vec<&Type> {
 }
 
 /// Build a union type, collapsing identical types and handling Never/Unknown.
+///
+/// NULL is of every type that is not declared `NOT NULL`, so beside others it only takes that
+/// away from them.
 pub fn make_union(types: Vec<Type>) -> Type {
-    let types: Vec<Type> = types.into_iter().filter(|t| !is_never(t)).collect();
+    let mut types: Vec<Type> = types.into_iter().filter(|t| !is_never(t)).collect();
+    if types.iter().any(is_null) && !types.iter().all(is_null) {
+        types.retain(|t| !is_null(t));
+        types = types.iter().map(unwrap_nonnull).cloned().collect();
+    }
     if types.is_empty() {
         return Type::Never;
     }
