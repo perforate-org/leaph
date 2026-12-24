@@ -67,7 +67,8 @@ impl Parser<'_> {
         })
     }
 
-    /// Parses `(n:Label)`, `()-[e:Label]->()` in any direction, or `(u)-[e:Label]->()`.
+    /// Parses `(n:Label)`, `()-[e:Label]->()` in any direction, or
+    /// `(u)-[e:Label]->()` or `(u)<-[e:Label]-()`.
     fn parse_indexed_pattern(&mut self) -> Result<Bound, GqlError> {
         let first = self.parse_node_pattern()?;
         if self.at_keyword("ON") || self.at_keyword("REQUIRE") {
@@ -89,9 +90,13 @@ impl Parser<'_> {
         }
         let elements = match (&first.variable, direction) {
             (None, direction) => IndexedElements::Edges { label, direction },
-            (Some(_), EdgeDirection::PointingRight) => IndexedElements::EdgesOfNode { label },
+            (Some(_), EdgeDirection::PointingRight | EdgeDirection::PointingLeft) => {
+                IndexedElements::EdgesOfNode { label, direction }
+            }
             (Some(_), _) => {
-                return Err(self.error("the edges that a node has an index of leave it: write ->"));
+                return Err(self.error(
+                    "the edges that a node has an index of leave it or come to it: write -> or <-",
+                ));
             }
         };
         Ok(Bound {
@@ -220,7 +225,18 @@ mod tests {
             ),
             (
                 "CREATE INDEX i FOR (u)-[e:L]->() ON (u, e.p)",
-                IndexedElements::EdgesOfNode { label: label() },
+                IndexedElements::EdgesOfNode {
+                    label: label(),
+                    direction: EdgeDirection::PointingRight,
+                },
+                vec!["p"],
+            ),
+            (
+                "CREATE INDEX i FOR (u)<-[e:L]-() ON (u, e.p)",
+                IndexedElements::EdgesOfNode {
+                    label: label(),
+                    direction: EdgeDirection::PointingLeft,
+                },
                 vec!["p"],
             ),
         ] {
@@ -297,7 +313,7 @@ mod tests {
             "CREATE INDEX i FOR (:M)-[e:L]->() ON (e.p)",
             "CREATE INDEX i FOR ()-[e:L]->(v) ON (e.p)",
             "CREATE INDEX i FOR ()-[e]->() ON (e.p)",
-            "CREATE INDEX i FOR (u)<-[e:L]-() ON (u, e.p)",
+            "CREATE INDEX i FOR (u)-[e:L]-() ON (u, e.p)",
             "CREATE INDEX i FOR (u)-[e:L]->() ON (e.p)",
             "CREATE INDEX i FOR (n:L) ON (n.p) RETURN 1",
             "CREATE INDEX i FOR (n:L) ON (n.p) DROP INDEX j",

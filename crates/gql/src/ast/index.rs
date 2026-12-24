@@ -76,9 +76,12 @@ pub enum IndexedElements {
         /// How the pattern writes them.
         direction: EdgeDirection,
     },
-    /// `FOR (u)-[e:Label]->() ON (u, e.property)`: the edges that leave each node, by themselves.
+    /// `FOR (u)-[e:Label]->() ON (u, e.property)`: the edges that leave each node, by themselves; or
+    /// `FOR (u)<-[e:Label]-()`, those that come to it.
     EdgesOfNode {
         /// The label they carry.
         label: String,
+        /// How the pattern writes them, the node first: to the right or to the left.
+        direction: EdgeDirection,
     },
 }
