@@ -8,6 +8,7 @@ mod expr;
 #[cfg(feature = "sql-pgq")]
 mod graph_table;
 mod graph_type;
+mod index;
 #[cfg(feature = "cypher")]
 mod merge;
 mod pattern;
@@ -19,6 +20,7 @@ pub use expr::*;
 #[cfg(feature = "sql-pgq")]
 pub use graph_table::*;
 pub use graph_type::*;
+pub use index::*;
 #[cfg(feature = "cypher")]
 pub use merge::*;
 pub use pattern::*;
