@@ -156,7 +156,9 @@ fn validate_linear_query(
                             validate_search_expand_scope(s, &mut scope)?;
                             scope.insert(s.output.alias.clone());
                         }
-                        SimpleQueryStatement::Insert(ins) => validate_insert(ins)?,
+                        SimpleQueryStatement::Insert(ins) => {
+                            validate_insert(ins, &mut scope, &graph_scope)?;
+                        }
                         SimpleQueryStatement::Set(set) => {
                             validate_set_vars(&set.items, &scope, &graph_scope)?;
                         }
@@ -167,7 +169,9 @@ fn validate_linear_query(
                     }
                 }
             }
-            SimpleQueryStatement::Insert(ins) => validate_insert(ins)?,
+            SimpleQueryStatement::Insert(ins) => {
+                validate_insert(ins, &mut scope, &graph_scope)?;
+            }
             SimpleQueryStatement::Set(set) => validate_set_vars(&set.items, &scope, &graph_scope)?,
             SimpleQueryStatement::Remove(rem) => validate_remove_vars(&rem.items, &scope)?,
             SimpleQueryStatement::Delete(del) => validate_delete_vars(del, &scope, &graph_scope)?,
@@ -751,6 +755,9 @@ fn collect_linear_query_scopes(
                         SimpleQueryStatement::Search(s) => {
                             scope.insert(s.output.alias.clone());
                         }
+                        SimpleQueryStatement::Insert(insert) => {
+                            scope.extend(insert.variables().cloned());
+                        }
                         _ => {}
                     }
                 }
@@ -761,10 +768,10 @@ fn collect_linear_query_scopes(
             | SimpleQueryStatement::OrderBy(_)
             | SimpleQueryStatement::Limit(_)
             | SimpleQueryStatement::Offset(_)
-            | SimpleQueryStatement::Insert(_)
             | SimpleQueryStatement::Set(_)
             | SimpleQueryStatement::Remove(_)
             | SimpleQueryStatement::Delete(_) => {}
+            SimpleQueryStatement::Insert(insert) => scope.extend(insert.variables().cloned()),
             #[cfg(feature = "cypher")]
             SimpleQueryStatement::Merge(merge) => {
                 let _ = collect_pattern_bindings(&merge.match_pattern(), scope);
@@ -878,6 +885,11 @@ fn collect_linear_query_scopes_with_order(
                         SimpleQueryStatement::Search(s) => {
                             replace_visible_binding(scope, order, &s.output.alias);
                         }
+                        SimpleQueryStatement::Insert(insert) => {
+                            for variable in insert.variables() {
+                                push_pattern_binding(scope, order, variable);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -888,10 +900,14 @@ fn collect_linear_query_scopes_with_order(
             | SimpleQueryStatement::OrderBy(_)
             | SimpleQueryStatement::Limit(_)
             | SimpleQueryStatement::Offset(_)
-            | SimpleQueryStatement::Insert(_)
             | SimpleQueryStatement::Set(_)
             | SimpleQueryStatement::Remove(_)
             | SimpleQueryStatement::Delete(_) => {}
+            SimpleQueryStatement::Insert(insert) => {
+                for variable in insert.variables() {
+                    push_pattern_binding(scope, order, variable);
+                }
+            }
             #[cfg(feature = "cypher")]
             SimpleQueryStatement::Merge(merge) => {
                 collect_pattern_bindings_with_order(&merge.match_pattern(), scope, order)?;

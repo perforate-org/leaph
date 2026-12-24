@@ -25,6 +25,7 @@ pub(super) fn plan_insert(
     ops: &mut Vec<PlanOp>,
     _annotations: &mut PlanAnnotations,
 ) {
+    let mut inserted = std::collections::BTreeSet::new();
     for pattern in &insert_stmt.patterns {
         let node_vars = pattern
             .elements
@@ -47,14 +48,11 @@ pub(super) fn plan_insert(
                     .variable
                     .clone()
                     .unwrap_or_else(|| format!("__insert_n{i}"));
-                // A node variable that is already bound from a prior statement in the
-                // same NEXT chain is an endpoint reference, not a new vertex to create.
+                // A node variable that is already bound, by a prior statement or by this one,
+                // is an endpoint reference, not a new vertex to create.
                 // Skipping InsertVertex preserves vertex identity for edge endpoints.
-                if binding_kinds
-                    .get(var.as_str())
-                    .copied()
-                    .unwrap_or(BindingKind::Unknown)
-                    == BindingKind::Node
+                if let Some(name) = &node.variable
+                    && (binding_kinds.contains_key(name) || !inserted.insert(name))
                 {
                     continue;
                 }

@@ -279,6 +279,17 @@ pub struct InsertStatement {
     pub patterns: Vec<InsertPathPattern>,
 }
 
+impl InsertStatement {
+    /// The variables its patterns name, those of nodes and of edges, as they are written.
+    pub fn variables(&self) -> impl Iterator<Item = &String> {
+        let elements = self.patterns.iter().flat_map(|path| &path.elements);
+        elements.filter_map(|element| match element {
+            InsertElement::Node(node) => node.variable.as_ref(),
+            InsertElement::Edge(edge) => edge.variable.as_ref(),
+        })
+    }
+}
+
 /// An insert path pattern — a sequence of alternating node and edge patterns.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(

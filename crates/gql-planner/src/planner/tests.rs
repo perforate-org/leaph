@@ -397,3 +397,73 @@ fn statements_after_independent_groups_follow_the_join() {
         assert!(plan.ops.len() > 1, "{query}: the rest follows the product");
     }
 }
+
+/// What the inserts and scans of `query` make or look for, in order.
+fn elements_made(query: &str) -> Vec<String> {
+    let plan = build_block_plan(&parse_block(query), None).expect("plan should build");
+    let made = plan.ops.iter().filter_map(|op| match op {
+        PlanOp::NodeScan { variable, .. } => Some(format!("scan {variable}")),
+        PlanOp::InsertVertex { variable, .. } => {
+            variable.as_ref().map(|name| format!("new {name}"))
+        }
+        PlanOp::InsertEdge { src, dst, .. } => Some(format!("{src}-{dst}")),
+        PlanOp::DeleteEdge { variable } => Some(format!("delete edge {variable}")),
+        _ => None,
+    });
+    made.collect()
+}
+
+#[test]
+fn an_insert_makes_each_element_once() {
+    for (query, made) in [
+        ("INSERT (a:P), (a)-[:K]->(a)", &["new a", "a-a"][..]),
+        (
+            "MATCH (a) INSERT (a)-[:K]->(b), (b)-[:K]->(a)",
+            &["scan a", "new b", "a-b", "b-a"],
+        ),
+        (
+            "INSERT (a:P) INSERT (a)-[:K]->(b) MATCH (b) RETURN b",
+            &["new a", "new b", "a-b"],
+        ),
+        ("INSERT (a) NEXT INSERT (a)-[:K]->(a)", &["new a", "a-a"]),
+        (
+            "MATCH (a) LET c = a INSERT (c)-[:K]->(b) RETURN b",
+            &["scan a", "new b", "c-b"],
+        ),
+        (
+            "MATCH (a) RETURN a AS c NEXT INSERT (c)-[:K]->(b) RETURN b",
+            &["scan a", "new b", "c-b"],
+        ),
+        (
+            "INSERT (:A)-[:K]->(b), (:A)-[:K]->(b)",
+            &[
+                "new __insert_n0",
+                "new b",
+                "__insert_n0-b",
+                "new __insert_n0",
+                "__insert_n0-b",
+            ],
+        ),
+        (
+            "INSERT (a)-[e:K]->(a) DELETE e",
+            &["new a", "a-a", "delete edge e"],
+        ),
+    ] {
+        assert_eq!(elements_made(query), made, "{query}");
+    }
+}
+
+#[test]
+fn an_insert_in_a_call_joins_what_the_call_sees() {
+    let block = parse_block("MATCH (a) CALL { INSERT (b)-[:K]->(a) RETURN b } RETURN b");
+    let plan = build_block_plan(&block, None).expect("plan should build");
+    let within = plan.ops.iter().find_map(|op| match op {
+        PlanOp::InlineProcedureCall { sub_plan, .. } => Some(&sub_plan.ops),
+        _ => None,
+    });
+    let made = within.expect("a call").iter().filter_map(|op| match op {
+        PlanOp::InsertVertex { variable, .. } => variable.as_deref(),
+        _ => None,
+    });
+    assert_eq!(made.collect::<Vec<_>>(), ["b"]);
+}

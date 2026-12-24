@@ -4,11 +4,58 @@ use rapidhash::RapidHashSet;
 use super::expr::validate_expr;
 use super::{VResult, verr};
 
-pub(super) fn validate_insert(ins: &InsertStatement) -> VResult {
+/// Checks `ins` and adds the variables it binds to `scope`.
+///
+/// A node whose variable is bound already, be it by the same statement, is that node and no new
+/// one: it may only be named. An edge is always new.
+pub(super) fn validate_insert(
+    ins: &InsertStatement,
+    scope: &mut RapidHashSet<String>,
+    graph_scope: &RapidHashSet<String>,
+) -> VResult {
     if ins.patterns.is_empty() {
         return Err(verr("INSERT must have at least one pattern"));
     }
+    for path in &ins.patterns {
+        for element in &path.elements {
+            let InsertElement::Node(node) = element else {
+                continue;
+            };
+            validate_property_settings(&node.properties, scope, graph_scope)?;
+            if let Some(variable) = &node.variable
+                && !scope.insert(variable.clone())
+                && !(node.labels.is_empty() && node.properties.is_empty())
+            {
+                return Err(verr(&format!(
+                    "INSERT gives labels or properties to '{variable}', which is bound already"
+                )));
+            }
+        }
+        for element in &path.elements {
+            let InsertElement::Edge(edge) = element else {
+                continue;
+            };
+            validate_property_settings(&edge.properties, scope, graph_scope)?;
+            if let Some(variable) = &edge.variable
+                && !scope.insert(variable.clone())
+            {
+                return Err(verr(&format!(
+                    "INSERT edge variable '{variable}' is bound already"
+                )));
+            }
+        }
+    }
     Ok(())
+}
+
+fn validate_property_settings(
+    settings: &[PropertySetting],
+    scope: &RapidHashSet<String>,
+    graph_scope: &RapidHashSet<String>,
+) -> VResult {
+    settings
+        .iter()
+        .try_for_each(|setting| validate_expr(&setting.value, scope, graph_scope))
 }
 
 pub(super) fn validate_set_items(items: &[SetItem]) -> VResult {
@@ -115,9 +162,10 @@ pub(super) fn validate_delete_vars(
         validate_expr(item, scope, graph_scope)?;
     }
     for item in &del.items {
-        if let ExprKind::Variable(var) = &item.kind
-            && !scope.contains(var)
-        {
+        let ExprKind::Variable(var) = &item.kind else {
+            return Err(verr("DELETE takes the variable of a node or an edge"));
+        };
+        if !scope.contains(var) {
             return Err(verr(&format!(
                 "DELETE target variable '{var}' is not bound in scope"
             )));
