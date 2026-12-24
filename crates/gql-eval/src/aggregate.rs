@@ -7,6 +7,7 @@
 
 use std::cmp::Ordering;
 use std::fmt;
+use std::num::NonZeroU64;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{AggregateFunc, BinaryOp};
@@ -138,16 +139,16 @@ impl Seen {
         }
     }
 
-    /// Whether `value` still counts; remembers it when it does.
-    fn admits(&mut self, value: &Value) -> bool {
+    /// How many of the `times` that `value` came count, if any does; remembers it when one does.
+    fn admits(&mut self, value: &Value, times: NonZeroU64) -> Option<NonZeroU64> {
         match self {
-            Self::Untracked => true,
+            Self::Untracked => Some(times),
             Self::Values(values) => {
                 let fresh = !values.contains(value);
                 if fresh {
                     values.push(value.clone());
                 }
-                fresh
+                fresh.then_some(NonZeroU64::MIN)
             }
         }
     }
@@ -157,8 +158,11 @@ impl Seen {
 struct Count(i64);
 
 impl Count {
-    fn increment(&mut self) -> Result<(), AggregateError> {
-        self.0 = self.0.checked_add(1).ok_or(AggregateError::TooManyRows)?;
+    fn add(&mut self, times: NonZeroU64) -> Result<(), AggregateError> {
+        self.0 = self
+            .0
+            .checked_add_unsigned(times.get())
+            .ok_or(AggregateError::TooManyRows)?;
         Ok(())
     }
 
@@ -206,11 +210,14 @@ struct Moments {
 }
 
 impl Moments {
-    fn add(&mut self, x: f64) -> Result<(), AggregateError> {
-        self.count.increment()?;
+    fn add(&mut self, x: f64, times: NonZeroU64) -> Result<(), AggregateError> {
+        let mut added = Count::default();
+        added.add(times)?;
+        let added = added.as_f64();
+        self.count.add(times)?;
         let before = x - self.mean;
-        self.mean += before / self.count.as_f64();
-        self.squares += before * (x - self.mean);
+        self.mean += before * added / self.count.as_f64();
+        self.squares += before * (x - self.mean) * added;
         Ok(())
     }
 
@@ -360,25 +367,62 @@ impl Accumulator {
     /// Returns the host's error when an operand cannot be evaluated, and an [`AggregateError`]
     /// when the operands cannot be folded. The accumulator is not to be used after either.
     pub fn update<O: Operands>(&mut self, row: &O) -> Result<(), O::Error> {
+        self.update_times(row, NonZeroU64::MIN)
+    }
+
+    /// Whether every row it folds stays in it until it is finished, so that its size is that of
+    /// the group, rows folded together by [`Self::update_times`] one by one.
+    #[must_use]
+    pub const fn holds_every_row(&self) -> bool {
+        matches!(
+            self.0,
+            State::Collect {
+                seen: Seen::Untracked,
+                ..
+            } | State::Percentile {
+                seen: Seen::Untracked,
+                ..
+            }
+        )
+    }
+
+    /// Folds `times` rows that are all like `row`, at the cost of one unless it
+    /// [holds every row](Self::holds_every_row). Floating-point results may differ from those of
+    /// folding the rows one by one in how they are rounded.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::update`].
+    pub fn update_times<O: Operands>(
+        &mut self,
+        row: &O,
+        times: NonZeroU64,
+    ) -> Result<(), O::Error> {
         match &mut self.0 {
-            State::CountStar(count) => count.increment()?,
+            State::CountStar(count) => count.add(times)?,
             State::Count { seen, count } => {
                 let value = row.value()?;
-                if value != Value::Null && seen.admits(&value) {
-                    count.increment()?;
+                if value != Value::Null
+                    && let Some(times) = seen.admits(&value, times)
+                {
+                    count.add(times)?;
                 }
             }
             State::Sum { seen, sum } => {
                 let value = row.value()?;
-                if value != Value::Null && seen.admits(&value) {
-                    *sum = Some(add(sum.take(), value)?);
+                if value != Value::Null
+                    && let Some(times) = seen.admits(&value, times)
+                {
+                    *sum = Some(add_times(sum.take(), value, times)?);
                 }
             }
             State::Average { seen, sum, count } => {
                 let value = row.value()?;
-                if value != Value::Null && seen.admits(&value) {
-                    *sum = Some(add(sum.take(), value)?);
-                    count.increment()?;
+                if value != Value::Null
+                    && let Some(times) = seen.admits(&value, times)
+                {
+                    *sum = Some(add_times(sum.take(), value, times)?);
+                    count.add(times)?;
                 }
             }
             State::Extreme { kind, kept } => {
@@ -395,17 +439,17 @@ impl Accumulator {
                 samples,
             } => {
                 let value = row.value()?;
-                if seen.admits(&value) {
+                if let Some(times) = seen.admits(&value, times) {
                     let sort_keys = read_sort_keys(row, order)?;
-                    samples.push(Sample { value, sort_keys });
+                    push_times(samples, &Sample { value, sort_keys }, times);
                 }
             }
             State::Deviation { seen, moments, .. } => {
                 let value = row.value()?;
                 if value != Value::Null {
                     let number = value.as_f64().ok_or(AggregateError::NotNumeric)?;
-                    if seen.admits(&value) {
-                        moments.add(number)?;
+                    if let Some(times) = seen.admits(&value, times) {
+                        moments.add(number, times)?;
                     }
                 }
             }
@@ -424,12 +468,10 @@ impl Accumulator {
                     if (agreed - given).abs() > FRACTION_TOLERANCE {
                         return Err(AggregateError::FractionVaries.into());
                     }
-                    if seen.admits(&value) {
+                    if let Some(times) = seen.admits(&value, times) {
                         let sort_keys = read_sort_keys(row, order)?;
-                        samples.push(Sample {
-                            value: (value, number),
-                            sort_keys,
-                        });
+                        let value = (value, number);
+                        push_times(samples, &Sample { value, sort_keys }, times);
                     }
                 }
             }
@@ -513,6 +555,30 @@ fn add(sum: Option<Value>, value: Value) -> Result<Value, AggregateError> {
         None => Ok(value),
         Some(sum) => Ok(eval_binary_expr(sum, BinaryOp::Add, value)?),
     }
+}
+
+/// `sum` and `value` added `times` times. What is added are sums of the value, each twice the last,
+/// so that the result is of the type that adding one by one comes to.
+fn add_times(
+    mut sum: Option<Value>,
+    value: Value,
+    times: NonZeroU64,
+) -> Result<Value, AggregateError> {
+    let bits = u64::BITS.saturating_sub(times.leading_zeros());
+    let mut power = value;
+    for bit in 0..bits {
+        if bit > 0 {
+            power = add(Some(power.clone()), power)?;
+        }
+        if times.get().unbounded_shr(bit) & 1 == 1 {
+            sum = Some(add(sum, power.clone())?);
+        }
+    }
+    Ok(sum.unwrap_or(power))
+}
+
+fn push_times<T: Clone>(samples: &mut Vec<Sample<T>>, sample: &Sample<T>, times: NonZeroU64) {
+    samples.extend((0..times.get()).map(|_| sample.clone()));
 }
 
 fn read_sort_keys<O: Operands>(row: &O, order: &[SortKey]) -> Result<Vec<Value>, O::Error> {
@@ -728,6 +794,79 @@ mod tests {
         };
         assert_eq!(average(Duplicates::Keep), Some(3.0));
         assert_eq!(average(Duplicates::Drop), Some(4.0));
+    }
+
+    #[test]
+    fn rows_folded_together_are_as_one_by_one() {
+        let values = [Some(7), None, Some(-3), Some(7)];
+        for func in EVERY {
+            for duplicates in [Duplicates::Keep, Duplicates::Drop] {
+                for times in [1, 2, 3, 6, 13] {
+                    let fraction = Value::Float64(0.5);
+                    let rows = values.map(|value| {
+                        let value = value.map_or(Value::Null, Value::Int64);
+                        Row(Some(value), Some(fraction.clone()), None)
+                    });
+                    let mut together = Accumulator::new(func, duplicates, Vec::new()).unwrap();
+                    let mut apart = together.clone();
+                    for row in &rows {
+                        together
+                            .update_times(row, NonZeroU64::new(times).unwrap())
+                            .unwrap();
+                        for _ in 0..times {
+                            apart.update(row).unwrap();
+                        }
+                    }
+                    let [together, apart] = [together, apart].map(|all| all.finish().unwrap());
+                    if let (Value::Float64(one), Value::Float64(other)) = (&together, &apart) {
+                        assert!(
+                            (one - other).abs() < 1e-9,
+                            "{func:?} {times}: {one} {other}"
+                        );
+                    } else {
+                        assert_eq!(together, apart, "{func:?} {duplicates:?} {times}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn many_rows_cost_no_more_than_one() {
+        let all = |func, value, times| {
+            let mut all = Accumulator::new(func, Duplicates::Keep, Vec::new()).unwrap();
+            assert!(!all.holds_every_row());
+            all.update_times(
+                &Row(Some(Value::Int64(value)), None, None),
+                NonZeroU64::new(times).unwrap(),
+            )
+            .and_then(|()| Ok(all.finish()?))
+        };
+        let most = i64::MAX.unsigned_abs();
+        let count = AggregateFunc::Count;
+        assert_eq!(all(count, 1, most), Ok(Value::Int64(i64::MAX)));
+        let too_many = Err(Failure::Aggregate(AggregateError::TooManyRows));
+        assert_eq!(all(count, 1, most + 1), too_many);
+        assert_eq!(all(AggregateFunc::Sum, 1, most), Ok(Value::Int64(i64::MAX)));
+        let sum = all(AggregateFunc::Sum, 2, most).unwrap();
+        assert_eq!(sum.as_i128(), Some(i128::from(i64::MAX) * 2));
+        assert_eq!(all(AggregateFunc::Max, 2, most), Ok(Value::Int64(2)));
+    }
+
+    #[test]
+    fn a_list_and_a_percentile_hold_every_row() {
+        for func in EVERY {
+            let [keep, drop] = [Duplicates::Keep, Duplicates::Drop]
+                .map(|of| Accumulator::new(func, of, Vec::new()).unwrap());
+            let holds = matches!(
+                func,
+                AggregateFunc::Collect
+                    | AggregateFunc::PercentileCont
+                    | AggregateFunc::PercentileDisc
+            );
+            assert_eq!(keep.holds_every_row(), holds, "{func:?}");
+            assert!(!drop.holds_every_row(), "{func:?}");
+        }
     }
 
     #[test]
