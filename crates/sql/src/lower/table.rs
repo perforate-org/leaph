@@ -620,26 +620,31 @@ impl Table {
         }
     }
 
+    /// Whether nothing declares this table's columns, so that it can have any.
+    fn is_open(&self) -> bool {
+        match &self.source {
+            Source::Label { columns, .. } | Source::Edge { columns, .. } => {
+                matches!(columns, Columns::Open)
+            }
+            Source::Graph { .. } => false,
+        }
+    }
+
+    /// Whether this table is known to have a column named `column`.
+    pub(crate) fn declares(&self, column: &sql::Name) -> bool {
+        self.implicit_named(column).is_some()
+            || match &self.source {
+                Source::Graph { columns, .. } => columns.iter().any(|(name, _)| column.names(name)),
+                Source::Label { .. } | Source::Edge { .. } => self
+                    .declared()
+                    .is_some_and(|declared| declared.iter().any(|declared| column.names(declared))),
+            }
+    }
+
     /// Whether this table can have a column named `column`: a label whose schema declares
     /// nothing can have any.
     pub(crate) fn may_have(&self, column: &sql::Name) -> bool {
-        if self.implicit_named(column).is_some() {
-            return true;
-        }
-        match &self.source {
-            Source::Label {
-                columns: Columns::Open,
-                ..
-            }
-            | Source::Edge {
-                columns: Columns::Open,
-                ..
-            } => true,
-            Source::Graph { columns, .. } => columns.iter().any(|(name, _)| column.names(name)),
-            Source::Label { .. } | Source::Edge { .. } => self
-                .declared()
-                .is_some_and(|declared| declared.iter().any(|declared| column.names(declared))),
-        }
+        self.declares(column) || self.is_open()
     }
 
     /// The column `column` of this table and its name as the table spells it.

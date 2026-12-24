@@ -48,7 +48,7 @@
 //! commas, `CROSS JOIN`, `[INNER] JOIN … ON` and `LEFT [OUTER] JOIN … ON`, or over one
 //! `GRAPH_TABLE ( [graph [,]] MATCH … [SEARCH …] COLUMNS ( … ) )`, whose Gleaph `SEARCH` ranks
 //! the matches by a vector index, or a vector and a text index fused, as it does in GQL; with `WHERE`, `DISTINCT`, `GROUP BY`
-//! over selected expressions, `HAVING`, the aggregates `count`, `sum`, `avg`, `min` and `max`,
+//! over any expressions, `HAVING`, the aggregates `count`, `sum`, `avg`, `min` and `max`,
 //! `ORDER BY`, `LIMIT` and `OFFSET`; `CASE`, `CAST`, `LIKE` (with the `cypher` feature) and
 //! `EXISTS`, `IN` and scalar subqueries; and `INSERT … VALUES`, `UPDATE` and `DELETE` on one
 //! vertex label, where `DELETE` takes the label off and deletes only a vertex left with none, or
@@ -71,6 +71,8 @@ mod syntax;
 
 pub use error::{Construct, Location, SqlError};
 
+use std::collections::BTreeSet;
+
 use leaph_gql::ast::{GqlProgram, Statement, StatementBlock, TransactionActivity};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
@@ -81,8 +83,14 @@ use leaph_gql_planner::stats::GraphStats;
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum Lowered {
-    /// Reads or writes data: the GQL statement that does the same.
-    Gql(Statement),
+    /// Reads or writes data.
+    Gql {
+        /// The GQL statement that does the same.
+        statement: Statement,
+        /// What SQL calls each column that the statement returns, in their order. SQL may call
+        /// several the same, which GQL never does: the statement then names them apart.
+        columns: Vec<String>,
+    },
     /// Changes the schema.
     Schema(schema::SchemaChange),
 }
@@ -143,10 +151,11 @@ impl Parsed {
     ///
     /// The lowering errors of [`SqlError`].
     pub fn lower(&self, schema: &dyn PropertySchema) -> Result<Lowered, SqlError> {
-        match lower::schema_change(&self.0, schema)? {
-            Some(change) => Ok(Lowered::Schema(change)),
-            None => lower::statement(&self.0, schema).map(Lowered::Gql),
+        if let Some(change) = lower::schema_change(&self.0, schema)? {
+            return Ok(Lowered::Schema(change));
         }
+        let (statement, columns) = lower::statement(&self.0, schema)?;
+        Ok(Lowered::Gql { statement, columns })
     }
 }
 
@@ -164,11 +173,21 @@ pub fn lower(sql: &str, schema: &dyn PropertySchema) -> Result<Lowered, SqlError
 ///
 /// # Errors
 ///
-/// Every error of [`lower`], and [`SqlError::SchemaStatement`] for a statement that changes the
-/// schema.
+/// Every error of [`lower`], [`SqlError::SchemaStatement`] for a statement that changes the
+/// schema, and [`SqlError::DuplicateColumn`] when SQL calls two columns the same, as only
+/// [`lower`] tells those apart.
 pub fn to_gql(sql: &str, schema: &dyn PropertySchema) -> Result<Statement, SqlError> {
     match lower(sql, schema)? {
-        Lowered::Gql(statement) => Ok(statement),
+        Lowered::Gql { statement, columns } => {
+            let mut called = BTreeSet::new();
+            match columns
+                .into_iter()
+                .find(|name| !called.insert(name.clone()))
+            {
+                Some(name) => Err(SqlError::DuplicateColumn(name)),
+                None => Ok(statement),
+            }
+        }
         Lowered::Schema(_) => Err(SqlError::SchemaStatement),
     }
 }

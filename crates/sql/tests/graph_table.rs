@@ -38,7 +38,7 @@ fn pattern_columns_filter_and_grouping() {
                            COLUMNS (a.name AS who, b.city)) AS t \
          WHERE t.city = 'Tokyo' GROUP BY t.who ORDER BY friends DESC LIMIT 10",
         "USE social MATCH (a:person)-[:knows]->(b:person) WHERE (a.age > 30) AND (b.city = 'Tokyo') \
-         RETURN a.name AS who, count(*) AS friends GROUP BY who ORDER BY friends DESC LIMIT 10",
+         RETURN a.name AS who, count(*) AS friends GROUP BY a.name ORDER BY friends DESC LIMIT 10",
     );
 }
 

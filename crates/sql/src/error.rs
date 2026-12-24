@@ -105,12 +105,9 @@ pub enum SqlError {
     /// A number literal no GQL numeric value holds.
     #[error("number literal {0} is out of range")]
     Number(String),
-    /// A `GROUP BY` key that the select list does not also return.
-    #[error("the GROUP BY key at {0} must also appear in the select list")]
-    UngroupedKey(Location),
-    /// An `ORDER BY` position past the end of the select list.
-    #[error("ORDER BY position {0} is not in the select list")]
-    OrderPosition(String),
+    /// An `ORDER BY` or `GROUP BY` position past the end of the select list.
+    #[error("position {0} is not in the select list")]
+    Position(String),
     /// The operand of a `GRAPH_TABLE ( … )` is not a graph pattern with columns.
     #[error("GRAPH_TABLE operand: {0}")]
     GraphTable(#[from] leaph_gql::GqlError),

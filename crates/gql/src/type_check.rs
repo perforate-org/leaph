@@ -1489,7 +1489,7 @@ fn check_aggregation_boundary(
         if expr_contains_aggregate(&item.expr) {
             continue;
         }
-        if !is_grouping_key(&item.expr, &group_by.items) {
+        if !is_grouping_key(item, &group_by.items) {
             let name = item
                 .alias
                 .as_deref()
@@ -1507,10 +1507,12 @@ fn check_aggregation_boundary(
     }
 }
 
-fn is_grouping_key(expr: &Expr, group_keys: &[Expr]) -> bool {
-    group_keys
-        .iter()
-        .any(|key| exprs_structurally_equal(expr, key))
+/// Whether one of `group_keys` is what `item` returns, or the name it returns it by.
+fn is_grouping_key(item: &ReturnItem, group_keys: &[Expr]) -> bool {
+    group_keys.iter().any(|key| {
+        exprs_structurally_equal(&item.expr, key)
+            || matches!(&key.kind, ExprKind::Variable(name) if item.alias.as_ref() == Some(name))
+    })
 }
 
 fn exprs_structurally_equal(a: &Expr, b: &Expr) -> bool {

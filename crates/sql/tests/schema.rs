@@ -301,7 +301,7 @@ fn a_query_entry_point_refuses_a_schema_change() {
     ));
     assert!(matches!(
         leaph_sql::lower("SELECT 1", &NoSchema),
-        Ok(Lowered::Gql(_))
+        Ok(Lowered::Gql { .. })
     ));
 }
 

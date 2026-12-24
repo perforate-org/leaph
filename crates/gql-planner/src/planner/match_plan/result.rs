@@ -265,7 +265,7 @@ fn plan_return(ret: &ReturnStatement, ops: &mut Vec<PlanOp>) -> Result<(), Plann
             if let Some(gb) = group_by {
                 let (agg_specs, proj_cols) = extract_aggregates(items, having_rw.as_ref());
                 ops.push(PlanOp::Aggregate {
-                    group_by: gb.items.clone(),
+                    group_by: grouping_keys(items, &gb.items),
                     aggregates: agg_specs,
                 });
                 if let Some(h) = having_rw {
@@ -377,7 +377,7 @@ fn plan_select(
             let having_rw = rewrite_having_with_return_aliases(items, having.as_ref());
             let (agg_specs, proj_cols) = extract_aggregates(items, having_rw.as_ref());
             ops.push(PlanOp::Aggregate {
-                group_by: gb.items.clone(),
+                group_by: grouping_keys(items, &gb.items),
                 aggregates: agg_specs,
             });
             if let Some(h) = having_rw {
@@ -471,6 +471,25 @@ fn rewrite_having_with_return_aliases(items: &[ReturnItem], having: Option<&Expr
         })
         .collect();
     having.map(|h| substitute_return_aliases_in_expr(h, &aliases))
+}
+
+/// The expressions that `GROUP BY keys` groups by: a key that names a returned column is that
+/// column's expression, as nothing has bound the name yet when the rows are grouped.
+///
+/// A column made of an aggregate is no key, and stays a name that nothing binds.
+fn grouping_keys(items: &[ReturnItem], keys: &[Expr]) -> Vec<Expr> {
+    let named = |key: &Expr| {
+        let ExprKind::Variable(name) = &key.kind else {
+            return None;
+        };
+        let item = items
+            .iter()
+            .find(|item| item.alias.as_ref() == Some(name))?;
+        (!expr_contains_aggregate(&item.expr)).then(|| item.expr.clone())
+    };
+    let keys = keys.iter();
+    keys.map(|key| named(key).unwrap_or_else(|| key.clone()))
+        .collect()
 }
 
 /// True when `expr` contains any [`ExprKind::Aggregate`] (including nested).

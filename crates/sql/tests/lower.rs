@@ -306,10 +306,55 @@ fn unsupported_constructs_are_refused() {
 }
 
 #[test]
-fn group_by_key_must_be_selected() {
-    let err =
-        leaph_sql::plan("SELECT count(*) FROM person GROUP BY city", &People, None).unwrap_err();
-    assert!(matches!(err, SqlError::UngroupedKey(_)), "{err}");
+fn rows_group_by_any_expression() {
+    same_plan(
+        "SELECT count(*) FROM person GROUP BY city",
+        "MATCH (person:person) RETURN count(*) AS count GROUP BY person.city",
+    );
+    // An output column by its name or its position is what it computes.
+    let decades = "MATCH (person:person) RETURN person.age / 10 AS decade, count(*) AS count \
+                   GROUP BY person.age / 10";
+    for key in ["decade", "1", "age / 10"] {
+        let sql = format!("SELECT age / 10 AS decade, count(*) FROM person GROUP BY {key}");
+        same_plan(&sql, decades);
+    }
+    // A column of the table comes before an output column of the same name.
+    same_plan(
+        "SELECT age / 10 AS age, count(*) FROM person GROUP BY age",
+        "MATCH (person:person) RETURN person.age / 10 AS age, count(*) AS count \
+         GROUP BY person.age",
+    );
+    for key in ["0", "3"] {
+        let sql = format!("SELECT city, count(*) FROM person GROUP BY {key}");
+        let err = leaph_sql::plan(&sql, &People, None).unwrap_err();
+        assert!(matches!(err, SqlError::Position(_)), "{err}");
+    }
+}
+
+#[test]
+fn columns_may_be_called_the_same() {
+    let sql = "SELECT a.name, b.name, a.age AS name FROM person a, person b ORDER BY 2";
+    let lowered = leaph_sql::lower(sql, &People).unwrap();
+    let Lowered::Gql { statement, columns } = lowered else {
+        panic!("it reads");
+    };
+    assert_eq!(columns, ["name"; 3], "as SQL calls them");
+    let plan = build_statement_plan_with_schema(&statement, None, &People).unwrap();
+    let apart = gql_plan(
+        "MATCH (a:person) MATCH (b:person) \
+         RETURN a.name AS name, b.name AS __c1, a.age AS __c2 ORDER BY __c1",
+        &People,
+    );
+    assert_eq!(explain_plan(&plan), explain_plan(&apart), "told apart");
+    let sorted = |key: &str| {
+        let sql = format!("SELECT a.name, {key} FROM person a, person b ORDER BY name");
+        leaph_sql::lower(&sql, &People)
+    };
+    assert!(sorted("a.name").is_ok(), "either is the same");
+    assert!(
+        matches!(sorted("b.name"), Err(SqlError::AmbiguousColumn(_))),
+        "it may be either"
+    );
 }
 
 #[test]
@@ -829,7 +874,7 @@ fn a_statement_says_what_it_is_for_before_its_names_mean_anything() {
         (&People as &dyn PropertySchema, "person"),
         (&NoSchema, "Person"),
     ] {
-        let Ok(Lowered::Gql(statement)) = select.lower(schema) else {
+        let Ok(Lowered::Gql { statement, .. }) = select.lower(schema) else {
             panic!("it reads");
         };
         assert!(
