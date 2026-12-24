@@ -241,8 +241,8 @@ pub(crate) struct Insert {
     pub(crate) table: TableRef,
     /// The columns named, if any.
     pub(crate) columns: Vec<Name>,
-    /// The rows of values.
-    pub(crate) rows: Vec<Vec<Expr>>,
+    /// The rows of values: `None` for a `DEFAULT`.
+    pub(crate) rows: Vec<Vec<Option<Expr>>>,
     /// `RETURNING`: nothing without one.
     pub(crate) returning: Vec<SelectItem>,
 }

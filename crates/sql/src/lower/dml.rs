@@ -65,6 +65,10 @@ pub(crate) fn insert(
         let mut id = None;
         let mut properties = Vec::with_capacity(row.len());
         for (column, value) in columns.iter().zip(row) {
+            let Some(value) = value else {
+                has_default(&table, column)?;
+                continue;
+            };
             let value = scope.expr(value)?;
             match column {
                 Written::Id => id = Some(value),
@@ -134,6 +138,10 @@ fn edge_insert(
         .map(|row| {
             let (mut src, mut dst, mut properties) = (None, None, Vec::new());
             for (column, value) in columns.iter().zip(row) {
+                let Some(value) = value else {
+                    has_default(&table, column)?;
+                    continue;
+                };
                 let value = scope.expr(value)?;
                 match column {
                     Written::Src => src = Some(value),
@@ -443,6 +451,19 @@ fn unique(columns: &[String]) -> Result<(), SqlError> {
         }
     }
     Ok(())
+}
+
+/// Nothing, if a row may leave `column` of `table` to its default. What an edge goes between, or the
+/// vertex that a label is added to, has none.
+fn has_default(table: &Table, column: &Written) -> Result<(), SqlError> {
+    match column {
+        Written::Property(_) => Ok(()),
+        Written::Src | Written::Dst => Err(SqlError::MissingEndpoint(table.name().to_owned())),
+        Written::Id => Err(SqlError::ImplicitColumnWrite {
+            table: table.name().to_owned(),
+            column: String::from("_id"),
+        }),
+    }
 }
 
 /// Nothing, if every row of `insert` has a value for each of `columns`. Where it names none, those

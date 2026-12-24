@@ -584,7 +584,7 @@ impl Parser<'_> {
     }
 
     /// `name type [constraint …]`, where a constraint is `NOT NULL`, `NULL`, `PRIMARY KEY`,
-    /// `UNIQUE`, `DEFAULT expr` or `STORAGE INLINE`.
+    /// `UNIQUE`, `DEFAULT expr`, `GENERATED … AS IDENTITY` or `STORAGE INLINE`.
     fn column_def(&mut self) -> Result<ColumnDef, SqlError> {
         let at = self.at();
         let name = self.catalog_name()?;
@@ -593,7 +593,10 @@ impl Parser<'_> {
             at,
             name,
             value_type,
-            nullability: Nullability::Nullable,
+            nullability: match generated {
+                Some(_) => Nullability::NotNull,
+                None => Nullability::Nullable,
+            },
             key: ColumnKey::Plain,
             uniqueness: Uniqueness::Shared,
             default: generated.map(DefaultDef::Generated),
@@ -622,12 +625,36 @@ impl Parser<'_> {
                 } else {
                     return Err(self.error("INLINE"));
                 }
+            } else if self.is_word(0, "generated") {
+                if column.default.is_some() {
+                    return Err(self.unsupported(Construct::Constraint));
+                }
+                column.default = Some(DefaultDef::Generated(self.identity()?));
+                column.nullability = Nullability::NotNull;
             } else if self.is_any(COLUMN_CONSTRAINTS) {
                 return Err(self.unsupported(Construct::Constraint));
             } else {
                 return Ok(column);
             }
         }
+    }
+
+    /// `GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY`. A sequence of its own making, with `(…)`
+    /// after it, and a column computed from others are not supported.
+    fn identity(&mut self) -> Result<Generated, SqlError> {
+        self.expect("generated")?;
+        let generated = if self.eat("always") {
+            Generated::Always
+        } else {
+            self.expect("by")?;
+            self.expect("default")?;
+            Generated::Serial
+        };
+        self.expect("as")?;
+        if self.is_symbol(Symbol::Open) || !self.eat("identity") || self.is_symbol(Symbol::Open) {
+            return Err(self.unsupported(Construct::Constraint));
+        }
+        Ok(generated)
     }
 
     /// The value after `DEFAULT`: `gen_random_uuid()`, which the host generates, or an
@@ -1032,16 +1059,24 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
-        if self.is_any(&["select", "with", "default"]) || self.is_symbol(Symbol::Open) {
+        if self.is_any(&["select", "with"]) || self.is_symbol(Symbol::Open) {
             return Err(self.unsupported(Construct::QueryBody));
         }
+        let is_default = columns.is_empty() && self.eat("default");
         self.expect("values")?;
-        let rows = self.list(|parser| {
-            parser.expect_symbol(Symbol::Open, "(")?;
-            let row = parser.list(Self::expr)?;
-            parser.expect_symbol(Symbol::Close, ")")?;
-            Ok(row)
-        })?;
+        let rows = if is_default {
+            vec![Vec::new()]
+        } else {
+            self.list(|parser| {
+                parser.expect_symbol(Symbol::Open, "(")?;
+                let row = parser.list(|parser| {
+                    let is_given = !parser.eat("default");
+                    is_given.then(|| parser.expr()).transpose()
+                })?;
+                parser.expect_symbol(Symbol::Close, ")")?;
+                Ok(row)
+            })?
+        };
         Ok(Insert {
             table,
             columns,
