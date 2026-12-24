@@ -480,6 +480,30 @@ fn insert_rows_as_vertices() {
 }
 
 #[test]
+fn a_value_left_to_its_default_is_not_written() {
+    same_plan(
+        "INSERT INTO person (name, age) VALUES ('Ann', DEFAULT), (DEFAULT, 31)",
+        "INSERT (:person {name: 'Ann'}), (:person {age: 31})",
+    );
+    same_plan("INSERT INTO person DEFAULT VALUES", "INSERT (:person)");
+    let refused: [(&str, &dyn PropertySchema); 4] = [
+        (
+            "INSERT INTO person (_id, name) VALUES (DEFAULT, 'Ann')",
+            &People,
+        ),
+        (
+            "INSERT INTO lives_in (src, dst) VALUES (DEFAULT, $b)",
+            &Places,
+        ),
+        ("INSERT INTO person (name) DEFAULT VALUES", &People),
+        ("SELECT DEFAULT FROM person", &People),
+    ];
+    for (sql, schema) in refused {
+        assert!(leaph_sql::plan(sql, schema, None).is_err(), "{sql}");
+    }
+}
+
+#[test]
 fn update_sets_from_the_old_row() {
     same_plan(
         "UPDATE person SET age = age + 1 WHERE name = 'Ann'",
