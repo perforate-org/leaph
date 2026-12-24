@@ -7,6 +7,8 @@
 
 mod session;
 
+use std::collections::BTreeSet;
+
 use leaph_gql::Value;
 use leaph_gql::ast::{
     BinaryOp, CmpOp, NullOrder, SetQuantifier, SortDirection, TruthValue, UnaryOp, ValueType,
@@ -159,14 +161,15 @@ pub(crate) fn split(sql: &str) -> Result<Vec<&str>, SqlError> {
     Ok(statements)
 }
 
-/// The statements of `sql`, separated by semicolons.
-pub(crate) fn statements(sql: &str) -> Result<Vec<Statement>, SqlError> {
+/// The statements of `sql`, separated by semicolons, and the names of the parameters in it.
+pub(crate) fn statements(sql: &str) -> Result<(Vec<Statement>, BTreeSet<String>), SqlError> {
     let mut parser = Parser::new(sql)?;
+    let parameters = parser.parameters();
     let mut found = Vec::new();
     loop {
         while parser.eat_symbol(Symbol::Semicolon) {}
         if matches!(parser.kind(0), Kind::End) {
-            return Ok(found);
+            return Ok((found, parameters));
         }
         found.push(parser.statement()?);
         if !matches!(parser.kind(0), Kind::End | Kind::Symbol(Symbol::Semicolon)) {
@@ -193,6 +196,18 @@ impl<'s> Parser<'s> {
             tokens: lexer::tokens(sql)?,
             next: 0,
         })
+    }
+
+    /// The names of the parameters in the text, without their `$`.
+    fn parameters(&self) -> BTreeSet<String> {
+        let names = self.tokens.iter().filter_map(|token| {
+            if let Kind::Parameter(name) = &token.kind {
+                Some(name.clone())
+            } else {
+                None
+            }
+        });
+        names.collect()
     }
 }
 

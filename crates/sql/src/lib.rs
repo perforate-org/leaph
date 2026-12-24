@@ -121,6 +121,8 @@ pub enum Lowered {
 pub struct Parsed {
     statement: syntax::ast::Statement,
     rows: lower::returning::Rows,
+    /// The names of its parameters, without their `$`.
+    parameters: BTreeSet<String>,
 }
 
 /// What a statement is for, which its names have no say in.
@@ -178,7 +180,7 @@ impl Parsed {
     /// this crate gives no meaning to, and [`SqlError::StatementCount`] when it holds other
     /// than one statement.
     pub fn of(sql: &str) -> Result<Self, SqlError> {
-        let statements = syntax::statements(sql)?;
+        let (statements, parameters) = syntax::statements(sql)?;
         let found = statements.len();
         let Ok([statement]) = <[_; 1]>::try_from(statements) else {
             return Err(SqlError::StatementCount { found });
@@ -186,6 +188,7 @@ impl Parsed {
         Ok(Self {
             statement,
             rows: lower::returning::Rows::Any,
+            parameters,
         })
     }
 
@@ -261,7 +264,10 @@ impl Parsed {
             return Ok(Shape::default());
         };
         let program = program(statement);
-        let parameters = guess_parameter_types_with_schema(&program, schema);
+        let mut parameters = guess_parameter_types_with_schema(&program, schema);
+        for name in &self.parameters {
+            let _known = parameters.entry(name.clone()).or_insert(Type::Unknown);
+        }
         let block = program.transaction_activity.as_ref();
         let block = block.and_then(|activity| activity.body.as_ref());
         let types = block.map(|block| {
@@ -279,8 +285,8 @@ impl Parsed {
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct Shape {
-    /// The type that each parameter `$n` is used as, by the `n`. One of which nothing is known
-    /// is left out.
+    /// The type that each parameter `$n` is used as, by the `n`: [`Type::Unknown`] where nothing
+    /// is known of it.
     pub parameters: BTreeMap<String, Type>,
     /// What SQL calls each column that the statement returns, and its type.
     pub columns: Vec<(String, Type)>,

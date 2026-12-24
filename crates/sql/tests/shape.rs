@@ -154,7 +154,7 @@ fn a_parameter_is_likely_what_it_is_reckoned_with_or_cast_to() {
     takes("UPDATE person SET age = age + $1", "1 int8; ");
     takes(
         "SELECT $1::int4 AS a, CAST($2 AS TEXT) AS b, $3 AS c",
-        "1 int4, 2 text; a int4, b text, c ?",
+        "1 int4, 2 text, 3 ?; a int4, b text, c ?",
     );
     // What it is held against says more.
     takes(
