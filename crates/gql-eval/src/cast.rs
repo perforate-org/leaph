@@ -13,9 +13,7 @@ use leaph_gql::ast::ValueType;
 
 use crate::scalar::{ExprEvaluationError, convert_number};
 use crate::store::{NotStored, store};
-
-const SECONDS_PER_DAY: i64 = 86_400;
-const NANOS_PER_SECOND: u64 = 1_000_000_000;
+use crate::temporal::{Clock, Moment};
 
 /// `CAST(value AS target)`.
 ///
@@ -93,102 +91,18 @@ fn text(value: &Value, most: Option<u64>) -> Result<Value, ExprEvaluationError> 
     Ok(Value::Text(whole.chars().take(most).collect()))
 }
 
-/// A date and time: the seconds since 1970 and the nanoseconds of the clock where it was told, and
-/// the seconds that this clock is ahead of UTC.
-#[derive(Clone, Copy)]
-struct Moment {
-    local: i64,
-    nanos: u32,
-    offset: i32,
-}
-
-impl Moment {
-    /// The moment that `value` is, if it has a date.
-    fn of(value: &Value) -> Option<Self> {
-        let (local, nanos, offset) = match value {
-            Value::Date(days) => (i64::from(*days).checked_mul(SECONDS_PER_DAY)?, 0, 0),
-            Value::DateTime(seconds, nanos) | Value::LocalDateTime(seconds, nanos) => {
-                (*seconds, *nanos, 0)
-            }
-            Value::ZonedDateTime(seconds, nanos, offset) => {
-                (seconds.checked_add(i64::from(*offset))?, *nanos, *offset)
-            }
-            _ => return None,
-        };
-        Some(Self {
-            local,
-            nanos,
-            offset,
-        })
-    }
-
-    fn date(self) -> Option<Value> {
-        let days = self.local.div_euclid(SECONDS_PER_DAY);
-        i32::try_from(days).ok().map(Value::Date)
-    }
-
-    fn utc(self) -> Option<i64> {
-        self.local.checked_sub(i64::from(self.offset))
-    }
-
-    fn clock(self) -> Option<Clock> {
-        let seconds = u64::try_from(self.local.rem_euclid(SECONDS_PER_DAY)).ok()?;
-        let nanos = seconds
-            .checked_mul(NANOS_PER_SECOND)?
-            .checked_add(u64::from(self.nanos))?;
-        Some(Clock {
-            nanos,
-            offset: self.offset,
-        })
-    }
-}
-
-/// A time of day: the nanoseconds since midnight, and the seconds that its clock is ahead of UTC.
-#[derive(Clone, Copy)]
-struct Clock {
-    nanos: u64,
-    offset: i32,
-}
-
-impl Clock {
-    /// The time of day that `value` is or has. That of a date alone would be made up.
-    fn of(value: &Value) -> Option<Self> {
-        match value {
-            Value::Time(nanos) | Value::LocalTime(nanos) => Some(Self {
-                nanos: *nanos,
-                offset: 0,
-            }),
-            Value::ZonedTime(nanos, offset) => Some(Self {
-                nanos: *nanos,
-                offset: *offset,
-            }),
-            Value::Date(_) => None,
-            value => Moment::of(value)?.clock(),
-        }
-    }
-}
-
 /// `value`, a date or a time or both, as `target`, another type of them that it can give.
 fn instant(value: &Value, target: &ValueType) -> Option<Value> {
     match target {
         ValueType::Date => Moment::of(value)?.date(),
         ValueType::LocalDateTime { .. } | ValueType::Timestamp => {
-            Moment::of(value).map(|moment| Value::LocalDateTime(moment.local, moment.nanos))
+            Moment::of(value).map(Moment::local)
         }
-        ValueType::DateTime => {
-            let moment = Moment::of(value)?;
-            Some(Value::DateTime(moment.utc()?, moment.nanos))
-        }
-        ValueType::ZonedDateTime { .. } => {
-            let moment = Moment::of(value)?;
-            let utc = moment.utc()?;
-            Some(Value::ZonedDateTime(utc, moment.nanos, moment.offset))
-        }
-        ValueType::Time => Clock::of(value).map(|clock| Value::Time(clock.nanos)),
-        ValueType::LocalTime { .. } => Clock::of(value).map(|clock| Value::LocalTime(clock.nanos)),
-        ValueType::ZonedTime { .. } => {
-            Clock::of(value).map(|clock| Value::ZonedTime(clock.nanos, clock.offset))
-        }
+        ValueType::DateTime => Moment::of(value)?.instant(),
+        ValueType::ZonedDateTime { .. } => Moment::of(value)?.zoned(),
+        ValueType::Time => Clock::of(value).map(Clock::time),
+        ValueType::LocalTime { .. } => Clock::of(value).map(Clock::local),
+        ValueType::ZonedTime { .. } => Clock::of(value).map(Clock::zoned),
         _ => None,
     }
 }

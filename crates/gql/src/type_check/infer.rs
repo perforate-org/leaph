@@ -865,7 +865,8 @@ pub(crate) fn check_unary_op(env: &mut TypeEnv<'_>, op: UnaryOp, inner: &Expr) {
     let unwrapped = unwrap_nonnull(&ty);
     match op {
         UnaryOp::Neg | UnaryOp::Pos => {
-            if !is_numeric(unwrapped) {
+            let is_duration = matches!(unwrapped, Type::Scalar(vt) if is_duration_vt(vt));
+            if !is_numeric(unwrapped) && !is_duration {
                 env.warn_at(
                     WarningKind::BinaryOpMismatch,
                     format!("unary {op} applied to non-numeric type: {ty:?}"),

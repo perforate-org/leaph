@@ -1395,3 +1395,45 @@ fn a_quoted_literal_is_written_as_its_column_reads_it() {
         assert!(gql.contains(written), "{written} in {gql}");
     }
 }
+
+#[test]
+fn a_date_with_an_interval_is_a_timestamp() {
+    for (condition, cast) in [
+        (
+            "day + interval '1 day' > '2026-01-02'",
+            "day::timestamp + interval '1 day' > '2026-01-02 00:00:00'::timestamp",
+        ),
+        (
+            "interval '1 day' + e.day = '2026-01-02'",
+            "interval '1 day' + e.day::timestamp = '2026-01-02 00:00:00'::timestamp",
+        ),
+        (
+            "day - '1 day'::interval - '1 h'::interval = '2026-01-02'",
+            "day::timestamp - '1 day'::interval - '1 h'::interval = '2026-01-02 00:00:00'::timestamp",
+        ),
+        (
+            "at - interval '1 day' < '2026-01-02'",
+            "at - interval '1 day' < '2026-01-02 00:00:00'::timestamptz",
+        ),
+        (
+            "at - (interval '1 day' + interval '1 h') < '2026-01-02'",
+            "at - (interval '1 day' + interval '1 h') < '2026-01-02 00:00:00'::timestamptz",
+        ),
+    ] {
+        let plan = |condition: &str| {
+            let sql = format!("SELECT name FROM event e WHERE {condition}");
+            format!("{:?}", leaph_sql::to_gql(&sql, &Events).unwrap())
+        };
+        assert_eq!(plan(condition), plan(cast));
+    }
+    // Neither the time between two of them nor a number says a type of its own.
+    for condition in [
+        "day - day = '1'",
+        "interval '1 day' - day = '1'",
+        "cost + 1 = '1'",
+    ] {
+        let sql = format!("SELECT name FROM event e WHERE {condition}");
+        let plan = format!("{:?}", leaph_sql::to_gql(&sql, &Events).unwrap());
+        assert!(!plan.contains("Cast"), "{condition}");
+    }
+}

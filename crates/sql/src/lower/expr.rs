@@ -1,7 +1,9 @@
 //! SQL value expressions as GQL expressions.
 
-use leaph_gql::ast::{AggregateFunc, CmpOp, Expr, ExprKind, ValueType, WhenClause};
+use leaph_gql::Value;
+use leaph_gql::ast::{AggregateFunc, BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::token::Span;
+use leaph_gql::type_check::types::is_temporal_vt;
 
 use super::subquery::Subqueries;
 use super::table::Table;
@@ -220,25 +222,47 @@ impl<'a> Scope<'a> {
         op: sql::Operator,
         right: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
-        let (left, right) = match op {
-            sql::Operator::Compare(_) => {
-                let (of_left, of_right) = (self.beside(left, right)?, self.beside(right, left)?);
-                (Box::new(of_left), Box::new(of_right))
-            }
-            sql::Operator::Arithmetic(_)
-            | sql::Operator::Modulo
-            | sql::Operator::And
-            | sql::Operator::Or
-            | sql::Operator::Concat => (self.boxed(left)?, self.boxed(right)?),
-        };
-        Ok(match op {
-            sql::Operator::Arithmetic(op) => ExprKind::BinaryOp { left, op, right },
-            sql::Operator::Compare(op) => ExprKind::Compare { left, op, right },
-            sql::Operator::Modulo => ExprKind::Mod(left, right),
-            sql::Operator::And => ExprKind::And(left, right),
-            sql::Operator::Or => ExprKind::Or(left, right),
-            sql::Operator::Concat => ExprKind::Concat(left, right),
+        let both = || Ok((self.boxed(left)?, self.boxed(right)?));
+        match op {
+            sql::Operator::Arithmetic(op) => self.arithmetic(left, op, right),
+            sql::Operator::Compare(op) => Ok(ExprKind::Compare {
+                left: Box::new(self.beside(left, right)?),
+                op,
+                right: Box::new(self.beside(right, left)?),
+            }),
+            sql::Operator::Modulo => both().map(|(left, right)| ExprKind::Mod(left, right)),
+            sql::Operator::And => both().map(|(left, right)| ExprKind::And(left, right)),
+            sql::Operator::Or => both().map(|(left, right)| ExprKind::Or(left, right)),
+            sql::Operator::Concat => both().map(|(left, right)| ExprKind::Concat(left, right)),
+        }
+    }
+
+    /// `left op right`, where a date that an interval is added to or taken from is the timestamp
+    /// of its midnight, as PostgreSQL has it: GQL keeps it a date.
+    fn arithmetic(
+        self,
+        left: &sql::Expr,
+        op: BinaryOp,
+        right: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
+        let (mut from, mut to) = (self.expr(left)?, self.expr(right)?);
+        if self.is_moved(left, op, right) {
+            from = midnight(from);
+        } else if op == BinaryOp::Add && self.is_moved(right, op, left) {
+            to = midnight(to);
+        }
+        Ok(ExprKind::BinaryOp {
+            left: Box::new(from),
+            op,
+            right: Box::new(to),
         })
+    }
+
+    /// Whether `when op by` is a date and an interval that is added to it or taken from it.
+    fn is_moved(self, when: &sql::Expr, op: BinaryOp, by: &sql::Expr) -> bool {
+        matches!(op, BinaryOp::Add | BinaryOp::Sub)
+            && self.type_of(by) == Some(ValueType::Duration)
+            && self.type_of(when) == Some(ValueType::Date)
     }
 
     /// `CASE [operand] WHEN … THEN … [ELSE …] END`.
@@ -276,25 +300,37 @@ impl<'a> Scope<'a> {
     fn beside(self, sql: &sql::Expr, other: &sql::Expr) -> Result<Expr, SqlError> {
         let value = self.expr(sql)?;
         Ok(match self.type_of(other) {
-            Some(declared) => literal::beside(value, declared),
+            Some(declared) => literal::beside(value, &declared),
             None => value,
         })
     }
 
-    /// The type that `sql` says it is of: that of a cast or of a column.
-    fn type_of<'b>(self, sql: &'b sql::Expr) -> Option<&'b ValueType>
-    where
-        'a: 'b,
-    {
+    /// The type that `sql` says it is of, without whether it may be null: that of a cast, of a
+    /// column, or of a date or a time that is so much earlier or later.
+    fn type_of(self, sql: &sql::Expr) -> Option<ValueType> {
         #[expect(
             clippy::wildcard_enum_match_arm,
-            reason = "what is computed says no type of its own"
+            reason = "what else is computed says no type of its own"
         )]
         match &sql.kind {
             sql::ExprKind::Paren(inner) => self.type_of(inner),
-            sql::ExprKind::Cast(_, target) => Some(target),
+            sql::ExprKind::Literal(Value::Duration(..)) => Some(ValueType::Duration),
+            sql::ExprKind::Cast(_, target) => Some(nullable(target)),
             sql::ExprKind::Column { table, column } => {
-                self.owner(table.as_ref(), column).ok()?.type_of(column)
+                let owner = self.owner(table.as_ref(), column).ok()?;
+                owner.type_of(column).map(nullable)
+            }
+            sql::ExprKind::Binary(left, op, right) => {
+                let sql::Operator::Arithmetic(op @ (BinaryOp::Add | BinaryOp::Sub)) = op else {
+                    return None;
+                };
+                let (when, by) = match self.type_of(right)? {
+                    ValueType::Duration => (self.type_of(left)?, ValueType::Duration),
+                    other if *op == BinaryOp::Add => (other, self.type_of(left)?),
+                    _ => return None,
+                };
+                (by == ValueType::Duration && (is_temporal_vt(&when) || when == by))
+                    .then(|| moved(when))
             }
             _ => None,
         }
@@ -538,5 +574,29 @@ pub(crate) fn compare(left: Expr, op: CmpOp, right: Expr) -> Expr {
         left: Box::new(left),
         op,
         right: Box::new(right),
+    })
+}
+
+/// `declared` without its `NOT NULL`.
+fn nullable(declared: &ValueType) -> ValueType {
+    if let ValueType::NotNull(inner) = declared {
+        return nullable(inner);
+    }
+    declared.clone()
+}
+
+/// What a `when` is that an interval is added to.
+fn moved(when: ValueType) -> ValueType {
+    if when == ValueType::Date {
+        return ValueType::Timestamp;
+    }
+    when
+}
+
+/// The midnight that `date` starts with.
+fn midnight(date: Expr) -> Expr {
+    Expr::new(ExprKind::Cast {
+        expr: Box::new(date),
+        target: ValueType::Timestamp,
     })
 }
