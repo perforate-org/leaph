@@ -241,6 +241,38 @@ impl ConstraintSet {
         self.merge_parameter_type(name, ty);
     }
 
+    /// A parameter that is the `list` whose each element, `variable`, `predicate` compares with
+    /// something is a list of what that is.
+    #[cfg(feature = "cypher")]
+    fn collect_from_each(
+        &mut self,
+        env: &TypeEnv<'_>,
+        (variable, list): (&str, &Expr),
+        predicate: &Expr,
+    ) {
+        let ExprKind::Compare { left, right, .. } = &predicate.kind else {
+            return;
+        };
+        let is_each =
+            |expr: &Expr| matches!(&expr.kind, ExprKind::Variable(name) if name == variable);
+        let other = match (is_each(left), is_each(right)) {
+            (false, true) => left,
+            (true, false) => right,
+            (true, true) | (false, false) => return,
+        };
+        self.collect_from_expr_constraints(env, other);
+        if let Type::TypedList(each) = infer_expr(env, list) {
+            self.record_likely_type(other, *each);
+        }
+        let ty = infer_expr(env, other);
+        let element = unwrap_nonnull(&ty);
+        if let Some(name) = parameter_name(list)
+            && !(is_unknown(element) || is_null(element) || is_never(element))
+        {
+            self.merge_parameter_type(name, Type::TypedList(Box::new(element.clone())));
+        }
+    }
+
     /// Record one parameter type, widening to a union when a second constraint disagrees.
     fn merge_parameter_type(&mut self, name: &str, ty: Type) {
         self.parameter_types
@@ -709,6 +741,16 @@ impl ConstraintSet {
                 for e in exprs {
                     self.collect_from_expr_constraints(env, e);
                 }
+            }
+            #[cfg(feature = "cypher")]
+            ExprKind::ListPredicate {
+                variable,
+                list,
+                predicate,
+                ..
+            } => {
+                self.collect_from_expr_constraints(env, list);
+                self.collect_from_each(env, (variable, list), predicate);
             }
             ExprKind::ExistsSubquery(cq) | ExprKind::ValueSubquery(cq) => {
                 self.collect_from_composite_query(env, cq);

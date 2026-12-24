@@ -56,7 +56,8 @@
 //! `GRAPH_TABLE ( [graph [,]] MATCH … [SEARCH …] COLUMNS ( … ) )`, whose Gleaph `SEARCH` ranks
 //! the matches by a vector index, or a vector and a text index fused, as it does in GQL; with `WHERE`, `DISTINCT`, `GROUP BY`
 //! over any expressions, `HAVING`, the aggregates `count`, `sum`, `avg`, `min` and `max`,
-//! `ORDER BY`, `LIMIT` and `OFFSET`; `CASE`, `CAST`, `LIKE` (with the `cypher` feature) and
+//! `ORDER BY`, `LIMIT` and `OFFSET`; `CASE`, `CAST`, `LIKE` and comparisons with `ANY` or `ALL`
+//! of an array (both with the `cypher` feature) and
 //! `EXISTS`, `IN` and scalar subqueries; and `INSERT … VALUES`, `UPDATE` and `DELETE` on one
 //! vertex label, where `DELETE` takes the label off and deletes only a vertex left with none, or
 //! on one edge label, where `INSERT` names each edge's endpoints in `src` and `dst` by the key
@@ -77,6 +78,7 @@
 //! apart.
 
 mod error;
+pub mod interval;
 mod lower;
 pub mod schema;
 mod session;

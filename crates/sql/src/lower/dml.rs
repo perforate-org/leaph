@@ -76,7 +76,7 @@ pub(crate) fn insert(
                 Written::Property(name) => properties.push(PropertySetting {
                     span: Span::DUMMY,
                     name: name.clone(),
-                    value,
+                    value: table.stored(schema, name, value),
                 }),
                 Written::Src | Written::Dst => {
                     return Err(SqlError::NotLabel(table.name().to_owned()));
@@ -151,7 +151,7 @@ fn edge_insert(
                     Written::Property(name) => properties.push(PropertySetting {
                         span: Span::DUMMY,
                         name: name.clone(),
-                        value,
+                        value: table.stored(schema, name, value),
                     }),
                     Written::Id => {
                         return Err(SqlError::ImplicitColumnWrite {
@@ -188,7 +188,9 @@ pub(crate) fn update(
         .iter()
         .map(|(column, value)| {
             let [table] = &tables;
-            Ok((table.property(column)?, scope.expr(value)?))
+            let column = table.property(column)?;
+            let value = table.stored(schema, &column, scope.expr(value)?);
+            Ok((column, value))
         })
         .collect::<Result<Vec<_>, SqlError>>()?;
     let columns: Vec<String> = assignments

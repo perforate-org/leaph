@@ -149,7 +149,12 @@ fn unsupported_forms_are_refused_where_they_begin() {
             Construct::TableFactor,
             15,
         ),
-        ("SELECT DATE '2026-01-01'", Construct::Literal, 8),
+        (
+            "SELECT x = ANY (VALUES (1)) FROM t",
+            Construct::Subquery,
+            17,
+        ),
+        ("SELECT x < ANY (SELECT 1) FROM t", Construct::Subquery, 12),
         ("VALUES (1)", Construct::QueryBody, 1),
         ("SELECT x FROM t GROUP BY ROLLUP (x)", Construct::Clause, 26),
     ];
@@ -261,4 +266,50 @@ fn case_cast_and_modulo() {
     assert!(matches!(left.kind, ExprKind::Mod(..)), "{left:?}");
     assert!(matches!(right.kind, ExprKind::Mod(..)), "{right:?}");
     lowered("SELECT abs(x), floor(x), power(x, 2), sqrt(x) FROM t");
+}
+
+#[test]
+fn a_type_before_a_text_casts_it() {
+    for (sql, cast) in [
+        ("DATE '2026-01-02'", "'2026-01-02'::date"),
+        ("int4 '7'", "'7'::int"),
+        (
+            "Timestamp '2026-01-02 03:04:05'",
+            "'2026-01-02 03:04:05'::timestamp",
+        ),
+        (
+            "TIMESTAMP WITH TIME ZONE '2026-01-02 03:04:05+09'",
+            "'2026-01-02 03:04:05+09'::timestamptz",
+        ),
+        (
+            "time without time zone '03:04'",
+            "'03:04'::time without time zone",
+        ),
+        (
+            "INTERVAL '1 mon 2 days'",
+            "CAST('1 month 48:00' AS interval)",
+        ),
+    ] {
+        assert_eq!(
+            returned(&format!("SELECT {sql} AS x")).kind,
+            returned(&format!("SELECT {cast} AS x")).kind,
+            "{sql}"
+        );
+    }
+    // Elsewhere such a word is a name.
+    assert_eq!(
+        returned("SELECT date AS x FROM t").kind,
+        returned("SELECT \"date\" AS x FROM t").kind
+    );
+}
+
+#[test]
+fn an_interval_is_read_in_words_of_postgresql() {
+    use leaph_gql::Value;
+    let day = 86_400_000_000_000;
+    let expr = returned("SELECT INTERVAL '1 year 2 days' AS x");
+    assert_eq!(expr.kind, ExprKind::Literal(Value::Duration(12, 2 * day)));
+    // Words that it does not have are for the cast to refuse, or to read.
+    let expr = returned("SELECT 'P1Y'::interval AS x");
+    assert!(matches!(expr.kind, ExprKind::Cast { .. }), "{expr:?}");
 }

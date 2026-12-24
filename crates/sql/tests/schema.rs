@@ -123,6 +123,44 @@ fn a_vertex_table_may_store_a_column_inline() {
 }
 
 #[test]
+fn a_column_may_be_an_array_or_an_interval() {
+    let table = created(
+        "CREATE TABLE t (a text[] NOT NULL, b int[3][], c interval DEFAULT '1 day', \
+         d timestamp with time zone[ ])",
+    );
+    let [a, b, c, d] = table.columns() else {
+        panic!("four columns");
+    };
+    let element = |ty: &ValueType| {
+        let ValueType::List {
+            element_type,
+            max_length: None,
+            ..
+        } = ty
+        else {
+            panic!("{ty:?} is no list");
+        };
+        (**element_type).clone()
+    };
+    assert!(matches!(element(a.value_type()), ValueType::String { .. }));
+    assert_eq!(a.nullability(), Nullability::NotNull);
+    assert!(matches!(
+        element(&element(b.value_type())),
+        ValueType::Int32 { .. }
+    ));
+    assert_eq!(*c.value_type(), ValueType::Duration);
+    let Some(ColumnDefault::Value(value)) = c.default() else {
+        panic!("a default");
+    };
+    let day = leaph_gql::Value::Duration(0, 86_400_000_000_000);
+    assert_eq!(value.kind, leaph_gql::ast::ExprKind::Literal(day));
+    assert!(matches!(
+        element(d.value_type()),
+        ValueType::ZonedDateTime { .. }
+    ));
+}
+
+#[test]
 fn a_table_level_primary_key_names_one_of_the_columns() {
     let table = created(r#"CREATE TABLE IF NOT EXISTS "Tag" (name text, PRIMARY KEY (NAME))"#);
     assert_eq!(table.name(), "Tag", "a quoted name keeps its case");

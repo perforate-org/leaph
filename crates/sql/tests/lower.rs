@@ -1247,3 +1247,59 @@ fn a_statement_says_what_it_does_and_whether_it_answers_with_rows() {
         assert_eq!(parsed.returns(), returns, "{sql}");
     }
 }
+
+/// `task(name, took)` and the edge label `next(after)`, whose second columns are intervals.
+struct Tasks;
+
+impl PropertySchema for Tasks {
+    fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        if labels != ["task"] {
+            return Vec::new();
+        }
+        let text = ValueType::String {
+            min_length: None,
+            max_length: None,
+        };
+        vec![
+            ("name".to_owned(), text, false),
+            ("took".to_owned(), ValueType::Duration, false),
+        ]
+    }
+
+    fn node_labels(&self) -> Vec<String> {
+        vec!["task".to_owned()]
+    }
+
+    fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
+        vec![("after".to_owned(), ValueType::Duration, false)]
+    }
+
+    fn edge_labels(&self) -> Vec<String> {
+        vec!["next".to_owned()]
+    }
+}
+
+#[test]
+fn an_interval_is_written_in_words_of_postgresql() {
+    for (sql, cast) in [
+        (
+            "INSERT INTO task VALUES ('1 day', '1 day')",
+            "INSERT INTO task VALUES ('1 day', '1 day'::interval)",
+        ),
+        (
+            "UPDATE task SET name = '1 day', took = '02:00'",
+            "UPDATE task SET name = '1 day', took = INTERVAL '2 hours'",
+        ),
+        (
+            "INSERT INTO next (src, dst, after) VALUES (1, 2, '1 day')",
+            "INSERT INTO next (src, dst, after) VALUES (1, 2, INTERVAL '24:00')",
+        ),
+    ] {
+        let plan = |sql| format!("{:?}", leaph_sql::to_gql(sql, &Tasks).unwrap());
+        assert_eq!(plan(sql), plan(cast));
+        assert_eq!(plan(sql).matches("Duration(").count(), 1, "{sql}");
+    }
+    // What GQL has a spelling of is for the host to read.
+    let kept = leaph_sql::to_gql("INSERT INTO task VALUES ('a', 'P1Y')", &Tasks).unwrap();
+    assert!(format!("{kept:?}").contains("P1Y"), "{kept:?}");
+}
