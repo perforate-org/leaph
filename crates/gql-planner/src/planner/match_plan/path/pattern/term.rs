@@ -31,10 +31,6 @@ pub(super) fn plan_path_term(
         vars,
         output,
     } = build;
-    let PlanVars {
-        bound: bound_node_vars,
-        optional: optional_node_vars,
-    } = vars;
     let PlanOutput { ops, annotations } = output;
     let term = super::lower::normalize_path_term(term)?;
     // Compute join ordering and detect cyclic patterns.
@@ -73,7 +69,7 @@ pub(super) fn plan_path_term(
                 let var = node
                     .variable
                     .clone()
-                    .unwrap_or_else(|| format!("__anon_n{i}"));
+                    .unwrap_or_else(|| unnamed_node(i, &vars));
                 PathElement::Node {
                     var,
                     node: node.clone(),
@@ -100,6 +96,10 @@ pub(super) fn plan_path_term(
         })
         .collect();
 
+    let PlanVars {
+        bound: bound_node_vars,
+        optional: optional_node_vars,
+    } = vars;
     let leading_first_hop_eligible = first_hop_supports_leading_edge_index(
         &elements,
         where_conjuncts.as_slice(),
@@ -603,4 +603,18 @@ pub(super) fn plan_path_term(
         }
     }
     Ok(())
+}
+
+/// What the anonymous node at `position` goes by: a name that no node on the row has yet, as two
+/// anonymous nodes are never one variable, neither within one `MATCH` nor in two.
+fn unnamed_node(position: usize, vars: &PlanVars<'_>) -> String {
+    let is_taken = |name: &String| vars.bound.contains(name) || vars.optional.contains(name);
+    let name = format!("__anon_n{position}");
+    let mut fresh = name.clone();
+    let mut nth = 1_usize;
+    while is_taken(&fresh) {
+        fresh = format!("{name}_{nth}");
+        nth = nth.saturating_add(1);
+    }
+    fresh
 }
