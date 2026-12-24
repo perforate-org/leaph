@@ -1,8 +1,8 @@
 //! SQL front end for the leaph planner.
 //!
 //! SQL and GQL are equal entry points to the same data: a vertex label reads as a table whose
-//! columns are the label's properties, and an edge label the graph type declares reads as a
-//! table of its edges. A declared vertex table also has the column `id`, and an edge table has
+//! columns are the label's properties, and an edge label the schema knows reads as a table of
+//! its edges, whatever columns are asked for when it declares none. A declared vertex table also has the column `id`, and an edge table has
 //! `id`, `src` and `dst`, where `src` and `dst` are the `id` of the edge's endpoints; all three
 //! are `ELEMENT_ID`s, kept by the database, so they are read and never written. A vertex label
 //! with no declared columns reads `id` as a property, like any other column. This crate parses SQL (PostgreSQL's syntax, cut down to
@@ -87,24 +87,77 @@ pub enum Lowered {
     Schema(schema::SchemaChange),
 }
 
+/// One SQL statement that parsed, whose names may mean anything yet.
+///
+/// A host that reads its catalog only once it knows what a statement is, or that lowers one
+/// again by a newer catalog, keeps this rather than the text.
+#[derive(Debug)]
+pub struct Parsed(syntax::ast::Statement);
+
+/// What a statement is for, which its names have no say in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Effect {
+    /// It reads.
+    Reads,
+    /// It adds, changes or removes rows.
+    Writes,
+    /// It changes the schema.
+    Defines,
+}
+
+impl Parsed {
+    /// The one statement that `sql` holds.
+    ///
+    /// # Errors
+    ///
+    /// [`SqlError::Syntax`] when `sql` does not parse, [`SqlError::Unsupported`] for a form
+    /// this crate gives no meaning to, and [`SqlError::StatementCount`] when it holds other
+    /// than one statement.
+    pub fn of(sql: &str) -> Result<Self, SqlError> {
+        let statements = syntax::statements(sql)?;
+        let found = statements.len();
+        let Ok([statement]) = <[_; 1]>::try_from(statements) else {
+            return Err(SqlError::StatementCount { found });
+        };
+        Ok(Self(statement))
+    }
+
+    /// What it is for.
+    #[must_use]
+    pub const fn effect(&self) -> Effect {
+        match &self.0 {
+            syntax::ast::Statement::Query(_) => Effect::Reads,
+            syntax::ast::Statement::Insert(_)
+            | syntax::ast::Statement::Update(_)
+            | syntax::ast::Statement::Delete(_) => Effect::Writes,
+            syntax::ast::Statement::CreateTable(_)
+            | syntax::ast::Statement::AlterTable(_)
+            | syntax::ast::Statement::DropTable(_) => Effect::Defines,
+        }
+    }
+
+    /// What it does by the names in `schema`: see [`lower`].
+    ///
+    /// # Errors
+    ///
+    /// The lowering errors of [`SqlError`].
+    pub fn lower(&self, schema: &dyn PropertySchema) -> Result<Lowered, SqlError> {
+        match lower::schema_change(&self.0, schema)? {
+            Some(change) => Ok(Lowered::Schema(change)),
+            None => lower::statement(&self.0, schema).map(Lowered::Gql),
+        }
+    }
+}
+
 /// Lowers one SQL statement: a query or a change to data to the GQL statement that means the
 /// same, and DDL to the change it makes to the schema.
 ///
 /// # Errors
 ///
-/// [`SqlError::Syntax`] when `sql` does not parse, [`SqlError::StatementCount`] when it holds
-/// other than one statement, and the lowering errors of [`SqlError`] for statements that parse
-/// but cannot be lowered.
+/// Every error of [`Parsed::of`] and [`Parsed::lower`].
 pub fn lower(sql: &str, schema: &dyn PropertySchema) -> Result<Lowered, SqlError> {
-    let statements = syntax::statements(sql)?;
-    let found = statements.len();
-    let Ok([statement]) = <[_; 1]>::try_from(statements) else {
-        return Err(SqlError::StatementCount { found });
-    };
-    match lower::schema_change(&statement, schema)? {
-        Some(change) => Ok(Lowered::Schema(change)),
-        None => lower::statement(&statement, schema).map(Lowered::Gql),
-    }
+    Parsed::of(sql)?.lower(schema)
 }
 
 /// Lowers one SQL statement that reads or writes data to the GQL statement that means the same.

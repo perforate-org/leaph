@@ -8,7 +8,7 @@
 use leaph_gql::ast::{ExprKind, Keyword, SimpleQueryStatement, Statement, ValueType};
 use leaph_gql::type_check::{NoSchema, PropertySchema};
 use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema, explain_plan};
-use leaph_sql::{Construct, SqlError};
+use leaph_sql::{Construct, Effect, Lowered, SqlError};
 
 /// `person(name, age, email, city)`; every other label is undeclared.
 struct People;
@@ -772,4 +772,69 @@ fn edge_rows_update_and_delete_the_edges() {
         "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) \
          WHERE ELEMENT_ID(__src_lives_in) = $ann DELETE lives_in",
     );
+}
+
+/// The vertex label `person` and the edge label `knows`, both of which are only in use.
+struct Used;
+
+impl PropertySchema for Used {
+    fn node_property_types(&self, _labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+
+    fn node_labels(&self) -> Vec<String> {
+        vec!["person".to_owned()]
+    }
+
+    fn edge_labels(&self) -> Vec<String> {
+        vec!["knows".to_owned()]
+    }
+
+    fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn an_edge_label_that_nothing_declares_has_any_column() {
+    let sql = "SELECT k.dst, k.\"sinceWhen\" FROM KNOWS k WHERE k.strength > 2";
+    let from_sql = leaph_sql::plan(sql, &Used, None).unwrap();
+    let from_gql = gql_plan(
+        "MATCH (__src_k)-[k:knows]->(__dst_k) WHERE k.strength > 2 \
+         RETURN ELEMENT_ID(__dst_k) AS dst, k.sinceWhen AS sinceWhen",
+        &Used,
+    );
+    assert_eq!(explain_plan(&from_sql), explain_plan(&from_gql), "{sql}");
+    let all = leaph_sql::plan("SELECT * FROM knows", &Used, None).unwrap_err();
+    assert!(matches!(all, SqlError::NoColumns { .. }), "{all}");
+}
+
+#[test]
+fn a_statement_says_what_it_is_for_before_its_names_mean_anything() {
+    let parsed = |sql: &str| leaph_sql::Parsed::of(sql).unwrap();
+    for (sql, effect) in [
+        ("SELECT name FROM nobody", Effect::Reads),
+        ("INSERT INTO nobody (name) VALUES ('ann')", Effect::Writes),
+        ("UPDATE nobody SET name = 'ann'", Effect::Writes),
+        ("DELETE FROM nobody", Effect::Writes),
+        ("CREATE TABLE nobody (name text)", Effect::Defines),
+        ("ALTER TABLE nobody ADD COLUMN age int", Effect::Defines),
+        ("DROP TABLE nobody", Effect::Defines),
+    ] {
+        assert_eq!(parsed(sql).effect(), effect, "{sql}");
+    }
+    // One that parsed once is lowered by any schema.
+    let select = parsed("SELECT NAME FROM Person");
+    for (schema, label) in [
+        (&People as &dyn PropertySchema, "person"),
+        (&NoSchema, "Person"),
+    ] {
+        let Ok(Lowered::Gql(statement)) = select.lower(schema) else {
+            panic!("it reads");
+        };
+        assert!(
+            format!("{statement:?}").contains(&format!("{label:?}")),
+            "{label}"
+        );
+    }
 }
