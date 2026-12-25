@@ -113,6 +113,17 @@ pub(crate) enum RuleDef {
     Unique(Vec<Name>),
     /// `FOREIGN KEY (a, …) REFERENCES …`
     References(ReferenceDef),
+    /// `CHECK (condition)`
+    Check(CheckDef),
+}
+
+/// `CHECK (condition)`.
+#[derive(Debug)]
+pub(crate) struct CheckDef {
+    /// The condition.
+    pub(crate) condition: Expr,
+    /// It as written.
+    pub(crate) written: String,
 }
 
 /// `(a, …) REFERENCES table [(b, …)] [ON DELETE …] [ON UPDATE …]`.

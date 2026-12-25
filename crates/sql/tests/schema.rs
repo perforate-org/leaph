@@ -7,6 +7,7 @@
 )]
 
 use leaph_gql::ast::{GraphTypeDefinition, ValueType};
+use leaph_gql::format::{FormatOptions, format_expr};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::{GraphTypePropertySchema, NoSchema, PropertySchema};
 use leaph_sql::schema::{
@@ -60,6 +61,12 @@ fn shown(constraint: &Constraint) -> String {
             reference.keys().join(" "),
             reference.on_delete(),
             reference.on_update()
+        ),
+        Rule::Check(check) => format!(
+            "check {} is {} of {}",
+            check.written(),
+            format_expr(check.condition(), &FormatOptions::default()).unwrap(),
+            check.columns().join(" ")
         ),
         other => format!("{other:?}"),
     };
@@ -397,6 +404,75 @@ fn names_of_declared_labels_and_columns_match_in_any_case() {
 }
 
 #[test]
+fn a_condition_of_a_row_reads_its_columns() {
+    let table = created(
+        r#"CREATE TABLE p (
+             a int4 CHECK (a > 0) CHECK (A < 9 -- not more
+             ),
+             "firstName" text CONSTRAINT named CHECK (length("firstName") <= 3),
+             born date,
+             CHECK (p.a <> 5 OR born > '2020-01-02'),
+             CHECK (true)
+           )"#,
+    );
+    assert_eq!(
+        kept(&table),
+        [
+            "-: check a > 0 is a > 0 of a Each",
+            "-: check A < 9 -- not more\n              is a < 9 of a Each",
+            "named: check length(\"firstName\") <= 3 is CHAR_LENGTH(firstName) <= 3 of firstName Each",
+            "-: check p.a <> 5 OR born > '2020-01-02' is a <> 5 OR born > CAST('2020-01-02' AS DATE) of a born Each",
+            "-: check true is TRUE of  Each",
+        ]
+    );
+    let schema = schema_of(&[created("CREATE TABLE \"P\" (a int4)")]);
+    let alter = altered(
+        "ALTER TABLE p ADD CHECK (a > 0), ADD COLUMN b int4 CHECK (b > a), ADD CHECK (b <> 7)",
+        &schema,
+    );
+    let checks = alter.changes().iter().flat_map(|change| {
+        if let TableChange::AddColumn(add) = change {
+            add.constraints().iter().map(shown).collect()
+        } else if let TableChange::AddConstraint(constraint) = change {
+            vec![shown(constraint)]
+        } else {
+            panic!("{change:?}")
+        }
+    });
+    assert_eq!(
+        checks.collect::<Vec<_>>(),
+        [
+            "-: check a > 0 is a > 0 of a Each",
+            "-: check b > a is b > a of a b Each",
+            "-: check b <> 7 is b <> 7 of b Each",
+        ],
+        "a column that is being added can be read"
+    );
+    for sql in [
+        "CREATE TABLE p (a int4, CHECK (b > 0))",
+        "CREATE TABLE p (a int4, CHECK (_id > 0))",
+        "CREATE EDGE TABLE p (FROM a TO b, CHECK (src > 0))",
+    ] {
+        let read = leaph_sql::lower(sql, &NoSchema);
+        assert!(
+            matches!(read, Err(SqlError::UnknownColumn { .. })),
+            "{sql}: {read:?}"
+        );
+    }
+    assert_eq!(
+        refused("CREATE TABLE p (a int4, CHECK (a IN (SELECT 1)))"),
+        Construct::Subquery
+    );
+    assert!(
+        matches!(
+            leaph_sql::lower("CREATE TABLE p (a int4, CHECK a > 0)", &NoSchema),
+            Err(SqlError::Syntax { .. })
+        ),
+        "the condition is in parentheses"
+    );
+}
+
+#[test]
 fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
     assert_eq!(
         refused("CREATE EDGE TABLE f (FROM a TO b, n int8 PRIMARY KEY)"),
@@ -405,9 +481,10 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
     for sql in [
         "CREATE TABLE p (a int4 PRIMARY KEY, b int4 PRIMARY KEY)",
         "CREATE TABLE p (a int4 PRIMARY KEY, b int4, PRIMARY KEY (b))",
-        "CREATE TABLE p (a int4 CHECK (a > 0))",
-        "CREATE TABLE p (a int4, CHECK (a > 0))",
-        "CREATE TABLE p (a int4, CONSTRAINT c CHECK (a > 0))",
+        "CREATE TABLE p (a int4 CHECK (a > $1))",
+        "CREATE TABLE p (a int4, CHECK (sum(a) > 0))",
+        "CREATE TABLE p (a int4, CHECK (generate_series(1, a) > 0))",
+        "CREATE TABLE p (a int4, CHECK (a > 0) DEFERRABLE)",
         "CREATE TABLE p (a text COLLATE \"C\")",
         "CREATE TABLE p (LIKE q)",
         "CREATE TABLE p (a int4 UNIQUE NULLS NOT DISTINCT)",
@@ -415,7 +492,6 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         "CREATE TABLE p (a int4 REFERENCES q (a) MATCH FULL)",
         "CREATE TABLE p (a int4 REFERENCES q (a) ON DELETE SET NULL (a))",
         "ALTER TABLE p ADD COLUMN a int4 PRIMARY KEY",
-        "ALTER TABLE p ADD CHECK (a > 0)",
     ] {
         assert_eq!(refused(sql), Construct::Constraint, "{sql}");
     }
@@ -424,7 +500,7 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         Construct::Clause
     );
     assert_eq!(
-        refused("ALTER TABLE p ADD COLUMN a serial, ADD PRIMARY KEY (a), ADD CHECK (a > 0)"),
+        refused("ALTER TABLE p ADD COLUMN a serial, ADD PRIMARY KEY (a), ADD EXCLUDE (a WITH =)"),
         Construct::Constraint
     );
     for sql in [

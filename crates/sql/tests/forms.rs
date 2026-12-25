@@ -11,7 +11,7 @@ use leaph_gql::ast::{AggregateFunc, ExprKind, Keyword, SortDirection, Statement,
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::plan::PlanOp;
 use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema};
-use leaph_sql::catalog::{self, SystemSchema};
+use leaph_sql::catalog::SystemSchema;
 use leaph_sql::{Construct, Lowered, Source, SqlError};
 
 /// `person(name, age, tags)` and nothing more.
@@ -175,6 +175,21 @@ fn functions_give_rows() {
         "SELECT * FROM upper('a')",
         "FOR __d0 IN [upper('a')] RETURN __d0 AS upper",
     );
+    for (sql, gql) in [
+        ("length(name)", "char_length(p.name)"),
+        ("char_length(name)", "char_length(p.name)"),
+        ("octet_length(name)", "octet_length(p.name)"),
+        ("trim(name)", "btrim(p.name)"),
+        ("btrim(name)", "btrim(p.name)"),
+        ("ltrim(name)", "ltrim(p.name)"),
+        ("rtrim(name)", "rtrim(p.name)"),
+    ] {
+        same(
+            &format!("SELECT {sql} AS n FROM person p"),
+            &format!("MATCH (p:person) RETURN {gql} AS n"),
+        );
+    }
+    unsupported("SELECT length(name, 1) FROM person", Construct::Function);
     unsupported("SELECT * FROM max(1)", Construct::Function);
     unsupported("SELECT * FROM nothing(1)", Construct::Function);
 }
@@ -508,7 +523,7 @@ fn every_client_is_read() {
         read += 1;
     }
     assert_eq!(read, 102);
-    assert_eq!(catalog::tables().len(), 87);
+    assert_eq!(leaph_sql::catalog::tables().len(), 87);
 }
 
 #[test]

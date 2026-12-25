@@ -27,7 +27,7 @@ pub use self::alter::{
     AddColumn, AlterColumn, AlterTable, ColumnChange, Dependents, DropColumn, DropConstraint,
     DropTable, TableChange,
 };
-pub use self::constraint::{Action, Checked, Constraint, Reference, Rule};
+pub use self::constraint::{Action, Check, Checked, Constraint, Reference, Rule};
 pub use self::index::{CreateIndex, Direction, DropIndex, IndexColumn};
 use crate::SqlError;
 
@@ -296,7 +296,7 @@ impl Table {
             .iter()
             .find_map(|constraint| match &constraint.rule {
                 Rule::Primary(columns) => Some(columns.as_slice()),
-                Rule::Unique(_) | Rule::References(_) => None,
+                Rule::Unique(_) | Rule::References(_) | Rule::Check(_) => None,
             })
     }
 

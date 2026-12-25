@@ -3,8 +3,9 @@
 use leaph_gql::ast::{NullOrder, ValueType};
 
 use super::super::ast::{
-    AlterAction, AlterTable, ColumnAction, ColumnDef, ConstraintDef, CreateIndex, CreateTable,
-    DefaultDef, DropTable, ExprKind, Name, ReferenceDef, RuleDef, Statement, TableShape, Type,
+    AlterAction, AlterTable, CheckDef, ColumnAction, ColumnDef, ConstraintDef, CreateIndex,
+    CreateTable, DefaultDef, DropTable, ExprKind, Name, ReferenceDef, RuleDef, Statement,
+    TableShape, Type,
 };
 use super::super::lexer::{Kind, Symbol};
 use super::Parser;
@@ -32,7 +33,7 @@ const TYPE_ENDS: &[&str] = &[
 ];
 
 /// What a column may say that this front end does not read.
-const UNREAD: &[&str] = &["check", "collate"];
+const UNREAD: &[&str] = &["collate"];
 
 /// The words that a constraint of a table begins with.
 const CONSTRAINTS: &[&str] = &[
@@ -224,7 +225,7 @@ impl Parser<'_> {
                 column.nullability = Nullability::NotNull;
             } else if self.eat("null") {
                 column.nullability = Nullability::Nullable;
-            } else if self.is_any(&["primary", "unique", "references"]) {
+            } else if self.is_any(&["check", "primary", "unique", "references"]) {
                 constraints.push(self.column_constraint(&column.name, named)?);
             } else if self.is_word(0, "default") {
                 if column.default.is_some() {
@@ -257,7 +258,7 @@ impl Parser<'_> {
         is_named.then(|| self.name()).transpose()
     }
 
-    /// `PRIMARY KEY`, `UNIQUE` or `REFERENCES …`, said of `column`.
+    /// `PRIMARY KEY`, `UNIQUE`, `REFERENCES …` or `CHECK (…)`, said of `column`.
     fn column_constraint(
         &mut self,
         column: &Name,
@@ -271,13 +272,16 @@ impl Parser<'_> {
         } else if self.eat("unique") {
             self.refuse_nulls()?;
             RuleDef::Unique(columns)
+        } else if self.eat("check") {
+            RuleDef::Check(self.check()?)
         } else {
             RuleDef::References(self.references(columns)?)
         };
         self.checked(at, name, rule)
     }
 
-    /// `[CONSTRAINT name] {PRIMARY KEY | UNIQUE} (a, …) | FOREIGN KEY (a, …) REFERENCES …`.
+    /// `[CONSTRAINT name] {PRIMARY KEY | UNIQUE} (a, …) | FOREIGN KEY (a, …) REFERENCES … |
+    /// CHECK (…)`.
     fn constraint(&mut self) -> Result<ConstraintDef, SqlError> {
         let name = self.constraint_name()?;
         let at = self.at();
@@ -291,12 +295,27 @@ impl Parser<'_> {
             self.expect("key")?;
             let columns = self.columns()?;
             RuleDef::References(self.references(columns)?)
+        } else if self.eat("check") {
+            RuleDef::Check(self.check()?)
         } else if self.is_any(CONSTRAINTS) {
             return Err(self.unsupported(Construct::Constraint));
         } else {
             return Err(self.error("a constraint"));
         };
         self.checked(at, name, rule)
+    }
+
+    /// `(condition)` after `CHECK`.
+    fn check(&mut self) -> Result<CheckDef, SqlError> {
+        self.expect_symbol(Symbol::Open, "(")?;
+        let from = self.begins();
+        let condition = self.expr()?;
+        let to = self.begins();
+        self.expect_symbol(Symbol::Close, ")")?;
+        Ok(CheckDef {
+            condition,
+            written: self.sql.get(from..to).unwrap_or_default().to_owned(),
+        })
     }
 
     /// Refuses `NULLS NOT DISTINCT` after `UNIQUE`; `NULLS DISTINCT` is what holds anyway.
@@ -333,6 +352,9 @@ impl Parser<'_> {
                 } else {
                     self.expect("immediate")?;
                 }
+            } else if checked != Checked::Each && matches!(rule, RuleDef::Check(_)) {
+                // It is checked as each row is written.
+                return Err(SqlError::unsupported(Construct::Constraint, at));
             } else {
                 return Ok(ConstraintDef {
                     at,

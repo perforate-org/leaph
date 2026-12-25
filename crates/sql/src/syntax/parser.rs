@@ -324,6 +324,12 @@ impl Parser<'_> {
             .map_or(Location::START, |token| token.at)
     }
 
+    /// The byte offset at which the next token begins.
+    fn begins(&self) -> usize {
+        let next = self.tokens.get(self.next);
+        next.map_or(self.sql.len(), |token| token.start)
+    }
+
     /// Moves past the next token, returning its kind.
     fn bump(&mut self) -> Kind {
         let kind = self.tokens.get_mut(self.next).map_or(Kind::End, |token| {

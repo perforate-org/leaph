@@ -289,8 +289,7 @@ pub enum Construct {
     Window,
     /// A literal form.
     Literal,
-    /// A table or column constraint other than `NOT NULL`, `PRIMARY KEY` on one column, `UNIQUE`,
-    /// `DEFAULT` and `STORAGE INLINE`.
+    /// A table or column constraint, or something said of one, that is not given a meaning.
     Constraint,
     /// A primary key on an edge table, whose edges are identified by their `id`.
     EdgeKey,

@@ -407,7 +407,7 @@ impl<'a> Subqueries<'a> {
 }
 
 /// Whether `expr` calls an aggregate.
-fn is_aggregated(expr: &sql::Expr) -> bool {
+pub(super) fn is_aggregated(expr: &sql::Expr) -> bool {
     matches!(&expr.kind, sql::ExprKind::Function(function) if is_aggregate(&function.name))
 }
 
