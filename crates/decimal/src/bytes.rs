@@ -40,7 +40,7 @@ impl Decimal {
     #[must_use]
     #[inline]
     pub fn to_bytes(self) -> ValueBytes {
-        let magnitude = self.units.unsigned_abs();
+        let magnitude = self.mantissa.unsigned_abs();
         // One less than the bytes in use, of which zero has one.
         let last = magnitude.checked_ilog2().unwrap_or(0) / 8;
         let sign = u8::from(self.is_negative()) << 7;

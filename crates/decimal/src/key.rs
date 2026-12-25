@@ -37,8 +37,12 @@ pub enum Sign {
 
 impl Sign {
     #[inline]
-    pub(crate) const fn of(units: i128) -> Self {
-        if units < 0 { Self::Minus } else { Self::Plus }
+    pub(crate) const fn of(mantissa: i128) -> Self {
+        if mantissa < 0 {
+            Self::Minus
+        } else {
+            Self::Plus
+        }
     }
 
     /// The sign of a product.
@@ -96,7 +100,7 @@ impl Decimal {
     pub fn to_key(self) -> Key {
         let mut bytes = [0; Self::MAX_KEY];
         let [first, rest @ ..] = &mut bytes;
-        let magnitude = self.units.unsigned_abs();
+        let magnitude = self.mantissa.unsigned_abs();
         let count = i32::try_from(digit_count(magnitude)).unwrap_or(0);
         if count == 0 {
             *first = ZERO;

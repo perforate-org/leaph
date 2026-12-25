@@ -229,7 +229,7 @@ impl Characters {
     fn of(number: Decimal) -> Self {
         let mut buffer = [b'0'; LONGEST];
         let mut start = LONGEST;
-        let magnitude = number.units.unsigned_abs();
+        let magnitude = number.mantissa.unsigned_abs();
         let scale = number.scale();
         let mut digits = LowFirst::<10>::new(magnitude);
         let mut slots = buffer.iter_mut().rev();
@@ -258,6 +258,13 @@ impl Characters {
 impl fmt::Display for Decimal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad_integral(!self.is_negative(), "", Characters::of(*self).as_str())
+    }
+}
+
+impl fmt::Debug for Decimal {
+    /// The number as [`Display`](fmt::Display) writes it, as an integer's is.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
 }
 

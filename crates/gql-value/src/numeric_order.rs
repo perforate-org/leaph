@@ -68,7 +68,7 @@ pub fn normalized_numeric_parts(
             if value.is_zero() {
                 return Ok(None);
             }
-            let magnitude = value.units().unsigned_abs();
+            let magnitude = value.mantissa().unsigned_abs();
             Ok(Some(parts_from_digits_and_scale(
                 value.is_negative(),
                 u64::try_from(magnitude).map_or_else(|_| magnitude.to_string(), decimal_digits),

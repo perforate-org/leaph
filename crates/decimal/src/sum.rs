@@ -27,7 +27,7 @@ impl Sum {
     /// Adds one part.
     #[inline]
     pub fn add(&mut self, part: Decimal) {
-        let magnitude = part.units().unsigned_abs();
+        let magnitude = part.mantissa().unsigned_abs();
         let magnitude = if part.scale() < self.scale.into() {
             mul(magnitude, pow10(u32::from(self.scale) - part.scale()))
         } else {
