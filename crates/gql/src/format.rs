@@ -2416,11 +2416,15 @@ impl Formatter<'_> {
     }
     #[cfg(feature = "cypher")]
     fn merge(&mut self, merge: &MergeStatement) -> Result<String, FormatError> {
-        let mut text = format!(
-            "{} {}",
-            self.kw("MERGE"),
-            self.insert_path_pattern(&merge.pattern)?
-        );
+        let pattern = self.insert_path_pattern(&merge.pattern)?;
+        if let MergeBy::Conflict(conflict) = &merge.by {
+            return Ok(format!(
+                "{} {pattern} {}",
+                self.kw("INSERT"),
+                self.conflict(conflict, &merge.on_match)?
+            ));
+        }
+        let mut text = format!("{} {pattern}", self.kw("MERGE"));
         for (event, items) in [("MATCH", &merge.on_match), ("CREATE", &merge.on_create)] {
             if !items.is_empty() {
                 let items = self.set_items(items)?;
@@ -2433,6 +2437,33 @@ impl Formatter<'_> {
                         self.kw("SET")
                     ),
                 );
+            }
+        }
+        Ok(text)
+    }
+    #[cfg(feature = "cypher")]
+    fn conflict(
+        &mut self,
+        conflict: &InsertConflict,
+        items: &[SetItem],
+    ) -> Result<String, FormatError> {
+        let mut text = format!("{} {}", self.kw("ON"), self.kw("CONFLICT"));
+        if let Some(key) = &conflict.key {
+            push_fmt(&mut text, format_args!(" ({})", self.ident(key)));
+        }
+        push_fmt(&mut text, format_args!(" {} ", self.kw("DO")));
+        match &conflict.action {
+            ConflictAction::Nothing => text.push_str(&self.kw("NOTHING")),
+            ConflictAction::Update { filter } => {
+                let items = self.set_items(items)?;
+                push_fmt(
+                    &mut text,
+                    format_args!("{} {} {items}", self.kw("UPDATE"), self.kw("SET")),
+                );
+                if let Some(filter) = filter {
+                    let filter = self.expr(filter)?;
+                    push_fmt(&mut text, format_args!(" {} {filter}", self.kw("WHERE")));
+                }
             }
         }
         Ok(text)

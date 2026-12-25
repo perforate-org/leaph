@@ -786,13 +786,20 @@ fn format_op(op: &PlanOp) -> String {
         }
 
         PlanOp::Merge {
+            by,
             matcher,
             on_match,
             on_create,
         } => {
             let list = |ops: &[PlanOp]| ops.iter().map(format_op).collect::<Vec<_>>().join(" -> ");
             format!(
-                "Merge [{}] OnMatch [{}] OnCreate [{}]",
+                "{} [{}] OnMatch [{}] OnCreate [{}]",
+                match by {
+                    MergeBy::Pattern => String::from("Merge"),
+                    MergeBy::Keys { keys, met } => {
+                        format!("Insert on conflict of ({}) {met:?}", keys.join(", "))
+                    }
+                },
                 list(matcher),
                 list(on_match),
                 list(on_create)

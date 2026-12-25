@@ -85,6 +85,7 @@ fn collect_search_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTreeSet<Stri
                     matcher,
                     on_match,
                     on_create,
+                    ..
                 } => {
                     scan(matcher, out);
                     scan(on_match, out);
@@ -166,6 +167,7 @@ fn collect_text_barrier_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTreeSe
                     matcher,
                     on_match,
                     on_create,
+                    ..
                 } => {
                     scan(matcher, out);
                     scan(on_match, out);
@@ -236,6 +238,7 @@ fn collect_traversal_source_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTr
                     matcher,
                     on_match,
                     on_create,
+                    ..
                 } => {
                     scan(matcher, out);
                     scan(on_match, out);
@@ -856,6 +859,7 @@ fn collect_exprs_from_op_deep<'a>(op: &'a PlanOp, out: &mut Vec<&'a Expr>) {
             matcher,
             on_match,
             on_create,
+            ..
         } => {
             collect_exprs_from_ops_slice(matcher, out);
             collect_exprs_from_ops_slice(on_match, out);

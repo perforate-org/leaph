@@ -171,6 +171,9 @@ fn simple_statement_vars(stmt: &SimpleQueryStatement, out: &mut BTreeSet<String>
             }
             set_item_vars(&m.on_match, out);
             set_item_vars(&m.on_create, out);
+            if let Some(filter) = m.filter() {
+                add_expr_vars(filter, out);
+            }
         }
         SimpleQueryStatement::Remove(_) => {}
         SimpleQueryStatement::Delete(d) => {

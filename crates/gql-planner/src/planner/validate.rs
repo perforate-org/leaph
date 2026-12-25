@@ -124,6 +124,7 @@ fn first_unfused_gleaph_vector_expr_in_op(op: &PlanOp) -> Option<String> {
             matcher,
             on_match,
             on_create,
+            ..
         } => first_unfused_gleaph_vector_expr_in_ops(matcher)
             .or_else(|| first_unfused_gleaph_vector_expr_in_ops(on_match))
             .or_else(|| first_unfused_gleaph_vector_expr_in_ops(on_create)),

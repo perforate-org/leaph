@@ -531,6 +531,34 @@ fn ops_contain_search(ops: &[PlanOp]) -> bool {
 // PlanOp
 // ════════════════════════════════════════════════════════════════════════════════
 
+/// What a [`PlanOp::Merge`] goes by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MergeBy {
+    /// The whole pattern, as `MERGE` does.
+    Pattern,
+    /// The values of these properties of the one vertex that `on_create` inserts, as `INSERT …
+    /// ON CONFLICT` does. The matcher goes by the first of them; the others were looked for
+    /// before. A row whose vertex would share one with that of a row before it conflicts too;
+    /// a null is shared with none.
+    Keys {
+        /// The names of the properties, at least one.
+        keys: Vec<Str>,
+        /// What becomes of a row that conflicts.
+        met: OnConflict,
+    },
+}
+
+/// What becomes of a row that conflicts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnConflict {
+    /// It is dropped; `on_match` is empty.
+    Skip,
+    /// `on_match` runs on it: a [`PlanOp::Filter`] that drops some of the rows, if there is one,
+    /// and what is set, for which all items read the vertex as it was. Two rows that come to one
+    /// vertex are an error.
+    Update,
+}
+
 /// A single operator in the physical plan.
 #[derive(Clone, Debug)]
 pub enum PlanOp {
@@ -935,7 +963,11 @@ pub enum PlanOp {
     /// once on the input row (inserting the pattern's unbound elements, then the `ON CREATE`
     /// items) and that row is the output. Rows are processed in order and each sees the writes
     /// of the rows before it, so a pattern repeated across rows is inserted once.
+    ///
+    /// `INSERT … ON CONFLICT` is one too, where `by` says so.
     Merge {
+        /// What a match is, and what becomes of a row that has one.
+        by: MergeBy,
         /// Binds every match of the pattern (read operators, as an optional match's sub-plan).
         /// It uses no index scan, since an index may not yet hold the earlier rows' writes.
         matcher: Vec<PlanOp>,
@@ -1310,6 +1342,7 @@ fn collect_label_uses_in_ops(ops: &[PlanOp], uses: &mut PlanLabelUses) {
                 matcher,
                 on_match,
                 on_create,
+                ..
             } => {
                 collect_label_uses_in_ops(matcher, uses);
                 collect_label_uses_in_ops(on_match, uses);
@@ -1527,6 +1560,7 @@ fn collect_property_uses_in_ops(ops: &[PlanOp], uses: &mut PropertyUseCollector)
                 matcher,
                 on_match,
                 on_create,
+                ..
             } => {
                 collect_property_uses_in_ops(matcher, uses);
                 collect_property_uses_in_ops(on_match, uses);

@@ -372,6 +372,9 @@ impl ConstraintSet {
                 self.collect_from_insert_path(env, &merge.pattern);
                 self.collect_from_set_items(env, &merge.on_match);
                 self.collect_from_set_items(env, &merge.on_create);
+                if let Some(filter) = merge.filter() {
+                    self.collect_from_expr_constraints(env, filter);
+                }
             }
             _ => {}
         }

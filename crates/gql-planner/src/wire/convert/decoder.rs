@@ -501,10 +501,12 @@ impl<'a> Decoder<'a> {
                 sub_plan: self.decode_ops(sub_plan)?,
             },
             PlanOpWire::Merge {
+                by,
                 matcher,
                 on_match,
                 on_create,
             } => PlanOp::Merge {
+                by: by.into(),
                 matcher: self.decode_ops(matcher)?,
                 on_match: self.decode_ops(on_match)?,
                 on_create: self.decode_ops(on_create)?,

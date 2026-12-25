@@ -830,6 +830,24 @@ fn merge_renders_its_actions() {
     );
 }
 
+#[cfg(feature = "cypher")]
+#[test]
+fn an_insert_renders_what_it_does_on_conflict() {
+    for rest in [
+        "DO NOTHING",
+        "(id) DO NOTHING",
+        "(\"a b\") DO UPDATE SET n.x = 1, n += {y: 2}",
+        "(id) DO UPDATE SET n.x = n.x + 1 WHERE n.x < 5",
+    ] {
+        let text = format!("INSERT (n:Q {{id: 1}}) ON CONFLICT {rest} RETURN n");
+        let formatted = round_trip(&text);
+        assert!(
+            formatted.contains(&format!("ON CONFLICT {rest}")),
+            "{formatted}"
+        );
+    }
+}
+
 #[test]
 fn length_bounded_types_render() {
     assert_eq!(

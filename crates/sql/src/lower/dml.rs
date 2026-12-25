@@ -27,7 +27,11 @@ use leaph_gql::types::LabelExpr;
 use super::expr::Scope;
 use super::returning::{Returning, Rows};
 use super::table::{EdgeRow, LabelRow, Naming, Table, Written};
+#[cfg(feature = "cypher")]
+use super::upsert;
 use super::{Nest, called_rows};
+#[cfg(feature = "cypher")]
+use crate::error::Construct;
 use crate::error::SqlError;
 use crate::syntax::ast as sql;
 
@@ -42,6 +46,11 @@ pub(crate) fn insert(
 ) -> Result<Changed, SqlError> {
     let table = Table::from_sql(&insert.table, schema, Naming::AsWritten)?;
     if table.is_edge() {
+        #[cfg(feature = "cypher")]
+        if let Some(conflict) = &insert.conflict {
+            // No property of an edge is unique.
+            return Err(SqlError::unsupported(Construct::Clause, conflict.at));
+        }
         return edge_insert(insert, table, schema, rows);
     }
     let returning = Returning::of(&insert.returning, rows, (&insert.table, &table))?;
@@ -60,6 +69,11 @@ pub(crate) fn insert(
     };
     unique(&column_names(&columns))?;
     let (mut parts, given) = given(insert, &columns, schema)?;
+    #[cfg(feature = "cypher")]
+    if let Some(conflict) = &insert.conflict {
+        parts.extend(upsert::upsert(table, conflict, (&columns, given), schema)?);
+        return Ok((parts, returning));
+    }
     let labelling = columns.iter().any(|column| matches!(column, Written::Id));
     let mut vertices = Vec::with_capacity(given.len());
     let mut labelled = Vec::new();
@@ -179,21 +193,8 @@ pub(crate) fn update(
 ) -> Result<Changed, SqlError> {
     let tables = [Table::from_sql(&update.table, schema, Naming::AsWritten)?];
     let scope = Scope::new(&tables);
-    let assignments = update
-        .assignments
-        .iter()
-        .map(|(column, value)| {
-            let [table] = &tables;
-            let column = table.property(column)?;
-            let value = table.stored(&column, scope.expr(value)?);
-            Ok((column, value))
-        })
-        .collect::<Result<Vec<_>, SqlError>>()?;
-    let columns: Vec<String> = assignments
-        .iter()
-        .map(|(column, _)| column.clone())
-        .collect();
-    unique(&columns)?;
+    let [table] = &tables;
+    let assignments = assigned(table, &update.assignments, &scope)?;
     let filter = update
         .filter
         .as_ref()
@@ -203,6 +204,23 @@ pub(crate) fn update(
     let returning = Returning::of(&update.returning, rows, (&update.table, &table))?;
     let parts = table.into_change(filter, |variable, _| set(&variable, assignments))?;
     Ok((parts, returning))
+}
+
+/// The properties of `table` that `assignments` set, each once, and their values in `scope`.
+pub(super) fn assigned(
+    table: &Table,
+    assignments: &[(sql::Name, sql::Expr)],
+    scope: &Scope<'_>,
+) -> Result<Vec<(String, Expr)>, SqlError> {
+    let assigned = assignments.iter().map(|(column, value)| {
+        let column = table.property(column)?;
+        let value = table.stored(&column, scope.expr(value)?);
+        Ok((column, value))
+    });
+    let assigned = assigned.collect::<Result<Vec<_>, SqlError>>()?;
+    let columns: Vec<String> = assigned.iter().map(|(column, _)| column.clone()).collect();
+    unique(&columns)?;
+    Ok(assigned)
 }
 
 /// The statements of `DELETE FROM label [WHERE …]`.
@@ -465,7 +483,7 @@ fn has_default(table: &Table, column: &Written) -> Result<(), SqlError> {
 }
 
 /// The values of a row, `None` for one that is left to its default.
-type Given = Vec<Option<Expr>>;
+pub(super) type Given = Vec<Option<Expr>>;
 
 /// The rows of values that `insert` gives `columns`, and the statement that binds what they read,
 /// for each row of which they are added, when a query gives them.

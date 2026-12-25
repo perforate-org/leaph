@@ -1,9 +1,11 @@
-//! `MERGE` (Cypher extension): match a pattern, or insert it when nothing matches.
+//! `MERGE` (Cypher extension): match a pattern, or insert it when nothing matches. And
+//! `INSERT … ON CONFLICT`, which goes by the unique properties of what it inserts.
 
 use crate::token::Span;
 use crate::types::LabelExpr;
 
 use super::catalog::{InsertElement, InsertPathPattern, SetItem};
+use super::expr::Expr;
 use super::pattern::{
     EdgePattern, GraphPattern, MatchMode, MatchModeEdgeKeyword, NodePattern, PathFactor,
     PathPattern, PathPatternExpr, PathPrimary, PathTerm,
@@ -14,6 +16,8 @@ use super::pattern::{
 /// For each incoming row, binds every match of the pattern, or inserts the pattern's unbound
 /// elements when nothing matches. Variables already bound on the row stay as they are. The
 /// `ON MATCH` items apply to each match, the `ON CREATE` items to the inserted elements.
+///
+/// `INSERT <insert node pattern> ON CONFLICT …` is one too, which says so in [`Self::by`].
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
@@ -22,6 +26,8 @@ use super::pattern::{
 pub struct MergeStatement {
     #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(with = rkyv::with::Skip))]
     pub span: Span,
+    /// What a match is.
+    pub by: MergeBy,
     /// The one path pattern to match or insert.
     pub pattern: InsertPathPattern,
     /// Items set on each match, in the order written.
@@ -30,7 +36,67 @@ pub struct MergeStatement {
     pub on_create: Vec<SetItem>,
 }
 
+/// What of its pattern a [`MergeStatement`] looks for.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum MergeBy {
+    /// All of it: `MERGE`.
+    Pattern,
+    /// Its one node by a unique property: `INSERT … ON CONFLICT`.
+    Conflict(InsertConflict),
+}
+
+/// `ON CONFLICT [(<property name>)] DO {NOTHING | UPDATE SET … [WHERE …]}`, after an `INSERT` of
+/// one node, as PostgreSQL has it.
+///
+/// A row conflicts whose node would share the value of a unique property with one that is there,
+/// or with that of a row before it. One without a value does not. The items of `SET` are those
+/// for a match, [`MergeStatement::on_match`]; all read the node as it was.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub struct InsertConflict {
+    /// The unique property to go by; each that the labels have without one.
+    pub key: Option<String>,
+    /// What becomes of a row that conflicts.
+    pub action: ConflictAction,
+}
+
+/// What becomes of a row that conflicts.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum ConflictAction {
+    /// `DO NOTHING`: the row is dropped.
+    Nothing,
+    /// `DO UPDATE`: the node that is there is updated, and the row goes on with it. No two rows
+    /// may come to the same node.
+    Update {
+        /// `WHERE`: a row for which this is not true is dropped, and updates nothing.
+        filter: Option<Expr>,
+    },
+}
+
 impl MergeStatement {
+    /// The condition on the rows that find a match, if there is one.
+    #[must_use]
+    pub const fn filter(&self) -> Option<&Expr> {
+        match &self.by {
+            MergeBy::Conflict(InsertConflict {
+                action: ConflictAction::Update { filter },
+                ..
+            }) => filter.as_ref(),
+            MergeBy::Conflict(_) | MergeBy::Pattern => None,
+        }
+    }
+
     /// The pattern as a `MATCH` pattern: each element keeps its variable, labels (as a label
     /// conjunction) and property map. Like a Cypher `MATCH`, it never binds one edge twice.
     #[must_use]

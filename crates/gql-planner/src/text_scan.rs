@@ -397,6 +397,7 @@ pub fn op_mentions_text_score(op: &PlanOp) -> bool {
             matcher,
             on_match,
             on_create,
+            ..
         } => [matcher, on_match, on_create]
             .into_iter()
             .flatten()

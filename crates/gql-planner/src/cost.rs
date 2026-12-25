@@ -225,6 +225,7 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
             matcher,
             on_match,
             on_create,
+            ..
         } => (
             input_rows
                 * (estimate_cost(matcher, stats)

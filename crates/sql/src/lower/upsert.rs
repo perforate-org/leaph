@@ -1,0 +1,158 @@
+//! `INSERT … ON CONFLICT`: rows that may be there already.
+//!
+//! All rows are of one GQL `INSERT … ON CONFLICT`, so that none sees what another does: several of
+//! `VALUES` are first bound with a `FOR` over records. What a row would have added is the table
+//! `excluded` to `DO UPDATE`.
+
+use leaph_gql::ast::{
+    ConflictAction, Expr, ExprKind, InsertConflict, PropertySetting, SetItem, SimpleQueryStatement,
+    ValueType,
+};
+use leaph_gql::token::Span;
+use leaph_gql::type_check::PropertySchema;
+
+use super::expr::Scope;
+use super::table::{Table, Written};
+use super::{dml, returning, variable};
+use crate::error::{Construct, SqlError};
+use crate::syntax::ast as sql;
+
+/// The variable that several rows are bound to.
+const ROW: &str = "__row";
+
+/// The statements that add `rows`, the values of `columns` of `table`, as `conflict` says.
+pub(super) fn upsert(
+    table: Table,
+    conflict: &sql::OnConflict,
+    (columns, rows): (&[Written], Vec<dml::Given>),
+    schema: &dyn PropertySchema,
+) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+    let refused = || SqlError::unsupported(Construct::Clause, conflict.at);
+    let Some(label) = table.vertex_label() else {
+        return Err(refused());
+    };
+    let names = columns.iter().map(|column| match column {
+        Written::Property(name) => Ok(name.clone()),
+        Written::Id | Written::Src | Written::Dst => Err(refused()),
+    });
+    let names = names.collect::<Result<Vec<_>, _>>()?;
+    let key = conflict.key.as_ref().map(|key| {
+        let key = table.property(key)?;
+        if schema.node_unique_properties(label).contains(&key) {
+            Ok(key)
+        } else {
+            Err(SqlError::NotUnique {
+                table: table.name().to_owned(),
+                column: key,
+            })
+        }
+    });
+    let key = key.transpose()?;
+    let (bound, given) = one_row(&table, &names, rows).ok_or_else(refused)?;
+    let excluded = with_defaults(
+        &given,
+        schema.node_property_defaults(std::slice::from_ref(label)),
+    );
+    let tables = [table, Table::bound("excluded".to_owned(), excluded)];
+    let (action, set) = match &conflict.action {
+        sql::ConflictAction::Nothing => (ConflictAction::Nothing, Vec::new()),
+        sql::ConflictAction::Update {
+            assignments,
+            filter,
+        } => {
+            if key.is_none() {
+                return Err(refused());
+            }
+            let scope = Scope::new(&tables);
+            let [table, _] = &tables;
+            let set = dml::assigned(table, assignments, &scope)?;
+            let filter = filter.as_ref().map(|filter| scope.expr(filter));
+            let filter = filter.transpose()?;
+            (ConflictAction::Update { filter }, set)
+        }
+    };
+    let [table, _] = tables;
+    let properties = given.into_iter().map(|(name, value)| PropertySetting {
+        span: Span::DUMMY,
+        name,
+        value,
+    });
+    let of_table = table.variable().to_owned();
+    let set = set.into_iter().map(|(property, value)| SetItem::Property {
+        span: Span::DUMMY,
+        variable: of_table.clone(),
+        property,
+        value,
+    });
+    let conflict = InsertConflict { key, action };
+    let insert = table.into_upsert(properties.collect(), conflict, set.collect())?;
+    Ok(bound.into_iter().chain([insert]).collect())
+}
+
+/// The value that each of `names` has in any of `rows`, and the statement that binds the rows if
+/// they are several; a name that is left to its default has none. `None` if some of the rows leave
+/// it to that and others do not.
+fn one_row(
+    table: &Table,
+    names: &[String],
+    rows: Vec<dml::Given>,
+) -> Option<(Option<SimpleQueryStatement>, Vec<(String, Expr)>)> {
+    let stored = |row: dml::Given| {
+        let values = names.iter().zip(row);
+        let values = values.filter_map(|(name, value)| Some((name, table.stored(name, value?))));
+        let values = values.map(|(name, value)| (name.clone(), value));
+        values.collect::<Vec<_>>()
+    };
+    let mut rows: Vec<_> = rows.into_iter().map(stored).collect();
+    if rows.len() <= 1 {
+        return Some((None, rows.pop().unwrap_or_default()));
+    }
+    let named = |row: &[(String, Expr)]| row.iter().map(|(name, _)| name.clone()).collect();
+    let first: Vec<String> = named(rows.first()?);
+    if rows.iter().any(|row| {
+        let names: Vec<String> = named(row);
+        names != first
+    }) {
+        return None;
+    }
+    let entry = |row: Vec<(String, Expr)>| {
+        let fields = row.into_iter().map(|(name, value)| {
+            let value = typed(value, table.type_of_property(&name));
+            (name, value)
+        });
+        Expr::new(ExprKind::RecordLiteral(fields.collect()))
+    };
+    let bound = returning::each(ROW.to_owned(), rows.into_iter().map(entry).collect());
+    let reads = first.into_iter().map(|name| {
+        let read = ExprKind::PropertyAccess {
+            expr: Box::new(variable(ROW.to_owned())),
+            property: name.clone(),
+        };
+        (name, Expr::new(read))
+    });
+    Some((Some(bound), reads.collect()))
+}
+
+/// `value` with the type `declared` of the column it is for, if nothing else tells that a
+/// parameter has it.
+fn typed(value: Expr, declared: Option<&ValueType>) -> Expr {
+    let Some(target) = declared.filter(|_| matches!(value.kind, ExprKind::Parameter(_))) else {
+        return value;
+    };
+    let target = if let ValueType::NotNull(inner) = target {
+        inner.as_ref()
+    } else {
+        target
+    };
+    Expr::new(ExprKind::Cast {
+        expr: Box::new(value),
+        target: target.clone(),
+    })
+}
+
+/// `given`, and the `defaults` of the columns that it says nothing of.
+fn with_defaults(given: &[(String, Expr)], defaults: Vec<(String, Expr)>) -> Vec<(String, Expr)> {
+    let is_left = |(name, _): &(String, Expr)| !given.iter().any(|(taken, _)| taken == name);
+    let left = defaults.into_iter().filter(is_left);
+    given.iter().cloned().chain(left).collect()
+}

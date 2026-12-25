@@ -7,6 +7,8 @@ use leaph_gql::ast::{
     PathTerm, PropertySetting, SearchStatement, SetItem, SetStatement, SimpleQueryStatement,
     ValueType,
 };
+#[cfg(feature = "cypher")]
+use leaph_gql::ast::{InsertConflict, MergeBy, MergeStatement};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
@@ -98,8 +100,8 @@ enum Source {
     },
     /// One row per row that the statement makes for itself.
     Derived {
-        /// What binds each row.
-        rows: Box<SimpleQueryStatement>,
+        /// What binds each row, unless that is done already.
+        rows: Option<Box<SimpleQueryStatement>>,
         /// The columns, each with its name and the expression over what `rows` binds that
         /// reads it.
         columns: Vec<(String, Expr)>,
@@ -311,10 +313,71 @@ impl Table {
             variable: name.clone(),
             name,
             source: Source::Derived {
-                rows: Box::new(rows),
+                rows: Some(Box::new(rows)),
                 columns,
             },
         }
+    }
+
+    /// The table read by `name` whose rows are bound already, with each of `columns` and what
+    /// reads it.
+    #[cfg(feature = "cypher")]
+    pub(crate) fn bound(name: String, columns: Vec<(String, Expr)>) -> Self {
+        Self {
+            variable: name.clone(),
+            name,
+            source: Source::Derived {
+                rows: None,
+                columns,
+            },
+        }
+    }
+
+    /// The label of this table if its rows are vertices.
+    #[cfg(feature = "cypher")]
+    pub(crate) fn vertex_label(&self) -> Option<&String> {
+        match &self.source {
+            Source::Label { label, .. } => Some(label),
+            Source::Edge { .. } | Source::Graph { .. } | Source::Derived { .. } => None,
+        }
+    }
+
+    /// The variable that each row is bound to.
+    #[cfg(feature = "cypher")]
+    pub(crate) fn variable(&self) -> &str {
+        &self.variable
+    }
+
+    /// The `INSERT … ON CONFLICT` of one vertex with `properties` per row, bound to the variable
+    /// of this table as one that is there and has `set` set is.
+    #[cfg(feature = "cypher")]
+    pub(crate) fn into_upsert(
+        self,
+        properties: Vec<PropertySetting>,
+        conflict: InsertConflict,
+        set: Vec<SetItem>,
+    ) -> Result<SimpleQueryStatement, SqlError> {
+        let Source::Label { label, graph, .. } = self.source else {
+            return Err(SqlError::NotLabel(self.name));
+        };
+        let node = InsertElement::Node(InsertNodePattern {
+            span: Span::DUMMY,
+            variable: Some(self.variable),
+            is_or_colon: Some(IsOrColon::Colon),
+            labels: vec![label],
+            properties,
+        });
+        let merge = MergeStatement {
+            span: Span::DUMMY,
+            by: MergeBy::Conflict(conflict),
+            pattern: InsertPathPattern {
+                span: Span::DUMMY,
+                elements: vec![node],
+            },
+            on_match: set,
+            on_create: Vec::new(),
+        };
+        Ok(in_graph(graph, SimpleQueryStatement::Merge(merge)))
     }
 
     /// The table that `relation` names.
@@ -983,7 +1046,7 @@ impl Table {
     }
 
     /// The type that is declared for the property `column`.
-    fn type_of_property(&self, column: &str) -> Option<&ValueType> {
+    pub(crate) fn type_of_property(&self, column: &str) -> Option<&ValueType> {
         let mut declared = self.declared()?.iter();
         let property = declared.find(|property| property.name == column)?;
         Some(&property.value_type)
@@ -1066,7 +1129,7 @@ impl Table {
     ) -> Vec<SimpleQueryStatement> {
         let (graph, pattern, after) = match self.source {
             Source::Derived { rows, columns } => {
-                return derived_rows(*rows, &columns, filter, presence);
+                return derived_rows(rows.map(|rows| *rows), &columns, filter, presence);
             }
             Source::Label { label, graph, .. } => (
                 graph,
@@ -1120,12 +1183,12 @@ impl Table {
 /// The statements that bind the `rows` of a derived table that `filter` accepts. Where they may be
 /// missing, an optional call gives what `columns` read.
 fn derived_rows(
-    rows: SimpleQueryStatement,
+    rows: Option<SimpleQueryStatement>,
     columns: &[(String, Expr)],
     filter: Option<Expr>,
     presence: Presence,
 ) -> Vec<SimpleQueryStatement> {
-    let mut parts = vec![rows];
+    let mut parts: Vec<_> = rows.into_iter().collect();
     parts.extend(filter.map(super::filter_statement));
     match presence {
         Presence::Required => parts,
