@@ -143,7 +143,12 @@ fn unsupported_forms_are_refused_where_they_begin() {
             Construct::Clause,
             17,
         ),
-        ("SELECT x FROM (SELECT 1) AS s", Construct::TableFactor, 15),
+        ("SELECT x FROM (TABLE t) AS s", Construct::TableFactor, 16),
+        (
+            "SELECT x FROM LATERAL (SELECT 1) AS s",
+            Construct::TableFactor,
+            15,
+        ),
         (
             "SELECT x FROM generate_series(1, 2)",
             Construct::TableFactor,

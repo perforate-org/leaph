@@ -58,7 +58,8 @@
 //! over any expressions, `HAVING`, the aggregates `count`, `sum`, `avg`, `min` and `max`,
 //! `ORDER BY`, `LIMIT` and `OFFSET`; `CASE`, `CAST`, `LIKE` and comparisons with `ANY` or `ALL`
 //! of an array (both with the `cypher` feature) and
-//! `EXISTS`, `IN` and scalar subqueries; and `INSERT … VALUES`, `UPDATE` and `DELETE` on one
+//! `EXISTS`, `IN` and scalar subqueries, also in `FROM`, where `(VALUES …)` may stand for one; and `INSERT` of `VALUES` or
+//! of a query, `UPDATE` and `DELETE` on one
 //! vertex label, where `DELETE` takes the label off and deletes only a vertex left with none, or
 //! on one edge label, where `INSERT` names each edge's endpoints in `src` and `dst` by the key
 //! of their label ([`PropertySchema::node_key`]) or else by their `id`, and fails unless every

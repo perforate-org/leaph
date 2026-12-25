@@ -20,9 +20,9 @@ use super::ast::{
     AlterAction, AlterTable, ColumnDef, ColumnKey, CreateTable, DefaultDef, DropTable, TableShape,
 };
 use super::ast::{
-    Argument, Delete, Duplicates, Expr, ExprKind, FromItem, Function, Insert, Join, JoinKind, Name,
-    Negation, Operator, OrderKey, Quantity, Query, SelectItem, Statement, TableRef, TableSource,
-    Update,
+    Argument, Delete, DerivedRows, Duplicates, Expr, ExprKind, FromItem, Function, Insert,
+    InsertRows, Join, JoinKind, Name, Negation, Operator, OrderKey, Quantity, Query, SelectItem,
+    Statement, TableRef, TableSource, Update,
 };
 use super::lexer::{self, Kind, Symbol, Token};
 use crate::error::{Construct, Location, SqlError};
@@ -629,7 +629,7 @@ impl Parser<'_> {
                 if column.default.is_some() {
                     return Err(self.unsupported(Construct::Constraint));
                 }
-                column.default = Some(DefaultDef::Generated(self.identity()?));
+                column.default = Some(DefaultDef::Generated(self.identity(&column.value_type)?));
                 column.nullability = Nullability::NotNull;
             } else if self.is_any(COLUMN_CONSTRAINTS) {
                 return Err(self.unsupported(Construct::Constraint));
@@ -639,9 +639,9 @@ impl Parser<'_> {
         }
     }
 
-    /// `GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY`. A sequence of its own making, with `(…)`
-    /// after it, and a column computed from others are not supported.
-    fn identity(&mut self) -> Result<Generated, SqlError> {
+    /// `GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY [(option …)]` of a column of `value_type`. A
+    /// column computed from others is not supported.
+    fn identity(&mut self, value_type: &ValueType) -> Result<Generated, SqlError> {
         self.expect("generated")?;
         let generated = if self.eat("always") {
             Generated::Always
@@ -651,10 +651,60 @@ impl Parser<'_> {
             Generated::Serial
         };
         self.expect("as")?;
-        if self.is_symbol(Symbol::Open) || !self.eat("identity") || self.is_symbol(Symbol::Open) {
+        if self.is_symbol(Symbol::Open) || !self.eat("identity") {
             return Err(self.unsupported(Construct::Constraint));
         }
+        if self.eat_symbol(Symbol::Open) {
+            while !self.eat_symbol(Symbol::Close) {
+                self.identity_option(value_type)?;
+            }
+        }
         Ok(generated)
+    }
+
+    /// One option of the sequence of an identity column of `value_type`, as tools write them out:
+    /// what the sequence does anyway, or how it is kept, which is up to the host. Any other is not
+    /// supported.
+    fn identity_option(&mut self, value_type: &ValueType) -> Result<(), SqlError> {
+        let refused = self.unsupported(Construct::Constraint);
+        if self.eat("sequence") {
+            self.expect("name")?;
+            let _name = self.catalog_name()?;
+            if self.eat_symbol(Symbol::Dot) {
+                let _name = self.catalog_name()?;
+            }
+            return Ok(());
+        }
+        if self.eat("no") {
+            let is_known = self.eat("minvalue") || self.eat("maxvalue") || self.eat("cycle");
+            return is_known.then_some(()).ok_or(refused);
+        }
+        let wanted = if self.eat("cache") {
+            None
+        } else if self.eat("increment") {
+            self.eat("by");
+            Some(1)
+        } else if self.eat("start") {
+            self.eat("with");
+            Some(1)
+        } else if self.eat("minvalue") {
+            Some(1)
+        } else if self.eat("maxvalue") {
+            Some(if matches!(value_type, ValueType::Int16 { .. }) {
+                i16::MAX.into()
+            } else if matches!(value_type, ValueType::Int32 { .. }) {
+                i32::MAX.into()
+            } else {
+                i64::MAX
+            })
+        } else {
+            return Err(refused);
+        };
+        let Kind::Number(number) = self.bump() else {
+            return Err(refused);
+        };
+        let is_so = wanted.is_none_or(|wanted| number.parse() == Ok(wanted));
+        is_so.then_some(()).ok_or(refused)
     }
 
     /// The value after `DEFAULT`: `gen_random_uuid()`, which the host generates, or an
@@ -972,7 +1022,9 @@ impl Parser<'_> {
         let source =
             if self.is_word(0, GRAPH_TABLE) && matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
                 self.graph_table()?
-            } else if self.is_symbol(Symbol::Open) || self.is_any(&["lateral", "only"]) {
+            } else if self.is_symbol(Symbol::Open) {
+                return self.derived_table();
+            } else if self.is_any(&["lateral", "only"]) {
                 return Err(self.unsupported(Construct::TableFactor));
             } else {
                 let first = self.catalog_name()?;
@@ -991,6 +1043,47 @@ impl Parser<'_> {
             return Err(SqlError::unsupported(Construct::TableFactor, at));
         }
         Ok(TableRef { at, source, alias })
+    }
+
+    /// `( SELECT … | VALUES (…), … ) [AS] alias [(column, …)]`.
+    fn derived_table(&mut self) -> Result<TableRef, SqlError> {
+        let at = self.at();
+        self.expect_symbol(Symbol::Open, "(")?;
+        let rows = if self.eat("values") {
+            let rows = self.rows(Self::expr)?;
+            self.expect_symbol(Symbol::Close, ")")?;
+            DerivedRows::Values(rows)
+        } else if self.is_word(0, "select") {
+            DerivedRows::Query(Box::new(self.deeper(Self::subquery)?))
+        } else {
+            return Err(self.unsupported(Construct::TableFactor));
+        };
+        let alias = self.alias()?;
+        let columns = if alias.is_some() && self.eat_symbol(Symbol::Open) {
+            let columns = self.list(Self::catalog_name)?;
+            self.expect_symbol(Symbol::Close, ")")?;
+            columns
+        } else {
+            Vec::new()
+        };
+        Ok(TableRef {
+            at,
+            source: TableSource::Derived { rows, columns },
+            alias,
+        })
+    }
+
+    /// `(…), …`, whose entries `parse` reads.
+    fn rows<T>(
+        &mut self,
+        parse: impl Fn(&mut Self) -> Result<T, SqlError>,
+    ) -> Result<Vec<Vec<T>>, SqlError> {
+        self.list(|parser| {
+            parser.expect_symbol(Symbol::Open, "(")?;
+            let row = parser.list(&parse)?;
+            parser.expect_symbol(Symbol::Close, ")")?;
+            Ok(row)
+        })
     }
 
     /// `GRAPH_TABLE ( … )`: the GQL between the parentheses, parsed by `leaph-gql`.
@@ -1035,7 +1128,7 @@ impl Parser<'_> {
         Ok(TableSource::Graph(Box::new(table)))
     }
 
-    /// `INSERT INTO [graph.]label [AS alias] [(columns)] VALUES (…), … [RETURNING …]`.
+    /// `INSERT INTO [graph.]label [AS alias] [(columns)] VALUES (…), … | SELECT … [RETURNING …]`.
     fn insert(&mut self) -> Result<Insert, SqlError> {
         self.expect("insert")?;
         self.expect("into")?;
@@ -1052,30 +1145,29 @@ impl Parser<'_> {
             source: TableSource::Named { graph, label },
             alias,
         };
-        let columns = if self.eat_symbol(Symbol::Open) {
+        let is_query = self.is_symbol(Symbol::Open) && self.is_word(1, "select");
+        let columns = if !is_query && self.eat_symbol(Symbol::Open) {
             let columns = self.list(Self::catalog_name)?;
             self.expect_symbol(Symbol::Close, ")")?;
             columns
         } else {
             Vec::new()
         };
-        if self.is_any(&["select", "with"]) || self.is_symbol(Symbol::Open) {
+        let rows = if self.is_word(0, "with") {
             return Err(self.unsupported(Construct::QueryBody));
-        }
-        let is_default = columns.is_empty() && self.eat("default");
-        self.expect("values")?;
-        let rows = if is_default {
-            vec![Vec::new()]
+        } else if self.eat_symbol(Symbol::Open) {
+            InsertRows::Query(Box::new(self.subquery()?))
+        } else if self.is_word(0, "select") {
+            InsertRows::Query(Box::new(self.query()?))
+        } else if columns.is_empty() && self.eat("default") {
+            self.expect("values")?;
+            InsertRows::Values(vec![Vec::new()])
         } else {
-            self.list(|parser| {
-                parser.expect_symbol(Symbol::Open, "(")?;
-                let row = parser.list(|parser| {
-                    let is_given = !parser.eat("default");
-                    is_given.then(|| parser.expr()).transpose()
-                })?;
-                parser.expect_symbol(Symbol::Close, ")")?;
-                Ok(row)
-            })?
+            self.expect("values")?;
+            InsertRows::Values(self.rows(|parser| {
+                let is_given = !parser.eat("default");
+                is_given.then(|| parser.expr()).transpose()
+            })?)
         };
         Ok(Insert {
             table,

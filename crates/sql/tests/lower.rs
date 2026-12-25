@@ -606,7 +606,6 @@ fn malformed_changes_are_refused() {
     let err = refused("DELETE FROM GRAPH_TABLE (MATCH (n) COLUMNS (n.x AS x))");
     assert!(matches!(err, SqlError::NotLabel(_)), "{err}");
     for sql in [
-        "INSERT INTO person (name) SELECT name FROM person",
         "DELETE FROM person USING person q WHERE person.age = q.age",
         "UPDATE person SET age = q.age FROM person q",
     ] {
@@ -1539,4 +1538,75 @@ fn the_session_and_the_clock_are_asked() {
     ] {
         assert!(leaph_sql::to_gql(refused, &NoSchema).is_err(), "{refused}");
     }
+}
+
+#[test]
+fn a_from_item_may_be_rows_of_its_own() {
+    same_plan(
+        "SELECT t.who, t.n FROM (SELECT name, count(*) AS n FROM person GROUP BY name \
+         ORDER BY n LIMIT 3) AS t (who) WHERE t.n > 1",
+        "CALL { MATCH (__t0_person:person) RETURN __t0_person.name AS __d0_0, count(*) AS __d0_1 \
+         GROUP BY __t0_person.name ORDER BY __d0_1 LIMIT 3 } FILTER WHERE __d0_1 > 1 \
+         RETURN __d0_0 AS who, __d0_1 AS n",
+    );
+    same_plan(
+        "SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS v (n)",
+        "FOR __d0 IN [{column1: 1, column2: 'a'}, {column1: 2, column2: 'b'}] \
+         RETURN __d0.column1 AS n, __d0.column2 AS column2",
+    );
+    // It joins others, and what is in it may be derived too.
+    same_plan(
+        "SELECT p.name, x FROM person p JOIN (SELECT n AS x FROM (VALUES (1)) v (n)) t \
+         ON p.age = t.x",
+        "MATCH (p:person) CALL { FOR __d1 IN [{column1: 1}] RETURN __d1.column1 AS __d0_0 } \
+         FILTER WHERE p.age = __d0_0 RETURN p.name AS name, __d0_0 AS x",
+    );
+    same_plan(
+        "SELECT p.name, t.n FROM person p LEFT JOIN (VALUES (1, 2)) t (n, m) \
+         ON p.age = t.n AND t.m > 1",
+        "MATCH (p:person) OPTIONAL CALL { FOR __d0 IN [{column1: 1, column2: 2}] \
+         FILTER WHERE p.age = __d0.column1 AND __d0.column2 > 1 RETURN __d0 AS __d0 } \
+         RETURN p.name AS name, __d0.column1 AS n",
+    );
+    for (sql, why) in [
+        (
+            "SELECT * FROM (VALUES (1)) v (a, b)",
+            "has 1 columns but 2 are named",
+        ),
+        ("SELECT * FROM (VALUES (1), (2, 3)) v", "2 values"),
+        ("SELECT a FROM (VALUES (1, 2)) v (a, a)", "more than one"),
+        ("SELECT b FROM (VALUES (1)) v (a)", "no column"),
+        ("SELECT * FROM person p, (SELECT p.name FROM person) v", "p"),
+    ] {
+        let error = leaph_sql::to_gql(sql, &People).unwrap_err().to_string();
+        assert!(error.contains(why), "{sql}: {error}");
+    }
+}
+
+#[test]
+fn insert_adds_the_rows_of_a_query() {
+    same_plan(
+        "INSERT INTO person (name, age) SELECT q.name, 1 FROM person q ORDER BY q.age",
+        "CALL { MATCH (__t0_q:person) RETURN __t0_q.name AS __d0_0, 1 AS __d0_1 \
+         ORDER BY __t0_q.age } INSERT (:person {name: __d0_0, age: __d0_1})",
+    );
+    same_plan(
+        "INSERT INTO person (name) (SELECT p0 FROM (VALUES ('a', 0), ('b', 1)) AS s (p0, n) \
+         ORDER BY n) RETURNING name",
+        "CALL { FOR __d1 IN [{column1: 'a', column2: 0}, {column1: 'b', column2: 1}] \
+         RETURN __d1.column1 AS __d0_0 ORDER BY __d1.column2 } \
+         INSERT (person:person {name: __d0_0}) RETURN person.name AS name",
+    );
+    same_plan_in_places(
+        "INSERT INTO lives_in (src, dst, since) SELECT a.name, b._id, 5 FROM person a, city b",
+        "CALL { MATCH (__t0_a:person) MATCH (__t0_b:city) \
+         RETURN __t0_a.name AS __d0_0, ELEMENT_ID(__t0_b) AS __d0_1, 5 AS __d0_2 } \
+         OPTIONAL MATCH (__src0:person), (__dst0:city) \
+         WHERE __src0.name = __d0_0 AND ELEMENT_ID(__dst0) = __d0_1 \
+         INSERT (__src0)-[:lives_in {since: __d0_2}]->(__dst0)",
+    );
+    let few = leaph_sql::to_gql("INSERT INTO person (name, age) SELECT 1", &People);
+    assert!(matches!(few, Err(SqlError::InsertArity { .. })), "{few:?}");
+    let with = "INSERT INTO person (name) WITH q AS (SELECT 1) SELECT 1";
+    assert!(leaph_sql::to_gql(with, &People).is_err(), "WITH");
 }

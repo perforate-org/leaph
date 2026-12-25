@@ -221,6 +221,13 @@ pub(crate) enum TableSource {
     },
     /// `GRAPH_TABLE ( … )`.
     Graph(Box<GraphTable>),
+    /// `( … ) [AS] alias [(column, …)]`: rows of the statement's own.
+    Derived {
+        /// The rows.
+        rows: DerivedRows,
+        /// What the first of its columns are called, when it says so.
+        columns: Vec<Name>,
+    },
 }
 
 /// One `ORDER BY` key.
@@ -241,8 +248,8 @@ pub(crate) struct Insert {
     pub(crate) table: TableRef,
     /// The columns named, if any.
     pub(crate) columns: Vec<Name>,
-    /// The rows of values: `None` for a `DEFAULT`.
-    pub(crate) rows: Vec<Vec<Option<Expr>>>,
+    /// What it adds.
+    pub(crate) rows: InsertRows,
     /// `RETURNING`: nothing without one.
     pub(crate) returning: Vec<SelectItem>,
 }
@@ -535,4 +542,22 @@ pub(crate) enum Argument {
     Star,
     /// A value.
     Value(Expr),
+}
+
+/// The rows of a table that a statement makes for itself.
+#[derive(Debug)]
+pub(crate) enum DerivedRows {
+    /// Those of a query.
+    Query(Box<Query>),
+    /// `VALUES (…), …`
+    Values(Vec<Vec<Expr>>),
+}
+
+/// The rows that an `INSERT` adds.
+#[derive(Debug)]
+pub(crate) enum InsertRows {
+    /// `VALUES (…), …`, where a value may be left to its default.
+    Values(Vec<Vec<Option<Expr>>>),
+    /// Those of a query.
+    Query(Box<Query>),
 }

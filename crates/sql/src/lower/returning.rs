@@ -5,14 +5,13 @@
 //! over what it added, and `DELETE` reads what it is to return before it takes the rows away.
 
 use leaph_gql::ast::{
-    Expr, ExprKind, ForStatement, LetBinding, LetStatement, ResultStatement, ReturnBody,
-    ReturnStatement, SetQuantifier, SimpleQueryStatement,
+    Expr, ExprKind, ForStatement, LetBinding, LetStatement, ResultStatement, SimpleQueryStatement,
 };
 use leaph_gql::token::Span;
 
 use super::expr::Scope;
 use super::table::Table;
-use super::{Selected, variable};
+use super::{Selected, returning_items, variable};
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast as sql;
 
@@ -84,19 +83,7 @@ impl Returning {
         let Self::Columns(selected) = self else {
             return (None, Vec::new());
         };
-        let result = ResultStatement::Return(Box::new(ReturnStatement {
-            span: Span::DUMMY,
-            set_quantifier: SetQuantifier::None,
-            body: ReturnBody::Items {
-                items: selected.items,
-                group_by: None,
-                having: None,
-                order_by: None,
-                limit: None,
-                offset: None,
-            },
-        }));
-        (Some(result), selected.names)
+        (Some(returning_items(selected.items)), selected.names)
     }
 }
 

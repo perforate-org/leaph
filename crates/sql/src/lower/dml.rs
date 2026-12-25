@@ -1,6 +1,6 @@
 //! `INSERT`, `UPDATE` and `DELETE` on a vertex or edge label.
 //!
-//! `INSERT INTO label (…) VALUES (…), …` inserts one vertex per row; when the columns include
+//! `INSERT INTO label (…) VALUES (…), …`, or with a query in place of `VALUES`, inserts one vertex per row; when the columns include
 //! `id`, each row instead adds the label to the existing vertex with that `id`, which must not
 //! have it yet. `UPDATE label SET … WHERE …` matches the rows and sets their properties; with
 //! more than one assignment every value is first bound with `LET`, so each reads the row as it
@@ -12,6 +12,8 @@
 //! On an edge table, `INSERT` names each edge's endpoints in `src` and `dst`, by the key of
 //! their label or by their `id`; `UPDATE` sets the edges' properties; and `DELETE` deletes the
 //! edges.
+
+use std::cell::Cell;
 
 use leaph_gql::ast::{
     DeleteDetach, DeleteStatement, Expr, ExprKind, FilterStatement, IsOrColon, LetBinding,
@@ -25,6 +27,7 @@ use leaph_gql::types::LabelExpr;
 use super::expr::Scope;
 use super::returning::{Returning, Rows};
 use super::table::{EdgeRow, LabelRow, Naming, Table, Written};
+use super::{Nest, called_rows};
 use crate::error::SqlError;
 use crate::syntax::ast as sql;
 
@@ -56,12 +59,11 @@ pub(crate) fn insert(
             .collect::<Result<_, SqlError>>()?
     };
     unique(&column_names(&columns))?;
-    has_values(insert, &columns)?;
+    let (mut parts, given) = given(insert, &columns, schema)?;
     let labelling = columns.iter().any(|column| matches!(column, Written::Id));
-    let scope = Scope::new(&[]);
-    let mut vertices = Vec::with_capacity(insert.rows.len());
+    let mut vertices = Vec::with_capacity(given.len());
     let mut labelled = Vec::new();
-    for row in &insert.rows {
+    for row in given {
         let mut id = None;
         let mut properties = Vec::with_capacity(row.len());
         for (column, value) in columns.iter().zip(row) {
@@ -69,7 +71,6 @@ pub(crate) fn insert(
                 has_default(&table, column)?;
                 continue;
             };
-            let value = scope.expr(value)?;
             match column {
                 Written::Id => id = Some(value),
                 Written::Property(name) => properties.push(PropertySetting {
@@ -87,12 +88,12 @@ pub(crate) fn insert(
             None => vertices.push(properties),
         }
     }
-    let parts = if labelling {
-        table.into_label_insert(labelled, returning.rows())
+    parts.extend(if labelling {
+        table.into_label_insert(labelled, returning.rows())?
     } else {
-        table.into_insert(vertices, returning.rows())
-    };
-    Ok((parts?, returning))
+        table.into_insert(vertices, returning.rows())?
+    });
+    Ok((parts, returning))
 }
 
 /// The names `columns` are written by, as SQL names them.
@@ -129,12 +130,10 @@ fn edge_insert(
             .collect::<Result<_, SqlError>>()?
     };
     unique(&column_names(&columns))?;
-    has_values(insert, &columns)?;
+    let (mut parts, given) = given(insert, &columns, schema)?;
     let returning = Returning::of(&insert.returning, rows, (&insert.table, &table))?;
-    let scope = Scope::new(&[]);
-    let rows = insert
-        .rows
-        .iter()
+    let rows = given
+        .into_iter()
         .map(|row| {
             let (mut src, mut dst, mut properties) = (None, None, Vec::new());
             for (column, value) in columns.iter().zip(row) {
@@ -142,7 +141,6 @@ fn edge_insert(
                     has_default(&table, column)?;
                     continue;
                 };
-                let value = scope.expr(value)?;
                 match column {
                     Written::Src => src = Some(value),
                     Written::Dst => dst = Some(value),
@@ -169,7 +167,7 @@ fn edge_insert(
             })
         })
         .collect::<Result<_, SqlError>>()?;
-    let parts = table.into_edge_insert(rows, schema, returning.rows())?;
+    parts.extend(table.into_edge_insert(rows, schema, returning.rows())?);
     Ok((parts, returning))
 }
 
@@ -466,18 +464,51 @@ fn has_default(table: &Table, column: &Written) -> Result<(), SqlError> {
     }
 }
 
-/// Nothing, if every row of `insert` has a value for each of `columns`. Where it names none, those
-/// of the table that come last may have no value, the same ones in each row.
-fn has_values(insert: &sql::Insert, columns: &[Written]) -> Result<(), SqlError> {
+/// The values of a row, `None` for one that is left to its default.
+type Given = Vec<Option<Expr>>;
+
+/// The rows of values that `insert` gives `columns`, and the statement that binds what they read,
+/// for each row of which they are added, when a query gives them.
+///
+/// Each row has a value for each of `columns`. Where `insert` names none, those of the table that
+/// come last may have no value, the same ones in each row.
+fn given(
+    insert: &sql::Insert,
+    columns: &[Written],
+    schema: &dyn PropertySchema,
+) -> Result<(Vec<SimpleQueryStatement>, Vec<Given>), SqlError> {
+    let (parts, rows): (_, Vec<Given>) = match &insert.rows {
+        sql::InsertRows::Values(rows) => {
+            let scope = Scope::new(&[]);
+            let value = |value: &Option<sql::Expr>| {
+                let value = value.as_ref();
+                value.map(|value| scope.expr(value)).transpose()
+            };
+            let rows = rows.iter().map(|row| row.iter().map(value).collect());
+            (Vec::new(), rows.collect::<Result<_, SqlError>>()?)
+        }
+        sql::InsertRows::Query(query) => {
+            let next = Cell::new(1);
+            let nest = Nest {
+                schema,
+                next: &next,
+                outer: None,
+                naming: Naming::AsWritten,
+            };
+            let (called, reads) = called_rows(query, nest, 0)?;
+            let row = reads.into_iter().map(|(_, read)| Some(read));
+            (vec![called], vec![row.collect()])
+        }
+    };
     let mut wanted = columns.len();
     if insert.columns.is_empty() {
-        wanted = insert.rows.first().map_or(0, Vec::len).min(wanted);
+        wanted = rows.first().map_or(0, Vec::len).min(wanted);
     }
-    match insert.rows.iter().find(|row| row.len() != wanted) {
+    match rows.iter().find(|row| row.len() != wanted) {
         Some(row) => Err(SqlError::InsertArity {
             columns: wanted,
             values: row.len(),
         }),
-        None => Ok(()),
+        None => Ok((parts, rows)),
     }
 }

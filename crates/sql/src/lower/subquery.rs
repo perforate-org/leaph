@@ -19,16 +19,15 @@ use std::cell::{Cell, RefCell};
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    AggregateFunc, CmpOp, CompositeQueryExpr, Expr, ExprKind, InlineProcedureCall,
-    InlineProcedureScope, LimitClause, ResultStatement, ReturnBody, ReturnItem, ReturnStatement,
-    SetQuantifier, SimpleQueryStatement, WhenClause,
+    AggregateFunc, CmpOp, CompositeQueryExpr, Expr, ExprKind, LimitClause, ReturnItem,
+    SimpleQueryStatement, WhenClause,
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 
 use super::expr::{Scope, compare, is_aggregate};
-use super::table::Naming;
-use super::{Extra, From, Nest, linear, query_in, return_item};
+use super::table::{Naming, Presence};
+use super::{Called, Extra, From, Nest, linear, query_in, return_item, returning_items};
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast as sql;
 
@@ -176,7 +175,7 @@ impl<'a> Subqueries<'a> {
         }
         let n = self.take();
         let name = format!("__q{n}");
-        let (body, _) = query_in(query, self.nest(&outer, n), Some(name.clone()))?;
+        let (body, _) = query_in(query, self.nest(&outer, n), Called::Single(name.clone()))?;
         self.push(body, Rows::AtMostOne);
         Ok(ExprKind::Variable(name))
     }
@@ -267,34 +266,16 @@ impl<'a> Subqueries<'a> {
 
     /// Adds the call that runs `parts` and returns `items`.
     fn call(&self, parts: Vec<SimpleQueryStatement>, items: Vec<ReturnItem>, rows: Rows) {
-        let result = ResultStatement::Return(Box::new(ReturnStatement {
-            span: Span::DUMMY,
-            set_quantifier: SetQuantifier::None,
-            body: ReturnBody::Items {
-                items,
-                group_by: None,
-                having: None,
-                order_by: None,
-                limit: None,
-                offset: None,
-            },
-        }));
-        self.push(linear(parts, Some(result)), rows);
+        self.push(linear(parts, Some(returning_items(items))), rows);
     }
 
     /// Adds the call of `body`.
     fn push(&self, body: CompositeQueryExpr, rows: Rows) {
-        self.calls
-            .borrow_mut()
-            .push(SimpleQueryStatement::InlineProcedureCall(
-                InlineProcedureCall {
-                    span: Span::DUMMY,
-                    optional: matches!(rows, Rows::AtMostOne),
-                    use_graph: None,
-                    scope: InlineProcedureScope::ImplicitAll,
-                    body: Box::new(body),
-                },
-            ));
+        let presence = match rows {
+            Rows::One => Presence::Required,
+            Rows::AtMostOne => Presence::Optional,
+        };
+        self.calls.borrow_mut().push(super::call(body, presence));
     }
 }
 

@@ -214,6 +214,12 @@ fn an_identity_column_is_generated_and_never_null() {
     for refused in [
         "a int GENERATED ALWAYS AS (b + 1) STORED",
         "a int GENERATED ALWAYS AS IDENTITY (START WITH 5)",
+        "a int GENERATED ALWAYS AS IDENTITY (INCREMENT BY 2)",
+        "a int GENERATED ALWAYS AS IDENTITY (MINVALUE 0)",
+        "a smallint GENERATED ALWAYS AS IDENTITY (MAXVALUE 2147483647)",
+        "a int GENERATED ALWAYS AS IDENTITY (CYCLE)",
+        "a int GENERATED ALWAYS AS IDENTITY (NO START)",
+        "a int GENERATED ALWAYS AS IDENTITY (START WITH 'x')",
         "a int DEFAULT 1 GENERATED ALWAYS AS IDENTITY",
         "a serial GENERATED ALWAYS AS IDENTITY",
         "a int GENERATED AS IDENTITY",
@@ -531,4 +537,34 @@ fn a_table_takes_the_name_that_its_label_has_in_the_graph() {
     assert_eq!(table("CREATE TABLE place (name text)"), "place");
     // No graph holds two labels that differ in case alone, so quotes make no other.
     assert_eq!(table(r#"CREATE TABLE "person" (name text)"#), "Person");
+}
+
+#[test]
+fn an_identity_may_say_of_its_sequence_what_it_does_anyway() {
+    let plain = |value_type: &str| {
+        let sql = format!("CREATE TABLE p (a {value_type} GENERATED ALWAYS AS IDENTITY)");
+        format!("{:?}", created(&sql))
+    };
+    for (value_type, options) in [
+        (
+            "int",
+            "sequence name \"p_a_seq\" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 \
+             START WITH 1 CACHE 1",
+        ),
+        ("smallint", "INCREMENT 1 START 1 MAXVALUE 32767 CACHE 20"),
+        (
+            "bigint",
+            "SEQUENCE NAME public.s MAXVALUE 9223372036854775807",
+        ),
+        ("int", "NO MINVALUE NO MAXVALUE NO CYCLE"),
+    ] {
+        let sql = format!(
+            "CREATE TABLE p (a {value_type} GENERATED ALWAYS AS IDENTITY ({options}) NOT NULL)"
+        );
+        assert_eq!(
+            format!("{:?}", created(&sql)),
+            plain(value_type),
+            "{options}"
+        );
+    }
 }

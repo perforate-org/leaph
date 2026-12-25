@@ -14,9 +14,10 @@ use std::cell::Cell;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    CmpOp, CompositeQueryExpr, Expr, ExprKind, FilterStatement, GroupByClause, LimitClause,
-    LinearQueryStatement, OffsetClause, OrderByClause, ResultStatement, ReturnBody, ReturnItem,
-    ReturnStatement, SimpleQueryStatement, SortItem, Statement,
+    CmpOp, CompositeQueryExpr, Expr, ExprKind, FilterStatement, GroupByClause, InlineProcedureCall,
+    InlineProcedureScope, LimitClause, LinearQueryStatement, OffsetClause, OrderByClause,
+    ResultStatement, ReturnBody, ReturnItem, ReturnStatement, SetQuantifier, SimpleQueryStatement,
+    SortItem, Statement,
 };
 use leaph_gql::chain::balanced;
 use leaph_gql::token::Span;
@@ -112,22 +113,37 @@ fn query(
         outer: None,
         naming: Naming::AsWritten,
     };
-    query_in(query, nest, None)
+    query_in(query, nest, Called::AsWritten)
 }
 
-/// `query` where `nest` says, its one column named `single` when given; and what SQL calls each
-/// column.
+/// The variables that the columns of a query are bound to where it is called.
+enum Called {
+    /// What SQL calls them.
+    AsWritten,
+    /// This, and there is but one.
+    Single(String),
+    /// This and the number of each.
+    Numbered(String),
+}
+
+/// `query` where `nest` says, its columns `called` so; and what SQL calls each column.
 fn query_in(
     query: &sql::Query,
     nest: Nest<'_>,
-    single: Option<String>,
+    called: Called,
 ) -> Result<(CompositeQueryExpr, Vec<String>), SqlError> {
     let from = From::lower(query, nest)?;
     let scope = Scope::nested(&from.tables, nest.outer);
     let selecting = Subqueries::new(nest.schema, nest.next);
     let mut selected = Selected::lower(&query.items, scope.lowering(&selecting))?;
-    if let Some(name) = single {
-        selected.name_single(name, query.at)?;
+    match called {
+        Called::AsWritten => {}
+        Called::Single(name) => selected.name_single(name, query.at)?,
+        Called::Numbered(prefix) => {
+            for (index, item) in selected.items.iter_mut().enumerate() {
+                item.alias = Some(format!("{prefix}{index}"));
+            }
+        }
     }
     let order_by = if query.order_by.is_empty() {
         None
@@ -199,6 +215,112 @@ fn query_in(
         }))),
     );
     Ok((query, selected.names))
+}
+
+/// The table of the `rows` that `table` derives, the first of whose columns are called `columns`.
+/// It reads no other table of its `FROM`.
+fn derived(
+    table: &sql::TableRef,
+    (rows, columns): (&sql::DerivedRows, &[sql::Name]),
+    nest: Nest<'_>,
+) -> Result<Table, SqlError> {
+    let n = nest.next.get();
+    nest.next.set(n.saturating_add(1));
+    let (bound, reads) = match rows {
+        sql::DerivedRows::Query(query) => called_rows(query, nest, n)?,
+        sql::DerivedRows::Values(rows) => values(rows, n)?,
+    };
+    if columns.len() > reads.len() {
+        return Err(SqlError::ColumnNames {
+            columns: reads.len(),
+            names: columns.len(),
+        });
+    }
+    let named = columns.iter().map(|name| Some(name.folded.clone()));
+    let named = named.chain(std::iter::repeat(None));
+    let columns = reads.into_iter().zip(named);
+    let columns = columns.map(|((name, read), named)| (named.unwrap_or(name), read));
+    let name = table.alias.clone().unwrap_or_else(|| format!("__d{n}"));
+    Ok(Table::derived(name, bound, columns.collect()))
+}
+
+/// The columns of rows that a statement binds, each with what SQL calls it and what reads it.
+type Reads = Vec<(String, Expr)>;
+
+/// The call that binds the rows of `query`, number `n` of the subqueries, and its columns.
+fn called_rows(
+    query: &sql::Query,
+    nest: Nest<'_>,
+    n: usize,
+) -> Result<(SimpleQueryStatement, Reads), SqlError> {
+    let own = Nest {
+        outer: None,
+        naming: Naming::Fresh(n),
+        ..nest
+    };
+    let prefix = format!("__d{n}_");
+    let (body, names) = query_in(query, own, Called::Numbered(prefix.clone()))?;
+    let reads = names.into_iter().enumerate();
+    let reads = reads.map(|(index, name)| (name, variable(format!("{prefix}{index}"))));
+    Ok((call(body, Presence::Required), reads.collect()))
+}
+
+/// The statement that binds each of `rows` of `VALUES`, number `n` of the subqueries, and their
+/// columns.
+fn values(rows: &[Vec<sql::Expr>], n: usize) -> Result<(SimpleQueryStatement, Reads), SqlError> {
+    let constant = Scope::new(&[]);
+    let width = rows.first().map_or(0, Vec::len);
+    let row = format!("__d{n}");
+    let field = |index: usize| format!("column{}", index.saturating_add(1));
+    let mut entries = Vec::with_capacity(rows.len());
+    for values in rows {
+        if values.len() != width {
+            return Err(SqlError::InsertArity {
+                columns: width,
+                values: values.len(),
+            });
+        }
+        let values = values.iter().enumerate();
+        let fields = values.map(|(index, value)| Ok((field(index), constant.expr(value)?)));
+        let fields = fields.collect::<Result<_, SqlError>>()?;
+        entries.push(Expr::new(ExprKind::RecordLiteral(fields)));
+    }
+    let reads = (0..width).map(|index| {
+        let read = ExprKind::PropertyAccess {
+            expr: Box::new(variable(row.clone())),
+            property: field(index),
+        };
+        (field(index), Expr::new(read))
+    });
+    let reads = reads.collect();
+    Ok((returning::each(row, entries), reads))
+}
+
+/// `CALL { body }`; `OPTIONAL` where its rows may be missing.
+fn call(body: CompositeQueryExpr, presence: Presence) -> SimpleQueryStatement {
+    SimpleQueryStatement::InlineProcedureCall(InlineProcedureCall {
+        span: Span::DUMMY,
+        optional: matches!(presence, Presence::Optional),
+        use_graph: None,
+        scope: InlineProcedureScope::ImplicitAll,
+        body: Box::new(body),
+    })
+}
+
+/// `RETURN items`.
+fn returning_items(items: Vec<ReturnItem>) -> ResultStatement {
+    ResultStatement::Return(Box::new(ReturnStatement {
+        span: Span::DUMMY,
+        set_quantifier: SetQuantifier::None,
+        body: ReturnBody::Items {
+            items,
+            group_by: None,
+            having: None,
+            order_by: None,
+            limit: None,
+            offset: None,
+        },
+    }))
 }
 
 /// The rows of a query that stand for groups.
@@ -300,13 +422,19 @@ impl<'q> From<'q> {
                 }),
             );
             for (table, presence, on) in joined {
-                if matches!(table.source, sql::TableSource::Graph(_)) {
-                    graph_table = Some(table.at);
-                }
-                lowered.push(
-                    Table::from_sql(table, nest.schema, nest.naming)?,
-                    Joined { presence, on },
-                )?;
+                let read = match &table.source {
+                    sql::TableSource::Derived { rows, columns } => {
+                        derived(table, (rows, columns), nest)?
+                    }
+                    sql::TableSource::Graph(_) => {
+                        graph_table = Some(table.at);
+                        Table::from_sql(table, nest.schema, nest.naming)?
+                    }
+                    sql::TableSource::Named { .. } => {
+                        Table::from_sql(table, nest.schema, nest.naming)?
+                    }
+                };
+                lowered.push(read, Joined { presence, on })?;
             }
         }
         if let Some(at) = graph_table
