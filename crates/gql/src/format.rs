@@ -3447,30 +3447,37 @@ impl Formatter<'_> {
                         }
                         None => self.kw("TRAVERSE"),
                     },
-                    GrantPrivilege::Read { properties } => {
-                        if properties.is_empty() {
-                            self.kw("READ")
-                        } else {
-                            let list = properties
-                                .iter()
-                                .map(String::as_str)
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            format!("{} {{{}}}", self.kw("READ"), list)
-                        }
-                    }
+                    GrantPrivilege::Read { .. } => self.kw("READ"),
                     GrantPrivilege::Create => self.kw("CREATE"),
                     GrantPrivilege::Update => self.kw("UPDATE"),
                     GrantPrivilege::Delete => self.kw("DELETE"),
                 };
+                // The property list of `READ` follows the label it is of.
+                let properties_text = match privilege {
+                    GrantPrivilege::Read { properties } if !properties.is_empty() => {
+                        let properties: Vec<_> =
+                            properties.iter().map(|name| self.ident(name)).collect();
+                        format!(" {{{}}}", properties.join(", "))
+                    }
+                    _ => String::new(),
+                };
                 let resource_text = match resource {
                     GrantResourceSelector::Vertex { label } => {
-                        format!("{} {}", self.kw("NODES"), label)
+                        format!(
+                            "{} {}{properties_text}",
+                            self.kw("NODES"),
+                            self.ident(label)
+                        )
                     }
                     GrantResourceSelector::Edge { label } => {
-                        format!("{} {}", self.kw("EDGES"), label)
+                        format!(
+                            "{} {}{properties_text}",
+                            self.kw("EDGES"),
+                            self.ident(label)
+                        )
                     }
-                    // `NODES *` (ADR 0089): the wildcard selector has no label to render.
+                    // The wildcard selectors have no label to render (`NODES *`: ADR 0089).
+                    GrantResourceSelector::AllEdgeLabels => format!("{} *", self.kw("EDGES")),
                     GrantResourceSelector::AllVertexLabels => format!("{} *", self.kw("NODES")),
                 };
                 let condition_text = match condition {
