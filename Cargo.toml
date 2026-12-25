@@ -32,6 +32,8 @@ ethnum = "1.5.3"
 f256 = "0.11"
 half = "2"
 jiff = "0.2.35"
+# Rounds and divides the 128-bit float where the target has no C library to do it, as wasm has none.
+libm = "0.2.16"
 num-bigint = "0.5"
 num-traits = "0.2"
 rapidhash = "4"

@@ -15,6 +15,7 @@ use leaph_decimal::ArithmeticError;
 use num_bigint::BigUint;
 #[cfg(feature = "decimal")]
 use num_traits::CheckedDiv;
+use std::ops::Rem;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumericOpError {
@@ -118,7 +119,7 @@ pub fn eval_floor_numeric(value: Value) -> Result<Value, NumericOpError> {
         Value::Float32(value) => finite_float32(value.floor()),
         Value::Float64(value) => finite_float64(value.floor()),
         #[cfg(feature = "f128")]
-        Value::Float128(value) => finite_float128(value.floor()),
+        Value::Float128(value) => finite_float128(libm::floorf128(value)),
         #[cfg(feature = "f256")]
         Value::Float256(value) => finite_float256(value.floor()),
         value if value == Value::Null || value.is_any_int() => Ok(value),
@@ -136,7 +137,7 @@ pub fn eval_ceil_numeric(value: Value) -> Result<Value, NumericOpError> {
         Value::Float32(value) => finite_float32(value.ceil()),
         Value::Float64(value) => finite_float64(value.ceil()),
         #[cfg(feature = "f128")]
-        Value::Float128(value) => finite_float128(value.ceil()),
+        Value::Float128(value) => finite_float128(libm::ceilf128(value)),
         #[cfg(feature = "f256")]
         Value::Float256(value) => finite_float256(value.ceil()),
         value if value == Value::Null || value.is_any_int() => Ok(value),
@@ -614,19 +615,19 @@ fn eval_float_binary(left: Value, op: FloatOp, right: Value) -> Result<Value, Nu
         Some(FloatRank::F16) => {
             let left = float16_value(&left).ok_or(NumericOpError::UnsupportedConversion)?;
             let right = float16_value(&right).ok_or(NumericOpError::UnsupportedConversion)?;
-            finite_float16(apply_float_op(left, op, right))
+            finite_float16(apply_float_op(left, op, right, Rem::rem))
         }
         Some(FloatRank::F32) => {
             let left = float32_value(&left).ok_or(NumericOpError::UnsupportedConversion)?;
             let right = float32_value(&right).ok_or(NumericOpError::UnsupportedConversion)?;
-            finite_float32(apply_float_op(left, op, right))
+            finite_float32(apply_float_op(left, op, right, Rem::rem))
         }
         Some(FloatRank::F64) => {
             let left = left.as_f64().ok_or(NumericOpError::UnsupportedConversion)?;
             let right = right
                 .as_f64()
                 .ok_or(NumericOpError::UnsupportedConversion)?;
-            finite_float64(apply_float_op(left, op, right))
+            finite_float64(apply_float_op(left, op, right, Rem::rem))
         }
         #[cfg(feature = "f128")]
         Some(FloatRank::F128) => {
@@ -636,7 +637,7 @@ fn eval_float_binary(left: Value, op: FloatOp, right: Value) -> Result<Value, Nu
             let right = right
                 .as_f128()
                 .ok_or(NumericOpError::UnsupportedConversion)?;
-            finite_float128(apply_float_op(left, op, right))
+            finite_float128(apply_float_op(left, op, right, libm::fmodf128))
         }
         #[cfg(feature = "f256")]
         Some(FloatRank::F256) => {
@@ -646,27 +647,28 @@ fn eval_float_binary(left: Value, op: FloatOp, right: Value) -> Result<Value, Nu
             let right = right
                 .as_f256()
                 .ok_or(NumericOpError::UnsupportedConversion)?;
-            finite_float256(apply_float_op(left, op, right))
+            finite_float256(apply_float_op(left, op, right, Rem::rem))
         }
         None => Err(NumericOpError::InvalidOperand),
     }
 }
 
-fn apply_float_op<T>(left: T, op: FloatOp, right: T) -> T
+/// The remainder is given apart, as `%` between two `f128` asks for a function of the C library,
+/// which no wasm target has.
+fn apply_float_op<T>(left: T, op: FloatOp, right: T, remainder: fn(T, T) -> T) -> T
 where
     T: Copy
         + std::ops::Add<Output = T>
         + std::ops::Sub<Output = T>
         + std::ops::Mul<Output = T>
-        + std::ops::Div<Output = T>
-        + std::ops::Rem<Output = T>,
+        + std::ops::Div<Output = T>,
 {
     match op {
         FloatOp::Add => left + right,
         FloatOp::Sub => left - right,
         FloatOp::Mul => left * right,
         FloatOp::Div => left / right,
-        FloatOp::Rem => left % right,
+        FloatOp::Rem => remainder(left, right),
     }
 }
 
@@ -1033,6 +1035,26 @@ mod tests {
             )
             .unwrap(),
             Value::Float128(3.75f128)
+        );
+    }
+
+    #[cfg(feature = "f128")]
+    #[test]
+    fn rounds_and_divides_float128() {
+        // One more than 2^64, and a half: a 64-bit float has neither.
+        let value = 18_446_744_073_709_551_617.5f128;
+        let whole = |value| Ok(Value::Float128(value));
+        assert_eq!(
+            eval_floor_numeric(Value::Float128(-value)),
+            whole(-18_446_744_073_709_551_618f128)
+        );
+        assert_eq!(
+            eval_ceil_numeric(Value::Float128(value)),
+            whole(18_446_744_073_709_551_618f128)
+        );
+        assert_eq!(
+            eval_mod_numeric(Value::Float128(-value), Value::Float128(2f128)),
+            whole(-1.5f128)
         );
     }
 

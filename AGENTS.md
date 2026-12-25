@@ -39,5 +39,6 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 cargo test --workspace
 cargo test --workspace --all-features
+cargo test --no-run -p leaph-gql -p leaph-gql-eval --target wasm32-unknown-unknown --all-features
 cargo kani -p leaph-decimal -Z stubbing
 ```
