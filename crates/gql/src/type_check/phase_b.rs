@@ -8,7 +8,7 @@ use crate::program_modification::statement_requires_write_path;
 
 use super::env::TypeEnv;
 use super::{
-    BindingKind, EdgeTypeInfo, NoSchema, NodeTypeInfo, PathTypeInfo, PropertySchema, Type, UNNAMED,
+    BindingKind, EdgeTypeInfo, NoSchema, NodeTypeInfo, PathTypeInfo, PropertySchema, Type,
     check_linear_query, check_program, check_statement, constraint, expr_contains_aggregate,
     infer_statement_output_types, scope_after_next,
 };
@@ -151,7 +151,6 @@ pub fn infer_statement_block_binding_kinds_with_schema(
     for (index, next) in block.next.iter().enumerate() {
         let outputs = infer_statement_output_types(&env, previous);
         let mut scope = scope_after_next(&outputs, next);
-        scope.remove(UNNAMED);
         let later = block.next.iter().skip(index).map(|next| &next.statement);
         if next.yield_items.is_none() && passes_graph_bindings(previous, later) {
             for (name, ty) in &env.bindings {
@@ -451,6 +450,7 @@ mod next_scope_tests {
                 vec!["a", "b", "e"],
             ),
             ("MATCH (a)-[e]->(b) RETURN 1 + 1 NEXT RETURN 1", vec![]),
+            ("MATCH (a)-[e]->(b) RETURN a.x NEXT RETURN 1", vec!["a.x"]),
             (
                 "MATCH (a)-[e]->(b) RETURN a, b NEXT YIELD b AS c RETURN 1",
                 vec!["c"],
