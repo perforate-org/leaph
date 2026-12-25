@@ -574,6 +574,7 @@ dependencies = [
  "leaph-gql-keywords",
  "leaph-gql-macros",
  "leaph-gql-value",
+ "libm",
  "num-bigint",
  "num-traits",
  "rapidhash",

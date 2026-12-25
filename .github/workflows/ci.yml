@@ -77,6 +77,10 @@ jobs:
         run: cargo test --workspace
       - name: Tests with every feature
         run: cargo test --workspace --all-features
+      # Gleaph runs these crates in a canister, which has no C library: only a link finds a call
+      # to one, such as `%` between two 128-bit floats makes.
+      - name: What runs in a canister links for wasm
+        run: cargo test --no-run -p leaph-gql -p leaph-gql-eval --target wasm32-unknown-unknown --all-features
 
   kani:
     runs-on: ubuntu-latest
