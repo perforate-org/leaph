@@ -1,6 +1,6 @@
 use super::ExtensionValue;
-#[cfg(feature = "decimal")]
 use crate::json::Json;
+#[cfg(feature = "decimal")]
 use crate::types::Decimal;
 #[cfg(feature = "i256")]
 use crate::types::Int256;
@@ -84,7 +84,7 @@ pub enum Value {
     // decimalExactNumericType
     /// Exact decimal number.
     #[cfg(feature = "decimal")]
-    Decimal(#[cfg_attr(feature = "rkyv", rkyv(with = crate::types::DecimalDef))] Decimal),
+    Decimal(#[cfg_attr(feature = "rkyv", rkyv(with = crate::types::DecimalAsBytes))] Decimal),
 
     // characterStringType / byteStringType
     /// Character string.

@@ -558,8 +558,9 @@ impl Parser<'_> {
             Some(Token::ExactNumeric(s)) => {
                 let s = s.clone();
                 self.advance();
-                let d = Decimal::parse(&s)
-                    .ok_or_else(|| self.error(format!("invalid exact numeric: {s}M")))?;
+                let d = s
+                    .parse::<Decimal>()
+                    .map_err(|error| self.error(format!("invalid exact numeric {s}M: {error}")))?;
                 Ok(Expr { span: self.span_since(start), kind: ExprKind::Literal(Value::Decimal(d)) })
             }
             #[cfg(not(feature = "decimal"))]

@@ -11,10 +11,10 @@
     reason = "every kind of value or type that a rule does not name is refused"
 )]
 
+use leaph_decimal::{Decimal, ParseError};
 use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
 use leaph_gql::temporal;
-use leaph_gql::types::Decimal;
 use leaph_gql::value::cmp::compare_values;
 use std::cmp::Ordering;
 use std::fmt;
@@ -202,7 +202,7 @@ enum Rounding {
 /// `value` as the numeric type `declared`.
 fn number(value: Value, declared: &ValueType, rounding: Rounding) -> Result<Value, NotStored> {
     let value = match value {
-        Value::Text(text) => spelt(text.trim(), declared).ok_or(NotStored::Mistyped)?,
+        Value::Text(text) => spelt(text.trim(), declared)?,
         value => value,
     };
     if !value.is_numeric() {
@@ -218,31 +218,47 @@ fn number(value: Value, declared: &ValueType, rounding: Rounding) -> Result<Valu
 }
 
 /// The number that `text` spells, as exactly as `declared` can use it.
-fn spelt(text: &str, declared: &ValueType) -> Option<Value> {
-    let is_approximate = matches!(
-        declared,
+fn spelt(text: &str, declared: &ValueType) -> Result<Value, NotStored> {
+    match declared {
         ValueType::Float16 { .. }
-            | ValueType::Float32 { .. }
-            | ValueType::Float64 { .. }
-            | ValueType::Float128
-            | ValueType::Float256
-            | ValueType::FloatPrecision { .. }
-    );
-    let approximate = || text.parse().ok().map(Value::Float64);
-    if is_approximate {
-        return approximate();
+        | ValueType::Float32 { .. }
+        | ValueType::Float64 { .. }
+        | ValueType::Float128
+        | ValueType::Float256
+        | ValueType::FloatPrecision { .. } => {
+            let float = text.parse().map(Value::Float64);
+            return float.map_err(|_| NotStored::Mistyped);
+        }
+        ValueType::Decimal {
+            precision, scale, ..
+        } => {
+            let scale = match (precision, scale) {
+                (None, _) => Decimal::DIGITS,
+                (Some(_), None) => 0,
+                (Some(_), Some(scale)) => u32::try_from(*scale).unwrap_or(u32::MAX),
+            };
+            let rounded = Decimal::parse_rounded(text, scale);
+            return rounded.map(Value::Decimal).map_err(unread);
+        }
+        _ => {}
     }
     let integer = || text.parse().ok().map(Value::Int128);
     let natural = || text.parse().ok().map(Value::Uint128);
     let signed = || leaph_gql::types::Int256::parse(text).map(Value::Int256);
     let unsigned = || leaph_gql::types::Uint256::parse(text).map(Value::Uint256);
-    let exact = || Decimal::parse(text).map(Value::Decimal);
     integer()
         .or_else(natural)
         .or_else(signed)
         .or_else(unsigned)
-        .or_else(exact)
-        .or_else(approximate)
+        .map_or_else(|| text.parse().map(Value::Decimal).map_err(unread), Ok)
+}
+
+/// Why a text is no decimal.
+fn unread(error: ParseError) -> NotStored {
+    match error {
+        ParseError::Malformed => NotStored::Mistyped,
+        ParseError::TooManyDigits => NotStored::OutOfRange,
+    }
 }
 
 /// The truth value that `text` spells, by the spellings PostgreSQL takes.
@@ -420,7 +436,7 @@ mod tests {
     }
 
     fn decimal(text: &str) -> Value {
-        Value::Decimal(Decimal::parse(text).expect("a decimal"))
+        Value::Decimal(text.parse().expect("a decimal"))
     }
 
     #[test]
@@ -455,6 +471,13 @@ mod tests {
         );
         assert_eq!(kept(text("0.125"), "FLOAT64"), Ok(Value::Float64(0.125)));
         assert_eq!(kept(text("12.345"), "DECIMAL(5, 1)"), Ok(decimal("12.3")));
+        let near = "0.5".to_owned() + &"0".repeat(45) + "1";
+        assert_eq!(kept(text(&near), "DECIMAL"), Ok(decimal("0.5")));
+        assert_eq!(kept(text(&near), "DECIMAL(5)"), Ok(decimal("1")));
+        assert_eq!(kept(text(&near), "INT64"), Err(NotStored::OutOfRange));
+        assert_eq!(kept(text("1e3"), "INT64"), Ok(Value::Int64(1000)));
+        assert_eq!(kept(text("1e40"), "DECIMAL"), Err(NotStored::OutOfRange));
+        assert_eq!(kept(text("1.2.3"), "DECIMAL"), Err(NotStored::Mistyped));
         assert_eq!(kept(Value::Int64(7), "DECIMAL(5, 1)"), Ok(decimal("7")));
         assert_eq!(
             kept(Value::Int64(100_000), "DECIMAL(5, 1)"),

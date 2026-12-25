@@ -10,6 +10,7 @@ rust-version.workspace = true
 
 [dependencies]
 half.workspace = true
+leaph-decimal.workspace = true
 leaph-gql = { workspace = true, features = ["cmp", "join_hash", "i256", "u256", "f16", "decimal"] }
 
 [features]

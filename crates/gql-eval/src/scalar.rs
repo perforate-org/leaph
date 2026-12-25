@@ -12,13 +12,15 @@
     reason = "every kind of value an operation does not name is refused"
 )]
 
+use leaph_decimal::Decimal;
 use leaph_gql::Value;
 #[cfg(feature = "cypher")]
 use leaph_gql::ast::StringPredicateKind;
 use leaph_gql::ast::{BinaryOp, CmpOp, UnaryOp, ValueType};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::numeric_ops::{
-    NumericOpError, eval_abs_numeric, eval_binary_numeric, eval_unary_numeric,
+    NumericOpError, eval_abs_numeric, eval_binary_numeric, eval_ceil_numeric, eval_floor_numeric,
+    eval_mod_numeric, eval_unary_numeric,
 };
 use leaph_gql::types::{narrow_signed, narrow_unsigned};
 use leaph_gql::value::cmp::compare_values;
@@ -437,22 +439,22 @@ fn numeric_unary_f32(
     finite_f32_from_f64(f(v))
 }
 
-/// `FLOOR(value)` as `FLOAT32`.
+/// `FLOOR(value)`, of the type of `value`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns the [`ExprEvaluationError`] that names what the operand violates.
 pub fn eval_floor_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::floor)
+    eval_floor_numeric(value).map_err(map_numeric_op_err)
 }
 
-/// `CEIL(value)` as `FLOAT32`.
+/// `CEIL(value)`, of the type of `value`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns the [`ExprEvaluationError`] that names what the operand violates.
 pub fn eval_ceil_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::ceil)
+    eval_ceil_numeric(value).map_err(map_numeric_op_err)
 }
 
 /// `SQRT(value)` as `FLOAT32`.
@@ -815,16 +817,12 @@ fn cast_to_float_precision(
         return Err(ExprEvaluationError::NonFiniteNumeric);
     }
     if let Some(scale) = scale {
-        let decimal =
-            leaph_gql::types::Decimal::from_f64(v).ok_or(ExprEvaluationError::NumericOverflow)?;
-        let rounded = decimal.round_to_scale(digits(scale)?);
-        if !rounded.fits_sql_precision_scale(precision, scale) {
+        let decimal = Decimal::from_f64(v).ok_or(ExprEvaluationError::NumericOverflow)?;
+        let rounded = decimal.round(digits(scale)?);
+        if !rounded.fits(precision, scale) {
             return Err(ExprEvaluationError::NumericPrecisionOverflow);
         }
-        let rounded_f64 = rounded
-            .to_f64()
-            .ok_or(ExprEvaluationError::NumericOverflow)?;
-        return Ok(Value::Float64(rounded_f64));
+        return Ok(Value::Float64(rounded.to_f64()));
     }
     if precision == 0 {
         return if v == 0.0 {
@@ -841,16 +839,6 @@ fn cast_to_float_precision(
     Ok(Value::Float64(v))
 }
 
-fn decimal_to_i128(d: leaph_gql::types::Decimal) -> Result<i128, ExprEvaluationError> {
-    d.trunc_to_i128()
-        .ok_or(ExprEvaluationError::NumericOverflow)
-}
-
-fn decimal_to_u128(d: leaph_gql::types::Decimal) -> Result<u128, ExprEvaluationError> {
-    d.trunc_to_u128()
-        .ok_or(ExprEvaluationError::NumericOverflow)
-}
-
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
@@ -865,7 +853,7 @@ pub(crate) fn numeric_to_i128(value: &Value) -> Result<i128, ExprEvaluationError
         return i128::try_from(v).map_err(|_| ExprEvaluationError::NumericOverflow);
     }
     if let Value::Decimal(d) = value {
-        return decimal_to_i128(*d);
+        return Ok(d.trunc().units());
     }
     if let Some(f) = value.as_f64() {
         if !f.is_finite() {
@@ -894,7 +882,7 @@ fn numeric_to_u128(value: &Value) -> Result<u128, ExprEvaluationError> {
         return u128::try_from(v).map_err(|_| ExprEvaluationError::NumericOverflow);
     }
     if let Value::Decimal(d) = value {
-        return decimal_to_u128(*d);
+        return u128::try_from(d.trunc().units()).map_err(|_| ExprEvaluationError::NumericOverflow);
     }
     if let Some(f) = value.as_f64() {
         if !f.is_finite() {
@@ -928,39 +916,30 @@ fn cast_unsigned(value: Value, width: u16) -> Result<Value, ExprEvaluationError>
     narrow_unsigned(v, width).ok_or(ExprEvaluationError::NumericOverflow)
 }
 
-fn cast_to_decimal(value: Value) -> Result<Value, ExprEvaluationError> {
-    if let Value::Decimal(decimal) = value {
-        return Ok(Value::Decimal(decimal));
-    }
-    if let Some(v) = value.as_i128() {
-        return leaph_gql::types::Decimal::from_i128(v)
-            .map(Value::Decimal)
-            .ok_or(ExprEvaluationError::NumericOverflow);
-    }
-    if let Some(v) = value.as_u128() {
-        return leaph_gql::types::Decimal::from_u128(v)
-            .map(Value::Decimal)
-            .ok_or(ExprEvaluationError::NumericOverflow);
-    }
-    if let Some(v) = value.as_i256() {
-        return leaph_gql::types::Decimal::parse(&v.to_string())
-            .map(Value::Decimal)
-            .ok_or(ExprEvaluationError::NumericOverflow);
-    }
-    if let Some(v) = value.as_u256() {
-        return leaph_gql::types::Decimal::parse(&v.to_string())
-            .map(Value::Decimal)
-            .ok_or(ExprEvaluationError::NumericOverflow);
-    }
-    if let Some(f) = value.as_f64() {
-        if !f.is_finite() {
-            return Err(ExprEvaluationError::NonFiniteNumeric);
+/// `value` as a decimal: a float as the shortest number that reads back as it.
+pub(crate) fn cast_to_decimal(value: &Value) -> Result<Decimal, ExprEvaluationError> {
+    let decimal = match value {
+        Value::Decimal(decimal) => Some(*decimal),
+        Value::Float32(value) if value.is_finite() => Decimal::from_f32(*value),
+        value if value.is_signed_int() => value
+            .as_i256()
+            .and_then(|value| i128::try_from(value).ok())
+            .and_then(|value| Decimal::try_from(value).ok()),
+        value if value.is_unsigned_int() => value
+            .as_u256()
+            .and_then(|value| u128::try_from(value).ok())
+            .and_then(|value| Decimal::try_from(value).ok()),
+        value => {
+            let value = value
+                .as_f64()
+                .ok_or(ExprEvaluationError::UnsupportedNumericConversion)?;
+            if !value.is_finite() {
+                return Err(ExprEvaluationError::NonFiniteNumeric);
+            }
+            Decimal::from_f64(value)
         }
-        return leaph_gql::types::Decimal::from_f64(f)
-            .map(Value::Decimal)
-            .ok_or(ExprEvaluationError::NumericOverflow);
-    }
-    Err(ExprEvaluationError::UnsupportedNumericConversion)
+    };
+    decimal.ok_or(ExprEvaluationError::NumericOverflow)
 }
 
 /// A scale the decimal type can round to.
@@ -969,20 +948,17 @@ fn digits(scale: u64) -> Result<u32, ExprEvaluationError> {
 }
 
 fn cast_decimal(
-    value: Value,
+    value: &Value,
     precision: Option<u64>,
     scale: Option<u64>,
 ) -> Result<Value, ExprEvaluationError> {
-    let result = cast_to_decimal(value)?;
+    let decimal = cast_to_decimal(value)?;
     let Some(precision) = precision else {
-        return Ok(result);
+        return Ok(Value::Decimal(decimal));
     };
     let scale = scale.unwrap_or(0);
-    let Value::Decimal(decimal) = result else {
-        return Err(ExprEvaluationError::UnsupportedNumericConversion);
-    };
-    let rounded = decimal.round_to_scale(digits(scale)?);
-    if !rounded.fits_sql_precision_scale(precision, scale) {
+    let rounded = decimal.round(digits(scale)?);
+    if !rounded.fits(precision, scale) {
         return Err(ExprEvaluationError::NumericPrecisionOverflow);
     }
     Ok(Value::Decimal(rounded))
@@ -999,7 +975,7 @@ pub(crate) fn convert_number(
         ValueType::Float16 { .. } => numeric_unary_f16(value, |v| v),
         ValueType::Decimal {
             precision, scale, ..
-        } => cast_decimal(value, *precision, *scale),
+        } => cast_decimal(&value, *precision, *scale),
         ValueType::FloatPrecision { precision, scale } => {
             cast_to_float_precision(value, *precision, *scale)
         }
@@ -1088,23 +1064,13 @@ pub fn eval_log_expr(left: Value, right: Value) -> Result<Value, ExprEvaluationE
     finite_f32_from_f64(out)
 }
 
-/// `MOD(left, right)`.
+/// `MOD(left, right)`, exact for integers and decimals and with the sign of `left`.
 ///
 /// # Errors
 ///
 /// Returns [`ExprEvaluationError::DivisionByZero`] when `right` is zero.
 pub fn eval_mod_expr(left: Value, right: Value) -> Result<Value, ExprEvaluationError> {
-    if left == Value::Null || right == Value::Null {
-        return Ok(Value::Null);
-    }
-    let (Some(l), Some(r)) = (left.as_f64(), right.as_f64()) else {
-        return invalid_expr_value();
-    };
-    if r == 0.0 {
-        return Err(ExprEvaluationError::DivisionByZero);
-    }
-    let out = l % r;
-    finite_f32_from_f64(out)
+    eval_mod_numeric(left, right).map_err(map_numeric_op_err)
 }
 
 /// `POWER(left, right)`.
@@ -1180,7 +1146,7 @@ fn invalid_expr_value() -> Result<Value, ExprEvaluationError> {
 mod tests {
     use super::*;
     use crate::cast::eval_cast_expr;
-    use leaph_gql::types::{Decimal, Int256, Uint256};
+    use leaph_gql::types::{Int256, Uint256};
 
     #[test]
     fn a_document_is_compared_with_the_values_that_it_is_one_of() {
@@ -1230,7 +1196,7 @@ mod tests {
         assert_eq!(
             eval_binary_expr(Value::Int64(1), BinaryOp::Div, Value::Int64(4))
                 .expect("integer division decimal"),
-            Value::Decimal(Decimal::parse("0.25").expect("decimal"))
+            Value::Decimal("0.25".parse::<Decimal>().expect("decimal"))
         );
         assert_eq!(
             eval_binary_expr(Value::Uint8(2), BinaryOp::Sub, Value::Uint8(5))
@@ -1269,7 +1235,7 @@ mod tests {
                 Value::Int256(Int256::new(ethnum::I256::from(4))),
             )
             .expect("i256 fractional division"),
-            Value::Float256("0.25".parse::<f256::f256>().expect("f256"))
+            Value::Decimal("0.25".parse().expect("decimal"))
         );
         assert_eq!(
             eval_binary_expr(
@@ -1278,7 +1244,7 @@ mod tests {
                 Value::Uint256(Uint256::new(ethnum::U256::from(4u8))),
             )
             .expect("u256 fractional division"),
-            Value::Float256("0.25".parse::<f256::f256>().expect("f256"))
+            Value::Decimal("0.25".parse().expect("decimal"))
         );
     }
 
@@ -1318,7 +1284,7 @@ mod tests {
         );
         assert_eq!(
             eval_binary_expr(
-                Value::Decimal(Decimal::parse("1.25").expect("decimal")),
+                Value::Decimal("1.25".parse::<Decimal>().expect("decimal")),
                 BinaryOp::Add,
                 Value::Float32(2.25),
             )
@@ -1327,7 +1293,7 @@ mod tests {
         );
         assert_eq!(
             eval_binary_expr(
-                Value::Decimal(Decimal::parse("1.25").expect("decimal")),
+                Value::Decimal("1.25".parse::<Decimal>().expect("decimal")),
                 BinaryOp::Add,
                 Value::Float256("2.25".parse::<f256::f256>().expect("f256")),
             )
@@ -1837,9 +1803,9 @@ mod tests {
     }
 
     #[test]
-    fn floor_large_float32_errors() {
-        let err = eval_floor_expr(Value::Float64(1e40)).expect_err("large floor");
-        assert_eq!(err, ExprEvaluationError::NonFiniteNumeric);
+    fn floor_of_a_large_float64_stays_float64() {
+        let floor = eval_floor_expr(Value::Float64(1e40));
+        assert_eq!(floor, Ok(Value::Float64(1e40)));
     }
 
     #[test]
@@ -1917,15 +1883,9 @@ mod tests {
     }
 
     #[test]
-    fn eval_mod_large_float32_errors() {
-        let err = eval_mod_expr(Value::Float64(1e40), Value::Float64(1e41)).expect_err("large mod");
-        assert_eq!(err, ExprEvaluationError::NonFiniteNumeric);
-    }
-
-    #[test]
-    fn floor_negative_large_float32_errors() {
-        let err = eval_floor_expr(Value::Float64(-1e40)).expect_err("negative large floor");
-        assert_eq!(err, ExprEvaluationError::NonFiniteNumeric);
+    fn mod_of_large_floats_stays_float64() {
+        let rest = eval_mod_expr(Value::Float64(1e40), Value::Float64(1e41));
+        assert_eq!(rest, Ok(Value::Float64(1e40)));
     }
 
     #[test]
@@ -2014,7 +1974,7 @@ mod tests {
     #[test]
     fn cast_to_decimal_from_f64_overflow_errors() {
         let err = eval_cast_expr(
-            Value::Float64(1e29),
+            Value::Float64(1e38),
             &ValueType::Decimal {
                 keyword: leaph_gql::ast::Keyword::new("DECIMAL"),
                 precision: None,
@@ -2085,17 +2045,15 @@ mod tests {
 
     #[test]
     fn cast_float_precision_with_scale_rounds_fraction() {
-        let decimal = Decimal::parse("12.345").expect("decimal");
-        let rounded = decimal.round_to_scale(2).to_f64().expect("rounded f64");
         let result = eval_cast_expr(
-            Value::Float64(rounded),
+            Value::Float64(12.345),
             &ValueType::FloatPrecision {
                 precision: 4,
                 scale: Some(2),
             },
         )
         .expect("rounds into float(4,2)");
-        assert_eq!(result, Value::Float64(12.34));
+        assert_eq!(result, Value::Float64(12.35));
     }
 
     #[test]
@@ -2167,10 +2125,8 @@ mod tests {
 
     #[test]
     fn cast_decimal_with_precision_scale_rounds_fraction() {
-        let decimal = Decimal::parse("12.345").expect("decimal");
-        let rounded = decimal.round_to_scale(2).to_f64().expect("rounded f64");
         let result = eval_cast_expr(
-            Value::Float64(rounded),
+            Value::Float64(12.345),
             &ValueType::Decimal {
                 keyword: leaph_gql::ast::Keyword::new("DECIMAL"),
                 precision: Some(4),
@@ -2181,7 +2137,7 @@ mod tests {
         let Value::Decimal(decimal) = result else {
             panic!("expected decimal");
         };
-        assert_eq!(decimal.to_string(), "12.34");
+        assert_eq!(decimal.to_string(), "12.35");
     }
 
     #[test]
@@ -2297,8 +2253,22 @@ mod tests {
     }
 
     #[test]
+    fn a_float32_casts_to_the_decimal_that_shows_it() {
+        let shown = "0.1".parse().map(Value::Decimal).expect("a decimal");
+        let decimal = eval_cast_expr(
+            Value::Float32(0.1),
+            &ValueType::Decimal {
+                keyword: leaph_gql::ast::Keyword::new("DECIMAL"),
+                precision: None,
+                scale: None,
+            },
+        );
+        assert_eq!(decimal, Ok(shown));
+    }
+
+    #[test]
     fn cast_decimal_to_int32() {
-        let decimal = Decimal::parse("123.45").expect("decimal");
+        let decimal = "123.45".parse::<Decimal>().expect("decimal");
         let result = eval_cast_expr(
             Value::Decimal(decimal),
             &ValueType::Int32 {
@@ -2311,7 +2281,9 @@ mod tests {
 
     #[test]
     fn cast_decimal_to_int32_overflow() {
-        let decimal = Decimal::parse("100000000000000000000").expect("large decimal");
+        let decimal = "100000000000000000000"
+            .parse::<Decimal>()
+            .expect("large decimal");
         let err = eval_cast_expr(
             Value::Decimal(decimal),
             &ValueType::Int32 {

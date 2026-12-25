@@ -313,6 +313,14 @@ impl<'a> BinaryCursor<'a> {
         self.bytes.get(self.offset).copied()
     }
 
+    #[cfg(feature = "decimal")]
+    fn read_decimal(&mut self) -> Result<Decimal, ValueBinaryError> {
+        let rest = self.bytes.get(self.offset..).unwrap_or_default();
+        let (decimal, after) = Decimal::from_bytes(rest).ok_or(ValueBinaryError::InvalidDecimal)?;
+        self.offset = self.bytes.len().saturating_sub(after.len());
+        Ok(decimal)
+    }
+
     fn read_u8(&mut self) -> Result<u8, ValueBinaryError> {
         let byte = *self
             .bytes
@@ -500,12 +508,6 @@ impl From<Vec<u8>> for Value {
 impl From<Decimal> for Value {
     fn from(d: Decimal) -> Self {
         Self::Decimal(d)
-    }
-}
-#[cfg(feature = "decimal")]
-impl From<rust_decimal::Decimal> for Value {
-    fn from(d: rust_decimal::Decimal) -> Self {
-        Self::Decimal(Decimal(d))
     }
 }
 impl<T: Into<Value>> From<Option<T>> for Value {
@@ -721,7 +723,7 @@ impl Value {
             #[cfg(feature = "decimal")]
             Self::Decimal(v) => {
                 out.push(17);
-                out.extend_from_slice(&v.0.serialize());
+                out.extend_from_slice(v.to_bytes().as_slice());
             }
             Self::Text(v) => {
                 out.push(18);
@@ -873,12 +875,7 @@ impl Value {
             15 => Ok(Self::Float32(f32::from_le_bytes(cursor.read_array()?))),
             16 => Ok(Self::Float64(f64::from_le_bytes(cursor.read_array()?))),
             #[cfg(feature = "decimal")]
-            17 => {
-                let bytes = cursor.read_array::<16>()?;
-                Ok(Self::Decimal(Decimal::new(
-                    rust_decimal::Decimal::deserialize(bytes),
-                )))
-            }
+            17 => cursor.read_decimal().map(Self::Decimal),
             18 => Ok(Self::Text(cursor.read_string()?)),
             19 => Ok(Self::Bytes(cursor.read_len_prefixed_bytes()?.to_vec())),
             38 => Ok(Self::Uuid(Uuid::from_bytes(cursor.read_array()?))),
@@ -1209,7 +1206,7 @@ impl Value {
                 v.to_string().parse::<f64>().ok()
             }
             #[cfg(feature = "decimal")]
-            Self::Decimal(v) => v.to_f64(),
+            Self::Decimal(v) => Some(v.to_f64()),
             _ => None,
         }
     }
@@ -1473,7 +1470,7 @@ mod tests {
         assert!(Value::Uint16(1).is_unsigned_int());
         assert!(Value::Float64(1.0).is_float());
         #[cfg(feature = "decimal")]
-        assert!(Value::Decimal(Decimal::from_i64(1)).is_numeric());
+        assert!(Value::Decimal(Decimal::from(1_i64)).is_numeric());
     }
 
     #[test]
@@ -1542,7 +1539,7 @@ mod tests {
         assert_eq!(Value::Float32(2.5).as_f64(), Some(2.5));
         assert_eq!(Value::Float64(3.5).as_f64(), Some(3.5));
         #[cfg(feature = "decimal")]
-        assert!(Value::Decimal(Decimal::from_i64(7)).as_f64().is_some());
+        assert!(Value::Decimal(Decimal::from(7_i64)).as_f64().is_some());
         assert_eq!(Value::Null.as_f64(), None);
     }
 
@@ -1651,7 +1648,7 @@ mod tests {
         assert!(Value::Uint64(0).is_numeric());
         assert!(Value::Float32(0.0).is_numeric());
         #[cfg(feature = "decimal")]
-        assert!(Value::Decimal(Decimal::from_i64(0)).is_numeric());
+        assert!(Value::Decimal(Decimal::from(0_i64)).is_numeric());
         assert!(!Value::Text("x".into()).is_numeric());
         assert!(!Value::Null.is_numeric());
     }
@@ -1672,8 +1669,8 @@ mod tests {
         assert_eq!(Value::from(vec![1u8, 2]), Value::Bytes(vec![1, 2]));
         #[cfg(feature = "decimal")]
         assert_eq!(
-            Value::from(Decimal::from_i64(1)),
-            Value::Decimal(Decimal::from_i64(1))
+            Value::from(Decimal::from(1_i64)),
+            Value::Decimal(Decimal::from(1_i64))
         );
         let v: Value = Some(42i64).into();
         assert_eq!(v, Value::Int64(42));
@@ -1745,7 +1742,7 @@ mod tests {
         #[cfg(feature = "f16")]
         values.push(Value::Float16(half::f16::from_f64(1.0)));
         #[cfg(feature = "decimal")]
-        values.push(Value::Decimal(Decimal::from_i64(1)));
+        values.push(Value::Decimal(Decimal::from(1_i64)));
         for v in &values {
             assert_eq!(v, &v.clone());
         }
@@ -1861,7 +1858,7 @@ mod tests {
         #[cfg(feature = "f16")]
         assert!(format!("{:?}", Value::Float16(half::f16::from_f64(1.0))).contains("Float16"));
         #[cfg(feature = "decimal")]
-        assert!(format!("{:?}", Value::Decimal(Decimal::from_i64(1))).contains("Decimal"));
+        assert!(format!("{:?}", Value::Decimal(Decimal::from(1_i64))).contains("Decimal"));
     }
 
     #[test]
@@ -1878,7 +1875,7 @@ mod tests {
             "1.5"
         );
         #[cfg(feature = "decimal")]
-        let _ = format!("{}", Value::Decimal(Decimal::from_i64(42)));
+        let _ = format!("{}", Value::Decimal(Decimal::from(42_i64)));
     }
 
     #[cfg(feature = "i256")]
@@ -2001,8 +1998,8 @@ mod tests {
         assert_ne!(Value::Float32(1.0), Value::Float32(2.0));
         #[cfg(feature = "decimal")]
         assert_eq!(
-            Value::Decimal(Decimal::from_i64(1)),
-            Decimal::from_i64(1).into()
+            Value::Decimal(Decimal::from(1_i64)),
+            Decimal::from(1_i64).into()
         );
     }
 
@@ -2446,13 +2443,20 @@ mod tests {
 
     #[cfg(feature = "decimal")]
     #[test]
-    fn binary_value_decimal_fixed_len_roundtrips() {
-        let v = Value::Decimal(Decimal::parse("123.456").expect("valid decimal"));
+    fn binary_value_decimal_roundtrips_at_the_length_it_says() {
+        let v = Value::Decimal("123.456".parse::<Decimal>().expect("valid decimal"));
         let bytes = v.to_binary_bytes().expect("encode");
         assert_eq!(bytes.first().copied(), Some(17));
-        assert_eq!(bytes.len(), 1 + 16);
+        assert_eq!(bytes.len(), 1 + 4);
         let back = Value::from_binary_bytes(&bytes).expect("decode");
         assert_eq!(back, v);
+        let list = Value::List(vec![v, Value::Decimal(Decimal::ZERO), Value::Bool(true)]);
+        let bytes = list.to_binary_bytes().expect("encode");
+        assert_eq!(Value::from_binary_bytes(&bytes), Ok(list));
+        assert_eq!(
+            Value::from_binary_bytes(&[17]),
+            Err(ValueBinaryError::InvalidDecimal)
+        );
     }
 
     #[cfg(feature = "f128")]

@@ -7,10 +7,11 @@
 //! (`u8` length + ≤255 bytes, no kind) when [`ExtensionValue::short_blob`] is set
 //! (via platform-specific extension crates).
 //!
-//! Fixed-size binary wire payloads (no backward compatibility):
+//! Binary wire payloads without a length before them (no backward compatibility):
 //! - tag 7: `Int256` = `ethnum::I256` little-endian bytes (32 bytes)
 //! - tag 13: `Uint256` = `ethnum::U256` little-endian bytes (32 bytes)
-//! - tag 17: `Decimal` = `rust_decimal::Decimal::serialize()` bytes (16 bytes)
+//! - tag 17: `Decimal` = [`Decimal::to_bytes`](types::Decimal::to_bytes), which say how many they
+//!   are (2 to 18 bytes)
 //! - tags 35, 36, 37: `DateTime`, `LocalDateTime`, `ZonedDateTime` = nanoseconds since 1970 in an
 //!   `i64`, where it reaches them (8 bytes)
 //! - tags 23, 24, 25: the same three where it does not = seconds in an `i64`, then the

@@ -1,6 +1,8 @@
 //! Exact numeric normalization for comparisons and sortable index keys.
 
 use crate::Value;
+#[cfg(feature = "decimal")]
+use crate::types::Decimal;
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
 use std::cmp::Ordering;
@@ -56,15 +58,14 @@ pub fn normalized_numeric_parts(
         value if value.is_unsigned_int() => unsigned_integer_parts(value),
         #[cfg(feature = "decimal")]
         Value::Decimal(value) => {
-            let decimal = value.normalize().0;
-            let mantissa = decimal.mantissa();
-            if mantissa == 0 {
+            if value.is_zero() {
                 return Ok(None);
             }
+            let magnitude = value.units().unsigned_abs();
             Ok(Some(parts_from_digits_and_scale(
-                mantissa < 0,
-                mantissa.unsigned_abs().to_string(),
-                decimal.scale(),
+                value.is_negative(),
+                u64::try_from(magnitude).map_or_else(|_| magnitude.to_string(), decimal_digits),
+                value.scale(),
             )?))
         }
         #[cfg(feature = "f16")]
@@ -153,6 +154,10 @@ pub fn compare_normalized_numeric(left: &Value, right: &Value) -> Option<Orderin
             if negative { -magnitude } else { magnitude }
         };
         return Some(wide(left).cmp(&wide(right)));
+    }
+    #[cfg(feature = "decimal")]
+    if let (Some(left), Some(right)) = (small_decimal(left), small_decimal(right)) {
+        return Some(left.cmp(&right));
     }
     let left = normalized_numeric_parts(left).ok()?;
     let right = normalized_numeric_parts(right).ok()?;
@@ -285,6 +290,17 @@ pub fn small_integer(value: &Value) -> Option<(bool, u64)> {
         Value::Uint64(v) => Some((false, v)),
         _ => None,
     }
+}
+
+/// A decimal, or an integer of at most 64 bits as one.
+#[cfg(feature = "decimal")]
+fn small_decimal(value: &Value) -> Option<Decimal> {
+    if let Value::Decimal(value) = value {
+        return Some(*value);
+    }
+    let (negative, magnitude) = small_integer(value)?;
+    let magnitude = Decimal::from(magnitude);
+    Some(if negative { -magnitude } else { magnitude })
 }
 
 fn binary_float_parts(
@@ -559,13 +575,11 @@ mod tests {
             );
         }
     }
-    #[cfg(feature = "decimal")]
-    use crate::types::Decimal;
     use std::cmp::Ordering;
 
     #[cfg(feature = "decimal")]
     fn decimal(value: &str) -> Value {
-        Value::Decimal(Decimal::parse(value).expect("decimal"))
+        Value::Decimal(value.parse().expect("decimal"))
     }
 
     #[test]

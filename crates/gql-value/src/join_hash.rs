@@ -159,7 +159,7 @@ pub fn hash_value_for_join<H: Hasher>(value: &Value, hasher: &mut H) {
         #[cfg(feature = "decimal")]
         Value::Decimal(d) => {
             hasher.write_u8(39);
-            hasher.write(&d.normalize().0.serialize());
+            hasher.write(d.to_bytes().as_slice());
         }
         Value::Text(s) => {
             hasher.write_u8(40);
@@ -305,8 +305,8 @@ mod tests {
 
     #[test]
     fn decimal_equivalent_scales_share_join_hash() {
-        let a = Value::Decimal(Decimal::parse("1.0").expect("parse"));
-        let b = Value::Decimal(Decimal::parse("1.00").expect("parse"));
+        let a = Value::Decimal("1.0".parse::<Decimal>().expect("parse"));
+        let b = Value::Decimal("1.00".parse::<Decimal>().expect("parse"));
         assert_eq!(a, b);
         assert_eq!(hash64(&a), hash64(&b));
     }

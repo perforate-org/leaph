@@ -7002,7 +7002,7 @@ fn compat_range_index_scan_decimal_literal_bound() {
                 value: ScanValue::Literal(Value::Decimal(value)),
                 cmp: CmpOp::Ge,
                 ..
-            }) if &**property == "price" && *value == leaph_gql::types::Decimal::parse("1.20").unwrap()
+            }) if &**property == "price" && value.to_string() == "1.2"
         ),
         "should emit decimal range IndexScan: {:?}",
         plan.ops().first()
