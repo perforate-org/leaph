@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use leaph_gql::ast::{Expr, ExprKind};
+use leaph_gql::ast::ExprKind;
 
 use crate::plan::{PlanOp, ProjectColumn, Str};
 
@@ -112,17 +112,7 @@ fn project_column_name_and_var(col: &ProjectColumn) -> (Str, Option<Str>) {
         let name = Str::from(v.as_str());
         return (name.clone(), Some(name));
     }
-    (Str::from(expression_label(&col.expr)), None)
-}
-
-fn expression_label(expr: &Expr) -> String {
-    match &expr.kind {
-        ExprKind::Variable(v) => v.clone(),
-        ExprKind::PropertyAccess { expr, property } => {
-            format!("{}.{}", expression_label(expr), property)
-        }
-        _ => "expr".to_owned(),
-    }
+    (Str::from(col.expr.column_name()), None)
 }
 
 pub(crate) fn infer_binding_kinds(ops: &[PlanOp]) -> HashMap<String, OutputBindingKind> {

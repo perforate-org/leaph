@@ -2424,3 +2424,16 @@ fn a_column_tells_how_many_digits_its_decimals_are_written_with() {
         assert_eq!(scale(unknown), None, "{unknown}");
     }
 }
+
+/// The planner names a column without `AS` by its expression, so the types have that name, too.
+#[test]
+fn a_column_without_a_name_of_its_own_is_named_by_its_expression() {
+    let program =
+        parser::parse("MATCH (i) RETURN i, i.price, i.price + 1, i.n AS n").expect("parse");
+    let block = (program.transaction_activity.as_ref())
+        .and_then(|activity| activity.body.as_ref())
+        .expect("statement block");
+    let columns = infer_statement_block_output_types_with_schema(block, &NoSchema);
+    let names: Vec<&str> = columns.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["i", "i.price", "expr", "n"]);
+}

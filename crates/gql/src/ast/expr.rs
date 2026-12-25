@@ -59,6 +59,29 @@ impl Expr {
             kind,
         }
     }
+
+    /// The name of a result column that holds this expression and is given none by `AS`: `v` for
+    /// a variable, `v.p` for a property and `expr` for anything else.
+    #[must_use]
+    pub fn column_name(&self) -> String {
+        self.own_column_name()
+            .unwrap_or_else(|| Self::UNNAMED_COLUMN.to_owned())
+    }
+
+    /// The name of a result column whose expression gives it none. No later statement can refer to
+    /// the column by it.
+    pub(crate) const UNNAMED_COLUMN: &str = "expr";
+
+    /// The name that this expression gives a result column, where it gives one.
+    pub(crate) fn own_column_name(&self) -> Option<String> {
+        match &self.kind {
+            ExprKind::Variable(name) => Some(name.clone()),
+            ExprKind::PropertyAccess { expr, property } => {
+                Some(format!("{}.{property}", expr.column_name()))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// How many elements of a list must satisfy a [`ExprKind::ListPredicate`] (Cypher extension).
