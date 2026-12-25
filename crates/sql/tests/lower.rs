@@ -1623,10 +1623,10 @@ fn the_session_and_the_clock_are_asked() {
     };
     let typed = |sql: &str| {
         let columns = shape(sql);
-        let shown = columns.iter().map(|(name, one)| {
-            let one = format!("{one:?}");
+        let shown = columns.iter().map(|column| {
+            let one = format!("{:?}", column.value_type);
             let end = one.find([' ', ')']).unwrap_or(one.len());
-            format!("{name}: {}", &one[..end])
+            format!("{}: {}", column.name, &one[..end])
         });
         shown.collect::<Vec<_>>().join(", ")
     };

@@ -59,6 +59,8 @@ pub enum ColumnType {
     ObjectVector,
     /// `name`
     Name,
+    /// `name[]`
+    Names,
     /// `text`, and what is shown as one.
     Text,
     /// `text[]`
@@ -107,6 +109,7 @@ impl ColumnType {
                 min_length: None,
                 max_length: None,
             },
+            Self::Names => list(Self::Name),
             Self::Texts => list(Self::Text),
             Self::Truth => ValueType::Bool {
                 keyword: Keyword::new("BOOL"),

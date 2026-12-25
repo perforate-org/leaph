@@ -105,7 +105,8 @@ fn takes(sql: &str, expected: &str) {
     let shape = leaph_sql::Parsed::of(sql).unwrap().shape(&Friends).unwrap();
     let said = |(name, ty): (&String, &Type)| format!("{name} {}", word(ty));
     let parameters: Vec<_> = shape.parameters.iter().map(said).collect();
-    let columns = shape.columns.iter().map(|(name, ty)| said((name, ty)));
+    let columns = shape.columns.iter();
+    let columns = columns.map(|column| said((&column.name, &column.value_type)));
     let columns: Vec<_> = columns.collect();
     let all = format!("{}; {}", parameters.join(", "), columns.join(", "));
     assert_eq!(all, expected, "{sql}");
@@ -211,6 +212,59 @@ fn an_element_is_of_what_its_array_is_of() {
         "SELECT t.a FROM (SELECT unnest(tags) AS a FROM person) t",
         "; a text",
     );
+    takes(
+        "SELECT unnest(tags) AS a, generate_subscripts(tags, 1) AS b FROM person",
+        "; a text, b int4",
+    );
+    takes(
+        "SELECT generate_series(1, 3) AS a, generate_series(1, age) AS b FROM person",
+        "; a int4, b int8",
+    );
+}
+
+/// The types of the system that the columns of `sql` are of, `-` for one that is of none.
+fn of_the_system(sql: &str) -> String {
+    let shape = leaph_sql::Parsed::of(sql).unwrap().shape(&Friends).unwrap();
+    let columns = shape.columns.iter().map(|column| match column.system {
+        Some(system) => format!("{system:?}"),
+        None => "-".to_owned(),
+    });
+    columns.collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn a_column_is_of_a_type_that_only_the_system_has() {
+    for (sql, expected) in [
+        (
+            "SELECT relname, relkind, relnatts, oid FROM pg_class",
+            "Name Letter - -",
+        ),
+        (
+            "SELECT indkey, indclass, indkey[0], unnest(indkey) FROM pg_index",
+            "Int2Vector ObjectVector - -",
+        ),
+        (
+            "SELECT array_agg(relname), array_agg(relkind), min(relname) FROM pg_class",
+            "Names - -",
+        ),
+        (
+            "SELECT t.names, t.names[1], unnest(t.names), (t.names) \
+             FROM (SELECT array_agg(relname) AS names FROM pg_class) t",
+            "Names Name Name Names",
+        ),
+        // A literal is of the type of what is beside it.
+        (
+            "SELECT coalesce(relname, 'none'), CASE WHEN relispartition THEN relname ELSE '' END, \
+             CASE WHEN relispartition THEN relname ELSE relname::text END, relname::text, \
+             upper(relname) FROM pg_class",
+            "Name Name - - -",
+        ),
+        // It is told by its name.
+        ("SELECT prorettype::regtype, proname FROM pg_proc", "- Name"),
+        ("SELECT name FROM person", "-"),
+    ] {
+        assert_eq!(of_the_system(sql), expected, "{sql}");
+    }
 }
 
 #[test]

@@ -20,8 +20,9 @@ pub(crate) enum Shown {
     Plain,
     /// The `oid` of an object of this kind, by its name.
     Object(Registry),
-    /// An array whose places are counted from 0, with spaces between its entries.
-    Vector,
+    /// As it is, a value of this type: one that only the system has, which the type of the value in
+    /// GQL does not tell.
+    Own(ColumnType),
 }
 
 /// What is known of the values of a column.
@@ -41,13 +42,43 @@ impl Look {
     };
 }
 
+/// `name`
+const NAME: Shown = Shown::Own(ColumnType::Name);
+
+/// `name[]`
+const NAMES: Shown = Shown::Own(ColumnType::Names);
+
+/// The value that `argument` is.
+const fn value(argument: &sql::Argument) -> Option<&sql::Expr> {
+    match argument {
+        sql::Argument::Value(value) => Some(value),
+        sql::Argument::Star => None,
+    }
+}
+
 impl Shown {
+    /// The type of the system that values are of, where the type in GQL does not tell.
+    pub(crate) const fn own(self) -> Option<ColumnType> {
+        match self {
+            Self::Own(column) => Some(column),
+            Self::Plain | Self::Object(_) => None,
+        }
+    }
+
+    /// Whether SQL writes another text than of the value itself.
+    pub(super) const fn is_changed(self) -> bool {
+        match self {
+            Self::Plain | Self::Own(ColumnType::Name | ColumnType::Letter) => false,
+            Self::Object(_) | Self::Own(_) => true,
+        }
+    }
+
     /// What SQL shows of `value`, which it shows so.
     pub(crate) fn of(self, value: Expr) -> Expr {
         match self {
-            Self::Plain => value,
+            Self::Plain | Self::Own(ColumnType::Name | ColumnType::Letter) => value,
             Self::Object(registry) => Expr::new(call(outward(registry).name(), vec![value])),
-            Self::Vector => {
+            Self::Own(_) => {
                 let between = Expr::new(ExprKind::Literal(Value::Text(String::from(" "))));
                 let texts = PostgresFunction::ArrayToString.name();
                 Expr::new(call(texts, vec![value, between]))
@@ -64,7 +95,11 @@ impl Shown {
         match column {
             ColumnType::Function => Self::Object(Registry::Function),
             ColumnType::Type => Self::Object(Registry::Type),
-            ColumnType::Int2Vector | ColumnType::ObjectVector => Self::Vector,
+            ColumnType::Int2Vector
+            | ColumnType::ObjectVector
+            | ColumnType::Name
+            | ColumnType::Names
+            | ColumnType::Letter => Self::Own(column),
             _ => Self::Plain,
         }
     }
@@ -118,7 +153,9 @@ impl Scope<'_> {
                 let results = whens.iter().map(|(_, result)| result);
                 self.widest(results.chain(otherwise.as_deref()))
             }
-            sql::ExprKind::Function(function) if function.name == "coalesce" => {
+            sql::ExprKind::Function(function)
+                if matches!(function.name.as_str(), "coalesce" | "generate_series") =>
+            {
                 let values = function.args.iter().map(|argument| match argument {
                     sql::Argument::Value(value) => Some(value),
                     sql::Argument::Star => None,
@@ -163,9 +200,13 @@ impl Scope<'_> {
             sql::ExprKind::Column { table, column } => self
                 .owner(table.as_ref(), column)
                 .map_or(Shown::Plain, |owner| owner.shown(column)),
-            sql::ExprKind::Case { whens, .. } => whens
-                .first()
-                .map_or(Shown::Plain, |(_, then)| self.shown(then)),
+            sql::ExprKind::Case {
+                whens, otherwise, ..
+            } => {
+                let results = whens.iter().map(|(_, result)| result);
+                self.shown_of_any(results.chain(otherwise.as_deref()))
+            }
+            sql::ExprKind::Element(array, _) if self.shown(array) == NAMES => NAME,
             sql::ExprKind::Function(function) => self.shown_of(function),
             _ => Shown::Plain,
         }
@@ -176,9 +217,20 @@ impl Scope<'_> {
         match (function.name.as_str(), function.args.first()) {
             ("to_regclass", _) => Shown::Object(Registry::Class),
             ("to_regtype", _) => Shown::Object(Registry::Type),
-            ("coalesce", Some(sql::Argument::Value(first))) => self.shown(first),
+            ("coalesce", _) => self.shown_of_any(function.args.iter().filter_map(value)),
+            ("array_agg", Some(sql::Argument::Value(each))) if self.shown(each) == NAME => NAMES,
+            ("unnest", Some(sql::Argument::Value(array))) if self.shown(array) == NAMES => NAME,
             _ => Shown::Plain,
         }
+    }
+
+    /// How SQL shows what is one of `all`: as the first, where that is another value; or else by
+    /// the type that all but literals are of.
+    fn shown_of_any<'a>(self, all: impl Iterator<Item = &'a sql::Expr>) -> Shown {
+        let mut all = all.filter(|one| !matches!(one.kind, sql::ExprKind::Literal(_)));
+        let first = all.next().map_or(Shown::Plain, |one| self.shown(one));
+        let is_so = matches!(first, Shown::Object(_)) || all.all(|one| self.shown(one) == first);
+        if is_so { first } else { Shown::Plain }
     }
 
     /// `sql`, or the name of the object that it is.
@@ -186,7 +238,7 @@ impl Scope<'_> {
         let value = self.expr(sql)?;
         Ok(match self.shown(sql) {
             shown @ Shown::Object(_) => shown.of(value),
-            Shown::Plain | Shown::Vector => value,
+            Shown::Plain | Shown::Own(_) => value,
         })
     }
 
@@ -197,7 +249,10 @@ impl Scope<'_> {
         {
             return self.is_vector(inner);
         }
-        self.shown(sql) == Shown::Vector
+        matches!(
+            self.shown(sql),
+            Shown::Own(ColumnType::Int2Vector | ColumnType::ObjectVector)
+        )
     }
 
     /// `inner` as a `target`.
@@ -211,7 +266,7 @@ impl Scope<'_> {
             sql::Type::Value(target) => {
                 let shown = self.shown(inner);
                 let value = self.expr(inner)?;
-                if shown != Shown::Plain && matches!(target, ValueType::String { .. }) {
+                if shown.is_changed() && matches!(target, ValueType::String { .. }) {
                     return Ok(shown.of(value).kind);
                 }
                 Ok(ExprKind::Cast {

@@ -349,13 +349,18 @@ impl Parsed {
         let types = block.map(|block| {
             infer_statement_block_output_types_with_parameters(block, schema, &parameters)
         });
-        let types = types.into_iter().flatten().zip(stated.types);
-        let types = types.map(|((_, inferred), said)| column_type(inferred, said));
+        let types = types.into_iter().flatten().zip(stated.looks);
+        let columns = columns.into_iter().zip(types);
+        let columns = columns.map(|(name, ((_, inferred), look))| Column {
+            name,
+            system: look.shown.own(),
+            value_type: column_type(inferred, look.value_type),
+        });
         // Those of the session are for the host to know.
         parameters.retain(|name, _| self.parameters.contains(name));
         Ok(Shape {
             parameters,
-            columns: columns.into_iter().zip(types).collect(),
+            columns: columns.collect(),
         })
     }
 }
@@ -392,8 +397,21 @@ pub struct Shape {
     /// The type that each parameter `$n` is used as, by the `n`: [`Type::Unknown`] where nothing
     /// is known of it.
     pub parameters: BTreeMap<String, Type>,
-    /// What SQL calls each column that the statement returns, and its type.
-    pub columns: Vec<(String, Type)>,
+    /// Each column that the statement returns.
+    pub columns: Vec<Column>,
+}
+
+/// A column that a statement returns.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Column {
+    /// What SQL calls it.
+    pub name: String,
+    /// The type of its values.
+    pub value_type: Type,
+    /// The type that PostgreSQL has them of, where that is one of its system tables which
+    /// `value_type` does not tell: `name` is a text there, and `int2vector` a list.
+    pub system: Option<catalog::ColumnType>,
 }
 
 /// Lowers one SQL statement: a query or a change to data to the GQL statement that means the

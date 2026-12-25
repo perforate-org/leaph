@@ -2,7 +2,7 @@
 
 use super::ColumnType::{
     Bytes, Float4, Float4s, Function, Instant, Int2, Int2Vector, Int2s, Int4, Int8, Interval,
-    Letter, Name, Object, ObjectVector, Objects, Text, Texts, Truth, Type,
+    Letter, Name, Names, Object, ObjectVector, Objects, Text, Texts, Truth, Type,
 };
 use super::Namespace::{Information, System};
 use super::SystemTable;
@@ -548,7 +548,7 @@ pub(super) const TABLES: &[SystemTable] = &[
             ("tablename", Name),
             ("policyname", Name),
             ("permissive", Text),
-            ("roles", Texts),
+            ("roles", Names),
             ("cmd", Text),
             ("qual", Text),
             ("with_check", Text),
