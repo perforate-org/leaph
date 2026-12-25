@@ -140,6 +140,10 @@ fn simple_statement_vars(stmt: &SimpleQueryStatement, out: &mut BTreeSet<String>
         SimpleQueryStatement::InlineProcedureCall(ipc) => {
             add_composite_vars(ipc.body.as_ref(), out);
         }
+        SimpleQueryStatement::Fixpoint(fixpoint) => {
+            add_composite_vars(&fixpoint.first, out);
+            add_composite_vars(&fixpoint.step, out);
+        }
         SimpleQueryStatement::Focused { body, .. } => {
             if let Some(b) = body {
                 simple_statement_vars(b.as_ref(), out);

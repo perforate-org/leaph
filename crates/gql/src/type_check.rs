@@ -299,19 +299,55 @@ fn infer_composite_query_return_types(
     cq: &CompositeQueryExpr,
 ) -> Vec<OutputColumn> {
     let mut columns = infer_linear_query_return_types(env, &cq.left);
-    // Decimals of several branches are shown with the digits of the one that has most.
     for (_, branch) in &cq.rest {
         let mut branch_env = env.fork();
         check_linear_query(&mut branch_env, branch);
         let others = infer_linear_query_return_types(&branch_env, branch);
-        for ((_, column), (_, other)) in columns.iter_mut().zip(others) {
-            if *column != other {
-                let both = [column.clone(), other];
-                *column = exact_union(&both).unwrap_or_else(|| with_scale(column.clone(), None));
-            }
-        }
+        unite_columns(&mut columns, others);
     }
     columns
+}
+
+/// Checks both queries of `fixpoint`, and gives the columns of its rows.
+fn check_fixpoint(env: &mut TypeEnv<'_>, fixpoint: &FixpointStatement) -> Vec<OutputColumn> {
+    let (mut columns, mut step) = fixpoint_step_type_env(env, fixpoint);
+    // The step begins with what was found wrong with the first query.
+    check_composite_query(&mut step, &fixpoint.step);
+    let others = infer_composite_query_return_types(&step, &fixpoint.step);
+    unite_columns(&mut columns, others);
+    env.warnings.extend(step.warnings);
+    columns
+}
+
+/// The columns of the first query of `fixpoint`, and what its step sees of `env` and of the rows
+/// that have them. Rows of the step may have decimals of more digits.
+fn fixpoint_step_type_env<'a>(
+    env: &TypeEnv<'a>,
+    fixpoint: &FixpointStatement,
+) -> (Vec<OutputColumn>, TypeEnv<'a>) {
+    let mut first = env.fork();
+    check_composite_query(&mut first, &fixpoint.first);
+    let columns = infer_composite_query_return_types(&first, &fixpoint.first);
+    let fields = columns.iter().filter_map(|(name, ty)| {
+        let name = name.clone()?;
+        Some((name, with_scale(ty.clone(), None)))
+    });
+    let row = Type::Record(fields.collect());
+    let mut step = env.fork();
+    step.bind(fixpoint.newest.clone(), Type::TypedList(Box::new(row)));
+    step.warnings = first.warnings;
+    (columns, step)
+}
+
+/// Makes `columns` those of rows of which some have the types of `others`: decimals of several
+/// branches are shown with the digits of the one that has most.
+fn unite_columns(columns: &mut [OutputColumn], others: Vec<OutputColumn>) {
+    for ((_, column), (_, other)) in columns.iter_mut().zip(others) {
+        if *column != other {
+            let both = [column.clone(), other];
+            *column = exact_union(&both).unwrap_or_else(|| with_scale(column.clone(), None));
+        }
+    }
 }
 
 fn infer_linear_query_return_types(
@@ -607,6 +643,12 @@ fn check_simple_query(env: &mut TypeEnv<'_>, sq: &SimpleQueryStatement) {
                 if ipc.optional {
                     env.optional_vars.insert(name);
                 }
+            }
+        }
+        SimpleQueryStatement::Fixpoint(fixpoint) => {
+            for (name, ty) in check_fixpoint(env, fixpoint) {
+                let Some(name) = name else { continue };
+                env.bind(name, ty);
             }
         }
         SimpleQueryStatement::Focused { body, .. } => {

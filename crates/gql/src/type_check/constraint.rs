@@ -376,6 +376,11 @@ impl ConstraintSet {
                 let inner = super::inline_procedure_body_type_env(env, &ipc.scope);
                 self.collect_from_composite_query(&inner, &ipc.body);
             }
+            SimpleQueryStatement::Fixpoint(fixpoint) => {
+                self.collect_from_composite_query(env, &fixpoint.first);
+                let (_, step) = super::fixpoint_step_type_env(env, fixpoint);
+                self.collect_from_composite_query(&step, &fixpoint.step);
+            }
             SimpleQueryStatement::Focused {
                 body: Some(body), ..
             } => self.collect_from_simple_query(env, body),

@@ -228,6 +228,8 @@ struct Parser<'s> {
     setters: Vec<Location>,
     /// The queries that `WITH` names, those of the innermost last.
     named: Vec<Common>,
+    /// How many of them `RECURSIVE` lets read themselves.
+    recursions: usize,
 }
 
 impl<'s> Parser<'s> {
@@ -243,6 +245,7 @@ impl<'s> Parser<'s> {
             setters: Vec::new(),
             size: Size::default(),
             named: Vec::new(),
+            recursions: 0,
         })
     }
 

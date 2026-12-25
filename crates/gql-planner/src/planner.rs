@@ -924,6 +924,10 @@ fn collect_use_graph_pushdown(ops: &[PlanOp], out: &mut Vec<UseGraphPushdownInfo
             PlanOp::InlineProcedureCall { sub_plan, .. } => {
                 collect_use_graph_pushdown(&sub_plan.ops, out);
             }
+            PlanOp::Fixpoint { first, step, .. } => {
+                collect_use_graph_pushdown(&first.ops, out);
+                collect_use_graph_pushdown(&step.ops, out);
+            }
             PlanOp::HashJoin { left, right, .. } | PlanOp::CartesianProduct { left, right } => {
                 collect_use_graph_pushdown(left, out);
                 collect_use_graph_pushdown(right, out);
@@ -1077,6 +1081,7 @@ fn remote_use_graph_op_name(op: &PlanOp) -> &'static str {
         PlanOp::Search { .. } => "SEARCH",
         PlanOp::CallProcedure { .. } => "CALL",
         PlanOp::InlineProcedureCall { .. } => "INLINE CALL",
+        PlanOp::Fixpoint { .. } => "FIXPOINT",
         PlanOp::UseGraph { .. } => "USE GRAPH",
         PlanOp::HashJoin { .. } => "HASH JOIN",
         PlanOp::CartesianProduct { .. } => "CARTESIAN PRODUCT",

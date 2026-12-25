@@ -414,6 +414,10 @@ pub fn op_mentions_text_score(op: &PlanOp) -> bool {
         PlanOp::InlineProcedureCall { sub_plan, .. } => {
             sub_plan.ops.iter().any(op_mentions_text_score)
         }
+        PlanOp::Fixpoint { first, step, .. } => {
+            let mut ops = first.ops.iter().chain(&step.ops);
+            ops.any(op_mentions_text_score)
+        }
         PlanOp::UseGraph {
             sub_plan: Some(sp), ..
         } => sp.iter().any(op_mentions_text_score),
@@ -435,6 +439,9 @@ pub fn contains_text_scan(ops: &[PlanOp]) -> bool {
         }
         PlanOp::Merge { matcher, .. } => contains_text_scan(matcher),
         PlanOp::InlineProcedureCall { sub_plan, .. } => contains_text_scan(&sub_plan.ops),
+        PlanOp::Fixpoint { first, step, .. } => {
+            contains_text_scan(&first.ops) || contains_text_scan(&step.ops)
+        }
         PlanOp::UseGraph {
             sub_plan: Some(sp), ..
         } => contains_text_scan(sp),

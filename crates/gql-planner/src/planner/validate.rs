@@ -68,6 +68,8 @@ fn first_unfused_gleaph_vector_expr_in_op(op: &PlanOp) -> Option<String> {
         PlanOp::InlineProcedureCall { sub_plan, .. } => {
             first_unfused_gleaph_vector_expr_in_ops(&sub_plan.ops)
         }
+        PlanOp::Fixpoint { first, step, .. } => first_unfused_gleaph_vector_expr_in_ops(&first.ops)
+            .or_else(|| first_unfused_gleaph_vector_expr_in_ops(&step.ops)),
         PlanOp::UseGraph {
             sub_plan: Some(sub_plan),
             ..

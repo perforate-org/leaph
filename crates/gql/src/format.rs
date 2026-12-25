@@ -687,6 +687,7 @@ impl Formatter<'_> {
                 );
                 Ok(text)
             }
+            SimpleQueryStatement::Fixpoint(_) => self.unsupported("fixpoint"),
             SimpleQueryStatement::Filter(x) => Ok(format!(
                 "{}{} {}",
                 self.kw("FILTER"),

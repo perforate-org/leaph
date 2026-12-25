@@ -241,6 +241,16 @@ fn register_op_bindings(op: &PlanOp, layout: &mut BindingLayout) {
                 }
             }
         }
+        PlanOp::Fixpoint {
+            first,
+            newest,
+            step,
+            ..
+        } => {
+            register_subplan_bindings(&first.ops, layout);
+            layout.insert_name(newest.clone());
+            register_subplan_bindings(&step.ops, layout);
+        }
         PlanOp::UseGraph {
             sub_plan: Some(sub_plan),
             ..

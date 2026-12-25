@@ -289,7 +289,7 @@ fn unsupported_constructs_are_refused() {
             Construct::Join,
         ),
         (
-            "WITH RECURSIVE t AS (SELECT 1 UNION SELECT * FROM t) SELECT * FROM t",
+            "WITH t AS (DELETE FROM person) SELECT * FROM t",
             Construct::With,
         ),
         ("SELECT row_number() OVER () FROM person", Construct::Window),

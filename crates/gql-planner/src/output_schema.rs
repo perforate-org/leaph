@@ -256,6 +256,9 @@ fn register_binding_kinds(op: &PlanOp, kinds: &mut HashMap<String, OutputBinding
         PlanOp::InlineProcedureCall { sub_plan, .. } => {
             kinds.extend(infer_binding_kinds(&sub_plan.ops));
         }
+        PlanOp::Fixpoint { first, .. } => {
+            kinds.extend(infer_binding_kinds(&first.ops));
+        }
         PlanOp::WorstCaseOptimalJoin {
             variables, edges, ..
         } => {

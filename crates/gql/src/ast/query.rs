@@ -417,6 +417,7 @@ pub enum SimpleQueryStatement {
     Offset(OffsetClause),
     CallProcedure(CallProcedureStatement),
     InlineProcedureCall(InlineProcedureCall),
+    Fixpoint(FixpointStatement),
     /// A focused statement: `USE GRAPH <name>` scoping a subsequent statement.
     ///
     /// Models the GQL rules `focusedLinearQueryStatementPart`,
@@ -1735,6 +1736,44 @@ pub struct InlineProcedureCall {
     pub use_graph: Option<ObjectName>,
     pub scope: InlineProcedureScope,
     pub body: Box<CompositeQueryExpr>,
+}
+
+/// Rows that are made of the rows before them, until no more come of it: what SQL's
+/// `WITH RECURSIVE` names. GQL has no words for it, so no GQL text is read as one or written of one.
+///
+/// `first` gives rows. `step` then gives more of those, and again of what it gave, with `newest`
+/// bound to the rows that came last: a list with a record for each, whose fields are the columns
+/// of `first`. Both see the variables bound before the statement, and the columns of all the rows
+/// are bound after it.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub struct FixpointStatement {
+    #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(with = rkyv::with::Skip))]
+    pub span: Span,
+    /// The rows that are there to begin with.
+    pub first: Box<CompositeQueryExpr>,
+    /// The variable that `step` reads the newest rows of.
+    pub newest: String,
+    /// The rows that come of the newest ones, with the same columns as `first`.
+    pub step: Box<CompositeQueryExpr>,
+    /// Which of the rows count.
+    pub kept: FixpointRows,
+}
+
+/// Which of the rows that a [`FixpointStatement`] makes are kept, and made more rows of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum FixpointRows {
+    /// All of them.
+    Every,
+    /// Those that no row made before is the same as.
+    Distinct,
 }
 
 /// A YIELD item: identifier [AS alias].

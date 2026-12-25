@@ -1,4 +1,4 @@
-use leaph_gql::ast::{AggregateFunc, CmpOp, SetOp};
+use leaph_gql::ast::{AggregateFunc, CmpOp, FixpointRows, SetOp};
 use leaph_gql::types::EdgeDirection;
 
 use crate::plan::{KeyOrder, MergeBy, OnConflict};
@@ -157,6 +157,14 @@ pub enum PlanOpWire {
         sub_plan: Box<PhysicalPlanWire>,
         scope: InlineProcedureScopeWire,
         optional: bool,
+    },
+    Fixpoint {
+        #[rkyv(omit_bounds)]
+        first: Box<PhysicalPlanWire>,
+        newest: String,
+        #[rkyv(omit_bounds)]
+        step: Box<PhysicalPlanWire>,
+        kept: FixpointRows,
     },
     UseGraph {
         graph_name: Vec<String>,

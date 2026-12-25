@@ -23,6 +23,7 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::LabelExpr;
 
 use super::expr::Scope;
+use super::recursive::Around;
 use super::returning::{Returning, Rows};
 use super::table::{EdgeRow, LabelRow, Naming, Table, Written};
 use super::tally::Tally;
@@ -510,6 +511,7 @@ fn given(
                 tally,
                 outer: None,
                 naming: Naming::AsWritten,
+                around: &Around::Nothing,
             };
             let (called, columns) = derived::of_insert(query, nest)?;
             let row = columns.into_iter().map(|column| Some(column.read));

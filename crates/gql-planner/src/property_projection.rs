@@ -98,6 +98,10 @@ fn collect_search_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTreeSet<Stri
                 }
                 PlanOp::SetOperation { right, .. } => scan_physical(right, out),
                 PlanOp::InlineProcedureCall { sub_plan, .. } => scan_physical(sub_plan, out),
+                PlanOp::Fixpoint { first, step, .. } => {
+                    scan_physical(first, out);
+                    scan_physical(step, out);
+                }
                 PlanOp::UseGraph {
                     sub_plan: Some(sub),
                     ..
@@ -180,6 +184,10 @@ fn collect_text_barrier_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTreeSe
                 }
                 PlanOp::SetOperation { right, .. } => scan_physical(right, out),
                 PlanOp::InlineProcedureCall { sub_plan, .. } => scan_physical(sub_plan, out),
+                PlanOp::Fixpoint { first, step, .. } => {
+                    scan_physical(first, out);
+                    scan_physical(step, out);
+                }
                 PlanOp::UseGraph {
                     sub_plan: Some(sub),
                     ..
@@ -251,6 +259,10 @@ fn collect_traversal_source_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTr
                 }
                 PlanOp::SetOperation { right, .. } => scan_physical(right, out),
                 PlanOp::InlineProcedureCall { sub_plan, .. } => scan_physical(sub_plan, out),
+                PlanOp::Fixpoint { first, step, .. } => {
+                    scan_physical(first, out);
+                    scan_physical(step, out);
+                }
                 PlanOp::UseGraph {
                     sub_plan: Some(sub),
                     ..
@@ -349,6 +361,10 @@ fn apply_recursive(ops: &mut [PlanOp], tail: &[&[PlanOp]]) {
             }
             PlanOp::InlineProcedureCall { sub_plan, .. } => {
                 apply_recursive(&mut sub_plan.ops, &[]);
+            }
+            PlanOp::Fixpoint { first, step, .. } => {
+                apply_recursive(&mut first.ops, &[]);
+                apply_recursive(&mut step.ops, &[]);
             }
             PlanOp::SetOperation { right, .. } => {
                 apply_recursive(&mut right.ops, &[]);
@@ -843,6 +859,10 @@ fn collect_exprs_from_op_deep<'a>(op: &'a PlanOp, out: &mut Vec<&'a Expr>) {
         PlanOp::RemoveProperties { .. } => {}
         PlanOp::InlineProcedureCall { sub_plan, .. } => {
             collect_exprs_from_ops_slice(&sub_plan.ops, out);
+        }
+        PlanOp::Fixpoint { first, step, .. } => {
+            collect_exprs_from_ops_slice(&first.ops, out);
+            collect_exprs_from_ops_slice(&step.ops, out);
         }
         PlanOp::HashJoin { left, right, .. } => {
             collect_exprs_from_ops_slice(left, out);

@@ -36,6 +36,8 @@ pub(crate) struct Table {
     system: Option<&'static SystemTable>,
     /// The columns that `USING` has made one with those of a table before.
     merged: Vec<String>,
+    /// How many tables the statement writes before it.
+    place: usize,
 }
 
 /// A column of a table.
@@ -321,6 +323,16 @@ enum Columns {
 }
 
 impl Table {
+    /// It where the statement writes it after `place` others.
+    pub(crate) fn at_place(self, place: usize) -> Self {
+        Self { place, ..self }
+    }
+
+    /// How many tables the statement writes before it.
+    pub(crate) const fn place(&self) -> usize {
+        self.place
+    }
+
     /// The table read by `name` whose `rows` a statement binds, with each of `columns` and what
     /// reads it.
     pub(crate) fn derived(name: String, rows: SimpleQueryStatement, columns: Vec<Column>) -> Self {
@@ -329,6 +341,7 @@ impl Table {
             name,
             system: None,
             merged: Vec::new(),
+            place: 0,
             source: Source::Derived {
                 rows: Some(Box::new(rows)),
                 columns,
@@ -351,6 +364,7 @@ impl Table {
             name,
             system: None,
             merged: Vec::new(),
+            place: 0,
             source: Source::Derived {
                 rows: None,
                 columns,
@@ -427,6 +441,7 @@ impl Table {
                     name,
                     system: None,
                     merged: Vec::new(),
+                    place: 0,
                     source: graph_source(table)?,
                 })
             }
@@ -462,6 +477,7 @@ impl Table {
             },
             system: Some(table),
             merged: Vec::new(),
+            place: 0,
         }
     }
 
@@ -586,6 +602,7 @@ impl Table {
             source,
             system: None,
             merged: Vec::new(),
+            place: 0,
         })
     }
 

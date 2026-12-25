@@ -360,6 +360,8 @@ pub const COST_INDEX_INTERSECTION_OVERHEAD: f64 = 1.2;
 pub const COST_PROCEDURE_CALL: f64 = 2000.0;
 /// Default estimated rows returned by a procedure call.
 pub const COST_PROCEDURE_DEFAULT_ROWS: f64 = 100.0;
+/// How often the step of a fixpoint is taken to give rows.
+pub const FIXPOINT_DEFAULT_ROUNDS: f64 = 5.0;
 /// Cost of a graph context switch (USE GRAPH).
 pub const COST_USE_GRAPH: f64 = 500.0;
 /// Cost of building the hash table (per build-side row).

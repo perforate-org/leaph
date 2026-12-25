@@ -19,8 +19,8 @@ use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
 
-pub use leaph_gql::ast::CmpOp;
 use leaph_gql::ast::{AggregateFunc, Expr, ExprKind, LetBinding, OrderByClause, PropertyMapWrite};
+pub use leaph_gql::ast::{CmpOp, FixpointRows};
 pub use leaph_gql::type_check::DmlDiagnostic as PlannerDiagnostic;
 pub use leaph_gql::type_check::TypeDiagnostic;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
@@ -520,6 +520,9 @@ fn ops_contain_search(ops: &[PlanOp]) -> bool {
         PlanOp::Merge { matcher, .. } => ops_contain_search(matcher),
         PlanOp::SemiApply { sub_plan, .. } => ops_contain_search(sub_plan),
         PlanOp::InlineProcedureCall { sub_plan, .. } => ops_contain_search(&sub_plan.ops),
+        PlanOp::Fixpoint { first, step, .. } => {
+            ops_contain_search(&first.ops) || ops_contain_search(&step.ops)
+        }
         PlanOp::UseGraph {
             sub_plan: Some(sp), ..
         } => ops_contain_search(sp),
@@ -881,6 +884,23 @@ pub enum PlanOp {
         optional: bool,
     },
 
+    /// Rows that are made of the rows before them, until no more come of it: what SQL's
+    /// `WITH RECURSIVE` names.
+    ///
+    /// For each input row, `step` runs again and again with `newest` bound to the rows that came
+    /// last, a list with a record for each, first those of `first`. The input row goes on with the
+    /// columns of each row that was kept.
+    Fixpoint {
+        /// Plan of the rows that are there to begin with.
+        first: Box<PhysicalPlan>,
+        /// The variable that `step` reads the newest rows of.
+        newest: Str,
+        /// Plan of the rows that come of the newest ones, with the same columns as `first`.
+        step: Box<PhysicalPlan>,
+        /// Which of the rows are kept, and made more rows of.
+        kept: FixpointRows,
+    },
+
     /// USE GRAPH: switch graph context for a sub-plan or scope the result.
     UseGraph {
         /// Qualified graph name, one part per dotted segment.
@@ -1226,6 +1246,9 @@ fn ops_contain_dml(ops: &[PlanOp]) -> bool {
             PlanOp::OptionalMatch { sub_plan } => ops_contain_dml(sub_plan),
             PlanOp::SemiApply { sub_plan, .. } => ops_contain_dml(sub_plan),
             PlanOp::InlineProcedureCall { sub_plan, .. } => ops_contain_dml(&sub_plan.ops),
+            PlanOp::Fixpoint { first, step, .. } => {
+                ops_contain_dml(&first.ops) || ops_contain_dml(&step.ops)
+            }
             PlanOp::UseGraph {
                 sub_plan: Some(sp), ..
             } => ops_contain_dml(sp),
@@ -1360,6 +1383,10 @@ fn collect_label_uses_in_ops(ops: &[PlanOp], uses: &mut PlanLabelUses) {
             }
             PlanOp::InlineProcedureCall { sub_plan, .. } => {
                 collect_label_uses_in_ops(&sub_plan.ops, uses);
+            }
+            PlanOp::Fixpoint { first, step, .. } => {
+                collect_label_uses_in_ops(&first.ops, uses);
+                collect_label_uses_in_ops(&step.ops, uses);
             }
             PlanOp::UseGraph {
                 sub_plan: Some(sub_plan),
@@ -1572,6 +1599,10 @@ fn collect_property_uses_in_ops(ops: &[PlanOp], uses: &mut PropertyUseCollector)
             }
             PlanOp::InlineProcedureCall { sub_plan, .. } => {
                 collect_property_uses_in_ops(&sub_plan.ops, uses);
+            }
+            PlanOp::Fixpoint { first, step, .. } => {
+                collect_property_uses_in_ops(&first.ops, uses);
+                collect_property_uses_in_ops(&step.ops, uses);
             }
             PlanOp::UseGraph {
                 sub_plan: Some(sub_plan),

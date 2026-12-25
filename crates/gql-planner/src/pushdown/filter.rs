@@ -189,6 +189,10 @@ pub(crate) fn add_produced_vars(op: &PlanOp, current: &mut RapidHashSet<String>)
                 }
             }
         }
+        PlanOp::Fixpoint { first, .. } => {
+            let columns = first.output.columns.iter();
+            current.extend(columns.map(|column| column.name.to_string()));
+        }
         PlanOp::UseGraph {
             sub_plan: Some(sub_ops),
             ..

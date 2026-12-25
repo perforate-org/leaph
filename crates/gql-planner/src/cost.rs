@@ -350,6 +350,15 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
                 sub.rows.max(input_rows),
             )
         }
+        PlanOp::Fixpoint { first, step, .. } => {
+            let first = estimate(&first.ops, stats);
+            let step = estimate(&step.ops, stats);
+            let rounds = stats::FIXPOINT_DEFAULT_ROUNDS;
+            (
+                step.cost.mul_add(rounds, first.cost),
+                step.rows.mul_add(rounds, first.rows).max(input_rows),
+            )
+        }
         PlanOp::UseGraph { sub_plan, .. } => {
             if let Some(sub_ops) = sub_plan {
                 let sub = estimate(sub_ops, stats);
