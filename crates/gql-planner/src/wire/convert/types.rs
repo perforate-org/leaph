@@ -1,7 +1,7 @@
 use leaph_gql::ast::{AggregateFunc, CmpOp, FixpointRows, SetOp};
 use leaph_gql::types::EdgeDirection;
 
-use crate::plan::{KeyOrder, MergeBy, OnConflict};
+use crate::plan::{KeyOrder, MergeBy, OnConflict, Str};
 
 use super::PhysicalPlanWire;
 
@@ -369,8 +369,8 @@ impl From<PropertyMapWriteWire> for leaph_gql::ast::PropertyMapWrite {
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub enum MergeByWire {
     Pattern,
-    Skip(Vec<String>),
-    Update(Vec<String>),
+    Skip(Vec<Vec<String>>),
+    Update(Vec<Vec<String>>),
 }
 
 impl From<&MergeBy> for MergeByWire {
@@ -378,7 +378,8 @@ impl From<&MergeBy> for MergeByWire {
         match by {
             MergeBy::Pattern => Self::Pattern,
             MergeBy::Keys { keys, met } => {
-                let keys = keys.iter().map(ToString::to_string).collect();
+                let names = |key: &Vec<Str>| key.iter().map(ToString::to_string).collect();
+                let keys = keys.iter().map(names).collect();
                 match met {
                     OnConflict::Skip => Self::Skip(keys),
                     OnConflict::Update => Self::Update(keys),
@@ -395,8 +396,9 @@ impl From<&MergeByWire> for MergeBy {
             MergeByWire::Skip(keys) => (keys, OnConflict::Skip),
             MergeByWire::Update(keys) => (keys, OnConflict::Update),
         };
+        let names = |key: &Vec<String>| key.iter().map(|name| name.as_str().into()).collect();
         Self::Keys {
-            keys: keys.iter().map(|key| key.as_str().into()).collect(),
+            keys: keys.iter().map(names).collect(),
             met,
         }
     }

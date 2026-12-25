@@ -765,14 +765,14 @@ pub(crate) enum Ordinality {
     Numbered,
 }
 
-/// `ON CONFLICT [(column)] DO …`
+/// `ON CONFLICT [(column, …)] DO …`
 #[cfg(feature = "cypher")]
 #[derive(Debug)]
 pub(crate) struct OnConflict {
     /// Where it stands.
     pub(crate) at: Location,
-    /// The unique column to go by.
-    pub(crate) key: Option<Name>,
+    /// The columns of the unique constraint to go by.
+    pub(crate) key: Option<Vec<Name>>,
     /// What becomes of a row that conflicts.
     pub(crate) action: ConflictAction,
 }

@@ -539,13 +539,13 @@ fn ops_contain_search(ops: &[PlanOp]) -> bool {
 pub enum MergeBy {
     /// The whole pattern, as `MERGE` does.
     Pattern,
-    /// The values of these properties of the one vertex that `on_create` inserts, as `INSERT …
-    /// ON CONFLICT` does. The matcher goes by the first of them; the others were looked for
-    /// before. A row whose vertex would share one with that of a row before it conflicts too;
-    /// a null is shared with none.
+    /// These unique keys of the one vertex that `on_create` inserts, as `INSERT … ON CONFLICT`
+    /// does. The matcher goes by the first of them; the others were looked for before. A row
+    /// whose vertex would share all values of one with that of a row before it conflicts too; a
+    /// null is shared with none.
     Keys {
-        /// The names of the properties, at least one.
-        keys: Vec<Str>,
+        /// The names of the properties of each, at least one of one.
+        keys: Vec<Vec<Str>>,
         /// What becomes of a row that conflicts.
         met: OnConflict,
     },

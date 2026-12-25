@@ -797,7 +797,11 @@ fn format_op(op: &PlanOp) -> String {
                 match by {
                     MergeBy::Pattern => String::from("Merge"),
                     MergeBy::Keys { keys, met } => {
-                        format!("Insert on conflict of ({}) {met:?}", keys.join(", "))
+                        let keys: Vec<_> = keys
+                            .iter()
+                            .map(|key| format!("({})", key.join(", ")))
+                            .collect();
+                        format!("Insert on conflict of {} {met:?}", keys.join(", "))
                     }
                 },
                 list(matcher),

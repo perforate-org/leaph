@@ -172,15 +172,15 @@ pub(super) fn plan_merge(
     Ok(())
 }
 
-/// The unique properties that an `INSERT … ON CONFLICT` goes by, each with the value it inserts.
+/// The unique keys that an `INSERT … ON CONFLICT` goes by, each property with the value it inserts.
 struct Keyed {
-    keys: Vec<PropertyAssignment>,
+    keys: Vec<Vec<PropertyAssignment>>,
     met: plan::OnConflict,
 }
 
 impl Keyed {
     /// Those that `conflict` has `merge` go by, where `on_create` inserts its node; `None` when it
-    /// gives none of them a value.
+    /// gives none of them all its values.
     fn of(
         merge: &MergeStatement,
         conflict: &InsertConflict,
@@ -188,27 +188,36 @@ impl Keyed {
         schema: &dyn PropertySchema,
     ) -> Result<Option<Self>, PlannerError> {
         let labels = new_node(merge).map_or(&[][..], |node| &node.labels);
-        let mut unique: Vec<String> = labels
-            .iter()
-            .flat_map(|label| schema.node_unique_properties(label))
-            .collect();
-        if let Some(key) = &conflict.key {
-            unique.retain(|property| property == key);
+        let unique: Vec<Vec<String>> = if let Some(key) = &conflict.key {
+            let unique: Vec<_> = labels
+                .iter()
+                .filter_map(|label| schema.node_unique_key(label, key))
+                .collect();
             if unique.is_empty() {
                 return Err(PlannerError::InvalidStatement(format!(
-                    "ON CONFLICT needs a unique property, and `{key}` is none"
+                    "ON CONFLICT needs a unique key, and `{}` is none",
+                    key.join(", ")
                 )));
             }
-        }
+            unique
+        } else {
+            labels
+                .iter()
+                .flat_map(|label| schema.node_unique_keys(label))
+                .collect()
+        };
         let inserted = on_create.iter().find_map(|op| match op {
             PlanOp::InsertVertex { properties, .. } => Some(properties.as_slice()),
             _ => None,
         });
-        let keys: Vec<_> = inserted
-            .unwrap_or_default()
+        let given = |property: &String| {
+            let mut inserted = inserted.unwrap_or_default().iter();
+            inserted.find(|given| *given.name == **property).cloned()
+        };
+        // A key that lacks a value is that of no other.
+        let keys: Vec<_> = unique
             .iter()
-            .filter(|given| unique.iter().any(|key| key.as_str() == &*given.name))
-            .cloned()
+            .filter_map(|key| key.iter().map(given).collect::<Option<Vec<_>>>())
             .collect();
         let met = match conflict.action {
             ConflictAction::Nothing => plan::OnConflict::Skip,
@@ -218,17 +227,18 @@ impl Keyed {
     }
 
     fn first(&self) -> &[PropertyAssignment] {
-        self.keys.get(..1).unwrap_or_default()
+        self.keys.first().map(Vec::as_slice).unwrap_or_default()
     }
 
     /// All but the first, numbered.
     fn others(&self) -> impl Iterator<Item = (usize, &[PropertyAssignment])> {
-        self.keys.chunks(1).enumerate().skip(1)
+        self.keys.iter().map(Vec::as_slice).enumerate().skip(1)
     }
 
     fn into_plan(self) -> plan::MergeBy {
+        let names = |key: Vec<PropertyAssignment>| key.into_iter().map(|part| part.name).collect();
         plan::MergeBy::Keys {
-            keys: self.keys.into_iter().map(|key| key.name).collect(),
+            keys: self.keys.into_iter().map(names).collect(),
             met: self.met,
         }
     }

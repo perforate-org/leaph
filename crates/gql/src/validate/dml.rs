@@ -116,7 +116,7 @@ fn validate_conflict(
         return Err(verr("INSERT … ON CONFLICT inserts a new node with a label"));
     }
     if matches!(conflict.action, ConflictAction::Update { .. }) && conflict.key.is_none() {
-        return Err(verr("ON CONFLICT DO UPDATE goes by one property"));
+        return Err(verr("ON CONFLICT DO UPDATE goes by one key"));
     }
     let is_of_node = |item: &SetItem| {
         let (SetItem::Property { variable, .. }

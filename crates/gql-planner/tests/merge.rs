@@ -127,8 +127,10 @@ impl PropertySchema for People {
             .collect()
     }
 
-    fn node_unique_properties(&self, _label: &str) -> Vec<String> {
-        ["id", "email"].map(str::to_owned).into()
+    fn node_unique_keys(&self, _label: &str) -> Vec<Vec<String>> {
+        let keys = [&["id"][..], &["email"], &["first", "last"]];
+        keys.map(|key| key.iter().map(|name| (*name).to_owned()).collect())
+            .into()
     }
 
     fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
@@ -176,7 +178,7 @@ fn an_insert_on_conflict_goes_by_what_no_two_share() {
         "{all:?}"
     );
     assert!(
-        all[2].starts_with("3. Insert on conflict of (id, email) Skip"),
+        all[2].starts_with("3. Insert on conflict of (id), (email) Skip"),
         "{all:?}"
     );
     assert_eq!(all.len(), 4, "{all:?}");
@@ -188,6 +190,30 @@ fn an_insert_on_conflict_goes_by_what_no_two_share() {
     );
     let plain = steps("INSERT (p:P {x: 1}) ON CONFLICT DO NOTHING RETURN p.x");
     assert_eq!(plain, steps("INSERT (p:P {x: 1}) RETURN p.x"));
-    let error = of_people("INSERT (p:P {x: 1}) ON CONFLICT (x) DO NOTHING").unwrap_err();
-    assert!(error.contains("`x` is none"), "{error}");
+    for (key, none) in [
+        ("x", "`x` is none"),
+        ("first", "`first` is none"),
+        ("id, email", "`id, email` is none"),
+        ("first, last, x", "`first, last, x` is none"),
+    ] {
+        let insert = format!("INSERT (p:P {{x: 1}}) ON CONFLICT ({key}) DO NOTHING");
+        let error = of_people(&insert).unwrap_err();
+        assert!(error.contains(none), "{error}");
+    }
+}
+
+#[test]
+fn a_key_of_several_properties_is_met_by_all_of_them() {
+    let steps = |query: &str| of_people(query).unwrap();
+    let insert = "INSERT (p:P {last: 'Lee', x: 2, first: 'Ann'}) ON CONFLICT";
+    // Whichever way round they are named.
+    for key in ["(first, last)", "(last, first)", ""] {
+        let one = steps(&format!("{insert} {key} DO NOTHING RETURN p.x"));
+        let begins = "1. Insert on conflict of (first, last) Skip \
+                      [NodeScan(p, label=P) -> PropertyFilter(stage=0, 2 predicates)]";
+        assert!(one[0].starts_with(begins), "{one:?}");
+    }
+    // One that is not given is a null, which is like no other.
+    let half = steps("INSERT (p:P {first: 'Ann'}) ON CONFLICT (first, last) DO NOTHING RETURN p.x");
+    assert_eq!(half, steps("INSERT (p:P {first: 'Ann'}) RETURN p.x"));
 }
