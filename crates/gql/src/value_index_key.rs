@@ -766,11 +766,11 @@ mod tests {
 
     #[cfg(feature = "decimal")]
     #[test]
-    fn index_key_distinguishes_exact_binary_and_decimal_tenths() {
-        let float_key = key(Value::Float64(0.1));
+    fn a_float_has_the_key_of_the_decimal_that_it_is_written_as() {
         let decimal_key = key(decimal("0.1"));
-        assert_ne!(float_key, decimal_key);
-        assert!(decimal_key < float_key);
+        assert_eq!(key(Value::Float64(0.1)), decimal_key);
+        assert_eq!(key(Value::Float32(0.1)), decimal_key);
+        assert!(key(Value::Float64(0.1 + 0.2)) > key(decimal("0.3")));
     }
 
     #[cfg(all(feature = "decimal", feature = "cmp"))]
