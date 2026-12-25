@@ -15,7 +15,7 @@ include = [
 ]
 
 [dependencies]
-leaph-decimal = { workspace = true, optional = true }
+leaph-decimal = { workspace = true }
 leaph-gql-keywords.workspace = true
 leaph-gql-macros.workspace = true
 leaph-gql-value.workspace = true
@@ -56,7 +56,7 @@ gleaph = ["leaph-gql-keywords/gleaph"]
 # AST-based query formatter. Does not imply `gleaph`; format-only consumers
 # may enable it alone. Gleaph syntax formatting requires both `format` and `gleaph`.
 format = []
-decimal = ["dep:leaph-decimal", "leaph-gql-value/decimal"]
+decimal = ["leaph-gql-value/decimal"]
 # Canonical text (JSON / NDJSON) (de)serialization of `Value`: external-tag single-key
 # objects, decimal strings for wide numerics, base64 `Bytes`, order-preserving `Record`
 # with duplicate-key rejection, and `Extension` rejected (fail-closed).

@@ -4,12 +4,11 @@
 //! [`crate::value::cmp::compare_values`] (same rules as [`crate::types::PathElement`] comparison).
 
 use crate::Value;
-use crate::numeric_order::{
-    NumericOrderError, SmallDigits, normalized_numeric_parts, small_integer,
-};
+use crate::numeric_order::{NumericOrderError, normalized_numeric_parts, small_integer};
 use crate::types::PathElement;
 use crate::value::moment::Moment;
 use crate::value::uuid::Uuid;
+use leaph_decimal::{Decimal, Key, Sign, write_number_key};
 use std::fmt;
 
 /// Error returned when a [`Value`] cannot be encoded as an order-preserving
@@ -115,7 +114,7 @@ pub fn value_to_index_key_bytes(value: &Value) -> Result<Option<Vec<u8>>, ValueI
     if matches!(value, Value::Null) {
         return Ok(None);
     }
-    // Room for a scalar's key (a tag, a sign, a point position and a few digits) without growing.
+    // Room for the key of most scalars without growing.
     let mut out = Vec::with_capacity(16);
     encode_value_key(value, &mut out)?;
     Ok(Some(out))
@@ -315,46 +314,52 @@ fn encode_signed_order_i64(out: &mut Vec<u8>, value: i64) {
     out.extend_from_slice(&(value ^ i64::MIN).to_be_bytes());
 }
 
+/// Writes the key of a number, whatever its type: that of the decimal equal to it, or, for one that
+/// no decimal is equal to, the same form with more digits or a farther point.
 fn encode_numeric_key(value: &Value, out: &mut Vec<u8>) -> Result<(), ValueIndexKeyError> {
-    // An integer of at most 64 bits normalizes to its own digits with the point after them.
-    if let Some((negative, magnitude)) = small_integer(value) {
-        if magnitude == 0 {
-            out.push(1);
-        } else {
-            let digits = SmallDigits::of(magnitude);
-            let digits = digits.as_bytes();
-            let point_pos = i32::try_from(digits.len()).unwrap_or(i32::MAX);
-            push_magnitude(out, negative, point_pos, digits);
-        }
+    if let Some(key) = decimal_key(value) {
+        out.extend_from_slice(key.as_slice());
         return Ok(());
     }
     let Some(parts) = normalized_numeric_parts(value).map_err(index_key_error_from_numeric)? else {
-        out.push(1);
+        out.extend_from_slice(Decimal::ZERO.to_key().as_slice());
         return Ok(());
     };
-    push_magnitude(
-        out,
-        parts.negative,
-        parts.point_pos,
-        parts.digits.as_bytes(),
-    );
+    let sign = if parts.negative {
+        Sign::Minus
+    } else {
+        Sign::Plus
+    };
+    let digits = parts.digits.trim_end_matches('0').as_bytes();
+    write_number_key(sign, digits, parts.point_pos, out);
     Ok(())
 }
 
-/// The sign byte, then the magnitude: the point position, the digits and a terminator. A
-/// negative magnitude is written inverted so that larger magnitudes sort first.
-fn push_magnitude(out: &mut Vec<u8>, negative: bool, point_pos: i32, digits: &[u8]) {
-    let point = (point_pos ^ i32::MIN).to_be_bytes();
-    out.reserve(1 + point.len() + digits.len() + 1);
-    if negative {
-        out.push(0);
-        out.extend(point.iter().chain(digits).chain(&[0]).map(|byte| !byte));
-    } else {
-        out.push(2);
-        out.extend_from_slice(&point);
-        out.extend_from_slice(digits);
-        out.push(0);
+/// The key of a decimal, or of an integer of at most 64 bits as one: the short way to what most
+/// numbers have.
+fn decimal_key(value: &Value) -> Option<Key> {
+    #[cfg(feature = "decimal")]
+    if let Value::Decimal(value) = value {
+        return Some(value.to_key());
     }
+    let (negative, magnitude) = small_integer(value)?;
+    let magnitude = Decimal::from(magnitude);
+    Some(if negative { -magnitude } else { magnitude }.to_key())
+}
+
+/// The integer of at most 64 bits that has the index key `bytes`. Its type stays open: 5 and 5.0
+/// have one key.
+#[must_use]
+pub fn index_key_bytes_to_integer(bytes: &[u8]) -> Option<i64> {
+    let (&INDEX_KEY_NUMERIC, rest) = bytes.split_first()? else {
+        return None;
+    };
+    let (number, []) = Decimal::from_key(rest)? else {
+        return None;
+    };
+    (number.scale() == 0)
+        .then(|| i64::try_from(number.units()).ok())
+        .flatten()
 }
 
 fn encode_path_key(elements: &[PathElement], out: &mut Vec<u8>) -> Result<(), ValueIndexKeyError> {
@@ -1716,5 +1721,42 @@ mod tests {
         assert_eq!(key(&Value::Uint8(7)), key(&Value::Uint128(7)));
         assert_eq!(key(&Value::Uint16(300)), key(&Value::Uint128(300)));
         assert_eq!(key(&Value::Uint32(70_000)), key(&Value::Uint128(70_000)));
+    }
+
+    #[test]
+    fn a_short_number_has_a_short_key() {
+        assert_eq!(key(Value::Int64(0)), [INDEX_KEY_NUMERIC, 0x80]);
+        // One pair of digits, 42, the last: 2 * 42.
+        assert_eq!(key(Value::Int64(42)), [INDEX_KEY_NUMERIC, 0xC1, 84]);
+        assert_eq!(key(Value::Int64(-42)), [INDEX_KEY_NUMERIC, !0xC1, !84]);
+        assert_eq!(key(Value::Float64(12.5)).len(), 4);
+        // A float too small for one byte of power, and more digits than a decimal has.
+        assert_eq!(
+            key(Value::Float64(1e-300)),
+            [INDEX_KEY_NUMERIC, 0x81, 0x7F, 0xFF, 0x6B, 2]
+        );
+        assert_eq!(key(Value::Uint128(u128::MAX)).len(), 22);
+    }
+
+    #[test]
+    fn the_key_of_an_integer_gives_it_back() {
+        for integer in [0, 1, -1, 42, -300, 1_000_000, i64::MIN, i64::MAX] {
+            let bytes = key(Value::Int64(integer));
+            assert_eq!(index_key_bytes_to_integer(&bytes), Some(integer));
+            assert_eq!(index_key_bytes_to_integer(&bytes[..bytes.len() - 1]), None);
+            assert_eq!(
+                index_key_bytes_to_integer(&[&bytes[..], &[0]].concat()),
+                None
+            );
+        }
+        for value in [
+            Value::Float64(0.5),
+            Value::Uint64(u64::MAX),
+            Value::Float64(1e300),
+            Value::Text("5".into()),
+        ] {
+            assert_eq!(index_key_bytes_to_integer(&key(value)), None);
+        }
+        assert_eq!(index_key_bytes_to_integer(&[]), None);
     }
 }

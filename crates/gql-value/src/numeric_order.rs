@@ -263,15 +263,14 @@ fn decimal_digits(n: u64) -> String {
 
 /// The decimal digits of a `u64`, without leading zeros, kept on the stack.
 #[derive(Clone, Copy, Debug)]
-pub struct SmallDigits {
+struct SmallDigits {
     buf: [u8; 20],
     start: usize,
 }
 
 impl SmallDigits {
     /// The digits of `n` (`"0"` for zero).
-    #[must_use]
-    pub fn of(mut n: u64) -> Self {
+    fn of(mut n: u64) -> Self {
         let mut buf = [b'0'; 20];
         let mut start = buf.len();
         loop {
@@ -288,8 +287,7 @@ impl SmallDigits {
     }
 
     /// The digits, most significant first.
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
+    fn as_bytes(&self) -> &[u8] {
         self.buf.get(self.start..).unwrap_or_default()
     }
 }
