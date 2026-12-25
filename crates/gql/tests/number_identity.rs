@@ -46,6 +46,19 @@ fn numbers() -> Vec<Value> {
         "19.989999771118164",
         "99999999999999999999999999999999999999",
         "12345678901234567890.123456789012345678",
+        // Past the decimals, and around where the powers of 100 no longer fit a key's first byte.
+        "340282366920938463463374607431768211455",
+        "1e39",
+        "1e-39",
+        "1e123",
+        "1e124",
+        "1.5e124",
+        "1e125",
+        "1e-124",
+        "1e-125",
+        "1e-126",
+        "1e300",
+        "1e-300",
     ]
     .map(str::to_owned)
     .to_vec();
@@ -75,7 +88,10 @@ fn in_each_type(text: &str) -> Vec<Value> {
     let mut values = Vec::new();
     let near: f64 = text.parse().unwrap();
     values.push(Value::Float64(near));
-    values.push(Value::Float32(text.parse().unwrap()));
+    let single: f32 = text.parse().unwrap();
+    if single.is_finite() {
+        values.push(Value::Float32(single));
+    }
     let short = half::f16::from_f64(near);
     if short.is_finite() {
         values.push(Value::Float16(short));
