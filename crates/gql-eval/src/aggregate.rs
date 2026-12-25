@@ -6,6 +6,7 @@
 //! counts, an empty list for `COLLECT_LIST`).
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::fmt;
 use std::num::NonZeroU64;
 
@@ -13,6 +14,7 @@ use leaph_decimal::{ArithmeticError, Decimal, Sum};
 use leaph_gql::Value;
 use leaph_gql::ast::{AggregateFunc, BinaryOp};
 use leaph_gql::value::cmp::compare_values;
+use leaph_gql::value::group_key::GroupKey;
 
 use crate::scalar::{ExprEvaluationError, cast_to_decimal, eval_binary_expr};
 use crate::sort_order::{Incomparable, SortKey, compare_sort_keys, try_sort_by};
@@ -129,14 +131,14 @@ pub enum Duplicates {
 #[derive(Clone, Debug)]
 enum Seen {
     Untracked,
-    Values(Vec<Value>),
+    Values(HashSet<GroupKey>),
 }
 
 impl Seen {
     fn new(duplicates: Duplicates) -> Self {
         match duplicates {
             Duplicates::Keep => Self::Untracked,
-            Duplicates::Drop => Self::Values(Vec::new()),
+            Duplicates::Drop => Self::Values(HashSet::new()),
         }
     }
 
@@ -145,10 +147,7 @@ impl Seen {
         match self {
             Self::Untracked => Some(times),
             Self::Values(values) => {
-                let fresh = !values.contains(value);
-                if fresh {
-                    values.push(value.clone());
-                }
+                let fresh = values.insert(GroupKey::new(value.clone()));
                 fresh.then_some(NonZeroU64::MIN)
             }
         }
@@ -814,6 +813,22 @@ mod tests {
         assert_eq!(
             fold(AggregateFunc::Avg, Duplicates::Keep, Vec::new(), &rows),
             Ok(decimal(most))
+        );
+    }
+
+    #[test]
+    fn distinct_counts_equal_numbers_of_other_types_once() {
+        let numbers = [
+            Value::Int64(5),
+            Value::Float64(5.0),
+            decimal("5"),
+            decimal("0.1"),
+            Value::Float32(0.1),
+        ];
+        let rows: Vec<_> = numbers.map(|number| Row(Some(number), None, None)).into();
+        assert_eq!(
+            fold(AggregateFunc::Count, Duplicates::Drop, Vec::new(), &rows),
+            Ok(Value::Int64(2))
         );
     }
 

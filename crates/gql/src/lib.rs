@@ -128,6 +128,8 @@ pub use error::{GqlError, GqlResult};
 pub use leaph_gql_value as value;
 pub use parser::ParseResult;
 #[cfg(feature = "join_hash")]
+pub use value::group_key::GroupKey;
+#[cfg(feature = "join_hash")]
 pub use value::join_hash::{hash_path_element_for_join, hash_value_for_join};
 pub use value::numeric_order;
 #[cfg(feature = "ast-rkyv-no-span")]
