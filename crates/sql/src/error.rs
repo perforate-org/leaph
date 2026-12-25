@@ -55,6 +55,14 @@ pub enum SqlError {
     /// Two tables in `FROM` read by the same name.
     #[error("table name {0} is given more than once in FROM: give one an alias")]
     DuplicateTable(String),
+    /// A derived table that names more columns than it has.
+    #[error("the table has {columns} columns but {names} are named")]
+    ColumnNames {
+        /// How many it has.
+        columns: usize,
+        /// How many it names.
+        names: usize,
+    },
     /// An `INSERT` row with a different number of values than columns.
     #[error("INSERT has {columns} columns but a row has {values} values")]
     InsertArity {
@@ -203,11 +211,13 @@ pub enum Construct {
     Statement,
     /// A `WITH` clause.
     With,
-    /// `UNION`, `INTERSECT`, `EXCEPT`, `VALUES` or a parenthesised query body.
+    /// `UNION`, `INTERSECT`, `EXCEPT`, or `VALUES` or a parenthesised query as a statement or an
+    /// operand of its own.
     QueryBody,
     /// A join, or more than one table in `FROM`.
     Join,
-    /// A `FROM` item other than a plain table name.
+    /// A `FROM` item other than a plain table name, `GRAPH_TABLE` or rows in parentheses, which
+    /// no change can be of.
     TableFactor,
     /// A clause outside `SELECT … FROM … WHERE … GROUP BY … ORDER BY … LIMIT … OFFSET`.
     Clause,

@@ -96,6 +96,14 @@ enum Source {
         /// that computes it.
         columns: Vec<(String, Expr)>,
     },
+    /// One row per row that the statement makes for itself.
+    Derived {
+        /// What binds each row.
+        rows: Box<SimpleQueryStatement>,
+        /// The columns, each with its name and the expression over what `rows` binds that
+        /// reads it.
+        columns: Vec<(String, Expr)>,
+    },
 }
 
 /// A declared column called `id` that is the key of its label: it, and not the element id, is
@@ -292,6 +300,23 @@ enum Columns {
 }
 
 impl Table {
+    /// The table read by `name` whose `rows` a statement binds, with each of `columns` and what
+    /// reads it.
+    pub(crate) fn derived(
+        name: String,
+        rows: SimpleQueryStatement,
+        columns: Vec<(String, Expr)>,
+    ) -> Self {
+        Self {
+            variable: name.clone(),
+            name,
+            source: Source::Derived {
+                rows: Box::new(rows),
+                columns,
+            },
+        }
+    }
+
     /// The table that `relation` names.
     ///
     /// A graph table binds the variables its pattern names, so a subquery cannot read one yet.
@@ -314,6 +339,9 @@ impl Table {
                     name,
                     source: graph_source(table)?,
                 })
+            }
+            sql::TableSource::Derived { .. } => {
+                Err(SqlError::unsupported(Construct::TableFactor, relation.at))
             }
             sql::TableSource::Named { graph, label } => {
                 Self::label(graph.clone(), label, relation.alias.clone(), schema, naming)
@@ -660,7 +688,8 @@ impl Table {
                 columns: Columns::Open,
                 ..
             }
-            | Source::Graph { .. } => &[],
+            | Source::Graph { .. }
+            | Source::Derived { .. } => &[],
         }
     }
 
@@ -682,7 +711,7 @@ impl Table {
         let all = match &self.source {
             Source::Label { .. } => Implicit::VERTEX,
             Source::Edge { .. } => Implicit::EDGE,
-            Source::Graph { .. } => &[],
+            Source::Graph { .. } | Source::Derived { .. } => &[],
         };
         let mut systems = all.iter().map(|implicit| Named {
             column: *implicit,
@@ -749,7 +778,7 @@ impl Table {
                     matches!(bound, End::Own) && endpoint(&self.variable, *end) == variable
                 })
                 .map(|(_, _, key)| Vertex::End(key.clone())),
-            Source::Label { .. } | Source::Graph { .. } => None,
+            Source::Label { .. } | Source::Graph { .. } | Source::Derived { .. } => None,
         }
     }
 
@@ -789,7 +818,7 @@ impl Table {
             Source::Edge { src, dst, .. } => [src, dst].into_iter().any(|end| {
                 matches!(end, End::Joined { variable, label: Some(_) } if *variable == self.variable)
             }),
-            Source::Label { .. } | Source::Graph { .. } => false,
+            Source::Label { .. } | Source::Graph { .. } | Source::Derived { .. } => false,
         })
     }
 
@@ -799,6 +828,7 @@ impl Table {
             Source::Label { graph, .. }
             | Source::Edge { graph, .. }
             | Source::Graph { graph, .. } => graph.as_ref(),
+            Source::Derived { .. } => None,
         }
     }
 
@@ -821,7 +851,8 @@ impl Table {
                 columns: Columns::Open,
                 ..
             }
-            | Source::Graph { .. } => None,
+            | Source::Graph { .. }
+            | Source::Derived { .. } => None,
         }
     }
 
@@ -837,7 +868,7 @@ impl Table {
                         End::Joined { variable, .. } => variable == name,
                     })
             }
-            Source::Graph { columns, .. } => {
+            Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
                 let mut columns = columns.iter();
                 columns.any(|(_, column)| {
                     let read = collect_expr_variables(column);
@@ -853,7 +884,7 @@ impl Table {
             Source::Label { columns, .. } | Source::Edge { columns, .. } => {
                 matches!(columns, Columns::Open)
             }
-            Source::Graph { .. } => false,
+            Source::Graph { .. } | Source::Derived { .. } => false,
         }
     }
 
@@ -861,7 +892,9 @@ impl Table {
     pub(crate) fn declares(&self, column: &sql::Name) -> bool {
         self.implicit_named(column).is_some()
             || match &self.source {
-                Source::Graph { columns, .. } => columns.iter().any(|(name, _)| column.names(name)),
+                Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
+                    columns.iter().any(|(name, _)| column.names(name))
+                }
                 Source::Label { .. } | Source::Edge { .. } => {
                     self.has(|declared| column.names(declared))
                 }
@@ -887,7 +920,7 @@ impl Table {
             return Ok((self.implicit_value(implicit), implicit.name.to_owned()));
         }
         let property = self.property(column)?;
-        if let Source::Graph { columns, .. } = &self.source {
+        if let Source::Graph { columns, .. } | Source::Derived { columns, .. } = &self.source {
             return one_of(
                 columns
                     .iter()
@@ -922,7 +955,7 @@ impl Table {
                 columns: Columns::Open,
                 ..
             } => Ok(column.written.clone()),
-            Source::Graph { columns, .. } => one_of(
+            Source::Graph { columns, .. } | Source::Derived { columns, .. } => one_of(
                 columns
                     .iter()
                     .filter(|(name, _)| column.names(name))
@@ -977,7 +1010,9 @@ impl Table {
     /// list writes.
     pub(crate) fn properties(&self) -> Result<Vec<String>, SqlError> {
         match &self.source {
-            Source::Graph { .. } => Err(SqlError::NotLabel(self.name.clone())),
+            Source::Graph { .. } | Source::Derived { .. } => {
+                Err(SqlError::NotLabel(self.name.clone()))
+            }
             Source::Label { .. } | Source::Edge { .. } => self
                 .declared()
                 .map(property_names)
@@ -1000,7 +1035,7 @@ impl Table {
             .map(Named::plain)
             .map(|named| (self.implicit_value(named), named.name.to_owned()));
         match &self.source {
-            Source::Graph { columns, .. } => Ok(columns
+            Source::Graph { columns, .. } | Source::Derived { columns, .. } => Ok(columns
                 .iter()
                 .map(|(name, expr)| (expr.clone(), name.clone()))
                 .collect()),
@@ -1030,6 +1065,9 @@ impl Table {
         presence: Presence,
     ) -> Vec<SimpleQueryStatement> {
         let (graph, pattern, after) = match self.source {
+            Source::Derived { rows, columns } => {
+                return derived_rows(*rows, &columns, filter, presence);
+            }
             Source::Label { label, graph, .. } => (
                 graph,
                 label_pattern(self.variable, label, filter),
@@ -1076,6 +1114,35 @@ impl Table {
         let mut parts = vec![in_graph(graph, matched)];
         parts.extend(after);
         parts
+    }
+}
+
+/// The statements that bind the `rows` of a derived table that `filter` accepts. Where they may be
+/// missing, an optional call gives what `columns` read.
+fn derived_rows(
+    rows: SimpleQueryStatement,
+    columns: &[(String, Expr)],
+    filter: Option<Expr>,
+    presence: Presence,
+) -> Vec<SimpleQueryStatement> {
+    let mut parts = vec![rows];
+    parts.extend(filter.map(super::filter_statement));
+    match presence {
+        Presence::Required => parts,
+        Presence::Optional => {
+            let mut bound: Vec<String> = Vec::new();
+            for (_, column) in columns {
+                for name in collect_expr_variables(column) {
+                    if !bound.contains(&name) {
+                        bound.push(name);
+                    }
+                }
+            }
+            let items = bound.into_iter();
+            let items = items.map(|name| super::return_item(super::variable(name.clone()), name));
+            let body = super::linear(parts, Some(super::returning_items(items.collect())));
+            vec![super::call(body, presence)]
+        }
     }
 }
 
