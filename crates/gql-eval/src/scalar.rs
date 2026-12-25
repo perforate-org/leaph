@@ -920,10 +920,14 @@ fn cast_to_decimal(value: Value) -> Result<Value, ExprEvaluationError> {
         return Ok(Value::Decimal(decimal));
     }
     if let Some(v) = value.as_i128() {
-        return Ok(Value::Decimal(leaph_gql::types::Decimal::from_i128(v)));
+        return leaph_gql::types::Decimal::from_i128(v)
+            .map(Value::Decimal)
+            .ok_or(ExprEvaluationError::NumericOverflow);
     }
     if let Some(v) = value.as_u128() {
-        return Ok(Value::Decimal(leaph_gql::types::Decimal::from_u128(v)));
+        return leaph_gql::types::Decimal::from_u128(v)
+            .map(Value::Decimal)
+            .ok_or(ExprEvaluationError::NumericOverflow);
     }
     if let Some(v) = value.as_i256() {
         return leaph_gql::types::Decimal::parse(&v.to_string())
