@@ -245,6 +245,7 @@ fn encode_value_key(value: &Value, out: &mut Vec<u8>) -> Result<(), ValueIndexKe
             encode_signed_order_i64(out, i64::from(*months));
             encode_signed_order_i64(out, *nanos);
         }
+        Value::Json(_) => return Err(ValueIndexKeyError::UnsupportedValue),
         Value::List(values) => encode_list_key(values, out)?,
         Value::Record(fields) => encode_record_key(fields, out)?,
         Value::Path(elements) => encode_path_key(elements, out)?,

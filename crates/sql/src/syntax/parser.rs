@@ -1421,14 +1421,20 @@ impl Parser<'_> {
         }
     }
 
-    /// `… || …`
+    /// `… || …`, `… -> …`
     fn concat(&mut self) -> Result<Expr, SqlError> {
         let mut left = self.additive()?;
         loop {
-            if self.eat_symbol(Symbol::Concat) {
+            let op = if let Kind::Symbol(Symbol::Json(function)) = self.kind(0) {
+                Some(Operator::Json(*function))
+            } else {
+                self.is_symbol(Symbol::Concat).then_some(Operator::Concat)
+            };
+            if let Some(op) = op {
+                self.bump();
                 self.grow(1)?;
                 let right = self.additive()?;
-                left = binary(left, Operator::Concat, right);
+                left = binary(left, op, right);
             } else if matches!(self.kind(0), Kind::Other(other) if *other != ']') {
                 return Err(self.unsupported(Construct::Expression));
             } else {
@@ -2011,6 +2017,8 @@ const TYPED: &[&str] = &[
     "int8",
     "integer",
     "interval",
+    "json",
+    "jsonb",
     "numeric",
     "real",
     "smallint",
@@ -2055,6 +2063,7 @@ fn gql_type(text: &str) -> &str {
         "float" | "float8" | "double precision" => "FLOAT64",
         "text" => "STRING",
         "bytea" => "BYTES",
+        "jsonb" => "JSON",
         "timestamptz" => "TIMESTAMP WITH TIME ZONE",
         "timetz" => "TIME WITH TIME ZONE",
         _ => text,
@@ -2103,6 +2112,7 @@ fn describe(kind: &Kind) -> String {
             Symbol::GtEq => ">=",
             Symbol::Concat => "||",
             Symbol::Cast => "::",
+            Symbol::Json(function) => lexer::operator(*function),
         }),
         Kind::Other(c) => c.to_string(),
         Kind::End => String::from("the end"),

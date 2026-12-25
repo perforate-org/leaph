@@ -16,6 +16,7 @@ use leaph_gql::Value;
 #[cfg(feature = "cypher")]
 use leaph_gql::ast::StringPredicateKind;
 use leaph_gql::ast::{BinaryOp, CmpOp, UnaryOp, ValueType};
+use leaph_gql::json::JsonFunction;
 use leaph_gql::numeric_ops::{
     NumericOpError, eval_abs_numeric, eval_binary_numeric, eval_unary_numeric,
 };
@@ -24,6 +25,7 @@ use leaph_gql::value::cmp::compare_values;
 use std::cmp::Ordering;
 use std::fmt;
 
+use crate::json::eval_json_function;
 use crate::temporal::{combined, is_temporal, negated};
 
 /// Why an operator, function or cast has no value for its operands.
@@ -144,6 +146,14 @@ pub fn eval_compare_expr(
     }
 
     let Some(ordering) = compare_property_values(&left, &right) else {
+        // What a document has where the query looks is for whoever wrote it to say.
+        if is_json(&left) || is_json(&right) {
+            return Ok(match op {
+                CmpOp::Eq => Value::Bool(false),
+                CmpOp::Ne => Value::Bool(true),
+                CmpOp::Lt | CmpOp::Le | CmpOp::Gt | CmpOp::Ge => Value::Null,
+            });
+        }
         return Err(ExprEvaluationError::IncomparableValues);
     };
     let matched = match op {
@@ -328,6 +338,9 @@ pub fn eval_concat_expr(left: Value, right: Value) -> Result<Value, ExprEvaluati
         (Value::Bytes(mut left), Value::Bytes(right)) => {
             left.extend_from_slice(&right);
             Ok(Value::Bytes(left))
+        }
+        (left, right) if is_json(&left) || is_json(&right) => {
+            eval_json_function(JsonFunction::Concat, vec![left, right])
         }
         _ => invalid_expr_value(),
     }
@@ -1130,11 +1143,19 @@ pub fn eval_binary_expr(
         return Ok(Value::Text(format!("{left}{right}")));
     }
 
+    if op == BinaryOp::Sub && is_json(&left) {
+        return eval_json_function(JsonFunction::Delete, vec![left, right]);
+    }
+
     if is_temporal(&left) || is_temporal(&right) {
         return combined(&left, op, &right);
     }
 
     eval_binary_numeric(left, op, right).map_err(map_numeric_op_err)
+}
+
+const fn is_json(value: &Value) -> bool {
+    matches!(value, Value::Json(_))
 }
 
 fn map_numeric_op_err(err: NumericOpError) -> ExprEvaluationError {
@@ -1156,6 +1177,39 @@ mod tests {
     use super::*;
     use crate::cast::eval_cast_expr;
     use leaph_gql::types::{Decimal, Int256, Uint256};
+
+    #[test]
+    fn a_document_is_compared_with_the_values_that_it_is_one_of() {
+        let json = |spelt: &str| Value::Json(spelt.parse().expect("a document"));
+        let text = |text: &str| Value::Text(text.to_owned());
+        for (left, right, ordering) in [
+            (json("1"), Value::Int32(1), Some(Ordering::Equal)),
+            (json("1.5"), Value::Int64(1), Some(Ordering::Greater)),
+            (Value::Float64(0.5), json("1"), Some(Ordering::Less)),
+            (json("\"b\""), text("a"), Some(Ordering::Greater)),
+            (json("true"), Value::Bool(true), Some(Ordering::Equal)),
+            (json("[1]"), json("[1.0]"), Some(Ordering::Equal)),
+            (json("\"1\""), Value::Int32(1), None),
+            (json("null"), Value::Int32(1), None),
+            (json("[1]"), Value::Int32(1), None),
+        ] {
+            for (op, is_so) in [
+                (CmpOp::Eq, Some(ordering == Some(Ordering::Equal))),
+                (CmpOp::Ne, Some(ordering != Some(Ordering::Equal))),
+                (CmpOp::Lt, ordering.map(Ordering::is_lt)),
+                (CmpOp::Ge, ordering.map(Ordering::is_ge)),
+            ] {
+                let given = eval_compare_expr(left.clone(), op, right.clone());
+                let given = given.expect("a comparison");
+                let wanted = is_so.map_or(Value::Null, Value::Bool);
+                assert_eq!(given, wanted, "{left} {op:?} {right}");
+            }
+        }
+        let both = eval_concat_expr(json("[1]"), text("[2]"));
+        assert_eq!(both, Ok(json("[1, 2]")));
+        let rest = eval_binary_expr(json("[\"a\", 2]"), BinaryOp::Sub, text("a"));
+        assert_eq!(rest, Ok(json("[2]")));
+    }
 
     #[test]
     fn preserves_numeric_precision_when_evaluating_arithmetic() {

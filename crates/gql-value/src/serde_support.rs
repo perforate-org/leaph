@@ -14,6 +14,8 @@
 //!   `{"Duration":{"months":M,"nanos":N}}`, `{"Date":12345}`, `{"Time":N}`;
 //! - `Uuid` is a string of five groups of digits
 //!   (`{"Uuid":"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"}`);
+//! - `Json` is a string that spells the document (`{"Json":"[1, null]"}`), so that a reader that
+//!   has no exact numbers loses none before it asks for them;
 //! - `Bytes` is a base64 string (`{"Bytes":"AQID"}`);
 //! - `Record` is an object whose field order is preserved; duplicate keys are rejected;
 //! - `List` and `Path` are arrays; path elements are `{"Vertex":"id"}` / `{"Edge":"id"}`;
@@ -494,6 +496,7 @@ impl Serialize for Value {
                 map.serialize_entry("Bytes", &encoded)?;
             }
             Value::Uuid(value) => map.serialize_entry("Uuid", &value.to_string())?,
+            Value::Json(value) => map.serialize_entry("Json", &value.to_string())?,
             Value::Date(value) => map.serialize_entry("Date", value)?,
             Value::Time(value) => map.serialize_entry("Time", value)?,
             Value::LocalTime(value) => map.serialize_entry("LocalTime", value)?,
@@ -602,6 +605,7 @@ impl<'de> Deserialize<'de> for Value {
                     "Text" => Value::Text(map.next_value::<String>()?),
                     "Bytes" => Value::Bytes(next_base64(&mut map)?),
                     "Uuid" => Value::Uuid(next_parsed(&mut map, |text| text.parse().ok())?),
+                    "Json" => Value::Json(next_parsed(&mut map, |text| text.parse().ok())?),
                     "Date" => Value::Date(map.next_value_seed(FlexSeed::<i32>(PhantomData))?),
                     "Time" => Value::Time(map.next_value_seed(FlexSeed::<u64>(PhantomData))?),
                     "LocalTime" => {
@@ -712,6 +716,7 @@ mod tests {
             Value::Text("hello".into()),
             Value::Bytes(vec![0x01, 0x02, 0x03]),
             Value::Uuid(crate::uuid::Uuid::from_bytes([7; 16])),
+            Value::Json(crate::json::Json::text("a \"b\"")),
             Value::Date(12345),
             Value::Time(1),
             Value::LocalTime(2),

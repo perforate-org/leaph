@@ -1,5 +1,6 @@
 use super::ExtensionValue;
 #[cfg(feature = "decimal")]
+use crate::json::Json;
 use crate::types::Decimal;
 #[cfg(feature = "i256")]
 use crate::types::Int256;
@@ -92,6 +93,8 @@ pub enum Value {
     Bytes(Vec<u8>),
     /// Universally unique identifier.
     Uuid(Uuid),
+    /// JSON document.
+    Json(Json),
 
     // temporalInstantType
     /// Days since 1970-01-01.

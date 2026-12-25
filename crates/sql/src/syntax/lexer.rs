@@ -9,6 +9,8 @@
 use std::iter::Peekable;
 use std::str::CharIndices;
 
+use leaph_gql::json::JsonFunction;
+
 use crate::error::{Location, SqlError};
 
 /// One token and where it is.
@@ -82,6 +84,30 @@ pub(crate) enum Symbol {
     Concat,
     /// `::`
     Cast,
+    /// One of the [`JSON`] operators
+    Json(JsonFunction),
+}
+
+/// The operators of JSON documents and the functions that they are, none after one that it begins
+/// with.
+const JSON: &[(&str, JsonFunction)] = &[
+    ("->>", JsonFunction::GetText),
+    ("->", JsonFunction::Get),
+    ("#>>", JsonFunction::ExtractText),
+    ("#>", JsonFunction::Extract),
+    ("#-", JsonFunction::DeletePath),
+    ("@>", JsonFunction::Contains),
+    ("<@", JsonFunction::Contained),
+    ("?|", JsonFunction::ExistsAny),
+    ("?&", JsonFunction::ExistsAll),
+    ("?", JsonFunction::Exists),
+];
+
+/// How the operator that `function` is is written.
+pub(crate) fn operator(function: JsonFunction) -> &'static str {
+    let mut all = JSON.iter();
+    let found = all.find(|(_, known)| *known == function);
+    found.map_or("", |(spelt, _)| spelt)
 }
 
 /// The tokens of `sql`, ending with [`Kind::End`].
@@ -326,8 +352,24 @@ impl Lexer<'_> {
         Ok(name)
     }
 
+    /// The operator of JSON documents that begins with `c`, moving past it.
+    fn json(&mut self, c: char) -> Option<JsonFunction> {
+        let (spelt, function) = JSON.iter().find(|(spelt, _)| {
+            let ahead = self.chars.clone().map(|(_, c)| c);
+            let mut ahead = std::iter::once(c).chain(ahead);
+            spelt.chars().all(|c| ahead.next() == Some(c))
+        })?;
+        for _ in spelt.chars().skip(1) {
+            self.bump();
+        }
+        Some(*function)
+    }
+
     /// The symbol that begins with `c`.
     fn symbol(&mut self, c: char) -> Kind {
+        if let Some(function) = self.json(c) {
+            return Kind::Symbol(Symbol::Json(function));
+        }
         let symbol = match c {
             '(' => Symbol::Open,
             ')' => Symbol::Close,
@@ -365,7 +407,8 @@ enum Escapes {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, Symbol, tokens};
+    use super::{JSON, Kind, Symbol, operator, tokens};
+    use leaph_gql::json::JsonFunction;
 
     fn kinds(sql: &str) -> Vec<Kind> {
         tokens(sql)
@@ -399,6 +442,29 @@ mod tests {
                 Kind::End,
             ]
         );
+    }
+
+    #[test]
+    fn the_longest_operator_is_read() {
+        let all: Vec<_> = JSON.iter().map(|(spelt, _)| *spelt).collect();
+        for between in [" ", "a", "1", "'b'"] {
+            let read = kinds(&all.join(between));
+            let read = read.iter().filter_map(|kind| {
+                let Kind::Symbol(Symbol::Json(function)) = kind else {
+                    return None;
+                };
+                Some(operator(*function))
+            });
+            assert_eq!(read.collect::<Vec<_>>(), all, "{between}");
+        }
+        let get = Kind::Symbol(Symbol::Json(JsonFunction::Get));
+        let (minus, one) = (Kind::Symbol(Symbol::Minus), Kind::Number("1".to_owned()));
+        assert_eq!(
+            kinds("->-1"),
+            vec![get, minus.clone(), one.clone(), Kind::End]
+        );
+        let greater = Kind::Symbol(Symbol::Gt);
+        assert_eq!(kinds(">-1"), vec![greater, minus, one, Kind::End]);
     }
 
     #[test]

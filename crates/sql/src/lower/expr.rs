@@ -2,8 +2,9 @@
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    AggregateFunc, BinaryOp, CmpOp, Expr, ExprKind, Keyword, ValueType, WhenClause,
+    AggregateFunc, BinaryOp, CmpOp, Expr, ExprKind, Keyword, ObjectName, ValueType, WhenClause,
 };
+use leaph_gql::json::{JsonFunction, JsonResult};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_temporal_vt;
 
@@ -236,7 +237,18 @@ impl<'a> Scope<'a> {
             sql::Operator::Modulo => both().map(|(left, right)| ExprKind::Mod(left, right)),
             sql::Operator::And => both().map(|(left, right)| ExprKind::And(left, right)),
             sql::Operator::Or => both().map(|(left, right)| ExprKind::Or(left, right)),
-            sql::Operator::Concat => both().map(|(left, right)| ExprKind::Concat(left, right)),
+            sql::Operator::Concat => {
+                let left_said = Box::new(self.beside_json(left, right)?);
+                let right_said = Box::new(self.beside_json(right, left)?);
+                Ok(ExprKind::Concat(left_said, right_said))
+            }
+            sql::Operator::Json(function) => {
+                let mut right = self.expr(right)?;
+                if matches!(function, JsonFunction::Extract | JsonFunction::ExtractText) {
+                    right = literal::said(right, &texts());
+                }
+                Ok(json(function, vec![self.expr(left)?, right]))
+            }
         }
     }
 
@@ -308,6 +320,14 @@ impl<'a> Scope<'a> {
         })
     }
 
+    /// `sql`, which is put together with `other`: a quoted literal is a document if that is one.
+    fn beside_json(self, sql: &sql::Expr, other: &sql::Expr) -> Result<Expr, SqlError> {
+        if self.type_of(other) == Some(ValueType::Json) {
+            return self.beside(sql, other);
+        }
+        self.expr(sql)
+    }
+
     /// The type that `sql` says it is of, without whether it may be null: that of a cast, of a
     /// column, or of a date or a time that is so much earlier or later.
     fn type_of(self, sql: &sql::Expr) -> Option<ValueType> {
@@ -323,7 +343,12 @@ impl<'a> Scope<'a> {
                 let owner = self.owner(table.as_ref(), column).ok()?;
                 owner.type_of(column).map(nullable)
             }
+            sql::ExprKind::Binary(_, sql::Operator::Json(function), _) => Some(result(*function)),
             sql::ExprKind::Binary(left, op, right) => {
+                let gives = matches!(op, sql::Operator::Arithmetic(_) | sql::Operator::Concat);
+                if gives && self.type_of(left) == Some(ValueType::Json) {
+                    return Some(ValueType::Json);
+                }
                 let sql::Operator::Arithmetic(op @ (BinaryOp::Add | BinaryOp::Sub)) = op else {
                     return None;
                 };
@@ -336,10 +361,13 @@ impl<'a> Scope<'a> {
                     .then(|| moved(when))
             }
             sql::ExprKind::Function(function) => {
-                let Some(Called::Scalar(Scalar::Said(say))) = Called::named(&function.name) else {
-                    return None;
+                let said = match Called::named(&function.name)? {
+                    Called::Scalar(Scalar::Said(say)) => say(),
+                    Called::Scalar(Scalar::Json(function)) => return Some(result(function)),
+                    Called::JsonAggregate(_) => return Some(ValueType::Json),
+                    _ => return None,
                 };
-                match say() {
+                match said {
                     ExprKind::Cast { target, .. } => Some(target),
                     _ => None,
                 }
@@ -414,24 +442,31 @@ impl<'a> Scope<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         match called {
             Called::Aggregate(func) => {
-                let filter = function
-                    .filter
-                    .as_deref()
-                    .map(|f| self.boxed(f))
-                    .transpose()?;
                 let (func, expr) = match (func, args.as_slice()) {
                     (AggregateFunc::Count, [Argument::Star]) => (AggregateFunc::CountStar, None),
                     (func, [Argument::Value(value)]) => (func, Some(Box::new(value.clone()))),
                     _ => return Err(refused()),
                 };
-                Ok(ExprKind::Aggregate {
-                    func,
-                    expr,
-                    expr2: None,
-                    distinct: matches!(function.duplicates, sql::Duplicates::Distinct),
-                    order_by: None,
-                    filter,
-                })
+                self.aggregate(function, func, expr)
+            }
+            Called::JsonAggregate(aggregate) => {
+                let (each, whole) = match aggregate {
+                    JsonAggregate::Array => (JsonFunction::OrNull, JsonFunction::Aggregated),
+                    JsonAggregate::Object => {
+                        (JsonFunction::BuildArray, JsonFunction::AggregatedPairs)
+                    }
+                };
+                let values = args.into_iter().map(|argument| match argument {
+                    Argument::Value(value) => Ok(value),
+                    Argument::Star => Err(refused()),
+                });
+                let values = values.collect::<Result<Vec<_>, _>>()?;
+                if values.len() != aggregate.arguments() {
+                    return Err(refused());
+                }
+                let each = Box::new(Expr::new(json(each, values)));
+                let all = self.aggregate(function, AggregateFunc::Collect, Some(each))?;
+                Ok(json(whole, vec![Expr::new(all)]))
             }
             Called::Scalar(scalar) => {
                 if function.filter.is_some()
@@ -450,11 +485,32 @@ impl<'a> Scope<'a> {
             }
         }
     }
+
+    /// `func` of `expr`, over the rows and the values that `function` says.
+    fn aggregate(
+        self,
+        function: &sql::Function,
+        func: AggregateFunc,
+        expr: Option<Box<Expr>>,
+    ) -> Result<ExprKind, SqlError> {
+        let filter = function.filter.as_deref();
+        Ok(ExprKind::Aggregate {
+            func,
+            expr,
+            expr2: None,
+            distinct: matches!(function.duplicates, sql::Duplicates::Distinct),
+            order_by: None,
+            filter: filter.map(|filter| self.boxed(filter)).transpose()?,
+        })
+    }
 }
 
 /// Whether the function called `name` (already folded) is an aggregate.
 pub(crate) fn is_aggregate(name: &str) -> bool {
-    matches!(Called::named(name), Some(Called::Aggregate(_)))
+    matches!(
+        Called::named(name),
+        Some(Called::Aggregate(_) | Called::JsonAggregate(_))
+    )
 }
 
 /// One argument of a call, lowered.
@@ -470,8 +526,29 @@ enum Argument {
 enum Called {
     /// An aggregate.
     Aggregate(AggregateFunc),
+    /// An aggregate that makes a JSON document.
+    JsonAggregate(JsonAggregate),
     /// A scalar function.
     Scalar(Scalar),
+}
+
+/// An aggregate that makes a JSON document of what it collects.
+#[derive(Clone, Copy)]
+enum JsonAggregate {
+    /// `jsonb_agg(value)`
+    Array,
+    /// `jsonb_object_agg(key, value)`
+    Object,
+}
+
+impl JsonAggregate {
+    /// How many arguments it takes.
+    const fn arguments(self) -> usize {
+        match self {
+            Self::Array => 1,
+            Self::Object => 2,
+        }
+    }
 }
 
 /// A scalar function GQL has under the same name.
@@ -491,6 +568,8 @@ enum Scalar {
     Unary(fn(Box<Expr>) -> ExprKind),
     /// A function of two numbers.
     Binary(fn(Box<Expr>, Box<Expr>) -> ExprKind),
+    /// A function of JSON documents.
+    Json(JsonFunction),
 }
 
 impl Called {
@@ -540,7 +619,9 @@ impl Called {
             "log10" => Self::Scalar(Scalar::Unary(ExprKind::Log10)),
             "mod" => Self::Scalar(Scalar::Binary(ExprKind::Mod)),
             "power" | "pow" => Self::Scalar(Scalar::Binary(ExprKind::Power)),
-            _ => return None,
+            "jsonb_agg" | "json_agg" => Self::JsonAggregate(JsonAggregate::Array),
+            "jsonb_object_agg" | "json_object_agg" => Self::JsonAggregate(JsonAggregate::Object),
+            name => Self::Scalar(Scalar::Json(JsonFunction::named(name)?)),
         })
     }
 }
@@ -552,6 +633,7 @@ impl Scalar {
             Self::Coalesce if !values.is_empty() => Some(ExprKind::Coalesce(values)),
             Self::Said(say) => values.is_empty().then(say),
             Self::Coalesce => None,
+            Self::Json(function) => Some(json(function, values)),
             Self::Upper | Self::Lower | Self::NullIf | Self::Unary(_) | Self::Binary(_) => {
                 let mut values = values.into_iter();
                 let first = Box::new(values.next()?);
@@ -568,6 +650,62 @@ impl Scalar {
                 }
             }
         }
+    }
+}
+
+/// `function` of `arguments`, of which a quoted literal is a list of texts, `{a,b}`, where only
+/// that is wanted.
+fn json(function: JsonFunction, arguments: Vec<Expr>) -> ExprKind {
+    let takes_texts = matches!(
+        function,
+        JsonFunction::ExistsAny
+            | JsonFunction::ExistsAll
+            | JsonFunction::DeletePath
+            | JsonFunction::Set
+    );
+    let arguments = arguments.into_iter().enumerate();
+    let args = arguments.map(|(place, argument)| {
+        if place == 1 && takes_texts {
+            literal::said(argument, &texts())
+        } else {
+            argument
+        }
+    });
+    ExprKind::FunctionCall {
+        name: ObjectName::simple(function.name()),
+        args: args.collect(),
+        distinct: false,
+    }
+}
+
+/// The type of what `function` gives.
+fn result(function: JsonFunction) -> ValueType {
+    match function.result() {
+        JsonResult::Document => ValueType::Json,
+        JsonResult::Text => text(),
+        JsonResult::Truth => ValueType::Bool {
+            keyword: Keyword::new("BOOL"),
+        },
+        JsonResult::Count => ValueType::Int32 {
+            keyword: Keyword::new("INT32"),
+        },
+    }
+}
+
+/// `text`
+const fn text() -> ValueType {
+    ValueType::String {
+        min_length: None,
+        max_length: None,
+    }
+}
+
+/// `text[]`
+fn texts() -> ValueType {
+    ValueType::List {
+        keyword: Keyword::new("LIST"),
+        element_type: Box::new(text()),
+        max_length: None,
     }
 }
 
@@ -651,11 +789,7 @@ fn said(kind: ExprKind, target: ValueType) -> ExprKind {
 
 /// What the host says of `setting`.
 fn setting(setting: Setting) -> ExprKind {
-    let text = ValueType::String {
-        min_length: None,
-        max_length: None,
-    };
-    said(ExprKind::Parameter(setting.parameter().to_owned()), text)
+    said(ExprKind::Parameter(setting.parameter().to_owned()), text())
 }
 
 /// `TIMESTAMP WITH TIME ZONE`

@@ -1367,6 +1367,7 @@ impl PropertySchema for Events {
             ("tags", "LIST<INT32>"),
             ("name", "VARCHAR(3)"),
             ("raw", "BYTES"),
+            ("doc", "JSON"),
         ];
         let columns = columns.map(|(name, declared)| {
             let declared = leaph_gql::parser::parse_value_type(declared).unwrap();
@@ -1385,6 +1386,85 @@ impl PropertySchema for Events {
 
     fn edge_labels(&self) -> Vec<String> {
         Vec::new()
+    }
+}
+
+#[test]
+fn the_operators_of_documents_are_their_functions() {
+    for (operator, function) in [
+        ("doc -> 'a'", "jsonb_object_field(doc, 'a')"),
+        ("doc -> 0", "json_array_element(doc, 0)"),
+        ("doc ->> 'a'", "jsonb_object_field_text(doc, 'a')"),
+        ("doc ?| '{a,b}'", "jsonb_exists_any(doc, '{a,b}')"),
+        ("doc #> $1", "jsonb_extract_path(doc, $1)"),
+        ("doc #>> $1", "jsonb_extract_path_text(doc, $1)"),
+        ("doc @> $1", "jsonb_contains(doc, $1)"),
+        ("$1 <@ doc", "jsonb_contained($1, doc)"),
+        ("doc ? 'a'", "jsonb_exists(doc, 'a')"),
+        ("doc ?& '{a}'", "jsonb_exists_all(doc, '{a}')"),
+        ("doc #- '{a}'", "jsonb_delete_path(doc, '{a}')"),
+        ("doc || '[1]'", "doc || '[1]'::jsonb"),
+        ("'[1]' || (doc -> 'a')", "'[1]'::json || (doc -> 'a')"),
+        (
+            "doc -> 'a' -> 'b' ->> 'c'",
+            "jsonb_object_field_text(jsonb_object_field(doc -> 'a', 'b'), 'c')",
+        ),
+        ("doc -> 'a' = '1'", "doc -> 'a' = '1'::jsonb"),
+        (
+            "doc ->> 'a' = '1' AND doc ? 'b'",
+            "jsonb_object_field_text(doc, 'a') = '1' AND jsonb_exists(doc, 'b')",
+        ),
+        (
+            "jsonb_array_length(doc) IN ('1')",
+            "jsonb_array_length(doc) IN ('1'::int4)",
+        ),
+        ("doc - 'a' = '{}'", "doc - 'a' = '{}'::jsonb"),
+        ("doc = jsonb '{\"a\": 1}'", "doc = '{\"a\": 1}'::jsonb"),
+    ] {
+        let plan = |value: &str| {
+            let sql = format!("SELECT {value} AS value FROM event");
+            let gql = leaph_sql::to_gql(&sql, &Events).unwrap();
+            format!("{gql:?}")
+        };
+        assert_eq!(plan(operator), plan(function), "{operator}");
+    }
+    for path in [
+        "doc #> '{a,0}'",
+        "doc #>> '{a,0}'",
+        "doc #- '{a,0}'",
+        "doc ?| '{a,0}'",
+        "doc ?& '{a,0}'",
+        "jsonb_set(doc, '{a,0}', '1')",
+    ] {
+        let sql = format!("SELECT {path} AS value FROM event");
+        let gql = leaph_sql::to_gql(&sql, &Events).unwrap();
+        assert!(format!("{gql:?}").contains("List(len=2)"), "{path}");
+    }
+}
+
+#[test]
+fn documents_are_made_of_many_rows() {
+    let sql = "SELECT name, jsonb_agg(DISTINCT day) AS days, json_object_agg(name, cost)
+        FILTER (WHERE cost > 1) AS costs FROM event GROUP BY name";
+    let gql = format!("{:?}", leaph_sql::to_gql(sql, &Events).unwrap());
+    for written in [
+        "jsonb_agg_finalfn",
+        "jsonb_agg_transfn",
+        "jsonb_object_agg_finalfn",
+        "jsonb_build_array",
+        "Collect",
+        "distinct: true",
+    ] {
+        assert!(gql.contains(written), "{written} in {gql}");
+    }
+    for sql in [
+        "SELECT jsonb_agg(*) FROM event",
+        "SELECT jsonb_agg(name, day) FROM event",
+        "SELECT jsonb_object_agg(name) FROM event",
+        "SELECT jsonb_typeof(DISTINCT doc) FROM event",
+        "SELECT jsonb_none(doc) FROM event",
+    ] {
+        assert!(leaph_sql::to_gql(sql, &Events).is_err(), "{sql}");
     }
 }
 

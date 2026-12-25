@@ -1,6 +1,7 @@
 //! Expression type inference.
 
 use crate::ast::*;
+use crate::json::{JsonFunction, JsonResult};
 use crate::token::Span;
 
 use super::env::{TypeEnv, WarningKind};
@@ -581,6 +582,20 @@ fn infer_function_call(name: &str, env: &TypeEnv<'_>, args: &[Expr]) -> Type {
         Type::Scalar(ValueType::String {
             min_length: None,
             max_length: None,
+        })
+    } else if let Some(function) = JsonFunction::named(&lower) {
+        Type::Scalar(match function.result() {
+            JsonResult::Document => ValueType::Json,
+            JsonResult::Text => ValueType::String {
+                min_length: None,
+                max_length: None,
+            },
+            JsonResult::Truth => ValueType::Bool {
+                keyword: Keyword::new("BOOL"),
+            },
+            JsonResult::Count => ValueType::Int32 {
+                keyword: Keyword::new("INT32"),
+            },
         })
     } else {
         infer_cypher_function(&lower, env, args)
