@@ -2307,3 +2307,81 @@ fn refuses_cypher_functions_with_the_wrong_arity() {
     );
     assert!(check("RETURN my.head(1, 2) AS s").is_ok());
 }
+
+/// The type of `expression` as `DECIMAL(38, 2)`, `DECIMAL`, or the name of another.
+fn shown_type(expression: &str) -> String {
+    let program = parser::parse(&format!("RETURN {expression} AS value")).expect("parse");
+    let body = (program.transaction_activity.as_ref())
+        .and_then(|transaction| transaction.body.as_ref())
+        .expect("a body");
+    let columns = infer_statement_block_output_types_with_schema(body, &NoSchema);
+    let (_, ty) = columns.into_iter().next().expect("a column");
+    match leaph_gql::type_check::types::scalar_type(&ty) {
+        Some(ValueType::Decimal {
+            precision: Some(precision),
+            scale: Some(scale),
+            ..
+        }) => format!("DECIMAL({precision}, {scale})"),
+        Some(ValueType::Decimal { .. }) => "DECIMAL".to_owned(),
+        Some(ValueType::Int64 { .. }) => "INT64".to_owned(),
+        Some(ValueType::Float64 { .. }) => "FLOAT64".to_owned(),
+        _ => format!("{ty:?}"),
+    }
+}
+
+#[test]
+#[cfg(feature = "decimal")]
+fn a_decimal_result_has_the_digits_of_what_it_is_made_of() {
+    let price = "CAST(1 AS DECIMAL(10, 2))";
+    let rate = "CAST(1 AS DECIMAL(6, 3))";
+    let any = "CAST(1 AS DECIMAL)";
+    for (expression, shown) in [
+        (format!("{price} + {rate}"), "DECIMAL(38, 3)"),
+        (format!("1 - {price}"), "DECIMAL(38, 2)"),
+        (format!("{price} * {rate}"), "DECIMAL(38, 5)"),
+        (format!("{price} * 3"), "DECIMAL(38, 2)"),
+        (format!("{price} * 1.05M"), "DECIMAL(38, 4)"),
+        (format!("{price} + {any}"), "DECIMAL"),
+        (format!("{price} / 3"), "DECIMAL"),
+        ("1 / 3".to_owned(), "DECIMAL"),
+        (format!("{price} * 1.05"), "FLOAT64"),
+        (format!("SUM({price})"), "DECIMAL(38, 2)"),
+        (format!("MAX({price} * 2)"), "DECIMAL(38, 2)"),
+        (format!("AVG({price})"), "DECIMAL"),
+        ("AVG(1)".to_owned(), "DECIMAL"),
+        ("AVG(1.5)".to_owned(), "FLOAT64"),
+        ("PERCENTILE_DISC(1, 0.5)".to_owned(), "INT64"),
+        (format!("MOD({price}, {rate})"), "DECIMAL(38, 3)"),
+        ("MOD(7, 2)".to_owned(), "INT64"),
+        ("MOD(7.5, 2)".to_owned(), "FLOAT64"),
+        (format!("FLOOR({price} * 2)"), "DECIMAL(38, 0)"),
+        (format!("ABS({price} * 2)"), "DECIMAL(38, 2)"),
+        (format!("COALESCE({price}, 0)"), "DECIMAL(38, 2)"),
+        (
+            format!("CASE WHEN true THEN {price} ELSE {rate} END"),
+            "DECIMAL(38, 3)",
+        ),
+        (format!("COALESCE({price}, {any})"), "DECIMAL"),
+        (format!("{price} UNION ALL RETURN {rate}"), "DECIMAL(38, 3)"),
+        (format!("{price} UNION ALL RETURN $rate"), "DECIMAL"),
+    ] {
+        // The name of the first branch's column, which the helper gives to the last.
+        let expression = expression.replace(" UNION", " AS value UNION");
+        assert_eq!(shown_type(&expression), shown, "{expression}");
+    }
+}
+
+#[test]
+#[cfg(feature = "decimal")]
+fn a_parameter_beside_a_decimal_is_not_held_to_its_digits() {
+    use leaph_gql::type_check::{Type, guess_parameter_types_with_schema, types::decimal_vt};
+    let price = "CAST(1 AS DECIMAL(10, 2))";
+    let program = parser::parse(&format!(
+        "MATCH (p) WHERE {price} = $compared RETURN {price} * $reckoned AS value"
+    ))
+    .expect("parse");
+    let types = guess_parameter_types_with_schema(&program, &NoSchema);
+    for name in ["compared", "reckoned"] {
+        assert_eq!(types.get(name), Some(&Type::Scalar(decimal_vt(None))));
+    }
+}

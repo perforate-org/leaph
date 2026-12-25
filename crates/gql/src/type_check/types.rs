@@ -225,11 +225,7 @@ pub fn infer_literal(v: &Value) -> Type {
         #[cfg(feature = "f256")]
         Value::Float256(_) => Type::Scalar(ValueType::Float256),
         #[cfg(feature = "decimal")]
-        Value::Decimal(_) => Type::Scalar(ValueType::Decimal {
-            keyword: Keyword::new("DECIMAL"),
-            precision: None,
-            scale: None,
-        }),
+        Value::Decimal(value) => Type::Scalar(decimal_vt(Some(value.scale().into()))),
         Value::Text(_) => Type::Scalar(ValueType::String {
             min_length: None,
             max_length: None,
@@ -308,10 +304,61 @@ pub fn is_decimal_vt(vt: &ValueType) -> bool {
     matches!(vt, ValueType::Decimal { .. })
 }
 
-/// The one numeric promotion rule for binary arithmetic, shared by `+`, `-`, `*` and `/`.
+/// As many digits as any `DECIMAL` has.
+const DECIMAL_DIGITS: u64 = 38;
+
+/// A decimal whose values have at most `scale` digits after the point, or, without one, of which
+/// that is not known.
+///
+/// The digits after the point of a result's type are those its values are shown with: `2.50` for
+/// a `DECIMAL(10, 2)`, whose value is `2.5`.
+#[must_use]
+pub fn decimal_vt(scale: Option<u64>) -> ValueType {
+    ValueType::Decimal {
+        keyword: Keyword::new("DECIMAL"),
+        precision: scale.map(|_| DECIMAL_DIGITS),
+        scale: scale.map(|scale| scale.min(DECIMAL_DIGITS)),
+    }
+}
+
+/// How many digits after the point the values of a type have at most, where they are integers or
+/// decimals and that is known.
+#[must_use]
+pub fn exact_scale(vt: &ValueType) -> Option<u64> {
+    match vt {
+        // `DECIMAL(10)` is `DECIMAL(10, 0)`, and `DECIMAL` alone says nothing.
+        ValueType::Decimal {
+            precision, scale, ..
+        } => precision.map(|_| scale.unwrap_or(0)),
+        vt => is_integer_vt(vt).then_some(0),
+    }
+}
+
+/// A decimal of as many digits after the point as any of `types`, if each is a decimal or an
+/// integer and one is a decimal.
+#[must_use]
+pub fn exact_union(types: &[Type]) -> Option<Type> {
+    let scalars: Vec<_> = types.iter().map(scalar_type).collect::<Option<_>>()?;
+    let is_decimal = scalars.iter().copied().any(is_decimal_vt)
+        && (scalars.iter()).all(|vt| is_decimal_vt(vt) || is_integer_vt(vt));
+    if !is_decimal {
+        return None;
+    }
+    let scales: Option<Vec<_>> = scalars.into_iter().map(exact_scale).collect();
+    let union = Type::Scalar(decimal_vt(scales.and_then(|all| all.into_iter().max())));
+    let is_never_null = types.iter().all(|ty| matches!(ty, Type::NonNull(_)));
+    Some(if is_never_null {
+        ensure_nonnull(union)
+    } else {
+        union
+    })
+}
+
+/// The one numeric promotion rule for binary arithmetic, shared by `+`, `-`, `*`, `/` and `MOD`.
 ///
 /// Integer + integer keeps an integer wide enough for both operands; decimal with any
-/// integer stays decimal; a binary float (with integer, decimal or float) produces Float64.
+/// integer stays decimal, with as many digits after the point as either has; a binary float
+/// (with integer, decimal or float) produces Float64.
 #[must_use]
 pub fn numeric_promotion(a: &ValueType, b: &ValueType) -> Option<ValueType> {
     if !is_numeric_vt(a) || !is_numeric_vt(b) {
@@ -323,11 +370,8 @@ pub fn numeric_promotion(a: &ValueType, b: &ValueType) -> Option<ValueType> {
                 keyword: Keyword::new("FLOAT64"),
             });
         }
-        return Some(ValueType::Decimal {
-            keyword: Keyword::new("DECIMAL"),
-            precision: None,
-            scale: None,
-        });
+        let scales = exact_scale(a).zip(exact_scale(b));
+        return Some(decimal_vt(scales.map(|(a, b)| a.max(b))));
     }
     if is_float_vt(a) || is_float_vt(b) {
         return Some(ValueType::Float64 {
@@ -528,7 +572,7 @@ pub fn flatten_union(t: &Type) -> Vec<&Type> {
 /// Build a union type, collapsing identical types and handling Never/Unknown.
 ///
 /// NULL is of every type that is not declared `NOT NULL`, so beside others it only takes that
-/// away from them.
+/// away from them. Decimals and integers together are decimals.
 pub fn make_union(types: Vec<Type>) -> Type {
     let mut types: Vec<Type> = types.into_iter().filter(|t| !is_never(t)).collect();
     if types.iter().any(is_null) && !types.iter().all(is_null) {
@@ -544,6 +588,9 @@ pub fn make_union(types: Vec<Type>) -> Type {
     }
     if types.iter().any(is_unknown) {
         return Type::Unknown;
+    }
+    if let Some(decimal) = exact_union(&types) {
+        return decimal;
     }
     Type::Union(types)
 }

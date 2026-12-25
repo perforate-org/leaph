@@ -244,10 +244,16 @@ pub(crate) fn infer_expr(env: &TypeEnv<'_>, expr: &Expr) -> Type {
 
         // Numeric functions
         ExprKind::Abs(inner) => infer_expr(env, inner),
-        ExprKind::Mod(_, _) => Type::Scalar(ValueType::Int64 {
-            keyword: Keyword::new("INT64"),
-        }),
-        ExprKind::Floor(inner) | ExprKind::Ceil(inner) => infer_expr(env, inner),
+        ExprKind::Mod(left, right) => {
+            let (left, right) = (infer_expr(env, left), infer_expr(env, right));
+            let promoted = scalar_type(&left)
+                .zip(scalar_type(&right))
+                .and_then(|(left, right)| numeric_promotion(left, right));
+            promoted.map_or(Type::Unknown, Type::Scalar)
+        }
+        ExprKind::Floor(inner) | ExprKind::Ceil(inner) => {
+            with_scale(infer_expr(env, inner), Some(0))
+        }
         ExprKind::Sqrt(_)
         | ExprKind::Exp(_)
         | ExprKind::Ln(_)
@@ -278,8 +284,22 @@ pub(crate) fn infer_expr(env: &TypeEnv<'_>, expr: &Expr) -> Type {
             keyword: Keyword::new("INT64"),
         }),
         #[cfg(feature = "sql-compat")]
-        ExprKind::Truncate { expr: inner, .. } | ExprKind::Round { expr: inner, .. } => {
-            infer_expr(env, inner)
+        ExprKind::Truncate {
+            expr: inner,
+            places,
+        }
+        | ExprKind::Round {
+            expr: inner,
+            places,
+        } => {
+            let scale = match places.as_deref().map(|places| &places.kind) {
+                None => Some(0),
+                Some(ExprKind::Literal(crate::Value::Int64(places))) => {
+                    Some(u64::try_from(*places).unwrap_or(0))
+                }
+                Some(_) => None,
+            };
+            with_scale(infer_expr(env, inner), scale)
         }
 
         // Path/graph element functions
@@ -435,6 +455,15 @@ fn declared_type(value_type: &ValueType, required: bool) -> Type {
     }
 }
 
+/// `ty`, with `scale` digits after the point if it is a decimal.
+pub(super) fn with_scale(ty: Type, scale: Option<u64>) -> Type {
+    match ty {
+        Type::Scalar(vt) if is_decimal_vt(&vt) => Type::Scalar(decimal_vt(scale)),
+        Type::NonNull(inner) => Type::NonNull(Box::new(with_scale(*inner, scale))),
+        ty => ty,
+    }
+}
+
 // ── Binary operations ──
 
 fn infer_binary_op(env: &TypeEnv<'_>, op: BinaryOp, left: &Expr, right: &Expr) -> Type {
@@ -447,19 +476,23 @@ fn infer_binary_op(env: &TypeEnv<'_>, op: BinaryOp, left: &Expr, right: &Expr) -
     if is_unknown(&lt) || is_unknown(&rt) {
         return Type::Unknown;
     }
+    let (lt, rt) = (unwrap_nonnull(&lt), unwrap_nonnull(&rt));
 
     match op {
-        BinaryOp::Add => infer_add(&lt, &rt),
-        BinaryOp::Sub => infer_sub(&lt, &rt),
-        BinaryOp::Mul => infer_mul_div(&lt, &rt),
-        BinaryOp::Div => match infer_mul_div(&lt, &rt) {
-            // Whole numbers divide to an exact one that need not be whole.
-            Type::Scalar(quotient) if is_integer_vt(&quotient) => {
-                Type::Scalar(ValueType::Decimal {
-                    keyword: Keyword::new("DECIMAL"),
-                    precision: None,
-                    scale: None,
-                })
+        BinaryOp::Add => infer_add(lt, rt),
+        BinaryOp::Sub => infer_sub(lt, rt),
+        BinaryOp::Mul => match (infer_mul_div(lt, rt), scalar_type(lt), scalar_type(rt)) {
+            // The digits after the points of both add up.
+            (Type::Scalar(product), Some(a), Some(b)) if is_decimal_vt(&product) => {
+                let scales = exact_scale(a).zip(exact_scale(b));
+                Type::Scalar(decimal_vt(scales.map(|(a, b)| a.saturating_add(b))))
+            }
+            (product, _, _) => product,
+        },
+        BinaryOp::Div => match infer_mul_div(lt, rt) {
+            // Exact numbers divide to one of as many digits as it takes.
+            Type::Scalar(quotient) if is_integer_vt(&quotient) || is_decimal_vt(&quotient) => {
+                Type::Scalar(decimal_vt(None))
             }
             quotient => quotient,
         },
@@ -535,18 +568,14 @@ fn infer_aggregate(env: &TypeEnv<'_>, func: AggregateFunc, arg: Option<&Expr>) -
         }),
         AggregateFunc::Sum => {
             let inner = arg.map_or(Type::Unknown, |e| infer_expr(env, e));
-            match &inner {
+            match unwrap_nonnull(&inner) {
                 Type::Scalar(vt) if is_unsigned_vt(vt) => Type::Scalar(ValueType::Uint64 {
                     keyword: Keyword::new("UINT64"),
                 }),
                 Type::Scalar(vt) if is_integer_vt(vt) => Type::Scalar(ValueType::Int64 {
                     keyword: Keyword::new("INT64"),
                 }),
-                Type::Scalar(vt) if is_decimal_vt(vt) => Type::Scalar(ValueType::Decimal {
-                    keyword: Keyword::new("DECIMAL"),
-                    precision: None,
-                    scale: None,
-                }),
+                Type::Scalar(vt) if is_decimal_vt(vt) => Type::Scalar(decimal_vt(exact_scale(vt))),
                 Type::Scalar(vt) if is_float_vt(vt) => Type::Scalar(ValueType::Float64 {
                     keyword: Keyword::new("FLOAT64"),
                 }),
@@ -556,11 +585,26 @@ fn infer_aggregate(env: &TypeEnv<'_>, func: AggregateFunc, arg: Option<&Expr>) -
         AggregateFunc::Min | AggregateFunc::Max => {
             arg.map_or(Type::Unknown, |e| infer_expr(env, e))
         }
-        AggregateFunc::Avg | AggregateFunc::PercentileCont | AggregateFunc::PercentileDisc => {
-            Type::Scalar(ValueType::Float64 {
-                keyword: Keyword::new("FLOAT64"),
-            })
+        AggregateFunc::Avg => {
+            let inner = arg.map_or(Type::Unknown, |e| infer_expr(env, e));
+            match scalar_type(&inner) {
+                Some(vt) if is_integer_vt(vt) || is_decimal_vt(vt) => {
+                    Type::Scalar(decimal_vt(None))
+                }
+                Some(vt) if is_float_vt(vt) => Type::Scalar(ValueType::Float64 {
+                    keyword: Keyword::new("FLOAT64"),
+                }),
+                Some(vt) if is_duration_vt(vt) => Type::Scalar(ValueType::Duration),
+                _ => Type::Unknown,
+            }
         }
+        // One of the values.
+        AggregateFunc::PercentileDisc => {
+            strip_nonnull(arg.map_or(Type::Unknown, |e| infer_expr(env, e)))
+        }
+        AggregateFunc::PercentileCont => Type::Scalar(ValueType::Float64 {
+            keyword: Keyword::new("FLOAT64"),
+        }),
         AggregateFunc::Collect => {
             let elem = arg.map_or(Type::Unknown, |e| infer_expr(env, e));
             Type::TypedList(Box::new(elem))
