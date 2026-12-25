@@ -9,6 +9,7 @@
 #[cfg(feature = "gleaph")]
 pub mod dialect;
 pub mod json;
+pub mod postgres;
 
 /// GQL reserved keywords (ISO/IEC 39075 §21.3).
 ///

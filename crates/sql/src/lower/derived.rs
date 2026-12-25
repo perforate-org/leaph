@@ -1,0 +1,267 @@
+//! The tables that a statement makes for itself: queries, `VALUES` and functions in its `FROM`.
+
+use leaph_gql::ast::{
+    CompositeQueryExpr, Expr, ExprKind, ForOrdinality, ForStatement, LetBinding, LetStatement,
+    SetOp, SetQuantifier, SimpleQueryStatement,
+};
+use leaph_gql::postgres::PostgresFunction;
+use leaph_gql::token::Span;
+
+use super::expr::Scope;
+use super::function::call;
+use super::shown::Shown;
+use super::table::{Column, Naming, Presence, Table};
+use super::{Called, Heading, Nest, query_in, returning, variable};
+use crate::error::SqlError;
+use crate::syntax::ast as sql;
+
+/// The rows of a table, by the statement that binds each, and what reads its columns.
+type Bound = (SimpleQueryStatement, Vec<Column>);
+
+/// The table of the `rows` that `table` derives, the first of whose columns are called `columns`.
+/// They are made of the tables `before` it as far as `reach` says.
+pub(super) fn table(
+    table: &sql::TableRef,
+    (rows, reach, columns): (&sql::DerivedRows, sql::Reach, &[sql::Name]),
+    nest: Nest<'_>,
+    before: &[Table],
+) -> Result<Table, SqlError> {
+    let mut rows = rows;
+    let mut named = Vec::new();
+    while let Some((inner, columns)) = only_table(rows) {
+        rows = inner;
+        named.push(columns);
+    }
+    named.reverse();
+    named.push(columns);
+    let n = nest.tally.take();
+    let beside = Scope::nested(before, nest.outer);
+    let nest = Nest {
+        outer: match reach {
+            sql::Reach::Alone => nest.outer,
+            sql::Reach::Lateral => Some(&beside),
+        },
+        naming: Naming::Fresh(n),
+        ..nest
+    };
+    let mut name = table.alias.clone();
+    let (bound, mut reads) = match rows {
+        sql::DerivedRows::Query(query) => of_query(query, &[], nest, n)?,
+        sql::DerivedRows::Combined(first, rest) => of_query(first, rest, nest, n)?,
+        sql::DerivedRows::Values(rows) => of_values(rows, nest, n)?,
+        sql::DerivedRows::Functions(functions, ordinality) => {
+            let rows = of_functions(functions, *ordinality, (nest, name.as_ref()), n)?;
+            let called = functions.first().map(|function| function.name.clone());
+            name = name.or(called);
+            rows
+        }
+    };
+    for columns in named {
+        if columns.len() > reads.len() {
+            return Err(SqlError::ColumnNames {
+                columns: reads.len(),
+                names: columns.len(),
+            });
+        }
+        for (column, name) in reads.iter_mut().zip(columns) {
+            column.name.clone_from(&name.folded);
+        }
+    }
+    let name = name.unwrap_or_else(|| format!("__d{n}"));
+    Ok(Table::derived(name, bound, reads))
+}
+
+/// The rows that `rows` are, and what the first of their columns are called, where they are
+/// `SELECT * FROM (…)` and no more, as `VALUES` and `UNION` are read. The column of a function is
+/// called what its table is, and so is left there.
+fn only_table(rows: &sql::DerivedRows) -> Option<(&sql::DerivedRows, &[sql::Name])> {
+    let sql::DerivedRows::Query(query) = rows else {
+        return None;
+    };
+    let ([sql::SelectItem::Star], [from]) = (query.items.as_slice(), query.from.as_slice()) else {
+        return None;
+    };
+    let is_whole = from.joins.is_empty()
+        && query.filter.is_none()
+        && query.order_by.is_empty()
+        && query.limit.is_none()
+        && query.offset.is_none()
+        && query.group_by.is_empty()
+        && query.having.is_none()
+        && query.distinct_on.is_empty()
+        && !matches!(query.quantifier, SetQuantifier::Distinct);
+    let sql::TableSource::Derived { rows, columns, .. } = &from.first.source else {
+        return None;
+    };
+    let is_function = matches!(rows, sql::DerivedRows::Functions(..));
+    (is_whole && !is_function).then_some((rows, columns.as_slice()))
+}
+
+/// The call that binds the rows of `query`, which an `INSERT` adds, and its columns.
+pub(super) fn of_insert(query: &sql::Query, nest: Nest<'_>) -> Result<Bound, SqlError> {
+    let n = nest.tally.take();
+    let naming = Naming::Fresh(n);
+    of_query(query, &[], Nest { naming, ..nest }, n)
+}
+
+/// The call that binds the rows of `first` and of each query that is put to it, number `n` of the
+/// subqueries, and its columns.
+fn of_query(
+    first: &sql::Query,
+    rest: &[(SetOp, sql::Query)],
+    nest: Nest<'_>,
+    n: usize,
+) -> Result<Bound, SqlError> {
+    let prefix = format!("__d{n}_");
+    let (first, headings) = query_in(first, nest, Called::Numbered(prefix.clone()))?;
+    let mut all = CompositeQueryExpr {
+        span: Span::DUMMY,
+        left: first.left,
+        rest: Vec::with_capacity(rest.len()),
+    };
+    for (operator, query) in rest {
+        let (query, others) = query_in(query, nest, Called::Numbered(prefix.clone()))?;
+        if others.len() != headings.len() {
+            return Err(SqlError::InsertArity {
+                columns: headings.len(),
+                values: others.len(),
+            });
+        }
+        all.rest.push((*operator, query.left));
+    }
+    let columns = headings.into_iter().enumerate();
+    let columns = columns.map(|(index, Heading { name, shown })| Column {
+        name,
+        read: variable(format!("{prefix}{index}")),
+        shown,
+    });
+    Ok((super::call(all, Presence::Required), columns.collect()))
+}
+
+/// The statement that binds each of `rows` of `VALUES`, number `n` of the subqueries, and their
+/// columns.
+fn of_values(rows: &[Vec<sql::Expr>], nest: Nest<'_>, n: usize) -> Result<Bound, SqlError> {
+    let scope = Scope::nested(&[], nest.outer);
+    let width = rows.first().map_or(0, Vec::len);
+    let row = format!("__d{n}");
+    let field = |index: usize| format!("column{}", index.saturating_add(1));
+    let mut entries = Vec::with_capacity(rows.len());
+    for values in rows {
+        if values.len() != width {
+            return Err(SqlError::InsertArity {
+                columns: width,
+                values: values.len(),
+            });
+        }
+        let values = values.iter().enumerate();
+        let fields = values.map(|(index, value)| Ok((field(index), scope.expr(value)?)));
+        let fields = fields.collect::<Result<_, SqlError>>()?;
+        entries.push(Expr::new(ExprKind::RecordLiteral(fields)));
+    }
+    let columns = (0..width).map(|index| Column {
+        name: field(index),
+        read: Expr::new(ExprKind::PropertyAccess {
+            expr: Box::new(variable(row.clone())),
+            property: field(index),
+        }),
+        shown: Shown::Plain,
+    });
+    let columns = columns.collect();
+    Ok((returning::each(row, entries), columns))
+}
+
+/// The statement that binds what `functions` give side by side, number `n` of the subqueries, and
+/// its columns: one for each, by the `alias` of the table where there is but one, and then that
+/// of `WITH ORDINALITY`.
+fn of_functions(
+    functions: &[sql::Function],
+    ordinality: sql::Ordinality,
+    (nest, alias): (Nest<'_>, Option<&String>),
+    n: usize,
+) -> Result<Bound, SqlError> {
+    let scope = Scope::nested(&[], nest.outer);
+    let mut arrays = Vec::with_capacity(functions.len());
+    let mut columns = Vec::with_capacity(functions.len().saturating_add(1));
+    for function in functions {
+        let (array, shown) = if let Some(array) = scope.several(function, function.at)? {
+            (array, Shown::Plain)
+        } else {
+            let (value, shown) = scope.alone(function)?;
+            (Expr::new(ExprKind::ListLiteral(vec![value])), shown)
+        };
+        arrays.push(array);
+        columns.push((function.name.clone(), shown));
+    }
+    if let (Some(alias), [(name, _)]) = (alias, columns.as_mut_slice()) {
+        name.clone_from(alias);
+    }
+    let (mut rows, reads) = side_by_side(n, arrays);
+    let columns = columns.into_iter().zip(reads);
+    let columns = columns.map(|((name, shown), read)| Column { name, read, shown });
+    let mut columns: Vec<_> = columns.collect();
+    if matches!(ordinality, sql::Ordinality::Numbered) {
+        let number = format!("__o{n}");
+        columns.push(Column {
+            name: String::from("ordinality"),
+            read: variable(number.clone()),
+            shown: Shown::Plain,
+        });
+        rows.ordinality = Some(ForOrdinality {
+            span: Span::DUMMY,
+            offset_keyword: false,
+            variable: number,
+        });
+    }
+    Ok((SimpleQueryStatement::For(rows), columns))
+}
+
+/// The statement that gives a row for each entry of `arrays`, which are side by side, by number
+/// `n` of the subqueries; and what reads the entry of each.
+fn side_by_side(n: usize, arrays: Vec<Expr>) -> (ForStatement, Vec<Expr>) {
+    let row = format!("__d{n}");
+    let (list, reads) = match <[Expr; 1]>::try_from(arrays) {
+        Ok([array]) => (array, vec![variable(row.clone())]),
+        Err(arrays) => {
+            let places = (1_i64..).take(arrays.len()).map(|place| {
+                let place = Expr::new(ExprKind::Literal(place.into()));
+                let entry = PostgresFunction::Element.name();
+                Expr::new(call(entry, vec![variable(row.clone()), place]))
+            });
+            let reads = places.collect();
+            let zipped = call(PostgresFunction::Zipped.name(), arrays);
+            (Expr::new(zipped), reads)
+        }
+    };
+    let rows = ForStatement {
+        span: Span::DUMMY,
+        variable: row,
+        list,
+        ordinality: None,
+    };
+    (rows, reads)
+}
+
+/// The statements that give a row for each entry of `arrays` and bind each of them to what
+/// [`bound_as`] says.
+pub(super) fn bound(n: usize, arrays: Vec<Expr>) -> [SimpleQueryStatement; 2] {
+    let (rows, reads) = side_by_side(n, arrays);
+    let bindings = reads.into_iter().enumerate();
+    let bindings = bindings.map(|(place, value)| LetBinding {
+        span: Span::DUMMY,
+        variable: bound_as(n, place),
+        value,
+    });
+    let entries = LetStatement {
+        span: Span::DUMMY,
+        bindings: bindings.collect(),
+    };
+    [
+        SimpleQueryStatement::For(rows),
+        SimpleQueryStatement::Let(entries),
+    ]
+}
+
+/// The variable of the entry of the array at `place`, from 0, in a row of number `n`.
+pub(super) fn bound_as(n: usize, place: usize) -> String {
+    format!("__d{n}_{place}")
+}

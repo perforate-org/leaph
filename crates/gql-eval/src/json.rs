@@ -148,7 +148,7 @@ fn part<'a>(whole: JsonRef<'a>, key: &Value) -> Result<Option<JsonRef<'a>>, Expr
 }
 
 /// `value`, if it is an integer of up to 64 bits.
-fn integer(value: &Value) -> Option<i64> {
+pub(crate) fn integer(value: &Value) -> Option<i64> {
     match *value {
         Value::Int8(value) => Some(value.into()),
         Value::Int16(value) => Some(value.into()),

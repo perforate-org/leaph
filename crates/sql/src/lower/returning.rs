@@ -43,10 +43,11 @@ impl Returning {
         if items.is_empty() {
             return Ok(Self::Nothing(rows));
         }
-        let selected = Selected::lower(items, Scope::new(std::slice::from_ref(table)))?;
+        let mut selected = Selected::lower(items, Scope::new(std::slice::from_ref(table)))?;
         if selected.has_aggregate() {
             return Err(SqlError::unsupported(Construct::Function, changed.at));
         }
+        selected.show();
         Ok(Self::Columns(selected))
     }
 
@@ -83,7 +84,9 @@ impl Returning {
         let Self::Columns(selected) = self else {
             return (None, Vec::new());
         };
-        (Some(returning_items(selected.items)), selected.names)
+        let names = selected.names.into_iter().map(|heading| heading.name);
+        let names = names.collect();
+        (Some(returning_items(selected.items)), names)
     }
 }
 

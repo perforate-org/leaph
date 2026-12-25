@@ -1,18 +1,17 @@
 //! SQL value expressions as GQL expressions.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{
-    AggregateFunc, BinaryOp, CmpOp, Expr, ExprKind, Keyword, ObjectName, ValueType, WhenClause,
-};
-use leaph_gql::json::{JsonFunction, JsonResult};
+use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
+use leaph_gql::json::JsonFunction;
+use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_temporal_vt;
 
+use super::function::{call, json, result, texts, type_given};
 use super::subquery::Subqueries;
-use super::table::Table;
+use super::table::{Column, Table};
 use crate::error::{Construct, SqlError};
 use crate::literal;
-use crate::session::Setting;
 use crate::syntax::ast as sql;
 
 /// The name of an element of a list in the predicate on it. It is never free in an expression that
@@ -62,12 +61,15 @@ impl<'a> Scope<'a> {
     }
 
     /// The table that `qualifier` names, here or else in an enclosing query.
-    pub(crate) fn table(self, qualifier: String) -> Result<&'a Table, SqlError> {
-        match self.tables.iter().find(|table| table.name() == qualifier) {
+    pub(crate) fn table(self, qualifier: &sql::Qualifier) -> Result<&'a Table, SqlError> {
+        let mut tables = self.tables.iter();
+        match tables.find(|table| table.is_named(qualifier)) {
             Some(table) => Ok(table),
             None => match self.outer {
                 Some(outer) => outer.table(qualifier),
-                None => Err(SqlError::NoTable { name: qualifier }),
+                None => Err(SqlError::NoTable {
+                    name: qualifier.table.clone(),
+                }),
             },
         }
     }
@@ -77,18 +79,24 @@ impl<'a> Scope<'a> {
     /// name as the table spells it.
     pub(crate) fn column(
         self,
-        table: Option<&String>,
+        table: Option<&sql::Qualifier>,
         column: &sql::Name,
     ) -> Result<(Expr, String), SqlError> {
         self.owner(table, column)?.column(column)
     }
 
     /// The table that [`Scope::column`] reads `column` from.
-    fn owner(self, table: Option<&String>, column: &sql::Name) -> Result<&'a Table, SqlError> {
+    pub(super) fn owner(
+        self,
+        table: Option<&sql::Qualifier>,
+        column: &sql::Name,
+    ) -> Result<&'a Table, SqlError> {
         if let Some(table) = table {
-            return self.table(table.clone());
+            return self.table(table);
         }
-        let mut candidates = self.tables.iter().filter(|table| table.may_have(column));
+        let mut candidates = self.tables.iter().filter(|table| {
+            table.may_have(column) && !table.merged().iter().any(|merged| column.names(merged))
+        });
         match (candidates.next(), candidates.next()) {
             (Some(table), None) => Ok(table),
             (Some(_), Some(_)) => Err(SqlError::AmbiguousColumn(column.written.clone())),
@@ -107,8 +115,33 @@ impl<'a> Scope<'a> {
         }
     }
 
+    /// Every column of the tables, those that `USING` has made one first and once.
+    pub(crate) fn all_columns(self) -> Result<Vec<Column>, SqlError> {
+        let mut first: Vec<Column> = Vec::new();
+        let mut rest = Vec::new();
+        let merged = || self.tables.iter().flat_map(Table::merged);
+        for table in self.tables {
+            for column in table.all_columns()? {
+                let is_it = |name: &String| name.eq_ignore_ascii_case(&column.name);
+                if table.merged().iter().any(is_it) {
+                    continue;
+                }
+                if merged().any(is_it) {
+                    first.push(column);
+                } else {
+                    rest.push(column);
+                }
+            }
+        }
+        first.sort_by_key(|column| {
+            merged().position(|name| name.eq_ignore_ascii_case(&column.name))
+        });
+        first.extend(rest);
+        Ok(first)
+    }
+
     /// Where the subquery at `at` is lowered.
-    fn subqueries(self, at: &sql::Expr) -> Result<&'a Subqueries<'a>, SqlError> {
+    pub(super) fn subqueries(self, at: &sql::Expr) -> Result<&'a Subqueries<'a>, SqlError> {
         self.subqueries
             .ok_or_else(|| SqlError::unsupported(Construct::Subquery, at.at))
     }
@@ -189,10 +222,8 @@ impl<'a> Scope<'a> {
                 whens,
                 otherwise,
             } => self.case(operand.as_deref(), whens, otherwise.as_deref())?,
-            sql::ExprKind::Cast(inner, target) => ExprKind::Cast {
-                expr: self.boxed(inner)?,
-                target: target.clone(),
-            },
+            sql::ExprKind::Cast(inner, target) => self.cast(inner, target, sql.at)?,
+            sql::ExprKind::Element(array, place) => self.element(array, place)?,
             sql::ExprKind::Exists(query) => self.subqueries(sql)?.exists(query, self)?,
             sql::ExprKind::InQuery(value, query, negation) => {
                 let value = self.expr(value)?;
@@ -200,6 +231,7 @@ impl<'a> Scope<'a> {
                     .in_query(value, query, *negation, self)?
             }
             sql::ExprKind::Subquery(query) => self.subqueries(sql)?.scalar(query, self)?,
+            sql::ExprKind::Rows(query) => self.subqueries(sql)?.array(query, self)?,
             #[cfg(feature = "cypher")]
             sql::ExprKind::Quantified {
                 left,
@@ -237,6 +269,15 @@ impl<'a> Scope<'a> {
             sql::Operator::Modulo => both().map(|(left, right)| ExprKind::Mod(left, right)),
             sql::Operator::And => both().map(|(left, right)| ExprKind::And(left, right)),
             sql::Operator::Or => both().map(|(left, right)| ExprKind::Or(left, right)),
+            sql::Operator::Matches(case) => {
+                let function = match case {
+                    sql::LetterCase::Sensitive => PostgresFunction::Matches,
+                    sql::LetterCase::Insensitive => PostgresFunction::MatchesAnyCase,
+                };
+                self.postgres(function, left, right)
+            }
+            sql::Operator::BitAnd => self.postgres(PostgresFunction::BitAnd, left, right),
+            sql::Operator::BitOr => self.postgres(PostgresFunction::BitOr, left, right),
             sql::Operator::Concat => {
                 let left_said = Box::new(self.beside_json(left, right)?);
                 let right_said = Box::new(self.beside_json(right, left)?);
@@ -250,6 +291,17 @@ impl<'a> Scope<'a> {
                 Ok(json(function, vec![self.expr(left)?, right]))
             }
         }
+    }
+
+    /// `function` of `left` and `right`.
+    fn postgres(
+        self,
+        function: PostgresFunction,
+        left: &sql::Expr,
+        right: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
+        let both = vec![self.expr(left)?, self.expr(right)?];
+        Ok(call(function.name(), both))
     }
 
     /// `left op right`, where a date that an interval is added to or taken from is the timestamp
@@ -313,7 +365,7 @@ impl<'a> Scope<'a> {
 
     /// `sql`, which is compared with `other`: a quoted literal is of the type of that.
     fn beside(self, sql: &sql::Expr, other: &sql::Expr) -> Result<Expr, SqlError> {
-        let value = self.expr(sql)?;
+        let value = Self::beside_shown(self.expr(sql)?, self.shown(other));
         Ok(match self.type_of(other) {
             Some(declared) => literal::beside(value, &declared),
             None => value,
@@ -325,12 +377,28 @@ impl<'a> Scope<'a> {
         if self.type_of(other) == Some(ValueType::Json) {
             return self.beside(sql, other);
         }
-        self.expr(sql)
+        Ok(self.shown(sql).of(self.expr(sql)?))
+    }
+
+    /// `array[place]`.
+    fn element(self, array: &sql::Expr, place: &sql::Expr) -> Result<ExprKind, SqlError> {
+        let mut at = self.expr(place)?;
+        if self.is_vector(array) {
+            at = Expr::new(ExprKind::BinaryOp {
+                left: Box::new(at),
+                op: BinaryOp::Add,
+                right: Box::new(Expr::new(ExprKind::Literal(Value::Int64(1)))),
+            });
+        }
+        Ok(call(
+            PostgresFunction::Element.name(),
+            vec![self.expr(array)?, at],
+        ))
     }
 
     /// The type that `sql` says it is of, without whether it may be null: that of a cast, of a
     /// column, or of a date or a time that is so much earlier or later.
-    fn type_of(self, sql: &sql::Expr) -> Option<ValueType> {
+    pub(super) fn type_of(self, sql: &sql::Expr) -> Option<ValueType> {
         #[expect(
             clippy::wildcard_enum_match_arm,
             reason = "what else is computed says no type of its own"
@@ -338,7 +406,7 @@ impl<'a> Scope<'a> {
         match &sql.kind {
             sql::ExprKind::Paren(inner) => self.type_of(inner),
             sql::ExprKind::Literal(Value::Duration(..)) => Some(ValueType::Duration),
-            sql::ExprKind::Cast(_, target) => Some(nullable(target)),
+            sql::ExprKind::Cast(_, target) => Some(nullable(&Self::cast_type(target))),
             sql::ExprKind::Column { table, column } => {
                 let owner = self.owner(table.as_ref(), column).ok()?;
                 owner.type_of(column).map(nullable)
@@ -360,18 +428,11 @@ impl<'a> Scope<'a> {
                 (by == ValueType::Duration && (is_temporal_vt(&when) || when == by))
                     .then(|| moved(when))
             }
-            sql::ExprKind::Function(function) => {
-                let said = match Called::named(&function.name)? {
-                    Called::Scalar(Scalar::Said(say)) => say(),
-                    Called::Scalar(Scalar::Json(function)) => return Some(result(function)),
-                    Called::JsonAggregate(_) => return Some(ValueType::Json),
-                    _ => return None,
-                };
-                match said {
-                    ExprKind::Cast { target, .. } => Some(target),
-                    _ => None,
-                }
-            }
+            sql::ExprKind::Element(array, _) => match self.type_of(array)? {
+                ValueType::List { element_type, .. } => Some(nullable(&element_type)),
+                _ => None,
+            },
+            sql::ExprKind::Function(function) => type_given(&function.name),
             _ => None,
         }
     }
@@ -426,286 +487,6 @@ impl<'a> Scope<'a> {
             negated: matches!(negation, sql::Negation::Negated),
             escape: escape.map(|escape| self.boxed(escape)).transpose()?,
         })
-    }
-
-    /// A function call: the aggregates and the scalar functions GQL has under the same name.
-    fn function(self, function: &sql::Function, call: &sql::Expr) -> Result<ExprKind, SqlError> {
-        let refused = || SqlError::unsupported(Construct::Function, call.at);
-        let called = Called::named(&function.name).ok_or_else(refused)?;
-        let args = function
-            .args
-            .iter()
-            .map(|arg| match arg {
-                sql::Argument::Star => Ok(Argument::Star),
-                sql::Argument::Value(value) => self.expr(value).map(Argument::Value),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        match called {
-            Called::Aggregate(func) => {
-                let (func, expr) = match (func, args.as_slice()) {
-                    (AggregateFunc::Count, [Argument::Star]) => (AggregateFunc::CountStar, None),
-                    (func, [Argument::Value(value)]) => (func, Some(Box::new(value.clone()))),
-                    _ => return Err(refused()),
-                };
-                self.aggregate(function, func, expr)
-            }
-            Called::JsonAggregate(aggregate) => {
-                let (each, whole) = match aggregate {
-                    JsonAggregate::Array => (JsonFunction::OrNull, JsonFunction::Aggregated),
-                    JsonAggregate::Object => {
-                        (JsonFunction::BuildArray, JsonFunction::AggregatedPairs)
-                    }
-                };
-                let values = args.into_iter().map(|argument| match argument {
-                    Argument::Value(value) => Ok(value),
-                    Argument::Star => Err(refused()),
-                });
-                let values = values.collect::<Result<Vec<_>, _>>()?;
-                if values.len() != aggregate.arguments() {
-                    return Err(refused());
-                }
-                let each = Box::new(Expr::new(json(each, values)));
-                let all = self.aggregate(function, AggregateFunc::Collect, Some(each))?;
-                Ok(json(whole, vec![Expr::new(all)]))
-            }
-            Called::Scalar(scalar) => {
-                if function.filter.is_some()
-                    || matches!(function.duplicates, sql::Duplicates::Distinct)
-                {
-                    return Err(refused());
-                }
-                let values = args
-                    .into_iter()
-                    .map(|argument| match argument {
-                        Argument::Value(value) => Ok(value),
-                        Argument::Star => Err(refused()),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                scalar.apply(values).ok_or_else(refused)
-            }
-        }
-    }
-
-    /// `func` of `expr`, over the rows and the values that `function` says.
-    fn aggregate(
-        self,
-        function: &sql::Function,
-        func: AggregateFunc,
-        expr: Option<Box<Expr>>,
-    ) -> Result<ExprKind, SqlError> {
-        let filter = function.filter.as_deref();
-        Ok(ExprKind::Aggregate {
-            func,
-            expr,
-            expr2: None,
-            distinct: matches!(function.duplicates, sql::Duplicates::Distinct),
-            order_by: None,
-            filter: filter.map(|filter| self.boxed(filter)).transpose()?,
-        })
-    }
-}
-
-/// Whether the function called `name` (already folded) is an aggregate.
-pub(crate) fn is_aggregate(name: &str) -> bool {
-    matches!(
-        Called::named(name),
-        Some(Called::Aggregate(_) | Called::JsonAggregate(_))
-    )
-}
-
-/// One argument of a call, lowered.
-enum Argument {
-    /// `*`, as in `count(*)`.
-    Star,
-    /// A value.
-    Value(Expr),
-}
-
-/// A function this front end lowers.
-#[derive(Clone, Copy)]
-enum Called {
-    /// An aggregate.
-    Aggregate(AggregateFunc),
-    /// An aggregate that makes a JSON document.
-    JsonAggregate(JsonAggregate),
-    /// A scalar function.
-    Scalar(Scalar),
-}
-
-/// An aggregate that makes a JSON document of what it collects.
-#[derive(Clone, Copy)]
-enum JsonAggregate {
-    /// `jsonb_agg(value)`
-    Array,
-    /// `jsonb_object_agg(key, value)`
-    Object,
-}
-
-impl JsonAggregate {
-    /// How many arguments it takes.
-    const fn arguments(self) -> usize {
-        match self {
-            Self::Array => 1,
-            Self::Object => 2,
-        }
-    }
-}
-
-/// A scalar function GQL has under the same name.
-#[derive(Clone, Copy)]
-enum Scalar {
-    /// `upper(text)`
-    Upper,
-    /// `lower(text)`
-    Lower,
-    /// `coalesce(value, …)`
-    Coalesce,
-    /// `nullif(value, value)`
-    NullIf,
-    /// What the session or the clock says.
-    Said(fn() -> ExprKind),
-    /// A function of one number.
-    Unary(fn(Box<Expr>) -> ExprKind),
-    /// A function of two numbers.
-    Binary(fn(Box<Expr>, Box<Expr>) -> ExprKind),
-    /// A function of JSON documents.
-    Json(JsonFunction),
-}
-
-impl Called {
-    /// The function called `name` (already folded).
-    fn named(name: &str) -> Option<Self> {
-        Some(match name {
-            "count" => Self::Aggregate(AggregateFunc::Count),
-            "sum" => Self::Aggregate(AggregateFunc::Sum),
-            "avg" => Self::Aggregate(AggregateFunc::Avg),
-            "min" => Self::Aggregate(AggregateFunc::Min),
-            "max" => Self::Aggregate(AggregateFunc::Max),
-            "upper" => Self::Scalar(Scalar::Upper),
-            "lower" => Self::Scalar(Scalar::Lower),
-            "coalesce" => Self::Scalar(Scalar::Coalesce),
-            "nullif" => Self::Scalar(Scalar::NullIf),
-            "version" => Self::Scalar(Scalar::Said(|| setting(Setting::Version))),
-            "current_database" | "current_catalog" => {
-                Self::Scalar(Scalar::Said(|| setting(Setting::Database)))
-            }
-            "current_schema" => Self::Scalar(Scalar::Said(|| setting(Setting::Schema))),
-            "current_user" | "current_role" | "session_user" | "user" => {
-                Self::Scalar(Scalar::Said(|| ExprKind::SessionUser))
-            }
-            "now" | "current_timestamp" | "transaction_timestamp" => {
-                Self::Scalar(Scalar::Said(|| {
-                    said(ExprKind::CurrentTimestamp, zoned_datetime())
-                }))
-            }
-            "localtimestamp" => Self::Scalar(Scalar::Said(|| {
-                said(ExprKind::CurrentLocalTimestamp, ValueType::Timestamp)
-            })),
-            "current_date" => Self::Scalar(Scalar::Said(|| {
-                said(ExprKind::CurrentDate, ValueType::Date)
-            })),
-            "current_time" => {
-                Self::Scalar(Scalar::Said(|| said(ExprKind::CurrentTime, zoned_time())))
-            }
-            "localtime" => Self::Scalar(Scalar::Said(|| {
-                said(ExprKind::CurrentLocalTime, local_time())
-            })),
-            "abs" => Self::Scalar(Scalar::Unary(ExprKind::Abs)),
-            "ceil" | "ceiling" => Self::Scalar(Scalar::Unary(ExprKind::Ceil)),
-            "floor" => Self::Scalar(Scalar::Unary(ExprKind::Floor)),
-            "sqrt" => Self::Scalar(Scalar::Unary(ExprKind::Sqrt)),
-            "exp" => Self::Scalar(Scalar::Unary(ExprKind::Exp)),
-            "ln" => Self::Scalar(Scalar::Unary(ExprKind::Ln)),
-            "log10" => Self::Scalar(Scalar::Unary(ExprKind::Log10)),
-            "mod" => Self::Scalar(Scalar::Binary(ExprKind::Mod)),
-            "power" | "pow" => Self::Scalar(Scalar::Binary(ExprKind::Power)),
-            "jsonb_agg" | "json_agg" => Self::JsonAggregate(JsonAggregate::Array),
-            "jsonb_object_agg" | "json_object_agg" => Self::JsonAggregate(JsonAggregate::Object),
-            name => Self::Scalar(Scalar::Json(JsonFunction::named(name)?)),
-        })
-    }
-}
-
-impl Scalar {
-    /// The call with `values`, or `None` when the count of arguments does not fit.
-    fn apply(self, values: Vec<Expr>) -> Option<ExprKind> {
-        match self {
-            Self::Coalesce if !values.is_empty() => Some(ExprKind::Coalesce(values)),
-            Self::Said(say) => values.is_empty().then(say),
-            Self::Coalesce => None,
-            Self::Json(function) => Some(json(function, values)),
-            Self::Upper | Self::Lower | Self::NullIf | Self::Unary(_) | Self::Binary(_) => {
-                let mut values = values.into_iter();
-                let first = Box::new(values.next()?);
-                let second = values.next();
-                match (self, second, values.next()) {
-                    (Self::Upper, None, None) => Some(ExprKind::Upper(first)),
-                    (Self::Lower, None, None) => Some(ExprKind::Lower(first)),
-                    (Self::NullIf, Some(second), None) => {
-                        Some(ExprKind::NullIf(first, Box::new(second)))
-                    }
-                    (Self::Unary(make), None, None) => Some(make(first)),
-                    (Self::Binary(make), Some(second), None) => Some(make(first, Box::new(second))),
-                    _ => None,
-                }
-            }
-        }
-    }
-}
-
-/// `function` of `arguments`, of which a quoted literal is a list of texts, `{a,b}`, where only
-/// that is wanted.
-fn json(function: JsonFunction, arguments: Vec<Expr>) -> ExprKind {
-    let takes_texts = matches!(
-        function,
-        JsonFunction::ExistsAny
-            | JsonFunction::ExistsAll
-            | JsonFunction::DeletePath
-            | JsonFunction::Set
-    );
-    let arguments = arguments.into_iter().enumerate();
-    let args = arguments.map(|(place, argument)| {
-        if place == 1 && takes_texts {
-            literal::said(argument, &texts())
-        } else {
-            argument
-        }
-    });
-    ExprKind::FunctionCall {
-        name: ObjectName::simple(function.name()),
-        args: args.collect(),
-        distinct: false,
-    }
-}
-
-/// The type of what `function` gives.
-fn result(function: JsonFunction) -> ValueType {
-    match function.result() {
-        JsonResult::Document => ValueType::Json,
-        JsonResult::Text => text(),
-        JsonResult::Truth => ValueType::Bool {
-            keyword: Keyword::new("BOOL"),
-        },
-        JsonResult::Count => ValueType::Int32 {
-            keyword: Keyword::new("INT32"),
-        },
-    }
-}
-
-/// `text`
-const fn text() -> ValueType {
-    ValueType::String {
-        min_length: None,
-        max_length: None,
-    }
-}
-
-/// `text[]`
-fn texts() -> ValueType {
-    ValueType::List {
-        keyword: Keyword::new("LIST"),
-        element_type: Box::new(text()),
-        max_length: None,
     }
 }
 
@@ -777,38 +558,4 @@ fn midnight(date: Expr) -> Expr {
         expr: Box::new(date),
         target: ValueType::Timestamp,
     })
-}
-
-/// `kind`, which the clock or the session says, as SQL has it: a `target`.
-fn said(kind: ExprKind, target: ValueType) -> ExprKind {
-    ExprKind::Cast {
-        expr: Box::new(Expr::new(kind)),
-        target,
-    }
-}
-
-/// What the host says of `setting`.
-fn setting(setting: Setting) -> ExprKind {
-    said(ExprKind::Parameter(setting.parameter().to_owned()), text())
-}
-
-/// `TIMESTAMP WITH TIME ZONE`
-fn zoned_datetime() -> ValueType {
-    ValueType::ZonedDateTime {
-        keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
-    }
-}
-
-/// `TIME WITH TIME ZONE`
-fn zoned_time() -> ValueType {
-    ValueType::ZonedTime {
-        keyword: Keyword::new("TIME WITH TIME ZONE"),
-    }
-}
-
-/// `TIME WITHOUT TIME ZONE`
-fn local_time() -> ValueType {
-    ValueType::LocalTime {
-        keyword: Keyword::new("TIME WITHOUT TIME ZONE"),
-    }
 }

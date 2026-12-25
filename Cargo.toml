@@ -37,6 +37,8 @@ libm = "0.2.16"
 num-bigint = "0.5"
 num-traits = "0.2"
 rapidhash = "4"
+# Matches in time linear in the text, and is small enough for a host that counts its bytes.
+regex-lite = "0.1.9"
 rkyv = "0.8.18"
 rust_decimal = "1.42"
 serde = { version = "1", features = ["derive"] }

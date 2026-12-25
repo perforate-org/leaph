@@ -2,6 +2,7 @@
 
 use crate::ast::*;
 use crate::json::{JsonFunction, JsonResult};
+use crate::postgres::{CatalogFunction, PostgresFunction, PostgresResult};
 use crate::token::Span;
 
 use super::env::{TypeEnv, WarningKind};
@@ -641,8 +642,53 @@ fn infer_function_call(name: &str, env: &TypeEnv<'_>, args: &[Expr]) -> Type {
                 keyword: Keyword::new("INT32"),
             },
         })
+    } else if let Some(function) = PostgresFunction::named(&lower) {
+        postgres_result(function.result(), env, args)
+    } else if let Some(function) = CatalogFunction::named(&lower) {
+        postgres_result(function.result(), env, args)
     } else {
         infer_cypher_function(&lower, env, args)
+    }
+}
+
+/// The type of what a function of PostgreSQL gives of `args`.
+fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &[Expr]) -> Type {
+    let integer = || {
+        Type::Scalar(ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        })
+    };
+    let object = || {
+        Type::Scalar(ValueType::Uint32 {
+            keyword: Keyword::new("UINT32"),
+        })
+    };
+    match result {
+        PostgresResult::Text => Type::Scalar(ValueType::String {
+            min_length: None,
+            max_length: None,
+        }),
+        PostgresResult::Truth => Type::Scalar(ValueType::Bool {
+            keyword: Keyword::new("BOOL"),
+        }),
+        PostgresResult::Count => Type::Scalar(ValueType::Int32 {
+            keyword: Keyword::new("INT32"),
+        }),
+        PostgresResult::Integer => integer(),
+        PostgresResult::Integers => Type::TypedList(Box::new(integer())),
+        PostgresResult::Any => Type::Unknown,
+        PostgresResult::Object => object(),
+        PostgresResult::Objects => Type::TypedList(Box::new(object())),
+        PostgresResult::Element => {
+            let array = args
+                .first()
+                .map(|array| strip_nonnull(infer_expr(env, array)));
+            if let Some(Type::TypedList(element)) = array {
+                strip_nonnull(*element)
+            } else {
+                Type::Unknown
+            }
+        }
     }
 }
 

@@ -1,0 +1,374 @@
+//! Functions that `PostgreSQL` has and GQL does not, by the names that `PostgreSQL` has for them.
+//!
+//! SQL writes some of them as operators or clauses. In a GQL statement each is a plain call, as
+//! those of [`json`](crate::json) are.
+
+/// A function of values alone: of arrays, texts or the bits of an integer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "whoever evaluates them must notice a new one"
+)]
+pub enum PostgresFunction {
+    /// `array[place]`: the element at a place, from 1, or NULL where there is none.
+    Element,
+    /// `array_length(array, dimension)`: how many there are, or NULL for none.
+    ArrayLength,
+    /// `array_upper(array, dimension)`: the last place, or NULL for none.
+    ArrayUpper,
+    /// `array_lower(array, dimension)`: the first place, or NULL for none.
+    ArrayLower,
+    /// `array_to_string(array, between [, for a null])`
+    ArrayToString,
+    /// `generate_series(first, last [, step])`, as an array.
+    Series,
+    /// `generate_subscripts(array, dimension)`: the places there are, as an array.
+    Subscripts,
+    /// The only element of an array, NULL where there is none, and an error where there are more:
+    /// what a query in the place of a value gives.
+    Only,
+    /// The entries of the arrays of an array one after the other, and NULL for none: what
+    /// `array_agg` makes of the arrays of one that it has collected, among which is one of a NULL.
+    Gathered,
+    /// Arrays side by side: the entries of each at a place are one array, with NULL for one that
+    /// has ended before. A NULL is an array of nothing.
+    Zipped,
+    /// The texts of an array with another between each two, and NULL for none: what `string_agg`
+    /// makes of those that it has collected.
+    Joined,
+    /// `text ~ pattern`: whether a regular expression is found in a text.
+    Matches,
+    /// `text ~* pattern`: the same without telling upper from lower case.
+    MatchesAnyCase,
+    /// `quote_ident(name)`: a name as a statement has it, quoted where it must be.
+    QuoteIdent,
+    /// `integer & integer`
+    BitAnd,
+    /// `integer | integer`
+    BitOr,
+}
+
+/// Each function with the name that it is called by.
+const FUNCTIONS: &[(PostgresFunction, &str)] = &[
+    (PostgresFunction::Element, "array_subscript"),
+    (PostgresFunction::ArrayLength, "array_length"),
+    (PostgresFunction::ArrayUpper, "array_upper"),
+    (PostgresFunction::ArrayLower, "array_lower"),
+    (PostgresFunction::ArrayToString, "array_to_string"),
+    (PostgresFunction::Series, "generate_series"),
+    (PostgresFunction::Subscripts, "generate_subscripts"),
+    (PostgresFunction::Only, "array_only"),
+    (PostgresFunction::Gathered, "array_agg_finalfn"),
+    (PostgresFunction::Zipped, "array_zipped"),
+    (PostgresFunction::Joined, "string_agg_finalfn"),
+    (PostgresFunction::Matches, "textregexeq"),
+    (PostgresFunction::MatchesAnyCase, "texticregexeq"),
+    (PostgresFunction::QuoteIdent, "quote_ident"),
+    (PostgresFunction::BitAnd, "int8and"),
+    (PostgresFunction::BitOr, "int8or"),
+];
+
+/// A function that says what the system tables have of something: only the host that keeps the
+/// tables can tell.
+///
+/// An object, such as a table, is given by its `oid`, which is what PostgreSQL knows it by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "whoever evaluates them must notice a new one"
+)]
+pub enum CatalogFunction {
+    /// The table that a text names, or the `oid` itself: `'t'::regclass`.
+    ClassNamed,
+    /// The same, or NULL where there is none: `to_regclass(name)`.
+    FindClass,
+    /// The type that a text names: `'int4'::regtype`.
+    TypeNamed,
+    /// The same, or NULL where there is none: `to_regtype(name)`.
+    FindType,
+    /// The schema that a text names: `'public'::regnamespace`.
+    NamespaceNamed,
+    /// The function that a text names: `'now'::regproc`.
+    FunctionNamed,
+    /// The name of a table: `oid::regclass::text`.
+    ClassName,
+    /// The name of a type: `oid::regtype::text`.
+    TypeName,
+    /// The name of a schema: `oid::regnamespace::text`.
+    NamespaceName,
+    /// The name of a function: `oid::regproc::text`.
+    FunctionName,
+    /// `format_type(type, modifier)`
+    FormatType,
+    /// `pg_get_userbyid(role)`
+    RoleName,
+    /// `pg_get_expr(expression, table [, pretty])`
+    Expression,
+    /// `pg_get_constraintdef(constraint [, pretty])`
+    ConstraintDefinition,
+    /// `pg_get_indexdef(index [, column, pretty])`
+    IndexDefinition,
+    /// `pg_get_viewdef(view [, pretty])`
+    ViewDefinition,
+    /// `pg_get_triggerdef(trigger [, pretty])`
+    TriggerDefinition,
+    /// `pg_get_statisticsobjdef_columns(statistics)`
+    StatisticsColumns,
+    /// `pg_get_serial_sequence(table, column)`
+    SerialSequence,
+    /// `pg_get_function_result(function)`
+    FunctionResult,
+    /// `pg_get_function_arguments(function)`
+    FunctionArguments,
+    /// `obj_description(object [, catalog])`
+    ObjectDescription,
+    /// `col_description(table, column)`
+    ColumnDescription,
+    /// `pg_table_is_visible(table)` and its like for the other kinds of objects.
+    IsVisible,
+    /// `has_table_privilege(…)` and its like for the other kinds of objects.
+    HasPrivilege,
+    /// `pg_encoding_to_char(encoding)`
+    EncodingName,
+    /// `pg_table_size(table)` and its like.
+    Size,
+    /// `pg_size_pretty(bytes)`
+    PrettySize,
+    /// `pg_relation_is_publishable(table)`
+    IsPublishable,
+    /// `pg_partition_ancestors(table)`, as an array.
+    PartitionAncestors,
+    /// `current_setting(name [, whether it may be missing])`
+    Setting,
+}
+
+/// Each function with its names, the first of which it is called by.
+const CATALOG: &[(CatalogFunction, &[&str])] = &[
+    (CatalogFunction::ClassNamed, &["regclassin"]),
+    (CatalogFunction::FindClass, &["to_regclass"]),
+    (CatalogFunction::TypeNamed, &["regtypein"]),
+    (CatalogFunction::FindType, &["to_regtype"]),
+    (CatalogFunction::NamespaceNamed, &["regnamespacein"]),
+    (CatalogFunction::FunctionNamed, &["regprocin"]),
+    (CatalogFunction::ClassName, &["regclassout"]),
+    (CatalogFunction::TypeName, &["regtypeout"]),
+    (CatalogFunction::NamespaceName, &["regnamespaceout"]),
+    (CatalogFunction::FunctionName, &["regprocout"]),
+    (CatalogFunction::FormatType, &["format_type"]),
+    (CatalogFunction::RoleName, &["pg_get_userbyid"]),
+    (CatalogFunction::Expression, &["pg_get_expr"]),
+    (
+        CatalogFunction::ConstraintDefinition,
+        &["pg_get_constraintdef"],
+    ),
+    (CatalogFunction::IndexDefinition, &["pg_get_indexdef"]),
+    (CatalogFunction::ViewDefinition, &["pg_get_viewdef"]),
+    (CatalogFunction::TriggerDefinition, &["pg_get_triggerdef"]),
+    (
+        CatalogFunction::StatisticsColumns,
+        &["pg_get_statisticsobjdef_columns"],
+    ),
+    (CatalogFunction::SerialSequence, &["pg_get_serial_sequence"]),
+    (CatalogFunction::FunctionResult, &["pg_get_function_result"]),
+    (
+        CatalogFunction::FunctionArguments,
+        &[
+            "pg_get_function_arguments",
+            "pg_get_function_identity_arguments",
+        ],
+    ),
+    (
+        CatalogFunction::ObjectDescription,
+        &["obj_description", "shobj_description"],
+    ),
+    (CatalogFunction::ColumnDescription, &["col_description"]),
+    (
+        CatalogFunction::IsVisible,
+        &[
+            "pg_table_is_visible",
+            "pg_type_is_visible",
+            "pg_function_is_visible",
+            "pg_collation_is_visible",
+            "pg_operator_is_visible",
+            "pg_opclass_is_visible",
+        ],
+    ),
+    (
+        CatalogFunction::HasPrivilege,
+        &[
+            "has_table_privilege",
+            "has_schema_privilege",
+            "has_database_privilege",
+            "has_column_privilege",
+            "has_sequence_privilege",
+            "has_function_privilege",
+            "has_type_privilege",
+        ],
+    ),
+    (CatalogFunction::EncodingName, &["pg_encoding_to_char"]),
+    (
+        CatalogFunction::Size,
+        &[
+            "pg_table_size",
+            "pg_relation_size",
+            "pg_total_relation_size",
+            "pg_indexes_size",
+            "pg_database_size",
+        ],
+    ),
+    (CatalogFunction::PrettySize, &["pg_size_pretty"]),
+    (
+        CatalogFunction::IsPublishable,
+        &["pg_relation_is_publishable"],
+    ),
+    (
+        CatalogFunction::PartitionAncestors,
+        &["pg_partition_ancestors"],
+    ),
+    (CatalogFunction::Setting, &["current_setting"]),
+];
+
+/// What a function gives, but for NULL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "whoever gives them a type must notice a new one"
+)]
+pub enum PostgresResult {
+    /// A text.
+    Text,
+    /// Whether something is so.
+    Truth,
+    /// A count or a place, in 32 bits.
+    Count,
+    /// An integer of 64 bits.
+    Integer,
+    /// Integers of 64 bits.
+    Integers,
+    /// The `oid` of an object.
+    Object,
+    /// Those of several.
+    Objects,
+    /// An element of the array that the function is of.
+    Element,
+    /// What its arguments say and no type tells.
+    Any,
+}
+
+impl PostgresFunction {
+    /// The function called `name`, in letters of either case.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        let mut all = FUNCTIONS.iter();
+        let found = all.find(|(_, known)| known.eq_ignore_ascii_case(name));
+        found.map(|(function, _)| *function)
+    }
+
+    /// The name that it is called by.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        let mut all = FUNCTIONS.iter();
+        let found = all.find(|(function, _)| *function == self);
+        found.map(|(_, name)| *name).unwrap_or_default()
+    }
+
+    /// What it gives.
+    #[must_use]
+    pub const fn result(self) -> PostgresResult {
+        match self {
+            Self::Element | Self::Only | Self::Gathered => PostgresResult::Element,
+            Self::Zipped => PostgresResult::Any,
+            Self::ArrayLength | Self::ArrayUpper | Self::ArrayLower => PostgresResult::Count,
+            Self::ArrayToString | Self::Joined | Self::QuoteIdent => PostgresResult::Text,
+            Self::Series | Self::Subscripts => PostgresResult::Integers,
+            Self::Matches | Self::MatchesAnyCase => PostgresResult::Truth,
+            Self::BitAnd | Self::BitOr => PostgresResult::Integer,
+        }
+    }
+}
+
+impl CatalogFunction {
+    /// The function called `name`, in letters of either case.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        let mut all = CATALOG.iter();
+        let found =
+            all.find(|(_, names)| names.iter().any(|known| known.eq_ignore_ascii_case(name)));
+        found.map(|(function, _)| *function)
+    }
+
+    /// The name that it is called by.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        let mut all = CATALOG.iter();
+        let found = all.find(|(function, _)| *function == self);
+        found
+            .and_then(|(_, names)| names.first())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// What it gives.
+    #[must_use]
+    pub const fn result(self) -> PostgresResult {
+        match self {
+            Self::ClassNamed
+            | Self::FindClass
+            | Self::TypeNamed
+            | Self::FindType
+            | Self::NamespaceNamed
+            | Self::FunctionNamed => PostgresResult::Object,
+            Self::PartitionAncestors => PostgresResult::Objects,
+            Self::IsVisible | Self::HasPrivilege | Self::IsPublishable => PostgresResult::Truth,
+            Self::Size => PostgresResult::Integer,
+            Self::ClassName
+            | Self::TypeName
+            | Self::NamespaceName
+            | Self::FunctionName
+            | Self::FormatType
+            | Self::RoleName
+            | Self::Expression
+            | Self::ConstraintDefinition
+            | Self::IndexDefinition
+            | Self::ViewDefinition
+            | Self::TriggerDefinition
+            | Self::StatisticsColumns
+            | Self::SerialSequence
+            | Self::FunctionResult
+            | Self::FunctionArguments
+            | Self::ObjectDescription
+            | Self::ColumnDescription
+            | Self::EncodingName
+            | Self::PrettySize
+            | Self::Setting => PostgresResult::Text,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CATALOG, CatalogFunction, FUNCTIONS, PostgresFunction};
+    use crate::json::JsonFunction;
+
+    #[test]
+    fn each_function_is_found_by_its_names_and_by_no_others() {
+        for (function, name) in FUNCTIONS {
+            assert_eq!(function.name(), *name, "{function:?}");
+            let upper = name.to_ascii_uppercase();
+            assert_eq!(PostgresFunction::named(&upper), Some(*function), "{name}");
+            assert_eq!(JsonFunction::named(name), None, "{name}");
+            assert_eq!(CatalogFunction::named(name), None, "{name}");
+        }
+        for (function, names) in CATALOG {
+            assert_eq!(Some(&function.name()), names.first(), "{function:?}");
+            for name in *names {
+                let upper = name.to_ascii_uppercase();
+                assert_eq!(CatalogFunction::named(&upper), Some(*function), "{name}");
+                assert_eq!(PostgresFunction::named(name), None, "{name}");
+                assert_eq!(JsonFunction::named(name), None, "{name}");
+            }
+        }
+        assert_eq!(PostgresFunction::named("array_"), None);
+        assert_eq!(CatalogFunction::named("pg_"), None);
+    }
+}

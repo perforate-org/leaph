@@ -118,6 +118,13 @@ pub enum SqlError {
         /// The name that needed a table.
         name: String,
     },
+    /// A change aimed at a table in which PostgreSQL tells of its own.
+    #[error("{0} is a system table, which no statement changes")]
+    SystemTable(String),
+    /// A statement that reads the tables of the system, or calls a function of them, and also
+    /// others.
+    #[error("a statement reads either the system tables or others, and this one reads both")]
+    MixedSources,
     /// `*` over a table whose label declares no columns.
     #[error("table {table} declares no columns, so {table}.* has nothing to expand to")]
     NoColumns {
@@ -217,20 +224,17 @@ impl fmt::Display for Location {
 pub enum Construct {
     /// A statement other than a query.
     Statement,
-    /// A `WITH` clause.
+    /// A `WITH` that reads itself or changes a table.
     With,
-    /// `UNION`, `INTERSECT`, `EXCEPT`, or `VALUES` or a parenthesised query as a statement or an
-    /// operand of its own.
+    /// What stands for a query and is none.
     QueryBody,
-    /// A join, or more than one table in `FROM`.
+    /// A `RIGHT`, `FULL` or `NATURAL` join, or one of a graph table.
     Join,
     /// A `FROM` item other than a plain table name, `GRAPH_TABLE` or rows in parentheses, which
     /// no change can be of.
     TableFactor,
     /// A clause outside `SELECT … FROM … WHERE … GROUP BY … ORDER BY … LIMIT … OFFSET`.
     Clause,
-    /// `DISTINCT ON`.
-    DistinctOn,
     /// A subquery.
     Subquery,
     /// An expression form.
@@ -257,7 +261,6 @@ impl fmt::Display for Construct {
             Self::Join => "a join",
             Self::TableFactor => "this FROM item",
             Self::Clause => "this clause",
-            Self::DistinctOn => "DISTINCT ON",
             Self::Subquery => "a subquery",
             Self::Expression => "this expression",
             Self::Function => "this function",
