@@ -162,8 +162,8 @@ fn eval_neg(value: Value) -> Result<Value, NumericOpError> {
 
 #[cfg(feature = "decimal")]
 fn eval_decimal_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, NumericOpError> {
-    let left = value_to_decimal(&left).ok_or(NumericOpError::InvalidOperand)?;
-    let right = value_to_decimal(&right).ok_or(NumericOpError::InvalidOperand)?;
+    let left = value_to_decimal(&left)?;
+    let right = value_to_decimal(&right)?;
 
     let value = match op {
         BinaryOp::Add => left.0.checked_add(right.0),
@@ -181,14 +181,31 @@ fn eval_decimal_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value,
         .ok_or(NumericOpError::Overflow)
 }
 
+/// `left / right` for integers whose quotient is not one. Either may exceed what a decimal holds.
 #[cfg(feature = "decimal")]
-fn value_to_decimal(value: &Value) -> Option<Decimal> {
-    match value {
-        Value::Decimal(value) => Some(*value),
-        value if value.is_signed_int() => value.as_i128().map(Decimal::from_i128),
-        value if value.is_unsigned_int() => value.as_u128().map(Decimal::from_u128),
-        _ => None,
+fn fractional_quotient(
+    left: Option<Decimal>,
+    right: Option<Decimal>,
+) -> Result<Value, NumericOpError> {
+    left.zip(right)
+        .and_then(|(left, right)| left.0.checked_div(right.0))
+        .map(|value| Value::Decimal(Decimal::new(value).normalize()))
+        .ok_or(NumericOpError::Overflow)
+}
+
+#[cfg(feature = "decimal")]
+fn value_to_decimal(value: &Value) -> Result<Decimal, NumericOpError> {
+    if let Value::Decimal(value) = value {
+        return Ok(*value);
     }
+    if !value.is_any_int() {
+        return Err(NumericOpError::InvalidOperand);
+    }
+    value
+        .as_i128()
+        .and_then(Decimal::from_i128)
+        .or_else(|| value.as_u128().and_then(Decimal::from_u128))
+        .ok_or(NumericOpError::Overflow)
 }
 
 fn eval_integer_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, NumericOpError> {
@@ -253,11 +270,7 @@ fn eval_i128_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, Nu
             }
             #[cfg(feature = "decimal")]
             {
-                let value = Decimal::from_i128(left)
-                    .0
-                    .checked_div(Decimal::from_i128(right).0)
-                    .ok_or(NumericOpError::Overflow)?;
-                return Ok(Value::Decimal(Decimal::new(value).normalize()));
+                return fractional_quotient(Decimal::from_i128(left), Decimal::from_i128(right));
             }
             #[cfg(not(feature = "decimal"))]
             {
@@ -343,11 +356,7 @@ fn eval_u128_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, Nu
             }
             #[cfg(feature = "decimal")]
             {
-                let value = Decimal::from_u128(left)
-                    .0
-                    .checked_div(Decimal::from_u128(right).0)
-                    .ok_or(NumericOpError::Overflow)?;
-                Ok(Value::Decimal(Decimal::new(value).normalize()))
+                fractional_quotient(Decimal::from_u128(left), Decimal::from_u128(right))
             }
             #[cfg(not(feature = "decimal"))]
             {
@@ -692,6 +701,24 @@ mod tests {
             eval_binary_numeric(Value::Int64(1), BinaryOp::Div, Value::Int64(4)).unwrap(),
             Value::Decimal(Decimal::parse("0.25").unwrap())
         );
+    }
+
+    #[cfg(feature = "decimal")]
+    #[test]
+    fn integers_too_wide_for_a_decimal_overflow() {
+        let one = Value::Decimal(Decimal::from_i64(1));
+        for (left, op, right) in [
+            (Value::Int128(i128::MAX), BinaryOp::Div, Value::Int64(2)),
+            (Value::Int64(1), BinaryOp::Div, Value::Int128(i128::MIN)),
+            (Value::Uint128(u128::MAX), BinaryOp::Div, Value::Uint8(2)),
+            (Value::Int128(i128::MAX), BinaryOp::Add, one.clone()),
+            (one, BinaryOp::Mul, Value::Uint128(u128::MAX)),
+        ] {
+            assert_eq!(
+                eval_binary_numeric(left, op, right),
+                Err(NumericOpError::Overflow)
+            );
+        }
     }
 
     #[cfg(all(feature = "f256", feature = "i256"))]
