@@ -82,7 +82,9 @@ pub(crate) fn statement(
         sql::Statement::Query(_)
         | sql::Statement::CreateTable(_)
         | sql::Statement::AlterTable(_)
-        | sql::Statement::DropTable(_) => return Err(SqlError::SchemaStatement),
+        | sql::Statement::DropTable(_)
+        | sql::Statement::CreateIndex(_)
+        | sql::Statement::DropIndex(_) => return Err(SqlError::SchemaStatement),
     };
     let (result, headings) = returning.into_result();
     let (columns, looks) = told(headings);
@@ -103,6 +105,8 @@ pub(crate) fn schema_change(
         sql::Statement::CreateTable(create) => ddl::create_table(create, schema).map(Some),
         sql::Statement::AlterTable(alter) => ddl::alter_table(alter, schema).map(Some),
         sql::Statement::DropTable(drop) => ddl::drop_table(drop, schema).map(Some),
+        sql::Statement::CreateIndex(create) => ddl::create_index(create, schema).map(Some),
+        sql::Statement::DropIndex(drop) => Ok(Some(SchemaChange::DropIndex(drop.clone()))),
         sql::Statement::Query(_)
         | sql::Statement::Insert(_)
         | sql::Statement::Update(_)

@@ -10,8 +10,9 @@ use leaph_gql::ast::{GraphTypeDefinition, ValueType};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::{GraphTypePropertySchema, NoSchema, PropertySchema};
 use leaph_sql::schema::{
-    Column, ColumnDefault, Generated, Mode, Nullability, OnDelete, OnExisting, OnMissing,
-    SchemaChange, Shape, Storage, Table, Uniqueness,
+    AlterTable, Column, ColumnChange, ColumnDefault, Constraint, CreateIndex, Dependents,
+    Direction, Generated, Mode, Nullability, OnDelete, OnExisting, OnMissing, Rule, SchemaChange,
+    Shape, Storage, Table, TableChange, Uniqueness,
 };
 use leaph_sql::{Construct, Lowered, SqlError};
 
@@ -29,6 +30,46 @@ fn created(sql: &str) -> Table {
         panic!("{sql} creates no table");
     };
     table
+}
+
+/// What the `ALTER TABLE` `sql` changes, read against `schema`.
+fn altered(sql: &str, schema: &dyn PropertySchema) -> AlterTable {
+    let SchemaChange::AlterTable(alter) = change_in(sql, schema) else {
+        panic!("{sql} alters no table");
+    };
+    alter
+}
+
+/// The index `sql` makes, read against `schema`.
+fn indexed(sql: &str, schema: &dyn PropertySchema) -> CreateIndex {
+    let SchemaChange::CreateIndex(create) = change_in(sql, schema) else {
+        panic!("{sql} makes no index");
+    };
+    create
+}
+
+/// `constraint` in a few words: its name, what it is, and when it is checked.
+fn shown(constraint: &Constraint) -> String {
+    let rule = match constraint.rule() {
+        Rule::Primary(columns) => format!("key {}", columns.join(" ")),
+        Rule::Unique(columns) => format!("unique {}", columns.join(" ")),
+        Rule::References(reference) => format!(
+            "{} names {}.{} {:?} {:?}",
+            reference.columns().join(" "),
+            reference.table(),
+            reference.keys().join(" "),
+            reference.on_delete(),
+            reference.on_update()
+        ),
+        other => format!("{other:?}"),
+    };
+    let name = constraint.name().unwrap_or("-");
+    format!("{name}: {rule} {:?}", constraint.checked())
+}
+
+/// All that the rows of `table` keep to, [`shown`].
+fn kept(table: &Table) -> Vec<String> {
+    table.constraints().iter().map(shown).collect()
 }
 
 /// The schema a graph type made of `tables` gives.
@@ -83,7 +124,8 @@ fn a_vertex_table_declares_typed_columns_and_its_key() {
     assert_eq!(table.shape(), &Shape::Vertex);
     assert_eq!(table.mode(), Mode::Strict);
     assert_eq!(table.existing(), OnExisting::Refuse);
-    assert_eq!(table.primary_key(), Some("email"));
+    assert_eq!(table.primary_key(), Some(&["email".to_owned()][..]));
+    assert_eq!(kept(&table), ["-: key email Each", "-: unique age Each"]);
     let columns = table.columns();
     let names: Vec<&str> = columns.iter().map(Column::name).collect();
     assert_eq!(names, ["email", "name", "age", "plan"]);
@@ -91,11 +133,8 @@ fn a_vertex_table_declares_typed_columns_and_its_key() {
         panic!("four columns");
     };
     assert_eq!(email.nullability(), Nullability::NotNull);
-    assert_eq!(email.uniqueness(), Uniqueness::Unique);
     assert_eq!(name.nullability(), Nullability::NotNull);
-    assert_eq!(name.uniqueness(), Uniqueness::Shared);
     assert!(matches!(age.value_type(), ValueType::Int32 { .. }));
-    assert_eq!(age.uniqueness(), Uniqueness::Unique);
     assert!(matches!(plan.default(), Some(ColumnDefault::Value(_))));
     assert_eq!(plan.storage(), Storage::Record);
 }
@@ -162,12 +201,11 @@ fn a_table_level_primary_key_names_one_of_the_columns() {
     let table = created(r#"CREATE TABLE IF NOT EXISTS "Tag" (name text, PRIMARY KEY (NAME))"#);
     assert_eq!(table.name(), "Tag", "a quoted name keeps its case");
     assert_eq!(table.existing(), OnExisting::Keep);
-    assert_eq!(table.primary_key(), Some("name"));
+    assert_eq!(kept(&table), ["-: key name Each"]);
     let [name] = table.columns() else {
         panic!("one column");
     };
     assert_eq!(name.nullability(), Nullability::NotNull);
-    assert_eq!(name.uniqueness(), Uniqueness::Unique);
 }
 
 #[test]
@@ -324,20 +362,19 @@ fn names_of_declared_labels_and_columns_match_in_any_case() {
         created(r#"CREATE TABLE "Person" ("firstName" text, age int4)"#),
         created(r#"CREATE TABLE "Company" (name text)"#),
     ]);
-    let SchemaChange::DropColumn(drop) =
-        change_in("ALTER TABLE person DROP COLUMN FIRSTNAME", &schema)
-    else {
+    let alter = altered("ALTER TABLE person DROP COLUMN FIRSTNAME", &schema);
+    assert_eq!(alter.table(), "Person");
+    let [TableChange::DropColumn(drop)] = alter.changes() else {
         panic!("not DropColumn");
     };
-    assert_eq!(drop.table(), "Person");
     assert_eq!(drop.column(), "firstName");
     assert_eq!(drop.missing(), OnMissing::Refuse);
-    let SchemaChange::AddColumn(add) =
-        change_in("ALTER TABLE PERSON ADD COLUMN nick text NOT NULL", &schema)
-    else {
+    assert_eq!(drop.dependents(), Dependents::Refuse);
+    let alter = altered("ALTER TABLE PERSON ADD COLUMN nick text NOT NULL", &schema);
+    assert_eq!(alter.table(), "Person");
+    let [TableChange::AddColumn(add)] = alter.changes() else {
         panic!("not AddColumn");
     };
-    assert_eq!(add.table(), "Person");
     assert_eq!(add.column().name(), "nick");
     assert_eq!(add.column().nullability(), Nullability::NotNull);
     let SchemaChange::CreateTable(table) =
@@ -367,11 +404,18 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
     );
     for sql in [
         "CREATE TABLE p (a int4 PRIMARY KEY, b int4 PRIMARY KEY)",
-        "CREATE TABLE p (a int4, b int4, PRIMARY KEY (a, b))",
+        "CREATE TABLE p (a int4 PRIMARY KEY, b int4, PRIMARY KEY (b))",
         "CREATE TABLE p (a int4 CHECK (a > 0))",
-        "CREATE TABLE p (a int4 REFERENCES q (a))",
-        "CREATE TABLE p (a int4, CONSTRAINT one UNIQUE (a))",
+        "CREATE TABLE p (a int4, CHECK (a > 0))",
+        "CREATE TABLE p (a int4, CONSTRAINT c CHECK (a > 0))",
+        "CREATE TABLE p (a text COLLATE \"C\")",
+        "CREATE TABLE p (LIKE q)",
+        "CREATE TABLE p (a int4 UNIQUE NULLS NOT DISTINCT)",
+        "CREATE TABLE p (a int4, UNIQUE NULLS NOT DISTINCT (a))",
+        "CREATE TABLE p (a int4 REFERENCES q (a) MATCH FULL)",
+        "CREATE TABLE p (a int4 REFERENCES q (a) ON DELETE SET NULL (a))",
         "ALTER TABLE p ADD COLUMN a int4 PRIMARY KEY",
+        "ALTER TABLE p ADD CHECK (a > 0)",
     ] {
         assert_eq!(refused(sql), Construct::Constraint, "{sql}");
     }
@@ -379,8 +423,57 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         refused("CREATE TABLE p (a int4) ON DELETE CASCADE"),
         Construct::Clause
     );
-    assert_eq!(refused("DROP TABLE p CASCADE"), Construct::Clause);
-    assert_eq!(refused("CREATE INDEX i ON p (a)"), Construct::Statement);
+    assert_eq!(
+        refused("ALTER TABLE p ADD COLUMN a serial, ADD PRIMARY KEY (a), ADD CHECK (a > 0)"),
+        Construct::Constraint
+    );
+    for sql in [
+        "DROP TABLE p, q",
+        "DROP INDEX i, j",
+        "CREATE TABLE other.p (a int4)",
+        "ALTER TABLE p RENAME TO q",
+        "ALTER TABLE p ALTER COLUMN a SET STATISTICS 5",
+        "ALTER TABLE p ALTER COLUMN a DROP IDENTITY",
+        "ALTER TABLE p ALTER COLUMN a RESTART",
+        "ALTER TABLE p ALTER COLUMN a TYPE serial",
+        "ALTER TABLE p ALTER COLUMN a TYPE int4 USING a::int8",
+        "ALTER TABLE p ALTER COLUMN a TYPE int4 USING b::int4",
+        "ALTER TABLE p ALTER COLUMN a TYPE int4 USING q.a::int4",
+        "ALTER TABLE p ALTER COLUMN a TYPE int4 USING a + 1",
+        "ALTER TABLE p ALTER COLUMN a TYPE int4 USING 1::int4",
+        "CREATE INDEX i ON p USING gin (a)",
+        "CREATE INDEX i ON p (a) WHERE a > 0",
+        "CREATE INDEX i ON p (a) INCLUDE (b)",
+        "CREATE INDEX i ON p (a int4_ops)",
+    ] {
+        assert_eq!(refused(sql), Construct::Clause, "{sql}");
+    }
+    for sql in [
+        "CREATE INDEX i ON p (lower(a))",
+        "CREATE INDEX i ON p ((a + b))",
+    ] {
+        assert_eq!(refused(sql), Construct::Expression, "{sql}");
+    }
+    for sql in [
+        "CREATE VIEW v AS SELECT 1",
+        "ALTER INDEX i RENAME TO j",
+        "DROP VIEW v",
+    ] {
+        assert_eq!(refused(sql), Construct::Statement, "{sql}");
+    }
+    for sql in [
+        "CREATE TABLE p (a int4 CONSTRAINT c)",
+        "CREATE TABLE p (a int4, CONSTRAINT c)",
+        "CREATE TABLE p (a int4 STORAGE plain)",
+    ] {
+        assert!(
+            matches!(
+                leaph_sql::lower(sql, &NoSchema),
+                Err(SqlError::Syntax { .. })
+            ),
+            "{sql}"
+        );
+    }
 }
 
 #[test]
@@ -458,7 +551,11 @@ fn ddl_statements_change_a_graph_type_one_difference_at_a_time() {
         "ALTER TABLE Person ADD COLUMN age int8",
         "ALTER TABLE knows ADD COLUMN since date",
         "ALTER TABLE person DROP COLUMN IF EXISTS height",
-        "ALTER TABLE PERSON DROP COLUMN NAME",
+        "ALTER TABLE PERSON DROP COLUMN NAME, ADD COLUMN IF NOT EXISTS AGE text",
+        "ALTER TABLE person ALTER AGE TYPE int4, ALTER age SET NOT NULL, ALTER age SET DEFAULT 7",
+        "ALTER TABLE person ADD UNIQUE (age), DROP CONSTRAINT x",
+        "CREATE INDEX i ON person (age)",
+        "DROP INDEX i",
         "DROP TABLE IF EXISTS company",
     ] {
         definition = after(&definition, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -470,6 +567,16 @@ fn ddl_statements_change_a_graph_type_one_difference_at_a_time() {
         .map(|(name, _, _)| name)
         .collect();
     assert_eq!(person, ["age"]);
+    let types = schema.node_property_types(&["person".to_owned()]);
+    let [(_, ValueType::Int32 { .. }, true)] = types.as_slice() else {
+        panic!("{types:?}");
+    };
+    let declared = format!("{definition:?}");
+    assert!(declared.contains("default_value: Some"), "{declared}");
+    let undone = "ALTER TABLE person ALTER age DROP NOT NULL, ALTER age DROP DEFAULT";
+    let undone = format!("{:?}", after(&definition, undone).unwrap());
+    assert!(!undone.contains("default_value: Some"), "{undone}");
+    assert!(!undone.contains("not_null: true"), "{undone}");
     let knows: Vec<String> = schema
         .edge_property_types("knows")
         .into_iter()
@@ -487,6 +594,10 @@ fn ddl_statements_change_a_graph_type_one_difference_at_a_time() {
     ));
     assert!(matches!(
         after(&definition, "ALTER TABLE person DROP COLUMN height"),
+        Err(SqlError::UnknownColumn { .. })
+    ));
+    assert!(matches!(
+        after(&definition, "ALTER TABLE person ALTER height SET NOT NULL"),
         Err(SqlError::UnknownColumn { .. })
     ));
     // An edge table still connects person.
@@ -532,9 +643,13 @@ fn a_table_takes_the_name_that_its_label_has_in_the_graph() {
     ]);
     let table = |sql: &str| match change_in(sql, &schema) {
         SchemaChange::CreateTable(table) => table.name().to_owned(),
-        SchemaChange::AddColumn(add) => add.table().to_owned(),
-        SchemaChange::DropColumn(drop) => format!("{}.{}", drop.table(), drop.column()),
+        SchemaChange::AlterTable(alter) => match alter.changes() {
+            [TableChange::DropColumn(drop)] => format!("{}.{}", alter.table(), drop.column()),
+            _ => alter.table().to_owned(),
+        },
+        SchemaChange::CreateIndex(create) => create.table().to_owned(),
         SchemaChange::DropTable(drop) => drop.table().to_owned(),
+        SchemaChange::DropIndex(drop) => panic!("{drop:?}"),
         other => panic!("{other:?}"),
     };
     assert_eq!(
@@ -548,6 +663,7 @@ fn a_table_takes_the_name_that_its_label_has_in_the_graph() {
     assert_eq!(table("ALTER TABLE knows ADD COLUMN note text"), "KNOWS");
     assert_eq!(table("ALTER TABLE knows DROP COLUMN SINCE"), "KNOWS.since");
     assert_eq!(table("DROP TABLE knows"), "KNOWS");
+    assert_eq!(table("CREATE INDEX ON public.knows (since)"), "KNOWS");
     assert_eq!(table("CREATE TABLE place (name text)"), "place");
     // No graph holds two labels that differ in case alone, so quotes make no other.
     assert_eq!(table(r#"CREATE TABLE "person" (name text)"#), "Person");
@@ -580,5 +696,218 @@ fn an_identity_may_say_of_its_sequence_what_it_does_anyway() {
             plain(value_type),
             "{options}"
         );
+    }
+}
+
+#[test]
+fn a_table_states_what_its_rows_keep_to() {
+    let note = created(
+        r#"CREATE TABLE "public"."note" (
+             a int CONSTRAINT named NOT NULL CONSTRAINT one UNIQUE NULLS DISTINCT,
+             b int REFERENCES public."du" ("id") ON DELETE no action ON UPDATE no action,
+             c int REFERENCES note ON DELETE CASCADE NOT NULL,
+             d text CONSTRAINT far REFERENCES du (X) MATCH SIMPLE ON UPDATE SET NULL
+               ON DELETE SET DEFAULT NOT DEFERRABLE INITIALLY IMMEDIATE DEFAULT 'x',
+             CONSTRAINT "PK" PRIMARY KEY (B, a),
+             UNIQUE (c, "d") DEFERRABLE,
+             FOREIGN KEY (a, b) REFERENCES note (B, A) ON DELETE RESTRICT
+               DEFERRABLE INITIALLY DEFERRED
+           )"#,
+    );
+    assert_eq!(
+        kept(&note),
+        [
+            "one: unique a Each",
+            "-: b names du.id Refuse Refuse Each",
+            "-: c names note. Cascade Refuse Each",
+            "far: d names du.x Default Null Each",
+            "PK: key b a Each",
+            "-: unique c d EachUnlessDeferred",
+            "-: a b names note.b a Restrict Refuse Commit",
+        ]
+    );
+    let columns = note.columns().iter();
+    let nullable: Vec<_> = columns.map(Column::nullability).collect();
+    let (never, may) = (Nullability::NotNull, Nullability::Nullable);
+    assert_eq!(nullable, [never, never, never, may]);
+    let [.., last] = note.columns() else {
+        panic!("columns");
+    };
+    assert!(last.default().is_some());
+}
+
+#[test]
+fn a_constraint_names_columns_that_there_are() {
+    let lowered = |sql: &str| leaph_sql::lower(sql, &NoSchema);
+    assert!(matches!(
+        lowered("CREATE TABLE p (a int, UNIQUE (a, A))"),
+        Err(SqlError::RedeclaredColumn(name)) if name == "A"
+    ));
+    assert!(matches!(
+        lowered("CREATE TABLE p (a int, FOREIGN KEY (a) REFERENCES p (b))"),
+        Err(SqlError::UnknownColumn { column, .. }) if column == "b"
+    ));
+    assert!(matches!(
+        lowered("CREATE TABLE p (a int, FOREIGN KEY (a) REFERENCES q (b, c))"),
+        Err(SqlError::ColumnNames {
+            columns: 1,
+            names: 2
+        })
+    ));
+    assert!(matches!(
+        leaph_sql::lower("ALTER TABLE knows ADD PRIMARY KEY (a)", &Known),
+        Err(SqlError::Unsupported {
+            construct: Construct::EdgeKey,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn an_alter_table_says_what_changes_in_order() {
+    let schema = schema_of(&[created(
+        r#"CREATE TABLE "Person" (name text, age int4, at timestamptz)"#,
+    )]);
+    let alter = altered(
+        "ALTER TABLE ONLY public.person
+           ADD COLUMN IF NOT EXISTS boss int8 UNIQUE CONSTRAINT up REFERENCES person (AGE),
+           ADD plain text,
+           DROP COLUMN IF EXISTS NAME CASCADE,
+           DROP CONSTRAINT IF EXISTS \"c 1\" RESTRICT,
+           DROP CONSTRAINT c2 CASCADE,
+           ADD CONSTRAINT twice UNIQUE (Age, name),
+           ALTER COLUMN AGE TYPE varchar(9) USING \"age\"::varchar(9),
+           ALTER age SET DATA TYPE int8,
+           ALTER age SET NOT NULL,
+           ALTER age DROP NOT NULL,
+           ALTER at SET DEFAULT '2020-01-02',
+           ALTER at DROP DEFAULT",
+        &schema,
+    );
+    assert_eq!(alter.table(), "Person");
+    let shown = alter.changes().iter().map(|change| match change {
+        TableChange::AddColumn(add) => format!(
+            "+{} {:?} {:?}",
+            add.column().name(),
+            add.existing(),
+            add.constraints().iter().map(shown).collect::<Vec<_>>()
+        ),
+        TableChange::DropColumn(drop) => format!(
+            "-{} {:?} {:?}",
+            drop.column(),
+            drop.missing(),
+            drop.dependents()
+        ),
+        TableChange::AddConstraint(added) => format!("+{}", shown(added)),
+        TableChange::DropConstraint(drop) => format!(
+            "-{:?} {:?} {:?}",
+            drop.name(),
+            drop.missing(),
+            drop.dependents()
+        ),
+        TableChange::AlterColumn(alter) => {
+            let said = match alter.said() {
+                ColumnChange::Type(ValueType::Varchar { .. }) => "varchar".to_owned(),
+                ColumnChange::Type(ValueType::Int64 { .. }) => "int8".to_owned(),
+                ColumnChange::Nullability(nullability) => format!("{nullability:?}"),
+                ColumnChange::Default(None) => "none".to_owned(),
+                ColumnChange::Default(stated) => {
+                    let Some(ColumnDefault::Value(value)) = stated else {
+                        panic!("{stated:?}");
+                    };
+                    let leaph_gql::ast::ExprKind::Literal(said) = &value.kind else {
+                        panic!("{value:?}");
+                    };
+                    said.to_string()
+                }
+                ColumnChange::Type(other) => panic!("{other:?}"),
+                other => panic!("{other:?}"),
+            };
+            format!("{} {said}", alter.column())
+        }
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(
+        shown.collect::<Vec<_>>(),
+        [
+            "+boss Keep [\"-: unique boss Each\", \
+             \"up: boss names Person.age Refuse Refuse Each\"]",
+            "+plain Refuse []",
+            "-name Ignore Drop",
+            "-\"c 1\" Ignore Refuse",
+            "-\"c2\" Refuse Drop",
+            "+twice: unique age name Each",
+            "age varchar",
+            "age int8",
+            "age NotNull",
+            "age Nullable",
+            "at 2020-01-02 00:00:00",
+            "at none",
+        ]
+    );
+}
+
+#[test]
+fn an_index_is_of_columns_in_an_order() {
+    let schema = schema_of(&[created(r#"CREATE TABLE "Person" (name text, age int4)"#)]);
+    let index = indexed(
+        "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS \"I\" ON ONLY public.person
+           USING btree (NAME varchar_pattern_ops DESC NULLS LAST, age ASC NULLS FIRST, x)",
+        &schema,
+    );
+    assert_eq!((index.name(), index.table()), (Some("I"), "Person"));
+    assert_eq!(index.uniqueness(), Uniqueness::Unique);
+    assert_eq!(index.existing(), OnExisting::Keep);
+    let columns = index.columns().iter();
+    let columns: Vec<_> = columns
+        .map(|column| {
+            let nulls = format!("{:?}", column.nulls());
+            (column.name(), column.direction(), nulls)
+        })
+        .collect();
+    let (up, down) = (Direction::Ascending, Direction::Descending);
+    assert_eq!(
+        columns,
+        [
+            ("name", down, "Some(Last)".to_owned()),
+            ("age", up, "Some(First)".to_owned()),
+            ("x", up, "None".to_owned()),
+        ]
+    );
+    let index = indexed("CREATE INDEX ON person (age)", &schema);
+    assert_eq!(index.name(), None);
+    assert_eq!(index.uniqueness(), Uniqueness::Shared);
+    assert_eq!(index.existing(), OnExisting::Refuse);
+    for (sql, name, missing) in [
+        ("DROP INDEX public.\"I\" RESTRICT", "I", OnMissing::Refuse),
+        (
+            "DROP INDEX CONCURRENTLY IF EXISTS i",
+            "i",
+            OnMissing::Ignore,
+        ),
+    ] {
+        let SchemaChange::DropIndex(drop) = change_in(sql, &schema) else {
+            panic!("{sql} drops no index");
+        };
+        assert_eq!((drop.name(), drop.missing()), (name, missing));
+    }
+    let SchemaChange::DropTable(drop) = change_in("DROP TABLE person CASCADE", &schema) else {
+        panic!("drops no table");
+    };
+    assert_eq!(drop.dependents(), Dependents::Drop);
+}
+
+#[test]
+fn a_statement_on_the_schema_says_what_it_is() {
+    use leaph_sql::{Effect, Parsed};
+    for (sql, verb) in [
+        ("CREATE INDEX i ON p (a)", "CREATE INDEX"),
+        ("DROP INDEX i", "DROP INDEX"),
+        ("ALTER TABLE p ADD UNIQUE (a)", "ALTER TABLE"),
+    ] {
+        let parsed = Parsed::of(sql).unwrap();
+        assert_eq!(parsed.verb().to_string(), verb);
+        assert_eq!(parsed.effect(), Effect::Defines);
+        assert!(!parsed.returns(), "{sql}");
     }
 }

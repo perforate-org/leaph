@@ -496,4 +496,6 @@ pub enum PropertyChange {
     SetNotNull,
     /// `DROP NOT NULL`
     DropNotNull,
+    /// `SET TYPE <value type>`
+    SetType(ValueType),
 }

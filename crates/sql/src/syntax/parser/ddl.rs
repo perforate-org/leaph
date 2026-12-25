@@ -1,0 +1,750 @@
+//! Statements that change the schema: `CREATE`, `ALTER` and `DROP` of tables and indexes.
+
+use leaph_gql::ast::{NullOrder, ValueType};
+
+use super::super::ast::{
+    AlterAction, AlterTable, ColumnAction, ColumnDef, ConstraintDef, CreateIndex, CreateTable,
+    DefaultDef, DropTable, ExprKind, Name, ReferenceDef, RuleDef, Statement, TableShape, Type,
+};
+use super::super::lexer::{Kind, Symbol};
+use super::Parser;
+use crate::catalog::OWN_SCHEMA;
+use crate::error::{Construct, Location, SqlError};
+use crate::schema::{
+    Action, Checked, Dependents, Direction, DropConstraint, DropIndex, Generated, Mode,
+    Nullability, OnDelete, OnExisting, OnMissing, Storage, Uniqueness,
+};
+
+/// Words after a column's type that end it: what may be said of the column.
+const TYPE_ENDS: &[&str] = &[
+    "check",
+    "collate",
+    "constraint",
+    "default",
+    "generated",
+    "not",
+    "null",
+    "primary",
+    "references",
+    "storage",
+    "unique",
+    "using",
+];
+
+/// What a column may say that this front end does not read.
+const UNREAD: &[&str] = &["check", "collate"];
+
+/// The words that a constraint of a table begins with.
+const CONSTRAINTS: &[&str] = &[
+    "check",
+    "constraint",
+    "exclude",
+    "foreign",
+    "primary",
+    "unique",
+];
+
+/// The ways of keeping an index whose order is this one's.
+const METHODS: &[&str] = &["btree", "hash"];
+
+/// The operator classes that go by the bytes of a text, as every index here does.
+const BY_BYTES: &[&str] = &[
+    "bpchar_pattern_ops",
+    "text_pattern_ops",
+    "varchar_pattern_ops",
+];
+
+impl Parser<'_> {
+    /// `CREATE …`.
+    pub(super) fn create(&mut self) -> Result<Statement, SqlError> {
+        self.expect("create")?;
+        if self.is_word(0, "unique") || self.is_word(0, "index") {
+            Ok(Statement::CreateIndex(self.create_index()?))
+        } else {
+            Ok(Statement::CreateTable(self.create_table()?))
+        }
+    }
+
+    /// `DROP …`.
+    pub(super) fn drops(&mut self) -> Result<Statement, SqlError> {
+        self.expect("drop")?;
+        if self.eat("index") {
+            Ok(Statement::DropIndex(self.drop_index()?))
+        } else {
+            Ok(Statement::DropTable(self.drop_table()?))
+        }
+    }
+
+    /// The name of a table or an index: `[public.]name`.
+    fn own_name(&mut self) -> Result<Name, SqlError> {
+        let refused = self.unsupported(Construct::Clause);
+        let name = self.catalog_name()?;
+        if !self.eat_symbol(Symbol::Dot) {
+            Ok(name)
+        } else if name.folded == OWN_SCHEMA {
+            self.catalog_name()
+        } else {
+            Err(refused)
+        }
+    }
+
+    /// `( name, … )`.
+    fn columns(&mut self) -> Result<Vec<Name>, SqlError> {
+        self.expect_symbol(Symbol::Open, "(")?;
+        let names = self.list(Self::catalog_name)?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        Ok(names)
+    }
+
+    /// `IF NOT EXISTS` or nothing.
+    fn if_not_exists(&mut self) -> Result<OnExisting, SqlError> {
+        if self.eat("if") {
+            self.expect("not")?;
+            self.expect("exists")?;
+            Ok(OnExisting::Keep)
+        } else {
+            Ok(OnExisting::Refuse)
+        }
+    }
+
+    /// `IF EXISTS` or nothing.
+    fn if_exists(&mut self) -> Result<OnMissing, SqlError> {
+        if self.eat("if") {
+            self.expect("exists")?;
+            Ok(OnMissing::Ignore)
+        } else {
+            Ok(OnMissing::Refuse)
+        }
+    }
+
+    /// `CASCADE`, `RESTRICT` or nothing, at the end of what is dropped.
+    fn dependents(&mut self) -> Dependents {
+        if self.eat("cascade") {
+            Dependents::Drop
+        } else {
+            let _said = self.eat("restrict");
+            Dependents::Refuse
+        }
+    }
+
+    // ---- Tables ----
+
+    /// `[EDGE] TABLE [IF NOT EXISTS] name ( element, … ) [ON DELETE …] [STRICT]`, where an
+    /// element is a column, a constraint, or in an edge table `FROM label TO label`.
+    fn create_table(&mut self) -> Result<CreateTable, SqlError> {
+        let edge = self.eat("edge");
+        if !self.is_word(0, "table") {
+            return Err(self.unsupported(Construct::Statement));
+        }
+        self.expect("table")?;
+        let existing = self.if_not_exists()?;
+        let name = self.own_name()?;
+        self.expect_symbol(Symbol::Open, "(")?;
+        let mut connections = Vec::new();
+        let mut columns = Vec::new();
+        let mut constraints = Vec::new();
+        loop {
+            if edge && self.is_word(0, "from") {
+                self.bump();
+                let from = self.own_name()?;
+                self.expect("to")?;
+                connections.push((from, self.own_name()?));
+            } else if self.is_any(CONSTRAINTS) {
+                constraints.push(self.constraint()?);
+            } else if self.is_word(0, "like") {
+                return Err(self.unsupported(Construct::Constraint));
+            } else {
+                columns.push(self.column_def(&mut constraints)?);
+            }
+            if !self.eat_symbol(Symbol::Comma) {
+                break;
+            }
+        }
+        self.expect_symbol(Symbol::Close, ")")?;
+        let on_delete = if self.eat("on") {
+            self.expect("delete")?;
+            if self.eat("cascade") {
+                OnDelete::Cascade
+            } else {
+                self.expect("no")?;
+                self.expect("action")?;
+                OnDelete::NoAction
+            }
+        } else {
+            OnDelete::NoAction
+        };
+        let mode = if self.eat("strict") {
+            Mode::Strict
+        } else {
+            Mode::Open
+        };
+        let shape = if edge {
+            if connections.is_empty() {
+                return Err(self.error("FROM label TO label"));
+            }
+            TableShape::Edge {
+                connections,
+                on_delete,
+            }
+        } else if matches!(on_delete, OnDelete::Cascade) {
+            return Err(self.unsupported(Construct::Clause));
+        } else {
+            TableShape::Vertex
+        };
+        Ok(CreateTable {
+            name,
+            existing,
+            shape,
+            columns,
+            constraints,
+            mode,
+        })
+    }
+
+    /// `name type [said …]`, where what is said is `NOT NULL`, `NULL`, `DEFAULT expr`,
+    /// `GENERATED … AS IDENTITY`, `STORAGE INLINE`, or a constraint, which goes to `constraints`.
+    fn column_def(&mut self, constraints: &mut Vec<ConstraintDef>) -> Result<ColumnDef, SqlError> {
+        let name = self.catalog_name()?;
+        let (value_type, generated) = self.column_type()?;
+        let mut column = ColumnDef {
+            name,
+            value_type,
+            nullability: match generated {
+                Some(_) => Nullability::NotNull,
+                None => Nullability::Nullable,
+            },
+            default: generated.map(DefaultDef::Generated),
+            storage: Storage::Record,
+        };
+        loop {
+            // What else is said of a column has no name of its own here.
+            let named = self.constraint_name()?;
+            if self.eat("not") {
+                self.expect("null")?;
+                column.nullability = Nullability::NotNull;
+            } else if self.eat("null") {
+                column.nullability = Nullability::Nullable;
+            } else if self.is_any(&["primary", "unique", "references"]) {
+                constraints.push(self.column_constraint(&column.name, named)?);
+            } else if self.is_word(0, "default") {
+                if column.default.is_some() {
+                    return Err(self.unsupported(Construct::Constraint));
+                }
+                self.bump();
+                column.default = Some(self.default_value()?);
+            } else if self.eat("storage") {
+                self.expect("inline")?;
+                column.storage = Storage::Inline;
+            } else if self.is_word(0, "generated") {
+                if column.default.is_some() {
+                    return Err(self.unsupported(Construct::Constraint));
+                }
+                column.default = Some(DefaultDef::Generated(self.identity(&column.value_type)?));
+                column.nullability = Nullability::NotNull;
+            } else if self.is_any(UNREAD) {
+                return Err(self.unsupported(Construct::Constraint));
+            } else if named.is_some() {
+                return Err(self.error("a constraint"));
+            } else {
+                return Ok(column);
+            }
+        }
+    }
+
+    /// `CONSTRAINT name` or nothing.
+    fn constraint_name(&mut self) -> Result<Option<String>, SqlError> {
+        let is_named = self.eat("constraint");
+        is_named.then(|| self.name()).transpose()
+    }
+
+    /// `PRIMARY KEY`, `UNIQUE` or `REFERENCES …`, said of `column`.
+    fn column_constraint(
+        &mut self,
+        column: &Name,
+        name: Option<String>,
+    ) -> Result<ConstraintDef, SqlError> {
+        let at = self.at();
+        let columns = vec![column.clone()];
+        let rule = if self.eat("primary") {
+            self.expect("key")?;
+            RuleDef::Primary(columns)
+        } else if self.eat("unique") {
+            self.refuse_nulls()?;
+            RuleDef::Unique(columns)
+        } else {
+            RuleDef::References(self.references(columns)?)
+        };
+        self.checked(at, name, rule)
+    }
+
+    /// `[CONSTRAINT name] {PRIMARY KEY | UNIQUE} (a, …) | FOREIGN KEY (a, …) REFERENCES …`.
+    fn constraint(&mut self) -> Result<ConstraintDef, SqlError> {
+        let name = self.constraint_name()?;
+        let at = self.at();
+        let rule = if self.eat("primary") {
+            self.expect("key")?;
+            RuleDef::Primary(self.columns()?)
+        } else if self.eat("unique") {
+            self.refuse_nulls()?;
+            RuleDef::Unique(self.columns()?)
+        } else if self.eat("foreign") {
+            self.expect("key")?;
+            let columns = self.columns()?;
+            RuleDef::References(self.references(columns)?)
+        } else if self.is_any(CONSTRAINTS) {
+            return Err(self.unsupported(Construct::Constraint));
+        } else {
+            return Err(self.error("a constraint"));
+        };
+        self.checked(at, name, rule)
+    }
+
+    /// Refuses `NULLS NOT DISTINCT` after `UNIQUE`; `NULLS DISTINCT` is what holds anyway.
+    fn refuse_nulls(&mut self) -> Result<(), SqlError> {
+        let refused = self.unsupported(Construct::Constraint);
+        if !self.eat("nulls") {
+            Ok(())
+        } else if self.eat("not") {
+            Err(refused)
+        } else {
+            self.expect("distinct")
+        }
+    }
+
+    /// `rule` with when it is checked, `[[NOT] DEFERRABLE] [INITIALLY {DEFERRED | IMMEDIATE}]`.
+    fn checked(
+        &mut self,
+        at: Location,
+        name: Option<String>,
+        rule: RuleDef,
+    ) -> Result<ConstraintDef, SqlError> {
+        let mut checked = Checked::Each;
+        loop {
+            if self.is_word(0, "not") && self.is_word(1, "deferrable") {
+                self.bump();
+                self.bump();
+            } else if self.eat("deferrable") {
+                if checked == Checked::Each {
+                    checked = Checked::EachUnlessDeferred;
+                }
+            } else if self.eat("initially") {
+                if self.eat("deferred") {
+                    checked = Checked::Commit;
+                } else {
+                    self.expect("immediate")?;
+                }
+            } else {
+                return Ok(ConstraintDef {
+                    at,
+                    name,
+                    rule,
+                    checked,
+                });
+            }
+        }
+    }
+
+    /// `REFERENCES table [(b, …)] [MATCH SIMPLE] [ON DELETE …] [ON UPDATE …]` of `columns`.
+    fn references(&mut self, columns: Vec<Name>) -> Result<ReferenceDef, SqlError> {
+        self.expect("references")?;
+        let table = self.own_name()?;
+        let keys = if self.is_symbol(Symbol::Open) {
+            self.columns()?
+        } else {
+            Vec::new()
+        };
+        if self.eat("match") && !self.eat("simple") {
+            return Err(self.unsupported(Construct::Constraint));
+        }
+        let mut reference = ReferenceDef {
+            columns,
+            table,
+            keys,
+            on_delete: Action::Refuse,
+            on_update: Action::Refuse,
+        };
+        while self.eat("on") {
+            if self.eat("delete") {
+                reference.on_delete = self.action()?;
+            } else {
+                self.expect("update")?;
+                reference.on_update = self.action()?;
+            }
+        }
+        Ok(reference)
+    }
+
+    /// What `ON DELETE` or `ON UPDATE` says.
+    fn action(&mut self) -> Result<Action, SqlError> {
+        let action = if self.eat("cascade") {
+            Action::Cascade
+        } else if self.eat("restrict") {
+            Action::Restrict
+        } else if self.eat("set") {
+            let action = if self.eat("null") {
+                Action::Null
+            } else {
+                self.expect("default")?;
+                Action::Default
+            };
+            if self.is_symbol(Symbol::Open) {
+                return Err(self.unsupported(Construct::Constraint));
+            }
+            action
+        } else {
+            self.expect("no")?;
+            self.expect("action")?;
+            Action::Refuse
+        };
+        Ok(action)
+    }
+
+    /// `GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY [(option …)]` of a column of `value_type`. A
+    /// column computed from others is not supported.
+    fn identity(&mut self, value_type: &ValueType) -> Result<Generated, SqlError> {
+        self.expect("generated")?;
+        let generated = if self.eat("always") {
+            Generated::Always
+        } else {
+            self.expect("by")?;
+            self.expect("default")?;
+            Generated::Identity
+        };
+        self.expect("as")?;
+        if self.is_symbol(Symbol::Open) || !self.eat("identity") {
+            return Err(self.unsupported(Construct::Constraint));
+        }
+        if self.eat_symbol(Symbol::Open) {
+            while !self.eat_symbol(Symbol::Close) {
+                self.identity_option(value_type)?;
+            }
+        }
+        Ok(generated)
+    }
+
+    /// One option of the sequence of an identity column of `value_type`, as tools write them out:
+    /// what the sequence does anyway, or how it is kept, which is up to the host. Any other is not
+    /// supported.
+    fn identity_option(&mut self, value_type: &ValueType) -> Result<(), SqlError> {
+        let refused = self.unsupported(Construct::Constraint);
+        if self.eat("sequence") {
+            self.expect("name")?;
+            let _name = self.catalog_name()?;
+            if self.eat_symbol(Symbol::Dot) {
+                let _name = self.catalog_name()?;
+            }
+            return Ok(());
+        }
+        if self.eat("no") {
+            let is_known = self.eat("minvalue") || self.eat("maxvalue") || self.eat("cycle");
+            return is_known.then_some(()).ok_or(refused);
+        }
+        let wanted = if self.eat("cache") {
+            None
+        } else if self.eat("increment") {
+            self.eat("by");
+            Some(1)
+        } else if self.eat("start") {
+            self.eat("with");
+            Some(1)
+        } else if self.eat("minvalue") {
+            Some(1)
+        } else if self.eat("maxvalue") {
+            Some(if matches!(value_type, ValueType::Int16 { .. }) {
+                i16::MAX.into()
+            } else if matches!(value_type, ValueType::Int32 { .. }) {
+                i32::MAX.into()
+            } else {
+                i64::MAX
+            })
+        } else {
+            return Err(refused);
+        };
+        let Kind::Number(number) = self.bump() else {
+            return Err(refused);
+        };
+        let is_so = wanted.is_none_or(|wanted| number.parse() == Ok(wanted));
+        is_so.then_some(()).ok_or(refused)
+    }
+
+    /// The value after `DEFAULT`: a new UUID, which the host generates, or an expression.
+    fn default_value(&mut self) -> Result<DefaultDef, SqlError> {
+        let generated = if self.is_word(0, "gen_random_uuid") || self.is_word(0, "uuidv4") {
+            Some(Generated::RandomUuid)
+        } else if self.is_word(0, "uuidv7") {
+            Some(Generated::TimelyUuid)
+        } else {
+            None
+        };
+        if let Some(generated) = generated
+            && matches!(self.kind(1), Kind::Symbol(Symbol::Open))
+            && matches!(self.kind(2), Kind::Symbol(Symbol::Close))
+        {
+            self.bump();
+            self.bump();
+            self.bump();
+            return Ok(DefaultDef::Generated(generated));
+        }
+        Ok(DefaultDef::Value(self.concat()?))
+    }
+
+    /// A column's type: every token up to its first constraint or the `,` or `)` after it; a
+    /// `serial` type is the integer type of its width, generated from a sequence.
+    fn column_type(&mut self) -> Result<(ValueType, Option<Generated>), SqlError> {
+        let at = self.at();
+        let serial = match self.kind(0) {
+            Kind::Word(word) => match word.as_str() {
+                "smallserial" | "serial2" => Some("INT16"),
+                "serial" | "serial4" => Some("INT32"),
+                "bigserial" | "serial8" => Some("INT64"),
+                _ => None,
+            },
+            Kind::Quoted(_)
+            | Kind::Text(_)
+            | Kind::Number(_)
+            | Kind::Parameter(_)
+            | Kind::Symbol(_)
+            | Kind::Other(_)
+            | Kind::End => None,
+        };
+        if let Some(integer) = serial {
+            self.bump();
+            let value_type = leaph_gql::parser::parse_value_type(integer)
+                .map_err(|source| SqlError::Type { at, source })?;
+            return Ok((value_type, Some(Generated::Serial)));
+        }
+        let first = self.next;
+        let mut depth = 0_usize;
+        loop {
+            match self.kind(0) {
+                Kind::Symbol(Symbol::Open) => depth = depth.saturating_add(1),
+                Kind::Symbol(Symbol::Close | Symbol::Comma) if depth == 0 => break,
+                Kind::Symbol(Symbol::Close) => depth = depth.saturating_sub(1),
+                Kind::Word(word) if depth == 0 && TYPE_ENDS.contains(&word.as_str()) => {
+                    break;
+                }
+                Kind::End => break,
+                Kind::Word(_)
+                | Kind::Quoted(_)
+                | Kind::Text(_)
+                | Kind::Number(_)
+                | Kind::Parameter(_)
+                | Kind::Symbol(_)
+                | Kind::Other(_) => {}
+            }
+            self.bump();
+        }
+        Ok((self.value_type(first)?, None))
+    }
+
+    /// `TABLE [ONLY] name action, …`, after `ALTER`.
+    pub(super) fn alter_table(&mut self) -> Result<AlterTable, SqlError> {
+        self.expect("alter")?;
+        if !self.is_word(0, "table") {
+            return Err(self.unsupported(Construct::Statement));
+        }
+        self.expect("table")?;
+        let _alone = self.eat("only");
+        let name = self.own_name()?;
+        let actions = self.list(Self::alter_action)?;
+        Ok(AlterTable { name, actions })
+    }
+
+    /// One action of an `ALTER TABLE`.
+    fn alter_action(&mut self) -> Result<AlterAction, SqlError> {
+        if self.eat("add") {
+            if self.is_any(CONSTRAINTS) {
+                return Ok(AlterAction::AddConstraint(self.constraint()?));
+            }
+            self.eat("column");
+            let existing = self.if_not_exists()?;
+            let mut constraints = Vec::new();
+            let column = self.column_def(&mut constraints)?;
+            Ok(AlterAction::AddColumn(
+                Box::new(column),
+                constraints,
+                existing,
+            ))
+        } else if self.eat("drop") {
+            if self.eat("constraint") {
+                let missing = self.if_exists()?;
+                return Ok(AlterAction::DropConstraint(DropConstraint {
+                    name: self.name()?,
+                    missing,
+                    dependents: self.dependents(),
+                }));
+            }
+            self.eat("column");
+            let missing = self.if_exists()?;
+            let name = self.catalog_name()?;
+            Ok(AlterAction::DropColumn(name, missing, self.dependents()))
+        } else if self.eat("alter") {
+            self.eat("column");
+            let name = self.catalog_name()?;
+            let action = self.column_action(&name)?;
+            Ok(AlterAction::AlterColumn(name, action))
+        } else {
+            Err(self.unsupported(Construct::Clause))
+        }
+    }
+
+    /// What an `ALTER COLUMN` of `column` declares.
+    fn column_action(&mut self, column: &Name) -> Result<ColumnAction, SqlError> {
+        let refused = self.unsupported(Construct::Clause);
+        if self.eat("drop") {
+            if self.eat("default") {
+                return Ok(ColumnAction::Default(None));
+            }
+            if !self.eat("not") {
+                return Err(refused);
+            }
+            self.expect("null")?;
+            return Ok(ColumnAction::Nullability(Nullability::Nullable));
+        }
+        if self.eat("set") {
+            if self.eat("default") {
+                return Ok(ColumnAction::Default(Some(self.default_value()?)));
+            }
+            if self.eat("not") {
+                self.expect("null")?;
+                return Ok(ColumnAction::Nullability(Nullability::NotNull));
+            }
+            if !self.eat("data") {
+                return Err(refused);
+            }
+        }
+        if !self.eat("type") {
+            return Err(refused);
+        }
+        let at = self.at();
+        let (value_type, generated) = self.column_type()?;
+        if generated.is_some() {
+            return Err(SqlError::unsupported(Construct::Clause, at));
+        }
+        if self.eat("using") {
+            self.cast_alone(column, &value_type)?;
+        }
+        Ok(ColumnAction::Type(value_type))
+    }
+
+    /// The value after `USING`, which is `column` cast to `value_type`, as it would be anyway.
+    fn cast_alone(&mut self, column: &Name, value_type: &ValueType) -> Result<(), SqlError> {
+        let refused = self.unsupported(Construct::Clause);
+        let value = self.expr()?;
+        let ExprKind::Cast(value, cast) = &value.kind else {
+            return Err(refused);
+        };
+        let ExprKind::Column {
+            table: None,
+            column: read,
+        } = &value.kind
+        else {
+            return Err(refused);
+        };
+        let is_so = read.folded == column.folded && *cast == Type::Value(value_type.clone());
+        is_so.then_some(()).ok_or(refused)
+    }
+
+    /// `TABLE [IF EXISTS] name [CASCADE | RESTRICT]`, after `DROP`.
+    fn drop_table(&mut self) -> Result<DropTable, SqlError> {
+        if !self.is_word(0, "table") {
+            return Err(self.unsupported(Construct::Statement));
+        }
+        self.expect("table")?;
+        let missing = self.if_exists()?;
+        let name = self.own_name()?;
+        if self.is_symbol(Symbol::Comma) {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        Ok(DropTable {
+            name,
+            missing,
+            dependents: self.dependents(),
+        })
+    }
+
+    // ---- Indexes ----
+
+    /// `[UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS] [name] ON [ONLY] table [USING method]
+    /// (column, …)`, after `CREATE`. Every index is made while others write.
+    fn create_index(&mut self) -> Result<CreateIndex, SqlError> {
+        let uniqueness = if self.eat("unique") {
+            Uniqueness::Unique
+        } else {
+            Uniqueness::Shared
+        };
+        self.expect("index")?;
+        let _online = self.eat("concurrently");
+        let existing = self.if_not_exists()?;
+        let name = if self.is_word(0, "on") {
+            None
+        } else {
+            Some(self.name()?)
+        };
+        self.expect("on")?;
+        let _alone = self.eat("only");
+        let table = self.own_name()?;
+        if self.eat("using") {
+            if !self.is_any(METHODS) {
+                return Err(self.unsupported(Construct::Clause));
+            }
+            self.bump();
+        }
+        self.expect_symbol(Symbol::Open, "(")?;
+        let columns = self.list(Self::index_column)?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        self.refuse_nulls()?;
+        if self.is_any(&["include", "tablespace", "where", "with"]) {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        Ok(CreateIndex {
+            name,
+            table,
+            columns,
+            uniqueness,
+            existing,
+        })
+    }
+
+    /// `column [operator class] [ASC | DESC] [NULLS {FIRST | LAST}]`.
+    fn index_column(&mut self) -> Result<(Name, Direction, Option<NullOrder>), SqlError> {
+        if self.is_symbol(Symbol::Open) || matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
+            return Err(self.unsupported(Construct::Expression));
+        }
+        let name = self.catalog_name()?;
+        if self.is_any(BY_BYTES) {
+            self.bump();
+        }
+        let direction = if self.eat("desc") {
+            Direction::Descending
+        } else {
+            let _said = self.eat("asc");
+            Direction::Ascending
+        };
+        let nulls = if !self.eat("nulls") {
+            None
+        } else if self.eat("first") {
+            Some(NullOrder::First)
+        } else {
+            self.expect("last")?;
+            Some(NullOrder::Last)
+        };
+        if !self.is_symbol(Symbol::Comma) && !self.is_symbol(Symbol::Close) {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        Ok((name, direction, nulls))
+    }
+
+    /// `[CONCURRENTLY] [IF EXISTS] name [CASCADE | RESTRICT]`, after `DROP INDEX`. Nothing
+    /// depends on an index that is no constraint's.
+    fn drop_index(&mut self) -> Result<DropIndex, SqlError> {
+        let _online = self.eat("concurrently");
+        let missing = self.if_exists()?;
+        let name = self.own_name()?.folded;
+        if self.is_symbol(Symbol::Comma) {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        let _dependents = self.dependents();
+        Ok(DropIndex { name, missing })
+    }
+}

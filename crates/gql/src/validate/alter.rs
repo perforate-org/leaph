@@ -91,6 +91,9 @@ fn apply(
                     PropertyChange::DropDefault => declared.default_value = None,
                     PropertyChange::SetNotNull => declared.not_null = true,
                     PropertyChange::DropNotNull => declared.not_null = false,
+                    PropertyChange::SetType(value_type) => {
+                        declared.value_type = value_type.clone();
+                    }
                 }
             }
             Ok(())

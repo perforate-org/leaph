@@ -2793,6 +2793,9 @@ impl Formatter<'_> {
                     PropertyChange::DropDefault => self.kw("DROP DEFAULT"),
                     PropertyChange::SetNotNull => self.kw("SET NOT NULL"),
                     PropertyChange::DropNotNull => self.kw("DROP NOT NULL"),
+                    PropertyChange::SetType(value_type) => {
+                        format!("{} {}", self.kw("SET TYPE"), self.value_type(value_type)?)
+                    }
                 };
                 format!(
                     "{} {} {} {} {change}",

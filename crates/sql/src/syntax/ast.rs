@@ -28,10 +28,14 @@ pub(crate) enum Statement {
     Delete(Delete),
     /// `CREATE [EDGE] TABLE …`
     CreateTable(CreateTable),
-    /// `ALTER TABLE … ADD | DROP COLUMN …`
+    /// `ALTER TABLE …`
     AlterTable(AlterTable),
     /// `DROP TABLE …`
     DropTable(DropTable),
+    /// `CREATE INDEX …`
+    CreateIndex(CreateIndex),
+    /// `DROP INDEX …`
+    DropIndex(crate::schema::DropIndex),
 }
 
 /// `CREATE [EDGE] TABLE [IF NOT EXISTS] name ( … ) [ON DELETE …] [STRICT]`.
@@ -45,8 +49,8 @@ pub(crate) struct CreateTable {
     pub(crate) shape: TableShape,
     /// The columns, in order.
     pub(crate) columns: Vec<ColumnDef>,
-    /// The column a table-level `PRIMARY KEY ( … )` names, with where it is.
-    pub(crate) primary_key: Option<(Name, Location)>,
+    /// What the rows keep to, as the columns and then the table state it.
+    pub(crate) constraints: Vec<ConstraintDef>,
     /// `STRICT` or not.
     pub(crate) mode: crate::schema::Mode,
 }
@@ -65,34 +69,65 @@ pub(crate) enum TableShape {
     },
 }
 
-/// `name type [NOT NULL | NULL | PRIMARY KEY | UNIQUE | DEFAULT … | STORAGE …] …`.
+/// `name type [NOT NULL | NULL | DEFAULT … | STORAGE …] …`.
 #[derive(Debug)]
 pub(crate) struct ColumnDef {
-    /// Where the column's name is.
-    pub(crate) at: Location,
     /// The column.
     pub(crate) name: Name,
     /// The type, in GQL's terms.
     pub(crate) value_type: ValueType,
     /// `NOT NULL` or not.
     pub(crate) nullability: crate::schema::Nullability,
-    /// `PRIMARY KEY` on the column, or not.
-    pub(crate) key: ColumnKey,
-    /// `UNIQUE` or not.
-    pub(crate) uniqueness: crate::schema::Uniqueness,
     /// `DEFAULT`, or the value a `serial` type gives.
     pub(crate) default: Option<DefaultDef>,
     /// `STORAGE INLINE` or the default.
     pub(crate) storage: crate::schema::Storage,
 }
 
-/// Whether a column is its table's primary key.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum ColumnKey {
-    /// It is not.
-    Plain,
-    /// `PRIMARY KEY`.
-    Primary,
+/// `[CONSTRAINT name] rule [DEFERRABLE …]`.
+#[derive(Debug)]
+pub(crate) struct ConstraintDef {
+    /// Where the rule is.
+    pub(crate) at: Location,
+    /// The name, when given.
+    pub(crate) name: Option<String>,
+    /// What the rows keep to.
+    pub(crate) rule: RuleDef,
+    /// When they have to.
+    pub(crate) checked: crate::schema::Checked,
+}
+
+impl ConstraintDef {
+    /// Whether it is a primary key.
+    pub(crate) const fn is_key(&self) -> bool {
+        matches!(self.rule, RuleDef::Primary(_))
+    }
+}
+
+/// What the rows of a table keep to, in columns that it names.
+#[derive(Debug)]
+pub(crate) enum RuleDef {
+    /// `PRIMARY KEY (a, …)`
+    Primary(Vec<Name>),
+    /// `UNIQUE (a, …)`
+    Unique(Vec<Name>),
+    /// `FOREIGN KEY (a, …) REFERENCES …`
+    References(ReferenceDef),
+}
+
+/// `(a, …) REFERENCES table [(b, …)] [ON DELETE …] [ON UPDATE …]`.
+#[derive(Debug)]
+pub(crate) struct ReferenceDef {
+    /// The columns.
+    pub(crate) columns: Vec<Name>,
+    /// The table that they name rows of.
+    pub(crate) table: Name,
+    /// The columns of that, or none for its primary key.
+    pub(crate) keys: Vec<Name>,
+    /// `ON DELETE`.
+    pub(crate) on_delete: crate::schema::Action,
+    /// `ON UPDATE`.
+    pub(crate) on_update: crate::schema::Action,
 }
 
 /// The value a column takes when a row leaves it out.
@@ -104,31 +139,69 @@ pub(crate) enum DefaultDef {
     Generated(crate::schema::Generated),
 }
 
-/// `ALTER TABLE name ADD [COLUMN] … | DROP [COLUMN] name`.
+/// `ALTER TABLE name action, …`.
 #[derive(Debug)]
 pub(crate) struct AlterTable {
     /// The table.
     pub(crate) name: Name,
-    /// The one change.
-    pub(crate) action: AlterAction,
+    /// The changes, in order.
+    pub(crate) actions: Vec<AlterAction>,
 }
 
-/// The change an `ALTER TABLE` makes.
+/// One change that an `ALTER TABLE` makes.
 #[derive(Debug)]
 pub(crate) enum AlterAction {
-    /// `ADD [COLUMN] …`
-    AddColumn(Box<ColumnDef>),
-    /// `DROP [COLUMN] [IF EXISTS] name`
-    DropColumn(Name, crate::schema::OnMissing),
+    /// `ADD [COLUMN] [IF NOT EXISTS] …`, with the constraints of the column.
+    AddColumn(
+        Box<ColumnDef>,
+        Vec<ConstraintDef>,
+        crate::schema::OnExisting,
+    ),
+    /// `DROP [COLUMN] [IF EXISTS] name [CASCADE]`
+    DropColumn(Name, crate::schema::OnMissing, crate::schema::Dependents),
+    /// `ADD [CONSTRAINT name] …`
+    AddConstraint(ConstraintDef),
+    /// `DROP CONSTRAINT …`
+    DropConstraint(crate::schema::DropConstraint),
+    /// `ALTER [COLUMN] name …`
+    AlterColumn(Name, ColumnAction),
 }
 
-/// `DROP TABLE [IF EXISTS] name`.
+/// What an `ALTER COLUMN` declares.
+#[derive(Debug)]
+pub(crate) enum ColumnAction {
+    /// `[SET DATA] TYPE type`
+    Type(ValueType),
+    /// `{SET | DROP} NOT NULL`
+    Nullability(crate::schema::Nullability),
+    /// `SET DEFAULT …`, or `DROP DEFAULT` with `None`
+    Default(Option<DefaultDef>),
+}
+
+/// `DROP TABLE [IF EXISTS] name [CASCADE]`.
 #[derive(Debug)]
 pub(crate) struct DropTable {
     /// The table.
     pub(crate) name: Name,
     /// What `IF EXISTS` asks of a missing table.
     pub(crate) missing: crate::schema::OnMissing,
+    /// What `CASCADE` asks of the constraints that need it.
+    pub(crate) dependents: crate::schema::Dependents,
+}
+
+/// `CREATE [UNIQUE] INDEX [IF NOT EXISTS] [name] ON table (column, …)`.
+#[derive(Debug)]
+pub(crate) struct CreateIndex {
+    /// The name, when given.
+    pub(crate) name: Option<String>,
+    /// The table.
+    pub(crate) table: Name,
+    /// The columns, each with the way its values go and where its nulls are.
+    pub(crate) columns: Vec<(Name, crate::schema::Direction, Option<NullOrder>)>,
+    /// `UNIQUE` or not.
+    pub(crate) uniqueness: crate::schema::Uniqueness,
+    /// What `IF NOT EXISTS` asks of an existing index.
+    pub(crate) existing: crate::schema::OnExisting,
 }
 
 /// `SELECT … [FROM …] [WHERE …] [GROUP BY …] [HAVING …] [ORDER BY …] [LIMIT …] [OFFSET …]`.
