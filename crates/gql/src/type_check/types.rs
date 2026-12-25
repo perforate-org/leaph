@@ -321,6 +321,20 @@ pub fn decimal_vt(scale: Option<u64>) -> ValueType {
     }
 }
 
+/// How many digits after the point a decimal of type `ty` is written with at least, where that is
+/// known: 2 for a `DECIMAL(10, 2)` and for sums of them.
+///
+/// A value does not keep the zeros it was written with: `2.50` is `2.5`. A host that writes a
+/// result as text puts them back with this, for the type of the result's column, and with
+/// `leaph_decimal::Decimal::shown`.
+#[must_use]
+pub fn shown_scale(ty: &Type) -> Option<u32> {
+    match unwrap_nonnull(ty) {
+        Type::Scalar(vt) if is_decimal_vt(vt) => u32::try_from(exact_scale(vt)?).ok(),
+        _ => None,
+    }
+}
+
 /// How many digits after the point the values of a type have at most, where they are integers or
 /// decimals and that is known.
 #[must_use]
