@@ -10,6 +10,8 @@ use leaph_gql::ast::{
     ValueType,
 };
 
+use leaph_gql::json::JsonFunction;
+
 use crate::error::Location;
 
 /// One statement.
@@ -505,6 +507,8 @@ pub(crate) enum Operator {
     Or,
     /// `||`
     Concat,
+    /// `->`, `@>` and the other operators of JSON documents
+    Json(JsonFunction),
 }
 
 /// Whether a predicate is negated.

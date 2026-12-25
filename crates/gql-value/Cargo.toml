@@ -38,6 +38,7 @@ f256 = ["dep:f256"]
 decimal = ["dep:rust_decimal"]
 
 [dev-dependencies]
+proptest = "1"
 serde_json.workspace = true
 
 [lints]

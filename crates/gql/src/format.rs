@@ -3147,6 +3147,7 @@ impl Formatter<'_> {
                 format!("{}{}", self.kw("BINARY"), length_suffix(*length))
             }
             ValueType::Uuid => self.kw("UUID"),
+            ValueType::Json => self.kw("JSON"),
             ValueType::Float128 => self.kw("FLOAT128"),
             ValueType::Float256 => self.kw("FLOAT256"),
             ValueType::Decimal {
@@ -3263,6 +3264,15 @@ impl Formatter<'_> {
                     self.kw("CAST"),
                     self.kw("AS"),
                     self.kw("UUID")
+                )
+            }
+            Value::Json(whole) => {
+                let whole = whole.to_string().replace('\'', "''");
+                format!(
+                    "{}('{whole}' {} {})",
+                    self.kw("CAST"),
+                    self.kw("AS"),
+                    self.kw("JSON")
                 )
             }
             Value::Bytes(_)

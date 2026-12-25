@@ -70,7 +70,8 @@ fn normalize_zoned_time_utc(nanos: u64, tz_seconds: i32) -> i64 {
 }
 
 /// Compares two [`Value`]s and returns their ordering, or `None` if the types
-/// are incomparable (e.g. `Text` vs `Int64`).
+/// are incomparable (e.g. `Text` vs `Int64`). A JSON string, number or truth value compares with
+/// the values that it is one of.
 #[must_use]
 pub fn compare_values(left: &Value, right: &Value) -> Option<Ordering> {
     if left.is_numeric() && right.is_numeric() {
@@ -83,6 +84,9 @@ pub fn compare_values(left: &Value, right: &Value) -> Option<Ordering> {
         (Value::Text(a), Value::Text(b)) => Some(a.cmp(b)),
         (Value::Bytes(a), Value::Bytes(b)) => Some(a.cmp(b)),
         (Value::Uuid(a), Value::Uuid(b)) => Some(a.cmp(b)),
+        (Value::Json(a), Value::Json(b)) => Some(a.cmp(b)),
+        (Value::Json(a), b) => compare_values(&a.root().plain()?, b),
+        (a, Value::Json(b)) => compare_values(a, &b.root().plain()?),
         (Value::Date(a), Value::Date(b)) => Some(a.cmp(b)),
         (Value::Time(a), Value::Time(b)) | (Value::LocalTime(a), Value::LocalTime(b)) => {
             Some(a.cmp(b))

@@ -45,6 +45,9 @@ Silent semantic degradation is not a class: a parsed clause either changes the p
   definition; the host checks its data against them.
 - `UUID` is a value type of 16 bytes, which ISO GQL does not have. A value is written as
   `CAST('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' AS UUID)`.
+- `JSON` is a value type of a document, which ISO GQL does not have. A value is written as
+  `CAST('{"a": [1, null]}' AS JSON)`, and its parts are read by the functions that PostgreSQL has
+  for `jsonb`, such as `jsonb_extract_path(doc, 'a', '0')` and `jsonb_contains(doc, other)`.
 - In the `gleaph` dialect a property definition may end in `INLINE` (node or edge) and
   `DEFAULT <expr>`.
 - The `cypher` feature adds Cypher's `MERGE <insert path pattern>` with any number of
