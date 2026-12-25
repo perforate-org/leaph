@@ -1640,7 +1640,7 @@ impl Parser<'_> {
         })
     }
 
-    /// Parses `ON CONFLICT [(<property name>)] DO {NOTHING | UPDATE SET … [WHERE …]}` after
+    /// Parses `ON CONFLICT [(<property name>, …)] DO {NOTHING | UPDATE SET … [WHERE …]}` after
     /// `insert`, which is of one path pattern then.
     #[cfg(feature = "cypher")]
     fn parse_insert_conflict(
@@ -1656,7 +1656,7 @@ impl Parser<'_> {
         }
         self.expect_keyword("CONFLICT")?;
         let key = if self.eat_token(&Token::LParen) {
-            let key = self.expect_ident()?;
+            let key = self.comma_list(Self::expect_ident)?;
             self.expect_token(&Token::RParen)?;
             Some(key)
         } else {

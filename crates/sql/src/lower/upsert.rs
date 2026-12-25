@@ -37,15 +37,13 @@ pub(super) fn upsert(
     });
     let names = names.collect::<Result<Vec<_>, _>>()?;
     let key = conflict.key.as_ref().map(|key| {
-        let key = table.property(key)?;
-        if schema.node_unique_properties(label).contains(&key) {
-            Ok(key)
-        } else {
-            Err(SqlError::NotUnique {
-                table: table.name().to_owned(),
-                column: key,
-            })
-        }
+        let columns = key.iter().map(|name| table.property(name));
+        let columns = columns.collect::<Result<Vec<_>, _>>()?;
+        let key = schema.node_unique_key(label, &columns);
+        key.ok_or_else(|| SqlError::NotUnique {
+            table: table.name().to_owned(),
+            columns,
+        })
     });
     let key = key.transpose()?;
     let (bound, given) = one_row(&table, &names, rows).ok_or_else(refused)?;

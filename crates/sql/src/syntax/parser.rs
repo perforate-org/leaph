@@ -589,8 +589,8 @@ impl Parser<'_> {
         Ok((column, self.expr()?))
     }
 
-    /// `ON CONFLICT [(column)] DO {NOTHING | UPDATE SET column = value, … [WHERE …]}`. A
-    /// constraint by its name, more than one column and a condition on them are not supported.
+    /// `ON CONFLICT [(column, …)] DO {NOTHING | UPDATE SET column = value, … [WHERE …]}`. A
+    /// constraint by its name and a condition on the columns are not supported.
     #[cfg(feature = "cypher")]
     fn conflict(&mut self) -> Result<OnConflict, SqlError> {
         let at = self.at();
@@ -598,7 +598,7 @@ impl Parser<'_> {
         self.expect("conflict")?;
         let mut key = None;
         if self.eat_symbol(Symbol::Open) {
-            key = Some(self.catalog_name()?);
+            key = Some(self.list(Self::catalog_name)?);
             if !self.eat_symbol(Symbol::Close) {
                 return Err(self.unsupported(Construct::Clause));
             }

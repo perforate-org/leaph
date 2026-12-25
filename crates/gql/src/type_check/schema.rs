@@ -43,10 +43,23 @@ pub trait PropertySchema {
         None
     }
 
-    /// The properties that no two vertices with `label` share a value of: those that `INSERT …
-    /// ON CONFLICT` can go by. The default knows the primary key alone.
-    fn node_unique_properties(&self, label: &str) -> Vec<String> {
-        self.node_key(label).into_iter().collect()
+    /// The unique keys of the vertices with `label`, each the properties that no two of them have
+    /// all alike: those that `INSERT … ON CONFLICT` can go by. The default knows the primary key
+    /// alone.
+    fn node_unique_keys(&self, label: &str) -> Vec<Vec<String>> {
+        self.node_key(label)
+            .into_iter()
+            .map(|key| vec![key])
+            .collect()
+    }
+
+    /// The one of [`PropertySchema::node_unique_keys`] that is of just these `properties`, in
+    /// whichever order they are.
+    fn node_unique_key(&self, label: &str, properties: &[String]) -> Option<Vec<String>> {
+        self.node_unique_keys(label).into_iter().find(|key| {
+            key.iter().all(|property| properties.contains(property))
+                && properties.iter().all(|property| key.contains(property))
+        })
     }
 
     /// Every edge label the graph type declares.

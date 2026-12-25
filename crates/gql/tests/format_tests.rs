@@ -886,6 +886,7 @@ fn an_insert_renders_what_it_does_on_conflict() {
     for rest in [
         "DO NOTHING",
         "(id) DO NOTHING",
+        "(id, \"a b\") DO NOTHING",
         "(\"a b\") DO UPDATE SET n.x = 1, n += {y: 2}",
         "(id) DO UPDATE SET n.x = n.x + 1 WHERE n.x < 5",
     ] {

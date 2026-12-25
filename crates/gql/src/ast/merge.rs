@@ -49,11 +49,11 @@ pub enum MergeBy {
     Conflict(InsertConflict),
 }
 
-/// `ON CONFLICT [(<property name>)] DO {NOTHING | UPDATE SET … [WHERE …]}`, after an `INSERT` of
+/// `ON CONFLICT [(<property name>, …)] DO {NOTHING | UPDATE SET … [WHERE …]}`, after an `INSERT` of
 /// one node, as PostgreSQL has it.
 ///
-/// A row conflicts whose node would share the value of a unique property with one that is there,
-/// or with that of a row before it. One without a value does not. The items of `SET` are those
+/// A row conflicts whose node would share the values of a unique key with one that is there, or
+/// with that of a row before it. One that has a null among them does not. The items of `SET` are those
 /// for a match, [`MergeStatement::on_match`]; all read the node as it was.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
@@ -61,8 +61,9 @@ pub enum MergeBy {
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
 )]
 pub struct InsertConflict {
-    /// The unique property to go by; each that the labels have without one.
-    pub key: Option<String>,
+    /// The properties of the unique key to go by, in any order; each key that the labels have
+    /// without one.
+    pub key: Option<Vec<String>>,
     /// What becomes of a row that conflicts.
     pub action: ConflictAction,
 }

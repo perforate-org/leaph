@@ -34,9 +34,11 @@ impl PropertySchema for People {
         }
     }
 
-    fn node_unique_properties(&self, label: &str) -> Vec<String> {
-        let unique = ["name", "email"].into_iter().filter(|_| label == "person");
-        unique.map(str::to_owned).collect()
+    fn node_unique_keys(&self, label: &str) -> Vec<Vec<String>> {
+        let unique = [&["name"][..], &["email"], &["age", "city"]];
+        let unique = unique.into_iter().filter(|_| label == "person");
+        let owned = |key: &[&str]| key.iter().map(|name| (*name).to_owned()).collect();
+        unique.map(owned).collect()
     }
 
     fn node_labels(&self) -> Vec<String> {
@@ -1750,6 +1752,10 @@ fn a_row_that_may_be_there_is_gone_by_a_unique_column() {
         "INSERT (person:person {email: 'a@x', name: 'Ann'}) ON CONFLICT (email) DO NOTHING",
     );
     same_plan(
+        "INSERT INTO person (age, city) VALUES (1, 'Oslo') ON CONFLICT (city, age) DO NOTHING",
+        "INSERT (person:person {age: 1, city: 'Oslo'}) ON CONFLICT (age, city) DO NOTHING",
+    );
+    same_plan(
         "INSERT INTO person (email) VALUES ('a@x') ON CONFLICT DO NOTHING RETURNING email",
         "INSERT (person:person {email: 'a@x'}) ON CONFLICT DO NOTHING \
          RETURN person.email AS email",
@@ -1781,7 +1787,6 @@ fn conflicts_that_no_column_tells_of_are_refused() {
     let refused = |sql: &str| leaph_sql::plan(sql, &People, None).unwrap_err();
     let insert = "INSERT INTO person (name, age) VALUES ('Ann', 1) ON CONFLICT";
     for rest in [
-        "(name, age) DO NOTHING",
         "ON CONSTRAINT person_pkey DO NOTHING",
         "(name) WHERE age > 1 DO NOTHING",
         "DO UPDATE SET age = 2",
@@ -1804,7 +1809,15 @@ fn conflicts_that_no_column_tells_of_are_refused() {
     let err = leaph_sql::plan(edge, &Places, None).unwrap_err();
     assert!(matches!(err, SqlError::Unsupported { .. }), "{err}");
     for (rest, why) in [
-        ("(age) DO NOTHING", "no unique constraint on the column age"),
+        (
+            "(age) DO NOTHING",
+            "no unique constraint on (age) of person",
+        ),
+        (
+            "(name, age) DO NOTHING",
+            "no unique constraint on (name, age)",
+        ),
+        ("(age, size) DO NOTHING", "no column"),
         ("(size) DO NOTHING", "no column"),
         ("(name) DO UPDATE SET age = 1, age = 2", "age"),
         ("(name) DO UPDATE SET age = excluded.email", "email"),

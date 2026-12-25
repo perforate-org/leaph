@@ -2450,7 +2450,8 @@ impl Formatter<'_> {
     ) -> Result<String, FormatError> {
         let mut text = format!("{} {}", self.kw("ON"), self.kw("CONFLICT"));
         if let Some(key) = &conflict.key {
-            push_fmt(&mut text, format_args!(" ({})", self.ident(key)));
+            let key: Vec<_> = key.iter().map(|property| self.ident(property)).collect();
+            push_fmt(&mut text, format_args!(" ({})", key.join(", ")));
         }
         push_fmt(&mut text, format_args!(" {} ", self.kw("DO")));
         match &conflict.action {
