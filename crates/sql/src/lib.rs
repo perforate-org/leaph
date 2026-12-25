@@ -92,6 +92,7 @@ pub mod literal;
 mod lower;
 pub mod schema;
 mod session;
+mod sets;
 mod syntax;
 
 pub use error::{Construct, Location, SqlError};
@@ -100,8 +101,9 @@ pub use session::{Access, Session, Setting, split};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use leaph_gql::ast::{GqlProgram, Statement, StatementBlock, TransactionActivity};
+use leaph_gql::ast::{GqlProgram, Statement, StatementBlock, TransactionActivity, ValueType};
 use leaph_gql::token::Span;
+use leaph_gql::type_check::types::is_integer_vt;
 use leaph_gql::type_check::{
     PropertySchema, Type, guess_parameter_types_with_schema,
     infer_statement_block_output_types_with_parameters,
@@ -150,6 +152,30 @@ pub struct Parsed {
     parameters: BTreeSet<String>,
     /// Whose tables it is known to ask, whatever the names in it mean.
     source: Option<Source>,
+    /// What it sets of the connection.
+    sets: Vec<Set>,
+}
+
+/// What `set_config` in a statement sets of the connection that it is sent on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Set {
+    /// The setting, as it is written.
+    pub name: String,
+    /// What it is set to.
+    pub to: SetTo,
+}
+
+/// The value that a setting is given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SetTo {
+    /// This text.
+    Text(String),
+    /// The parameter of this name.
+    Parameter(String),
+    /// What it is at first, as NULL says.
+    First,
 }
 
 /// What a statement is for, which its names have no say in.
@@ -212,11 +238,13 @@ impl Parsed {
         let Ok([statement]) = <[_; 1]>::try_from(script.statements) else {
             return Err(SqlError::StatementCount { found });
         };
+        let sets = sets::of(&statement, &script.setters)?;
         Ok(Self {
             statement,
             rows: lower::returning::Rows::Any,
             parameters: script.parameters,
             source: script.source,
+            sets,
         })
     }
 
@@ -243,6 +271,13 @@ impl Parsed {
             syntax::ast::Statement::AlterTable(_) => Verb::AlterTable,
             syntax::ast::Statement::DropTable(_) => Verb::DropTable,
         }
+    }
+
+    /// What it sets of the connection, for a host that holds one to see to once it has answered;
+    /// the values are among the answer.
+    #[must_use]
+    pub fn sets(&self) -> &[Set] {
+        &self.sets
     }
 
     /// What it is for.
@@ -278,7 +313,8 @@ impl Parsed {
         if let Some(change) = lower::schema_change(&self.statement, schema)? {
             return Ok(Lowered::Schema(change));
         }
-        lower::statement(&self.statement, schema, (self.rows, self.source))
+        let stated = lower::statement(&self.statement, schema, (self.rows, self.source))?;
+        Ok(stated.lowered)
     }
 
     /// What it takes and gives, by what is declared in `schema`.
@@ -287,11 +323,15 @@ impl Parsed {
     ///
     /// The lowering errors of [`SqlError`].
     pub fn shape(&self, schema: &dyn PropertySchema) -> Result<Shape, SqlError> {
+        if self.effect() == Effect::Defines {
+            return Ok(Shape::default());
+        }
+        let stated = lower::statement(&self.statement, schema, (self.rows, self.source))?;
         let Lowered::Gql {
             statement,
             columns,
             source,
-        } = self.lower(schema)?
+        } = stated.lowered
         else {
             return Ok(Shape::default());
         };
@@ -309,13 +349,39 @@ impl Parsed {
         let types = block.map(|block| {
             infer_statement_block_output_types_with_parameters(block, schema, &parameters)
         });
-        let types = types.into_iter().flatten().map(|(_, one)| one);
+        let types = types.into_iter().flatten().zip(stated.types);
+        let types = types.map(|((_, inferred), said)| column_type(inferred, said));
         // Those of the session are for the host to know.
         parameters.retain(|name, _| self.parameters.contains(name));
         Ok(Shape {
             parameters,
             columns: columns.into_iter().zip(types).collect(),
         })
+    }
+}
+
+/// The type of a column that is `inferred` of the GQL, and that SQL has `said`.
+///
+/// What SQL says goes where nothing is known otherwise, and for integers: a literal is of 32 bits
+/// in SQL, where that is enough, and of 64 in GQL.
+fn column_type(inferred: Type, said: Option<ValueType>) -> Type {
+    let Some(said) = said else {
+        return inferred;
+    };
+    match inferred {
+        Type::Unknown => Type::from_value_type(&said),
+        Type::NonNull(inner) => Type::NonNull(Box::new(column_type(*inner, Some(said)))),
+        Type::Scalar(ValueType::Int64 { .. }) if is_integer_vt(&said) => {
+            Type::from_value_type(&said)
+        }
+        inferred @ (Type::Scalar(_)
+        | Type::Union(_)
+        | Type::TypedList(_)
+        | Type::Never
+        | Type::Node(_)
+        | Type::Edge(_)
+        | Type::Path(_)
+        | Type::Record(_)) => inferred,
     }
 }
 

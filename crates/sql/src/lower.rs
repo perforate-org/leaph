@@ -23,7 +23,7 @@ use leaph_gql::ast::{
     CmpOp, CompositeQueryExpr, Expr, ExprKind, FilterStatement, GroupByClause, InlineProcedureCall,
     InlineProcedureScope, LimitClause, LinearQueryStatement, OffsetClause, OrderByClause,
     ResultStatement, ReturnBody, ReturnItem, ReturnStatement, SetQuantifier, SimpleQueryStatement,
-    SortItem, Statement,
+    SortItem, Statement, ValueType,
 };
 use leaph_gql::chain::balanced;
 use leaph_gql::token::Span;
@@ -31,6 +31,7 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::for_each_immediate_child_expr;
 
 use self::expr::Scope;
+use self::function::text;
 use self::returning::Rows;
 use self::shown::{Look, Shown};
 use self::subquery::Subqueries;
@@ -41,21 +42,39 @@ use crate::schema::SchemaChange;
 use crate::syntax::ast as sql;
 use crate::{Lowered, Source};
 
+/// What a statement was lowered to.
+pub(crate) struct Stated {
+    /// It in GQL.
+    pub(crate) lowered: Lowered,
+    /// The type that SQL says each column is of, where it says any.
+    pub(crate) types: Vec<Option<ValueType>>,
+}
+
+/// The names of `headings`, and what SQL says their types are.
+fn told(headings: Vec<Heading>) -> (Vec<String>, Vec<Option<ValueType>>) {
+    let headings = headings.into_iter();
+    headings
+        .map(|heading| (heading.name, heading.look.value_type))
+        .unzip()
+}
+
 /// The GQL statement that means `statement`, which ends in `rows` when it changes a table. It is
 /// known to ask `source`, if it is.
 pub(crate) fn statement(
     statement: &sql::Statement,
     schema: &dyn PropertySchema,
     (rows, source): (Rows, Option<Source>),
-) -> Result<Lowered, SqlError> {
+) -> Result<Stated, SqlError> {
     let tally = Tally::of(source);
     if let sql::Statement::Query(query) = statement {
-        let (query, columns) = self::query(query, schema, &tally)?;
-        return Ok(Lowered::Gql {
+        let (query, headings) = self::query(query, schema, &tally)?;
+        let (columns, types) = told(headings);
+        let lowered = Lowered::Gql {
             statement: Statement::Query(Box::new(query)),
             columns,
             source: tally.source(),
-        });
+        };
+        return Ok(Stated { lowered, types });
     }
     tally.read(Source::Own)?;
     let (parts, returning) = match statement {
@@ -67,12 +86,14 @@ pub(crate) fn statement(
         | sql::Statement::AlterTable(_)
         | sql::Statement::DropTable(_) => return Err(SqlError::SchemaStatement),
     };
-    let (result, columns) = returning.into_result();
-    Ok(Lowered::Gql {
+    let (result, headings) = returning.into_result();
+    let (columns, types) = told(headings);
+    let lowered = Lowered::Gql {
         statement: Statement::Query(Box::new(linear(parts, result))),
         columns,
         source: tally.source(),
-    })
+    };
+    Ok(Stated { lowered, types })
 }
 
 /// The schema change `statement` makes, or `None` for a statement that reads or writes data.
@@ -125,20 +146,18 @@ fn query(
     query: &sql::Query,
     schema: &dyn PropertySchema,
     tally: &Tally,
-) -> Result<(CompositeQueryExpr, Vec<String>), SqlError> {
+) -> Result<(CompositeQueryExpr, Vec<Heading>), SqlError> {
     let nest = Nest {
         schema,
         tally,
         outer: None,
         naming: Naming::AsWritten,
     };
-    let (query, columns) = query_in(query, nest, Called::AsWritten)?;
-    let names = columns.into_iter().map(|column| column.name);
-    Ok((query, names.collect()))
+    query_in(query, nest, Called::AsWritten)
 }
 
 /// What SQL calls a column that a query returns.
-struct Heading {
+pub(crate) struct Heading {
     /// The name, which may be that of another.
     name: String,
     /// What is known of its values.
@@ -924,6 +943,9 @@ impl Selected {
     fn show(&mut self) {
         for (item, heading) in self.items.iter_mut().zip(&mut self.names) {
             let shown = std::mem::replace(&mut heading.look.shown, Shown::Plain);
+            if shown != Shown::Plain {
+                heading.look.value_type = Some(text());
+            }
             item.expr = shown.of(item.expr.clone());
         }
     }

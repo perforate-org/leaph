@@ -193,6 +193,8 @@ pub(crate) struct Script {
     pub(crate) parameters: BTreeSet<String>,
     /// Whose tables a call or a type in it asks for, if one does.
     pub(crate) source: Option<Source>,
+    /// Where `set_config` is called.
+    pub(crate) setters: Vec<Location>,
 }
 
 /// What `sql` holds.
@@ -207,6 +209,7 @@ pub(crate) fn script(sql: &str) -> Result<Script, SqlError> {
                 statements,
                 parameters,
                 source: parser.source,
+                setters: parser.setters,
             });
         }
         statements.push(parser.statement()?);
@@ -232,6 +235,8 @@ struct Parser<'s> {
     size: Size,
     /// Whose tables a call or a type asks for, if one does.
     source: Option<Source>,
+    /// Where `set_config` is called.
+    setters: Vec<Location>,
     /// The queries that `WITH` names, those of the innermost last.
     named: Vec<Common>,
 }
@@ -246,6 +251,7 @@ impl<'s> Parser<'s> {
             depth: 0,
             height: 0,
             source: None,
+            setters: Vec::new(),
             size: Size::default(),
             named: Vec::new(),
         })
@@ -1737,8 +1743,11 @@ impl Parser<'_> {
     /// The call of `name` with its arguments, whose `(` comes next.
     fn function(&mut self, name: String, at: Location) -> Result<Function, SqlError> {
         self.expect_symbol(Symbol::Open, "(")?;
-        if CatalogFunction::named(&name).is_some() {
+        if let Some(function) = CatalogFunction::named(&name) {
             self.source = Some(Source::System);
+            if function == CatalogFunction::SetSetting {
+                self.setters.push(at);
+            }
         }
         let duplicates = if self.eat("distinct") {
             Duplicates::Distinct

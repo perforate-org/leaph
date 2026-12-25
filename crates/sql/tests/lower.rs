@@ -184,8 +184,8 @@ fn catalog_names_match_in_any_case() {
 fn star_expands_to_declared_columns() {
     same_plan(
         "SELECT * FROM person",
-        "MATCH (person:person) RETURN ELEMENT_ID(person) AS id, person.name AS name, \
-         person.age AS age, person.email AS email, person.city AS city",
+        "MATCH (person:person) RETURN person.name AS name, person.age AS age, \
+         person.email AS email, person.city AS city",
     );
 }
 
@@ -736,8 +736,8 @@ fn an_edge_label_reads_as_a_table_of_its_edges() {
     same_plan_in_places(
         "SELECT * FROM lives_in WHERE since > 2020",
         "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) WHERE lives_in.since > 2020 \
-         RETURN ELEMENT_ID(lives_in) AS id, ELEMENT_ID(__src_lives_in) AS src, \
-         ELEMENT_ID(__dst_lives_in) AS dst, lives_in.since AS since",
+         RETURN ELEMENT_ID(__src_lives_in) AS src, ELEMENT_ID(__dst_lives_in) AS dst, \
+         lives_in.since AS since",
     );
     // The implicit columns join an edge table to its endpoints' tables.
     same_plan_in_places(

@@ -1,8 +1,9 @@
 //! What SQL shows by another value than the one it is: an object of the system tables by its name.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{Expr, ExprKind, ValueType};
+use leaph_gql::ast::{BinaryOp, Expr, ExprKind, ValueType};
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
+use leaph_gql::type_check::types::is_integer_vt;
 
 use super::expr::Scope;
 use super::function::{call, texts};
@@ -74,8 +75,80 @@ impl Scope<'_> {
     pub(crate) fn look(self, sql: &sql::Expr) -> Look {
         Look {
             shown: self.shown(sql),
-            value_type: self.type_of(sql),
+            value_type: self.width(sql).or_else(|| {
+                // Another branch of it may be wider.
+                let declared = self.type_of(sql)?;
+                let is_short =
+                    matches!(declared, ValueType::Int16 { .. } | ValueType::Int32 { .. });
+                Some(if is_short {
+                    ColumnType::Int8.value_type()
+                } else {
+                    declared
+                })
+            }),
         }
+    }
+
+    /// The type of the integer that `sql` gives, if it gives one: as wide as the widest that it is
+    /// made of.
+    fn width(self, sql: &sql::Expr) -> Option<ValueType> {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "what else is computed says what it is by its type"
+        )]
+        match &sql.kind {
+            sql::ExprKind::Paren(inner) | sql::ExprKind::Unary(_, inner) => self.width(inner),
+            sql::ExprKind::Literal(Value::Int64(number)) => {
+                let is_short = i32::try_from(*number).is_ok();
+                let column = if is_short {
+                    ColumnType::Int4
+                } else {
+                    ColumnType::Int8
+                };
+                Some(column.value_type())
+            }
+            sql::ExprKind::Binary(
+                left,
+                sql::Operator::Arithmetic(BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul),
+                right,
+            ) => self.widest([left, right].map(|side| &**side)),
+            sql::ExprKind::Case {
+                whens, otherwise, ..
+            } => {
+                let results = whens.iter().map(|(_, result)| result);
+                self.widest(results.chain(otherwise.as_deref()))
+            }
+            sql::ExprKind::Function(function) if function.name == "coalesce" => {
+                let values = function.args.iter().map(|argument| match argument {
+                    sql::Argument::Value(value) => Some(value),
+                    sql::Argument::Star => None,
+                });
+                self.widest(values.collect::<Option<Vec<_>>>()?)
+            }
+            sql::ExprKind::Column { .. }
+            | sql::ExprKind::Cast(..)
+            | sql::ExprKind::Element(..)
+            | sql::ExprKind::Function(_) => self.type_of(sql).filter(is_integer_vt),
+            _ => None,
+        }
+    }
+
+    /// The widest integer that any of `all` gives, if each gives one or NULL.
+    fn widest<'a>(self, all: impl IntoIterator<Item = &'a sql::Expr>) -> Option<ValueType> {
+        let all = all.into_iter();
+        let mut all = all.filter(|one| !matches!(one.kind, sql::ExprKind::Literal(Value::Null)));
+        let first = self.width(all.next()?)?;
+        all.try_fold(first, |widest, one| {
+            let one = self.width(one)?;
+            let columns = [ColumnType::Int2, ColumnType::Int4, ColumnType::Int8];
+            let columns = columns.map(ColumnType::value_type);
+            let place = |of: &ValueType| columns.iter().position(|column| column == of);
+            Some(if place(&one)? > place(&widest)? {
+                one
+            } else {
+                widest
+            })
+        })
     }
 
     /// How SQL shows what `sql` gives.
