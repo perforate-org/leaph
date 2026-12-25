@@ -121,7 +121,9 @@ impl<'a> Scope<'a> {
         let mut first: Vec<Column> = Vec::new();
         let mut rest = Vec::new();
         let merged = || self.tables.iter().flat_map(Table::merged);
-        for table in self.tables {
+        let mut tables: Vec<_> = self.tables.iter().collect();
+        tables.sort_by_key(|table| table.place());
+        for table in tables {
             for column in table.all_columns()? {
                 let is_it = |name: &String| name.eq_ignore_ascii_case(&column.name);
                 if table.merged().iter().any(is_it) {

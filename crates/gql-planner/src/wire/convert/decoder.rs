@@ -437,6 +437,17 @@ impl<'a> Decoder<'a> {
                 scope: decode_inline_procedure_scope(scope),
                 optional: *optional,
             },
+            PlanOpWire::Fixpoint {
+                first,
+                newest,
+                step,
+                kept,
+            } => PlanOp::Fixpoint {
+                first: Box::new(physical_plan_from_wire(first)?),
+                newest: newest.as_str().into(),
+                step: Box::new(physical_plan_from_wire(step)?),
+                kept: *kept,
+            },
             PlanOpWire::KeepBindings { bindings } => PlanOp::KeepBindings {
                 bindings: vec_rc_str(bindings),
             },

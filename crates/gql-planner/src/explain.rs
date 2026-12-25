@@ -1059,6 +1059,27 @@ fn format_op(op: &PlanOp) -> String {
             )
         }
 
+        PlanOp::Fixpoint {
+            first,
+            newest,
+            step,
+            kept,
+        } => {
+            let ops = |plan: &PhysicalPlan| {
+                let ops: Vec<String> = plan.ops.iter().map(format_op).collect();
+                ops.join(" -> ")
+            };
+            let kept = match kept {
+                FixpointRows::Every => "",
+                FixpointRows::Distinct => " DISTINCT",
+            };
+            format!(
+                "Fixpoint{kept} [{}] of {newest} [{}]",
+                ops(first),
+                ops(step)
+            )
+        }
+
         PlanOp::UseGraph {
             graph_name,
             sub_plan,

@@ -542,69 +542,7 @@ pub(super) fn plan_simple_statement(
             Ok(())
         }
         SimpleQueryStatement::Search(s) => {
-            // Search indexes hold vertices only; the executor would fail on any other binding.
-            if binding_kinds.get(&s.binding).copied() != Some(BindingKind::Node) {
-                return Err(PlannerError::UnsupportedPattern(format!(
-                    "SEARCH binding variable `{}` must refer to a node variable",
-                    s.binding
-                )));
-            }
-            if let Some(filter) = s.provider.filter() {
-                validate_search_filter(filter, &s.binding)?;
-            }
-            let provider = match &s.provider {
-                SearchProvider::VectorIndex(spec) => SearchProviderPlan::VectorIndex {
-                    index_name: object_name_parts(&spec.index_name),
-                    query: spec.query.clone(),
-                    text: spec.text.as_ref().map(|text| {
-                        Box::new(TextRetrieverPlan {
-                            index_name: object_name_parts(&text.index_name),
-                            query: text.query.clone(),
-                            vector_weight: text.weights.vector.clone(),
-                            text_weight: text.weights.text.clone(),
-                            fusion: text.fusion.map(|fusion| match fusion {
-                                SearchFusion::Rank => crate::plan::SearchFusion::Rank,
-                                SearchFusion::Score => crate::plan::SearchFusion::Score,
-                            }),
-                        })
-                    }),
-                    limit: spec.limit.clone(),
-                    filter: spec.filter.clone(),
-                    rerank: s.rerank.as_deref().map(|rerank| {
-                        Box::new(SearchRerankPlan {
-                            query: rerank.query.clone(),
-                            property: Str::from(rerank.property.as_str()),
-                            weight: rerank.weight.clone(),
-                        })
-                    }),
-                    expand: s.expand.as_deref().map(|expand| {
-                        Box::new(SearchExpandPlan {
-                            binding: Str::from(expand.binding.as_str()),
-                            label: Str::from(expand.label.as_str()),
-                            hops: expand.hops.map(|hops| match hops {
-                                SearchExpandHops::One => crate::plan::SearchExpandHops::One,
-                                SearchExpandHops::Two => crate::plan::SearchExpandHops::Two,
-                            }),
-                            limit: expand.limit.clone(),
-                            weights: expand.weights.clone(),
-                        })
-                    }),
-                },
-            };
-            let output_kind = match s.output.kind {
-                SearchOutputKind::Score => crate::plan::SearchOutputKind::Score,
-                SearchOutputKind::Distance => {
-                    crate::plan::SearchOutputKind::Distance
-                }
-            };
-            ops.push(PlanOp::Search {
-                binding: Str::from(s.binding.as_str()),
-                provider,
-                output: SearchOutputPlan {
-                    kind: output_kind,
-                    alias: Str::from(s.output.alias.as_str()),
-                },
-            });
+            ops.push(plan_search(s, binding_kinds)?);
             Ok(())
         }
         SimpleQueryStatement::Insert(insert_stmt) => {
@@ -665,46 +603,11 @@ pub(super) fn plan_simple_statement(
             Ok(())
         }
         SimpleQueryStatement::InlineProcedureCall(inline) => {
-            let scope = match &inline.scope {
-                InlineProcedureScope::ImplicitAll => {
-                    crate::plan::InlineProcedureScope::ImplicitAll
-                }
-                InlineProcedureScope::Explicit(vars) => {
-                    crate::plan::InlineProcedureScope::Explicit(
-                        vars.iter().map(|s| Str::from(s.as_str())).collect(),
-                    )
-                }
-            };
-            // The scope's variables are bound on every row the body starts from, so the body plans
-            // with them seeded: its matching then constrains them instead of scanning for them
-            // again (ISO/IEC 39075:2024 15.1: the inline call's incoming table is the scope).
-            let scope_names: BTreeSet<String> = match &inline.scope {
-                InlineProcedureScope::ImplicitAll => vars
-                    .bound
-                    .iter()
-                    .chain(vars.optional.iter())
-                    .cloned()
-                    .collect(),
-                InlineProcedureScope::Explicit(names) => {
-                    names.iter().cloned().collect()
-                }
-            };
-            let (seed_kinds, seeded) = seeded_scope(inputs.binding_kinds, vars, &scope_names);
-            let mut sub_plan = super::build_composite_plan_seeded(
-                &inline.body,
-                inputs.options,
-                seed_kinds.as_ref(),
-                inputs.schema,
-                &seeded,
-            )?;
-            if let Some(graph) = &inline.use_graph {
-                let wrapped_ops = std::mem::take(&mut sub_plan.ops);
-                sub_plan.ops = vec![PlanOp::UseGraph {
-                    graph_name: graph_name_parts(graph),
-                    sub_plan: Some(wrapped_ops),
-                }];
-            }
-            ops.push(scoped_subquery_op(sub_plan, scope, inline.optional));
+            ops.push(plan_inline_call(inline, inputs, vars)?);
+            Ok(())
+        }
+        SimpleQueryStatement::Fixpoint(fixpoint) => {
+            ops.push(plan_fixpoint(fixpoint, inputs, vars)?);
             Ok(())
         }
         SimpleQueryStatement::Focused { graph, body } => plan_in_graph_scope(
@@ -751,6 +654,142 @@ fn seeded_scope(
         }
     }
     ((!kinds.is_empty()).then_some(kinds), seeded)
+}
+
+/// Plans the call of `inline`, whose body starts from the variables that its scope names.
+fn plan_inline_call(
+    inline: &InlineProcedureCall,
+    inputs: PlanInputs<'_>,
+    vars: PlanVars<'_>,
+) -> Result<PlanOp, PlannerError> {
+    let scope = match &inline.scope {
+        InlineProcedureScope::ImplicitAll => crate::plan::InlineProcedureScope::ImplicitAll,
+        InlineProcedureScope::Explicit(vars) => crate::plan::InlineProcedureScope::Explicit(
+            vars.iter().map(|s| Str::from(s.as_str())).collect(),
+        ),
+    };
+    // The scope's variables are bound on every row the body starts from, so the body plans
+    // with them seeded: its matching then constrains them instead of scanning for them
+    // again (ISO/IEC 39075:2024 15.1: the inline call's incoming table is the scope).
+    let scope_names: BTreeSet<String> = match &inline.scope {
+        InlineProcedureScope::ImplicitAll => vars
+            .bound
+            .iter()
+            .chain(vars.optional.iter())
+            .cloned()
+            .collect(),
+        InlineProcedureScope::Explicit(names) => names.iter().cloned().collect(),
+    };
+    let (seed_kinds, seeded) = seeded_scope(inputs.binding_kinds, vars, &scope_names);
+    let mut sub_plan = super::build_composite_plan_seeded(
+        &inline.body,
+        inputs.options,
+        seed_kinds.as_ref(),
+        inputs.schema,
+        &seeded,
+    )?;
+    if let Some(graph) = &inline.use_graph {
+        let wrapped_ops = std::mem::take(&mut sub_plan.ops);
+        sub_plan.ops = vec![PlanOp::UseGraph {
+            graph_name: graph_name_parts(graph),
+            sub_plan: Some(wrapped_ops),
+        }];
+    }
+    Ok(scoped_subquery_op(sub_plan, scope, inline.optional))
+}
+
+/// Plans the search of `s`.
+fn plan_search(
+    s: &SearchStatement,
+    binding_kinds: &BTreeMap<String, BindingKind>,
+) -> Result<PlanOp, PlannerError> {
+    // Search indexes hold vertices only; the executor would fail on any other binding.
+    if binding_kinds.get(&s.binding).copied() != Some(BindingKind::Node) {
+        return Err(PlannerError::UnsupportedPattern(format!(
+            "SEARCH binding variable `{}` must refer to a node variable",
+            s.binding
+        )));
+    }
+    if let Some(filter) = s.provider.filter() {
+        validate_search_filter(filter, &s.binding)?;
+    }
+    let provider = match &s.provider {
+        SearchProvider::VectorIndex(spec) => SearchProviderPlan::VectorIndex {
+            index_name: object_name_parts(&spec.index_name),
+            query: spec.query.clone(),
+            text: spec.text.as_ref().map(|text| {
+                Box::new(TextRetrieverPlan {
+                    index_name: object_name_parts(&text.index_name),
+                    query: text.query.clone(),
+                    vector_weight: text.weights.vector.clone(),
+                    text_weight: text.weights.text.clone(),
+                    fusion: text.fusion.map(|fusion| match fusion {
+                        SearchFusion::Rank => crate::plan::SearchFusion::Rank,
+                        SearchFusion::Score => crate::plan::SearchFusion::Score,
+                    }),
+                })
+            }),
+            limit: spec.limit.clone(),
+            filter: spec.filter.clone(),
+            rerank: s.rerank.as_deref().map(|rerank| {
+                Box::new(SearchRerankPlan {
+                    query: rerank.query.clone(),
+                    property: Str::from(rerank.property.as_str()),
+                    weight: rerank.weight.clone(),
+                })
+            }),
+            expand: s.expand.as_deref().map(|expand| {
+                Box::new(SearchExpandPlan {
+                    binding: Str::from(expand.binding.as_str()),
+                    label: Str::from(expand.label.as_str()),
+                    hops: expand.hops.map(|hops| match hops {
+                        SearchExpandHops::One => crate::plan::SearchExpandHops::One,
+                        SearchExpandHops::Two => crate::plan::SearchExpandHops::Two,
+                    }),
+                    limit: expand.limit.clone(),
+                    weights: expand.weights.clone(),
+                })
+            }),
+        },
+    };
+    let output_kind = match s.output.kind {
+        SearchOutputKind::Score => crate::plan::SearchOutputKind::Score,
+        SearchOutputKind::Distance => crate::plan::SearchOutputKind::Distance,
+    };
+    Ok(PlanOp::Search {
+        binding: Str::from(s.binding.as_str()),
+        provider,
+        output: SearchOutputPlan {
+            kind: output_kind,
+            alias: Str::from(s.output.alias.as_str()),
+        },
+    })
+}
+
+/// Plans both queries of `fixpoint` with every variable in sight bound, as a call's body is.
+fn plan_fixpoint(
+    fixpoint: &FixpointStatement,
+    inputs: PlanInputs<'_>,
+    vars: PlanVars<'_>,
+) -> Result<PlanOp, PlannerError> {
+    let in_sight = vars.bound.iter().chain(vars.optional.iter());
+    let in_sight: BTreeSet<String> = in_sight.cloned().collect();
+    let (kinds, seeded) = seeded_scope(inputs.binding_kinds, vars, &in_sight);
+    let plan = |query: &CompositeQueryExpr| {
+        super::build_composite_plan_seeded(
+            query,
+            inputs.options,
+            kinds.as_ref(),
+            inputs.schema,
+            &seeded,
+        )
+    };
+    Ok(PlanOp::Fixpoint {
+        first: Box::new(plan(&fixpoint.first)?),
+        newest: Str::from(fixpoint.newest.as_str()),
+        step: Box::new(plan(&fixpoint.step)?),
+        kept: fixpoint.kept,
+    })
 }
 
 /// Converts a graph reference into the plan's name representation.

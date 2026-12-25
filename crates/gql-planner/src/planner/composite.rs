@@ -1,4 +1,4 @@
-use leaph_gql::ast::CompositeQueryExpr;
+use leaph_gql::ast::{CompositeQueryExpr, LinearQueryStatement, SetOp};
 use leaph_gql::type_check::{
     BindingKind, NoSchema, PropertySchema,
     infer_composite_query_binding_kinds_and_warnings_with_schema,
@@ -218,28 +218,32 @@ pub(crate) fn build_composite_plan_seeded(
     schema: &dyn PropertySchema,
     seeded: &crate::planner::SeededBindings,
 ) -> Result<PhysicalPlan, PlannerError> {
-    let mut plan = crate::planner::build_plan_with_binding_kinds_and_options_seeded(
-        &composite.left,
-        options,
-        seed_binding_kinds,
-        schema,
-        seeded,
-    )?;
-
-    for (set_op, right_query) in &composite.rest {
-        let right_plan = crate::planner::build_plan_with_binding_kinds_and_options_seeded(
-            right_query,
+    let branch = |query: &LinearQueryStatement| {
+        crate::planner::build_plan_with_binding_kinds_and_options_seeded(
+            query,
             options,
             seed_binding_kinds,
             schema,
             seeded,
-        )?;
+        )
+    };
+    // A plan is large, and a query may be within many others: what adds the other branches is
+    // not on the stack while the first is planned.
+    branch(&composite.left).and_then(|left| with_rest(left, &composite.rest, branch))
+}
+
+/// `plan`, and what each of the `rest`, planned as `branch` says, does with its rows.
+fn with_rest(
+    mut plan: PhysicalPlan,
+    rest: &[(SetOp, LinearQueryStatement)],
+    branch: impl Fn(&LinearQueryStatement) -> Result<PhysicalPlan, PlannerError>,
+) -> Result<PhysicalPlan, PlannerError> {
+    for (op, right) in rest {
         plan.ops.push(PlanOp::SetOperation {
-            op: *set_op,
-            right: Box::new(right_plan),
+            op: *op,
+            right: Box::new(branch(right)?),
         });
     }
-
     Ok(plan)
 }
 

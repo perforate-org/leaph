@@ -30,10 +30,11 @@ use leaph_gql::type_check::PropertySchema;
 
 use super::expr::{Scope, compare};
 use super::function::{call, gives_rows, is_aggregate};
+use super::recursive::Around;
 use super::table::{Naming, Presence};
 use super::tally::Tally;
 use super::{Called, Extra, From, Nest, derived, linear, query_in, return_item, returning_items};
-use crate::error::{Construct, Location, SqlError};
+use crate::error::{Construct, Location, Misrecursion, SqlError};
 use crate::syntax::ast as sql;
 
 /// The subqueries of one part of a query, lowered into the calls that come before it.
@@ -52,6 +53,8 @@ pub(crate) struct Subqueries<'a> {
     /// The tables that are bound where the calls are made, if not all are that an expression
     /// reads.
     within: Option<Scope<'a>>,
+    /// The recursive queries they are a part of.
+    around: Around<'a>,
 }
 
 /// Whether a call's rows must exist for the enclosing row to stay.
@@ -74,11 +77,12 @@ enum Reads {
 }
 
 impl<'a> Subqueries<'a> {
-    /// No subqueries yet, for tables read with `schema`, counted in `tally`.
-    pub(crate) fn new(schema: &'a dyn PropertySchema, tally: &'a Tally) -> Self {
+    /// No subqueries yet, of a query lowered where `nest` says.
+    pub(super) fn new(nest: Nest<'a>) -> Self {
         Self {
-            schema,
-            tally,
+            schema: nest.schema,
+            tally: nest.tally,
+            around: Around::Past(Misrecursion::Subquery, nest.around),
             calls: RefCell::new(Vec::new()),
             arrays: None,
             rows: Cell::new(None),
@@ -87,10 +91,10 @@ impl<'a> Subqueries<'a> {
     }
 
     /// The same for a select list, where a function may give several rows.
-    pub(crate) fn selecting(schema: &'a dyn PropertySchema, tally: &'a Tally) -> Self {
+    pub(super) fn selecting(nest: Nest<'a>) -> Self {
         Self {
             arrays: Some(RefCell::new(Vec::new())),
-            ..Self::new(schema, tally)
+            ..Self::new(nest)
         }
     }
 
@@ -98,8 +102,13 @@ impl<'a> Subqueries<'a> {
     /// `before` it only.
     pub(crate) fn joining<'n>(&'n self, before: Scope<'n>) -> Subqueries<'n> {
         Subqueries {
+            schema: self.schema,
+            tally: self.tally,
+            calls: RefCell::new(Vec::new()),
+            arrays: None,
+            rows: Cell::new(None),
             within: Some(before),
-            ..Subqueries::new(self.schema, self.tally)
+            around: Around::Past(Misrecursion::Subquery, &self.around),
         }
     }
 
@@ -378,6 +387,7 @@ impl<'a> Subqueries<'a> {
             tally: self.tally,
             outer: Some(self.within.as_ref().unwrap_or(outer)),
             naming: Naming::Fresh(n),
+            around: &self.around,
         }
     }
 

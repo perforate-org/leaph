@@ -3,14 +3,14 @@
 
 use std::sync::Arc;
 
-use leaph_gql::ast::{NullOrder, SetOp, SetQuantifier, SortDirection};
+use leaph_gql::ast::{FixpointRows, NullOrder, SetOp, SetQuantifier, SortDirection};
 
 use super::super::ast::{
-    Argument, DerivedRows, Expr, FromItem, Function, Join, JoinCondition, JoinKind, Name, OrderKey,
-    Ordinality, Qualifier, Query, Reach, SelectItem, TableRef, TableSource,
+    Argument, DerivedRows, Expr, FromItem, Function, Itself, Join, JoinCondition, JoinKind, Name,
+    OrderKey, Ordinality, Qualifier, Query, Reach, Recursive, SelectItem, TableRef, TableSource,
 };
 use super::{Kind, Parser, SYSTEM, Symbol};
-use crate::error::{Construct, Location, SqlError};
+use crate::error::{Construct, Location, Misrecursion, SqlError};
 
 /// The keyword that opens a graph table.
 const GRAPH_TABLE: &str = "graph_table";
@@ -57,10 +57,52 @@ pub(super) struct Common {
     name: String,
     /// What the first of its columns are called, when it says so.
     columns: Vec<Name>,
-    /// The query, unless it is the one that is being read and may not read itself.
-    query: Option<Arc<Query>>,
+    /// What is read by the name.
+    rows: Named,
     /// How much there is of it, its levels counted from where it stands.
     size: Size,
+}
+
+/// What is read by a name that `WITH` gives.
+#[derive(Debug)]
+enum Named {
+    /// The rows of a query.
+    Query(Arc<Query>),
+    /// Those of the query that is being read itself: which it is, and where it was read so far.
+    Itself(usize, Vec<Itself>),
+}
+
+/// The two queries that a recursive one puts together, and which of their rows it keeps; `None`
+/// where it is none.
+fn united(query: Query) -> Option<(Query, FixpointRows, Query)> {
+    let [SelectItem::Star] = query.items.as_slice() else {
+        return None;
+    };
+    let is_whole = query.filter.is_none() && query.group_by.is_empty() && query.having.is_none();
+    let [from] = <[FromItem; 1]>::try_from(query.from).ok()?;
+    let TableSource::Derived { rows, .. } = from.first.source else {
+        return None;
+    };
+    let (first, mut rest) = if let DerivedRows::Combined(first, rest) = rows {
+        (is_whole && from.joins.is_empty()).then_some((first, rest))?
+    } else if let DerivedRows::Query(inner) = rows {
+        return united(Arc::into_inner(inner)?);
+    } else {
+        return None;
+    };
+    let (op, step) = rest.pop()?;
+    let kept = if op == SetOp::UnionAll {
+        FixpointRows::Every
+    } else {
+        let is_union = matches!(op, SetOp::Union | SetOp::UnionDistinct);
+        is_union.then_some(FixpointRows::Distinct)?
+    };
+    let first = if rest.is_empty() {
+        *first
+    } else {
+        *whole(DerivedRows::Combined(first, rest), query.at)
+    };
+    Some((first, kept, step))
 }
 
 /// What `UNION` and its like put together, before `ORDER BY`.
@@ -79,6 +121,39 @@ impl Body {
             Self::Rows(rows) => whole(rows, at),
         }
     }
+}
+
+/// `query`, one of `WITH RECURSIVE` with this number and these `columns`, which reads itself at
+/// `reads`.
+fn recursion(
+    query: Box<Query>,
+    (number, columns): (usize, &[Name]),
+    reads: &[Itself],
+) -> Result<Box<Query>, SqlError> {
+    let Some(read) = reads.first() else {
+        return Ok(query);
+    };
+    let at = query.at;
+    if !query.is_plain() {
+        return Err(SqlError::unsupported(Construct::With, at));
+    }
+    let Some((first, kept, step)) = united(*query) else {
+        return Err(read.refused(Misrecursion::Form));
+    };
+    if read.at < step.at {
+        return Err(read.refused(Misrecursion::First));
+    }
+    if let [_, again, ..] = reads {
+        return Err(again.refused(Misrecursion::Twice));
+    }
+    let recursive = Recursive {
+        number,
+        columns: columns.to_vec(),
+        first,
+        step,
+        kept,
+    };
+    Ok(whole(DerivedRows::Recursive(Box::new(recursive)), at))
 }
 
 /// `SELECT * FROM ( rows )`
@@ -186,8 +261,8 @@ impl Parser<'_> {
         parsed
     }
 
-    /// `name [(column, …)] AS [[NOT] MATERIALIZED] ( query )`, which may not read itself, also
-    /// where `RECURSIVE` lets it: that is not supported.
+    /// `name [(column, …)] AS [[NOT] MATERIALIZED] ( query )`, which may read itself where
+    /// `recursive` says so.
     fn common(&mut self, recursive: Option<()>) -> Result<(), SqlError> {
         let name = self.name()?;
         let columns = self.column_names()?;
@@ -202,10 +277,12 @@ impl Parser<'_> {
             return Err(self.unsupported(Construct::With));
         }
         if recursive.is_some() {
+            let number = self.recursions;
+            self.recursions = number.saturating_add(1);
             self.named.push(Common {
                 name: name.clone(),
-                columns: Vec::new(),
-                query: None,
+                columns: columns.clone(),
+                rows: Named::Itself(number, Vec::new()),
                 size: Size::default(),
             });
         }
@@ -216,19 +293,24 @@ impl Parser<'_> {
                 tables: 0,
             },
         );
-        let query = self.deeper(Self::subquery)?;
+        let mut query = self.deeper(Self::subquery)?;
         let size = Size {
             levels: self.size.levels.saturating_sub(self.depth),
             tables: self.size.tables,
         };
         self.size = outside;
-        if recursive.is_some() {
-            self.named.pop();
+        if recursive.is_some()
+            && let Some(Common {
+                rows: Named::Itself(number, reads),
+                ..
+            }) = self.named.pop()
+        {
+            query = recursion(query, (number, &columns), &reads)?;
         }
         self.named.push(Common {
             name,
             columns,
-            query: Some(Arc::from(query)),
+            rows: Named::Query(Arc::from(query)),
             size,
         });
         Ok(())
@@ -236,24 +318,26 @@ impl Parser<'_> {
 
     /// The query that `WITH` names `name`, read as a table `at`, if one is.
     fn common_named(&mut self, name: &Name, at: Location) -> Result<Option<TableSource>, SqlError> {
-        let mut named = self.named.iter().rev();
+        let mut named = self.named.iter_mut().rev();
         let Some(common) = named.find(|common| common.name == name.folded) else {
             return Ok(None);
         };
-        let Some(query) = &common.query else {
-            return Err(SqlError::unsupported(Construct::With, at));
+        let rows = match &mut common.rows {
+            Named::Query(query) => DerivedRows::Query(Arc::clone(query)),
+            Named::Itself(number, reads) => {
+                let itself = Itself {
+                    number: *number,
+                    name: name.folded.clone(),
+                    at,
+                };
+                reads.push(itself.clone());
+                DerivedRows::Newest(itself)
+            }
         };
         let source = TableSource::Derived {
-            rows: DerivedRows::Query(Arc::clone(query)),
+            rows,
             reach: Reach::Alone,
-            columns: common
-                .columns
-                .iter()
-                .map(|column| Name {
-                    folded: column.folded.clone(),
-                    written: column.written.clone(),
-                })
-                .collect(),
+            columns: common.columns.clone(),
         };
         let size = common.size;
         let depth = self.depth.saturating_add(size.levels);

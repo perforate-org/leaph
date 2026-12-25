@@ -60,8 +60,9 @@
 //! `array_agg`, `string_agg` and those of JSON; `CASE`, `CAST`, `LIKE` and comparisons with `ANY`
 //! or `ALL` of an array (both with the `cypher` feature), and `EXISTS`, `IN`, `ARRAY` and scalar
 //! subqueries. In `FROM` there may be `[LATERAL]` queries, `(VALUES …)` and functions such as
-//! `unnest(…) [WITH ORDINALITY]`, `WITH` may name queries, though none that reads itself, and
-//! `UNION`, `INTERSECT` and `EXCEPT` put them together. `INSERT` of `VALUES` or of a query, `UPDATE`
+//! `unnest(…) [WITH ORDINALITY]`, `WITH` may name queries, one of `WITH RECURSIVE` may read
+//! itself once in the second of two that `UNION [ALL]` puts together, and `UNION`, `INTERSECT` and
+//! `EXCEPT` put queries together. `INSERT` of `VALUES` or of a query, `UPDATE`
 //! and `DELETE` are on one
 //! vertex label, where `DELETE` takes the label off and deletes only a vertex left with none, or
 //! on one edge label, where `INSERT` names each edge's endpoints in `src` and `dst` by the key
@@ -95,7 +96,7 @@ mod session;
 mod sets;
 mod syntax;
 
-pub use error::{Construct, Location, SqlError};
+pub use error::{Construct, Location, Misrecursion, SqlError};
 pub use session::{Access, Session, Setting, split};
 
 use std::collections::{BTreeMap, BTreeSet};

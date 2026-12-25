@@ -7,8 +7,12 @@
 )]
 #![cfg(feature = "format")]
 
+use leaph_gql::ast::{FixpointRows, FixpointStatement, SimpleQueryStatement, Statement};
+use leaph_gql::parser::parse;
+use leaph_gql::token::Span;
 use leaph_gql::{
-    ClauseBreakPolicy, FormatError, FormatOptions, ItemBreakPolicy, KeywordCase, format_query,
+    ClauseBreakPolicy, FormatError, FormatOptions, ItemBreakPolicy, KeywordCase, format_program,
+    format_query,
 };
 
 #[test]
@@ -30,6 +34,35 @@ fn unsupported_ast_shapes_return_explicit_errors() {
     // Byte-string values are a documented formatter deferral; the point of this test is that a
     // deferred shape reports `Unsupported` instead of inventing text.
     let error = format_query("RETURN X'00FF'", &FormatOptions::default()).unwrap_err();
+    assert!(matches!(error, FormatError::Unsupported(_)));
+}
+
+#[test]
+fn a_fixpoint_has_no_words() {
+    let query = |text: &str| {
+        let body = parse(text).unwrap().transaction_activity.unwrap().body;
+        let Statement::Query(query) = body.unwrap().first else {
+            panic!("a query");
+        };
+        query
+    };
+    let mut program = parse("RETURN 1 AS n").unwrap();
+    let body = program.transaction_activity.as_mut().unwrap().body.as_mut();
+    let Statement::Query(whole) = &mut body.unwrap().first else {
+        panic!("a query");
+    };
+    let fixpoint = FixpointStatement {
+        span: Span::DUMMY,
+        first: query("RETURN 1 AS n"),
+        newest: "newest".to_owned(),
+        step: query("FOR one IN newest RETURN one.n AS n"),
+        kept: FixpointRows::Every,
+    };
+    whole
+        .left
+        .parts
+        .push(SimpleQueryStatement::Fixpoint(fixpoint));
+    let error = format_program(&program, &FormatOptions::default()).unwrap_err();
     assert!(matches!(error, FormatError::Unsupported(_)));
 }
 

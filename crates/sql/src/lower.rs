@@ -9,6 +9,7 @@ mod distinct;
 mod dml;
 mod expr;
 mod function;
+mod recursive;
 pub(crate) mod returning;
 mod shown;
 mod subquery;
@@ -32,12 +33,13 @@ use leaph_gql_planner::for_each_immediate_child_expr;
 
 use self::expr::Scope;
 use self::function::text;
+use self::recursive::Around;
 use self::returning::Rows;
 use self::shown::{Look, Shown};
 use self::subquery::Subqueries;
 use self::table::{Naming, Presence, Table, Vertex};
 use self::tally::Tally;
-use crate::error::{Construct, Location, SqlError};
+use crate::error::{Construct, Location, Misrecursion, SqlError};
 use crate::schema::SchemaChange;
 use crate::syntax::ast as sql;
 use crate::{Lowered, Source};
@@ -140,6 +142,8 @@ struct Nest<'a> {
     outer: Option<&'a Scope<'a>>,
     /// The variables this query's tables bind.
     naming: Naming,
+    /// The recursive queries it is a part of.
+    around: &'a Around<'a>,
 }
 
 /// A query: one `SELECT` with its `ORDER BY`, `LIMIT` and `OFFSET`; and what SQL calls each
@@ -154,6 +158,7 @@ fn query(
         tally,
         outer: None,
         naming: Naming::AsWritten,
+        around: &Around::Nothing,
     };
     query_in(query, nest, Called::AsWritten)
 }
@@ -187,7 +192,7 @@ fn query_in(
     }
     let from = From::lower(query, nest)?;
     let scope = Scope::nested(&from.tables, nest.outer);
-    let selecting = Subqueries::selecting(nest.schema, nest.tally);
+    let selecting = Subqueries::selecting(nest);
     let mut selected = Selected::lower(&query.items, scope.lowering(&selecting))?;
     let is_shown = matches!(called, Called::AsWritten);
     match called {
@@ -215,6 +220,11 @@ fn query_in(
         keys: group_by.as_ref().map_or(&[], |keys| keys.items.as_slice()),
         scope,
     };
+    if let Some(itself) = &from.itself
+        && (having.is_some() || selected.has_aggregate())
+    {
+        return Err(itself.refused(Misrecursion::Aggregate));
+    }
     if group_by.is_some() || having.is_some() || selected.has_aggregate() {
         if selecting.has_rows() || !query.distinct_on.is_empty() {
             return Err(SqlError::unsupported(Construct::Function, query.at));
@@ -358,6 +368,8 @@ struct From<'q> {
     tables: Vec<Table>,
     /// How each table joins the ones before it, by index.
     joins: Vec<Joined<'q>>,
+    /// Where one of them is the recursive query that this is the step of.
+    itself: Option<&'q sql::Itself>,
 }
 
 /// How a table joins the tables before it.
@@ -419,7 +431,10 @@ impl<'q> From<'q> {
         let mut lowered = Self {
             tables: Vec::new(),
             joins: Vec::new(),
+            itself: None,
         };
+        let without = Around::Past(Misrecursion::OuterJoin, nest.around);
+        let mut newest = None;
         let mut graph_table = None;
         for item in from {
             let joined =
@@ -440,7 +455,17 @@ impl<'q> From<'q> {
                         columns,
                     } => {
                         let before = lowered.tables.as_slice();
-                        derived::table(table, (rows, *reach, columns), nest, before)?
+                        let around = match presence {
+                            Presence::Required => nest.around,
+                            Presence::Optional => &without,
+                        };
+                        let nest = Nest { around, ..nest };
+                        let read = derived::table(table, (rows, *reach, columns), nest, before)?;
+                        if let sql::DerivedRows::Newest(itself) = rows {
+                            lowered.itself = Some(itself);
+                            newest = Some(lowered.tables.len());
+                        }
+                        read
                     }
                     sql::TableSource::Graph(_) => {
                         nest.tally.read(Source::Own)?;
@@ -462,7 +487,27 @@ impl<'q> From<'q> {
         {
             return Err(SqlError::unsupported(Construct::Join, at));
         }
+        if let Some(newest) = newest {
+            lowered.bring_first(newest);
+        }
         Ok(lowered)
+    }
+
+    /// Binds the table at `index`, which reads nothing of the others, before them, so that they are
+    /// looked for by what it has. What joins it is asked of the table that then stands there.
+    fn bring_first(&mut self, index: usize) {
+        let last = index.checked_sub(1).and_then(|last| self.joins.get(last));
+        if !matches!(last.map(|last| last.presence), Some(Presence::Required)) {
+            return;
+        }
+        let table = self.tables.remove(index);
+        self.tables.insert(0, table);
+        let mut own = self.joins.remove(index);
+        let on = std::mem::take(&mut own.on);
+        self.joins.insert(0, own);
+        if let Some(there) = self.joins.get_mut(index) {
+            there.on.extend(on);
+        }
     }
 
     /// The conditions that `condition` says `table` joins the tables before it by.
@@ -633,7 +678,7 @@ impl<'q> From<'q> {
         if self.tables.iter().any(|seen| seen.name() == table.name()) {
             return Err(SqlError::DuplicateTable(table.name().to_owned()));
         }
-        self.tables.push(table);
+        self.tables.push(table.at_place(self.tables.len()));
         self.joins.push(joined);
         Ok(())
     }
@@ -775,7 +820,7 @@ impl<'q> From<'q> {
         selecting: Vec<SimpleQueryStatement>,
         extra: Option<Extra<'_>>,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
-        let filtering = Subqueries::new(nest.schema, nest.tally);
+        let filtering = Subqueries::new(nest);
         let placed = match self.place(query.filter.as_ref(), nest.outer, &filtering, extra) {
             Err(SqlError::NoTable { .. }) if self.tables.is_empty() => {
                 return Err(SqlError::unsupported(Construct::Clause, query.at));

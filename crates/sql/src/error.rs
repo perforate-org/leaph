@@ -38,6 +38,16 @@ pub enum SqlError {
         /// Where it goes too deep.
         at: Location,
     },
+    /// A query that `WITH RECURSIVE` names and that reads itself in a way no rows come of.
+    #[error("recursive query \"{name}\" (at {at}) {why}")]
+    Recursion {
+        /// What it is called.
+        name: String,
+        /// Where it reads itself.
+        at: Location,
+        /// What is wrong with that.
+        why: Misrecursion,
+    },
     /// A column the table's label does not declare.
     #[error("table {table} has no column {column}")]
     UnknownColumn {
@@ -170,8 +180,42 @@ impl SqlError {
     }
 }
 
-/// A place in SQL text: a 1-based line and a 1-based column counted in characters.
+/// What is wrong with how a query that `WITH RECURSIVE` names reads itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Misrecursion {
+    /// It is not `first UNION [ALL] step`.
+    Form,
+    /// It does so before its step, where there are no rows yet.
+    First,
+    /// It does so more than once.
+    Twice,
+    /// It does so within a subquery of an expression.
+    Subquery,
+    /// It does so where a `LEFT JOIN` may find no row.
+    OuterJoin,
+    /// It does so within `INTERSECT`, or in what `EXCEPT` takes away.
+    SetOperation,
+    /// Its step makes one value of the rows.
+    Aggregate,
+}
+
+impl fmt::Display for Misrecursion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Form => "does not have the form non-recursive-term UNION [ALL] recursive-term",
+            Self::First => "must not read itself within its non-recursive term",
+            Self::Twice => "must not read itself more than once",
+            Self::Subquery => "must not read itself within a subquery",
+            Self::OuterJoin => "must not read itself within an outer join",
+            Self::SetOperation => "must not read itself within INTERSECT or EXCEPT",
+            Self::Aggregate => "must not have an aggregate function in its recursive term",
+        })
+    }
+}
+
+/// A place in SQL text: a 1-based line and a 1-based column counted in characters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub struct Location {
     /// The line, from 1.
@@ -224,7 +268,7 @@ impl fmt::Display for Location {
 pub enum Construct {
     /// A statement other than a query.
     Statement,
-    /// A `WITH` that reads itself or changes a table.
+    /// A `WITH` that changes a table.
     With,
     /// What stands for a query and is none.
     QueryBody,

@@ -419,6 +419,17 @@ impl Encoder {
                 scope: encode_inline_procedure_scope(scope),
                 optional: *optional,
             },
+            PlanOp::Fixpoint {
+                first,
+                newest,
+                step,
+                kept,
+            } => PlanOpWire::Fixpoint {
+                first: Box::new(physical_plan_to_wire(first)?),
+                newest: newest.to_string(),
+                step: Box::new(physical_plan_to_wire(step)?),
+                kept: *kept,
+            },
             PlanOp::KeepBindings { bindings } => PlanOpWire::KeepBindings {
                 bindings: vec_str(bindings),
             },

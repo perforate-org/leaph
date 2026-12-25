@@ -114,6 +114,10 @@ fn validate_linear_query(
                     &mut graph_scope,
                 )?;
             }
+            SimpleQueryStatement::Fixpoint(fixpoint) => {
+                validate_fixpoint(fixpoint, &scope, &graph_scope)?;
+                scope.extend(composite_query_result_bindings(&fixpoint.first, &scope)?);
+            }
             SimpleQueryStatement::Focused { graph, body } => {
                 validate_graph_reference(graph, &scope, &graph_scope)?;
                 if let Some(inner) = body {
@@ -278,6 +282,27 @@ fn validate_inline_procedure_call(
     let body_scope = inline_procedure_body_scope(ipc, scope)?;
     let body_graph_scope = inline_procedure_body_graph_scope(ipc, graph_scope);
     validate_composite_query(&ipc.body, &body_scope, &body_graph_scope)
+}
+
+/// Checks both queries of `fixpoint`: that they are queries, and have as many columns.
+fn validate_fixpoint(
+    fixpoint: &FixpointStatement,
+    scope: &RapidHashSet<String>,
+    graph_scope: &RapidHashSet<String>,
+) -> VResult {
+    validate_composite_query(&fixpoint.first, scope, graph_scope)?;
+    let mut within = scope.clone();
+    within.insert(fixpoint.newest.clone());
+    validate_composite_query(&fixpoint.step, &within, graph_scope)?;
+    let first = composite_query_result_layout(&fixpoint.first, scope, graph_scope)?;
+    let step = composite_query_result_layout(&fixpoint.step, &within, graph_scope)?;
+    if first == step {
+        Ok(())
+    } else {
+        Err(verr(
+            "the queries of a fixpoint do not return the same columns",
+        ))
+    }
 }
 
 fn inline_procedure_body_scope(
@@ -731,6 +756,9 @@ fn collect_linear_query_scopes(
                     graph_scope,
                 )?;
             }
+            SimpleQueryStatement::Fixpoint(fixpoint) => {
+                scope.extend(composite_query_result_bindings(&fixpoint.first, scope)?);
+            }
             SimpleQueryStatement::Focused { body, .. } => {
                 if let Some(inner) = body {
                     match inner.as_ref() {
@@ -849,6 +877,12 @@ fn collect_linear_query_scopes_with_order(
                     scope,
                     graph_scope,
                 )?;
+                for name in layout.into_iter().flatten() {
+                    replace_visible_binding(scope, order, &name);
+                }
+            }
+            SimpleQueryStatement::Fixpoint(fixpoint) => {
+                let layout = composite_query_result_layout(&fixpoint.first, scope, graph_scope)?;
                 for name in layout.into_iter().flatten() {
                     replace_visible_binding(scope, order, &name);
                 }

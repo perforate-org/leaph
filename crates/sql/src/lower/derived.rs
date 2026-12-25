@@ -9,14 +9,15 @@ use leaph_gql::token::Span;
 
 use super::expr::Scope;
 use super::function::call;
+use super::recursive::Around;
 use super::shown::Look;
 use super::table::{Column, Naming, Presence, Table};
-use super::{Called, Heading, Nest, query_in, returning, variable};
-use crate::error::SqlError;
+use super::{Called, Heading, Nest, query_in, recursive, returning, variable};
+use crate::error::{Misrecursion, SqlError};
 use crate::syntax::ast as sql;
 
 /// The rows of a table, by the statement that binds each, and what reads its columns.
-type Bound = (SimpleQueryStatement, Vec<Column>);
+pub(super) type Bound = (SimpleQueryStatement, Vec<Column>);
 
 /// The table of the `rows` that `table` derives, the first of whose columns are called `columns`.
 /// They are made of the tables `before` it as far as `reach` says.
@@ -48,6 +49,8 @@ pub(super) fn table(
     let (bound, mut reads) = match rows {
         sql::DerivedRows::Query(query) => of_query(query, &[], nest, n)?,
         sql::DerivedRows::Combined(first, rest) => of_query(first, rest, nest, n)?,
+        sql::DerivedRows::Recursive(recursive) => recursive::rows(recursive, nest, n)?,
+        sql::DerivedRows::Newest(itself) => nest.around.newest(itself, n)?,
         sql::DerivedRows::Values(rows) => of_values(rows, nest, n)?,
         sql::DerivedRows::Functions(functions, ordinality) => {
             let rows = of_functions(functions, *ordinality, (nest, name.as_ref()), n)?;
@@ -113,13 +116,34 @@ fn of_query(
     n: usize,
 ) -> Result<Bound, SqlError> {
     let prefix = format!("__d{n}_");
-    let (first, headings) = query_in(first, nest, Called::Numbered(prefix.clone()))?;
+    let apart = Around::Past(Misrecursion::SetOperation, nest.around);
+    let beside = |op: SetOp| match op {
+        SetOp::Union | SetOp::UnionAll | SetOp::UnionDistinct => nest,
+        SetOp::Except
+        | SetOp::ExceptAll
+        | SetOp::ExceptDistinct
+        | SetOp::Intersect
+        | SetOp::IntersectAll
+        | SetOp::IntersectDistinct
+        | SetOp::Otherwise => Nest {
+            around: &apart,
+            ..nest
+        },
+    };
+    let of_first = match rest.first() {
+        Some((op @ (SetOp::Intersect | SetOp::IntersectAll | SetOp::IntersectDistinct), _)) => {
+            beside(*op)
+        }
+        _ => nest,
+    };
+    let (first, headings) = query_in(first, of_first, Called::Numbered(prefix.clone()))?;
     let mut all = CompositeQueryExpr {
         span: Span::DUMMY,
         left: first.left,
         rest: Vec::with_capacity(rest.len()),
     };
     for (operator, query) in rest {
+        let nest = beside(*operator);
         let (query, others) = query_in(query, nest, Called::Numbered(prefix.clone()))?;
         if others.len() != headings.len() {
             return Err(SqlError::InsertArity {

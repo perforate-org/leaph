@@ -155,6 +155,10 @@ fn walk_simple_part(part: &SimpleQueryStatement, flags: &mut ProgramModification
         SimpleQueryStatement::InlineProcedureCall(ipc) => {
             walk_composite(&ipc.body, flags);
         }
+        SimpleQueryStatement::Fixpoint(fixpoint) => {
+            walk_composite(&fixpoint.first, flags);
+            walk_composite(&fixpoint.step, flags);
+        }
         SimpleQueryStatement::Focused { body, .. } => {
             if let Some(b) = body {
                 walk_simple_part(b, flags);

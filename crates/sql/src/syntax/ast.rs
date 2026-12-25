@@ -8,12 +8,12 @@ use leaph_gql::Value;
 use std::sync::Arc;
 
 use leaph_gql::ast::{
-    BinaryOp, CmpOp, GraphTable, NullOrder, SetOp, SetQuantifier, SortDirection, TruthValue,
-    UnaryOp, ValueType,
+    BinaryOp, CmpOp, FixpointRows, GraphTable, NullOrder, SetOp, SetQuantifier, SortDirection,
+    TruthValue, UnaryOp, ValueType,
 };
 use leaph_gql::json::JsonFunction;
 
-use crate::error::Location;
+use crate::error::{Location, Misrecursion, SqlError};
 
 /// One statement.
 #[derive(Debug)]
@@ -711,8 +711,49 @@ pub(crate) enum DerivedRows {
     Values(Vec<Vec<Expr>>),
     /// Those of a query and of each that `UNION`, `INTERSECT` or `EXCEPT` puts to what is before.
     Combined(Box<Query>, Vec<(SetOp, Query)>),
+    /// Those of a query that `WITH RECURSIVE` names and that reads itself.
+    Recursive(Box<Recursive>),
+    /// The newest rows of the [`Recursive`] query around it.
+    Newest(Itself),
     /// What functions give, side by side: `unnest(…) [WITH ORDINALITY]`.
     Functions(Vec<Function>, Ordinality),
+}
+
+/// `WITH RECURSIVE name (columns) AS (first UNION [ALL] step)`
+#[derive(Debug)]
+pub(crate) struct Recursive {
+    /// Which it is.
+    pub(crate) number: usize,
+    /// What the first of its columns are called, when it says so.
+    pub(crate) columns: Vec<Name>,
+    /// The rows that are there to begin with.
+    pub(crate) first: Query,
+    /// Those that come of the newest ones, which it reads by [`DerivedRows::Newest`].
+    pub(crate) step: Query,
+    /// `UNION` or `UNION ALL`.
+    pub(crate) kept: FixpointRows,
+}
+
+/// Where a recursive query reads itself.
+#[derive(Debug, Clone)]
+pub(crate) struct Itself {
+    /// The [`Recursive::number`] of the query, no other of the text having the same.
+    pub(crate) number: usize,
+    /// What it is called.
+    pub(crate) name: String,
+    /// Where it does.
+    pub(crate) at: Location,
+}
+
+impl Itself {
+    /// That it may not do so there, for the reason `why`.
+    pub(crate) fn refused(&self, why: Misrecursion) -> SqlError {
+        SqlError::Recursion {
+            name: self.name.clone(),
+            at: self.at,
+            why,
+        }
+    }
 }
 
 /// Whether the rows of a function are numbered.
