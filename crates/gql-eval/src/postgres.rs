@@ -15,7 +15,7 @@ use regex_lite::{Regex, RegexBuilder};
 
 use crate::cast::eval_cast_expr;
 use crate::json::integer;
-use crate::scalar::ExprEvaluationError;
+use crate::scalar::{ExprEvaluationError, eval_quotient_expr};
 
 /// An operand of a kind that the function does not take.
 const INVALID: ExprEvaluationError = ExprEvaluationError::InvalidValue;
@@ -118,6 +118,7 @@ pub fn eval_postgres_function(
         (PostgresFunction::QuoteIdent, [Value::Text(name)]) => Ok(Value::Text(quoted(name))),
         (PostgresFunction::BitAnd, [one, other]) => bits(one, other, |one, other| one & other),
         (PostgresFunction::BitOr, [one, other]) => bits(one, other, |one, other| one | other),
+        (PostgresFunction::Quotient, [left, right]) => eval_quotient_expr(left, right),
         _ => Err(INVALID),
     }
 }
@@ -442,6 +443,32 @@ mod tests {
                 text(whole)
             );
         }
+    }
+
+    #[test]
+    fn integers_divide_towards_zero_and_others_do_not() {
+        let quotient = |left, right| give(PostgresFunction::Quotient, &[left, right]);
+        assert_eq!(quotient(Value::Int64(5), Value::Int64(2)), Value::Int64(2));
+        assert_eq!(
+            quotient(Value::Int32(-5), Value::Int32(2)),
+            Value::Int32(-2)
+        );
+        assert_eq!(
+            quotient(Value::Float64(5.0), Value::Int64(2)),
+            Value::Float64(2.5)
+        );
+        assert_eq!(quotient(Value::Int64(5), Value::Null), Value::Null);
+        assert_eq!(
+            refuse(
+                PostgresFunction::Quotient,
+                &[Value::Int64(5), Value::Int64(0)]
+            ),
+            ExprEvaluationError::DivisionByZero
+        );
+        assert_eq!(
+            refuse(PostgresFunction::Quotient, &[text("a"), Value::Int64(3)]),
+            ExprEvaluationError::InvalidValue
+        );
     }
 
     #[test]

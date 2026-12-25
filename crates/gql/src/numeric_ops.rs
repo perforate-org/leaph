@@ -152,7 +152,7 @@ pub fn eval_mod_numeric(left: Value, right: Value) -> Result<Value, NumericOpErr
         return Ok(Value::Null);
     }
     if left.is_any_int() && right.is_any_int() {
-        return eval_integer_mod(&left, &right);
+        return eval_integer_part(&left, Part::Rest, &right);
     }
     #[cfg(feature = "decimal")]
     if !left.is_float() && !right.is_float() {
@@ -165,31 +165,60 @@ pub fn eval_mod_numeric(left: Value, right: Value) -> Result<Value, NumericOpErr
     eval_float_binary(left, FloatOp::Rem, right)
 }
 
-fn eval_integer_mod(left: &Value, right: &Value) -> Result<Value, NumericOpError> {
+/// How often `right`, an integer, goes into `left`, another, towards zero: `7 / 2` is `3`.
+///
+/// # Errors
+///
+/// [`NumericOpError::DivisionByZero`] when `right` is zero, [`NumericOpError::InvalidOperand`]
+/// for what is no integer, and [`NumericOpError::Overflow`] where no integer has room.
+pub fn eval_integer_quotient(left: &Value, right: &Value) -> Result<Value, NumericOpError> {
+    if !left.is_any_int() || !right.is_any_int() {
+        return Err(NumericOpError::InvalidOperand);
+    }
+    eval_integer_part(left, Part::Quotient, right)
+}
+
+/// What is asked of a division of integers.
+#[derive(Clone, Copy)]
+enum Part {
+    /// How often the one goes into the other.
+    Quotient,
+    /// What is left then.
+    Rest,
+}
+
+fn eval_integer_part(left: &Value, part: Part, right: &Value) -> Result<Value, NumericOpError> {
     let width = max_int_width(left, right);
     if let (Some(left), Some(right)) = (left.as_u128(), right.as_u128()) {
-        let rest = left
-            .checked_rem(right)
-            .ok_or(NumericOpError::DivisionByZero)?;
-        return narrow_unsigned_min_width(rest, width).ok_or(NumericOpError::Overflow);
+        let found = match part {
+            Part::Quotient => left.checked_div(right),
+            Part::Rest => left.checked_rem(right),
+        };
+        let found = found.ok_or(NumericOpError::DivisionByZero)?;
+        return narrow_unsigned_min_width(found, width).ok_or(NumericOpError::Overflow);
     }
     if let (Some(left), Some(right)) = (signed_i128(left), signed_i128(right)) {
         if right == 0 {
             return Err(NumericOpError::DivisionByZero);
         }
         // What overflows is the smallest integer by -1, which divides it.
-        let rest = left.checked_rem(right).unwrap_or(0);
-        return narrow_signed_min_width(rest, width).ok_or(NumericOpError::Overflow);
+        let found = match part {
+            Part::Quotient => left.checked_div(right).ok_or(NumericOpError::Overflow)?,
+            Part::Rest => left.checked_rem(right).unwrap_or(0),
+        };
+        return narrow_signed_min_width(found, width).ok_or(NumericOpError::Overflow);
     }
     #[cfg(feature = "u256")]
     if left.is_unsigned_int()
         && right.is_unsigned_int()
         && let (Some(left), Some(right)) = (left.as_u256(), right.as_u256())
     {
-        let rest = left
-            .checked_rem(right)
-            .ok_or(NumericOpError::DivisionByZero)?;
-        return Ok(Value::Uint256(Uint256::new(rest)));
+        let found = match part {
+            Part::Quotient => left.checked_div(right),
+            Part::Rest => left.checked_rem(right),
+        };
+        let found = found.ok_or(NumericOpError::DivisionByZero)?;
+        return Ok(Value::Uint256(Uint256::new(found)));
     }
     #[cfg(feature = "i256")]
     {
@@ -198,8 +227,11 @@ fn eval_integer_mod(left: &Value, right: &Value) -> Result<Value, NumericOpError
         if right == ethnum::I256::ZERO {
             return Err(NumericOpError::DivisionByZero);
         }
-        let rest = left.checked_rem(right).unwrap_or(ethnum::I256::ZERO);
-        Ok(Value::Int256(Int256::new(rest)))
+        let found = match part {
+            Part::Quotient => left.checked_div(right).ok_or(NumericOpError::Overflow)?,
+            Part::Rest => left.checked_rem(right).unwrap_or(ethnum::I256::ZERO),
+        };
+        Ok(Value::Int256(Int256::new(found)))
     }
     #[cfg(not(feature = "i256"))]
     Err(NumericOpError::Overflow)
@@ -944,6 +976,58 @@ mod tests {
             eval_binary_numeric(wide(3), BinaryOp::Add, decimal("0.5")),
             Ok(decimal("3.5"))
         );
+    }
+
+    #[test]
+    fn an_integer_quotient_is_towards_zero() {
+        for (left, right, quotient) in [
+            (Value::Int64(-7), Value::Int32(2), Value::Int64(-3)),
+            (Value::Int64(7), Value::Uint8(2), Value::Int64(3)),
+            (Value::Uint8(200), Value::Uint64(7), Value::Uint64(28)),
+            #[cfg(feature = "i256")]
+            (
+                Value::Int256(Int256::new(ethnum::I256::from(-7))),
+                Value::Int64(2),
+                Value::Int256(Int256::new(ethnum::I256::from(-3))),
+            ),
+            #[cfg(feature = "i256")]
+            (
+                Value::Uint256(Uint256::new(ethnum::U256::from(7_u8))),
+                Value::Uint8(2),
+                Value::Uint256(Uint256::new(ethnum::U256::from(3_u8))),
+            ),
+        ] {
+            assert_eq!(eval_integer_quotient(&left, &right), Ok(quotient));
+        }
+        for (left, right, refused) in [
+            (
+                Value::Int64(1),
+                Value::Int64(0),
+                NumericOpError::DivisionByZero,
+            ),
+            (
+                Value::Uint8(1),
+                Value::Uint8(0),
+                NumericOpError::DivisionByZero,
+            ),
+            (
+                Value::Int128(i128::MIN),
+                Value::Int64(-1),
+                NumericOpError::Overflow,
+            ),
+            (
+                Value::Int64(1),
+                Value::Float64(1.0),
+                NumericOpError::InvalidOperand,
+            ),
+            (
+                Value::Float64(1.0),
+                Value::Int64(1),
+                NumericOpError::InvalidOperand,
+            ),
+        ] {
+            assert_eq!(eval_integer_quotient(&left, &right), Err(refused));
+        }
     }
 
     #[test]

@@ -651,6 +651,18 @@ fn infer_function_call(name: &str, env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     }
 }
 
+/// The type of the first of `args` divided by the second: an integer if both are.
+fn infer_quotient(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
+    let [left, right] = args else {
+        return Type::Unknown;
+    };
+    let product = infer_binary_op(env, BinaryOp::Mul, left, right);
+    if matches!(&product, Type::Scalar(product) if is_integer_vt(product)) {
+        return product;
+    }
+    infer_binary_op(env, BinaryOp::Div, left, right)
+}
+
 /// The type of what a function of PostgreSQL gives of `args`.
 fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     let integer = || {
@@ -677,6 +689,7 @@ fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &[Expr]) -> 
         PostgresResult::Integer => integer(),
         PostgresResult::Integers => Type::TypedList(Box::new(integer())),
         PostgresResult::Any => Type::Unknown,
+        PostgresResult::Quotient => infer_quotient(env, args),
         PostgresResult::Object => object(),
         PostgresResult::Objects => Type::TypedList(Box::new(object())),
         PostgresResult::Element => {

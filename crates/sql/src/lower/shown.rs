@@ -1,7 +1,7 @@
 //! What SQL shows by another value than the one it is: an object of the system tables by its name.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{BinaryOp, Expr, ExprKind, ValueType};
+use leaph_gql::ast::{Expr, ExprKind, ValueType};
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
 use leaph_gql::type_check::types::is_integer_vt;
 
@@ -142,11 +142,9 @@ impl Scope<'_> {
                 };
                 Some(column.value_type())
             }
-            sql::ExprKind::Binary(
-                left,
-                sql::Operator::Arithmetic(BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul),
-                right,
-            ) => self.widest([left, right].map(|side| &**side)),
+            sql::ExprKind::Binary(left, sql::Operator::Arithmetic(_), right) => {
+                self.widest([left, right].map(|side| &**side))
+            }
             sql::ExprKind::Case {
                 whens, otherwise, ..
             } => {

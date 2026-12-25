@@ -510,3 +510,41 @@ fn every_client_is_read() {
     assert_eq!(read, 102);
     assert_eq!(catalog::tables().len(), 87);
 }
+
+#[test]
+fn where_needs_no_table() {
+    same(
+        "SELECT 1 AS a WHERE 1 > 2 AND 3 < 5",
+        "FILTER WHERE 1 > 2 AND 3 < 5 RETURN 1 AS a",
+    );
+    same(
+        "SELECT count(*) AS n WHERE false",
+        "FILTER WHERE false RETURN count(*) AS n",
+    );
+    for sql in [
+        "SELECT name FROM person WHERE EXISTS (SELECT 1 WHERE person.age > 3)",
+        "SELECT 1 WHERE EXISTS (SELECT 1 FROM person)",
+        "SELECT 1 WHERE false UNION ALL SELECT 2",
+        "INSERT INTO person (name) SELECT 'a' \
+         WHERE NOT EXISTS (SELECT 1 FROM person WHERE name = 'a')",
+    ] {
+        let _lowered = lowered(sql);
+    }
+    assert!(matches!(
+        refused("SELECT 1 WHERE person.age = 1"),
+        SqlError::NoTable { .. }
+    ));
+}
+
+#[test]
+fn having_makes_one_group_of_all() {
+    let (statement, _) = lowered("SELECT 1 AS a FROM person HAVING false");
+    let plan = build_statement_plan_with_schema(&statement, None, &People).unwrap();
+    let is_so = plan.ops().windows(2).any(|pair| {
+        matches!(
+            pair,
+            [PlanOp::Aggregate { group_by, .. }, PlanOp::Filter { .. }] if group_by.is_empty()
+        )
+    });
+    assert!(is_so, "{}", said(&plan));
+}

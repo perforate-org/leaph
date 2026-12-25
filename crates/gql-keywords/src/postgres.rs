@@ -46,6 +46,8 @@ pub enum PostgresFunction {
     BitAnd,
     /// `integer | integer`
     BitOr,
+    /// `left / right`, that of two integers towards zero. GQL's own is a fraction.
+    Quotient,
 }
 
 /// Each function with the name that it is called by.
@@ -66,6 +68,7 @@ const FUNCTIONS: &[(PostgresFunction, &str)] = &[
     (PostgresFunction::QuoteIdent, "quote_ident"),
     (PostgresFunction::BitAnd, "int8and"),
     (PostgresFunction::BitOr, "int8or"),
+    (PostgresFunction::Quotient, "int8div"),
 ];
 
 /// A function that says what the system tables have of something: only the host that keeps the
@@ -255,6 +258,8 @@ pub enum PostgresResult {
     Objects,
     /// An element of the array that the function is of.
     Element,
+    /// The first argument divided by the second.
+    Quotient,
     /// What its arguments say and no type tells.
     Any,
 }
@@ -287,6 +292,7 @@ impl PostgresFunction {
             Self::Series | Self::Subscripts => PostgresResult::Integers,
             Self::Matches | Self::MatchesAnyCase => PostgresResult::Truth,
             Self::BitAnd | Self::BitOr => PostgresResult::Integer,
+            Self::Quotient => PostgresResult::Quotient,
         }
     }
 }

@@ -20,7 +20,7 @@ use leaph_gql::ast::{BinaryOp, CmpOp, UnaryOp, ValueType};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::numeric_ops::{
     NumericOpError, eval_abs_numeric, eval_binary_numeric, eval_ceil_numeric, eval_floor_numeric,
-    eval_mod_numeric, eval_unary_numeric,
+    eval_integer_quotient, eval_mod_numeric, eval_unary_numeric,
 };
 use leaph_gql::types::{narrow_signed, narrow_unsigned};
 use leaph_gql::value::cmp::compare_values;
@@ -1078,6 +1078,19 @@ pub fn eval_log_expr(left: Value, right: Value) -> Result<Value, ExprEvaluationE
 /// Returns [`ExprEvaluationError::DivisionByZero`] when `right` is zero.
 pub fn eval_mod_expr(left: Value, right: Value) -> Result<Value, ExprEvaluationError> {
     eval_mod_numeric(left, right).map_err(map_numeric_op_err)
+}
+
+/// `left / right` as SQL has it: that of two integers is the integer towards zero, and any other
+/// is as [`eval_binary_expr`] has it.
+///
+/// # Errors
+///
+/// As [`eval_binary_expr`].
+pub fn eval_quotient_expr(left: &Value, right: &Value) -> Result<Value, ExprEvaluationError> {
+    if left.is_any_int() && right.is_any_int() {
+        return eval_integer_quotient(left, right).map_err(map_numeric_op_err);
+    }
+    eval_binary_expr(left.clone(), BinaryOp::Div, right.clone())
 }
 
 /// `POWER(left, right)`.
