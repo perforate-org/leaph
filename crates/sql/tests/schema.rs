@@ -219,7 +219,7 @@ fn an_identity_column_is_generated_and_never_null() {
     let columns: Vec<_> = columns
         .map(|column| (column.default(), column.nullability()))
         .collect();
-    let wanted = [Generated::Serial, Generated::Serial, Generated::Always];
+    let wanted = [Generated::Serial, Generated::Identity, Generated::Always];
     let wanted = wanted.map(ColumnDefault::Generated);
     let wanted = wanted
         .iter()

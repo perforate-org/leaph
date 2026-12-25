@@ -14,8 +14,9 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_planner::collect_expr_variables;
 
+use super::expr::nullable;
 use super::returning::{self, Added, Rows};
-use super::shown::Shown;
+use super::shown::{Look, Shown};
 use super::system;
 use crate::catalog::SystemTable;
 use crate::error::{Construct, SqlError};
@@ -48,8 +49,8 @@ pub(crate) struct Column {
     pub(crate) name: String,
     /// What reads it.
     pub(crate) read: Expr,
-    /// How SQL shows it.
-    pub(crate) shown: Shown,
+    /// What is known of its values.
+    pub(crate) look: Look,
 }
 
 /// Which GQL variable a table binds its rows to.
@@ -346,7 +347,7 @@ impl Table {
         let columns = columns.into_iter().map(|(name, read)| Column {
             name,
             read,
-            shown: Shown::Plain,
+            look: Look::PLAIN,
         });
         let columns = columns.collect();
         Self {
@@ -504,10 +505,9 @@ impl Table {
 
     /// How SQL shows the column `column`.
     pub(crate) fn shown(&self, column: &sql::Name) -> Shown {
-        if let Source::Graph { columns, .. } | Source::Derived { columns, .. } = &self.source {
-            let mut columns = columns.iter();
-            let found = columns.find(|known| column.names(&known.name));
-            return found.map_or(Shown::Plain, |found| found.shown);
+        if let Some(columns) = self.computed() {
+            let found = columns.iter().find(|known| column.names(&known.name));
+            return found.map_or(Shown::Plain, |found| found.look.shown);
         }
         let known = self
             .system
@@ -1170,8 +1170,21 @@ impl Table {
         Some(&property.value_type)
     }
 
-    /// The type that is declared for the column `column`, if it is a property.
+    /// The columns, where the statement says what computes each.
+    fn computed(&self) -> Option<&[Column]> {
+        match &self.source {
+            Source::Graph { columns, .. } | Source::Derived { columns, .. } => Some(columns),
+            Source::Label { .. } | Source::Edge { .. } => None,
+        }
+    }
+
+    /// The type that is declared for the column `column`, if it is a property, or that what
+    /// computes it says it is of.
     pub(crate) fn type_of(&self, column: &sql::Name) -> Option<&ValueType> {
+        if let Some(columns) = self.computed() {
+            let found = columns.iter().find(|known| column.names(&known.name));
+            return found?.look.value_type.as_ref();
+        }
         if self.implicit_named(column).is_some() {
             return None;
         }
@@ -1214,7 +1227,7 @@ impl Table {
         let implicit = self.plain().map(Named::plain).map(|named| Column {
             name: named.name.to_owned(),
             read: self.implicit_value(named),
-            shown: Shown::Plain,
+            look: Look::PLAIN,
         });
         match &self.source {
             Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
@@ -1222,16 +1235,22 @@ impl Table {
             }
             Source::Label { .. } | Source::Edge { .. } => {
                 let declared = self.properties()?;
-                let declared = declared.into_iter().map(|name| Column {
-                    read: Expr::new(ExprKind::PropertyAccess {
-                        expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
-                        property: name.clone(),
-                    }),
-                    shown: self.shown(&sql::Name {
+                let declared = declared.into_iter().map(|name| {
+                    let column = sql::Name {
                         folded: name.clone(),
                         written: name.clone(),
-                    }),
-                    name,
+                    };
+                    Column {
+                        read: Expr::new(ExprKind::PropertyAccess {
+                            expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
+                            property: name.clone(),
+                        }),
+                        look: Look {
+                            shown: self.shown(&column),
+                            value_type: self.type_of_property(&name).map(nullable),
+                        },
+                        name,
+                    }
                 });
                 Ok(implicit.chain(declared).collect())
             }
@@ -1624,7 +1643,7 @@ fn graph_source(table: &GraphTable) -> Result<Source, SqlError> {
         columns.push(Column {
             name,
             read: item.expr.clone(),
-            shown: Shown::Plain,
+            look: Look::PLAIN,
         });
     }
     Ok(Source::Graph {

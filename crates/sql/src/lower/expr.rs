@@ -5,9 +5,10 @@ use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
-use leaph_gql::type_check::types::is_temporal_vt;
+use leaph_gql::type_check::types::{is_numeric_vt, is_string_vt, is_temporal_vt};
 
-use super::function::{call, json, result, texts, type_given};
+use super::function::{call, json, result, text, texts, type_given};
+use super::shown::Shown;
 use super::subquery::Subqueries;
 use super::table::{Column, Table};
 use crate::error::{Construct, SqlError};
@@ -279,8 +280,8 @@ impl<'a> Scope<'a> {
             sql::Operator::BitAnd => self.postgres(PostgresFunction::BitAnd, left, right),
             sql::Operator::BitOr => self.postgres(PostgresFunction::BitOr, left, right),
             sql::Operator::Concat => {
-                let left_said = Box::new(self.beside_json(left, right)?);
-                let right_said = Box::new(self.beside_json(right, left)?);
+                let left_said = Box::new(self.joined(left, right)?);
+                let right_said = Box::new(self.joined(right, left)?);
                 Ok(ExprKind::Concat(left_said, right_said))
             }
             sql::Operator::Json(function) => {
@@ -344,7 +345,10 @@ impl<'a> Scope<'a> {
             .map(|(condition, result)| {
                 Ok(WhenClause {
                     span: Span::DUMMY,
-                    condition: self.expr(condition)?,
+                    condition: match operand {
+                        Some(operand) => self.beside(condition, operand)?,
+                        None => self.expr(condition)?,
+                    },
                     result: self.expr(result)?,
                 })
             })
@@ -372,12 +376,40 @@ impl<'a> Scope<'a> {
         })
     }
 
-    /// `sql`, which is put together with `other`: a quoted literal is a document if that is one.
-    fn beside_json(self, sql: &sql::Expr, other: &sql::Expr) -> Result<Expr, SqlError> {
+    /// `sql`, which is put together with `other`: a quoted literal is a document if that is one,
+    /// and what is no text, beside one, is what it is written as.
+    fn joined(self, sql: &sql::Expr, other: &sql::Expr) -> Result<Expr, SqlError> {
         if self.type_of(other) == Some(ValueType::Json) {
             return self.beside(sql, other);
         }
-        Ok(self.shown(sql).of(self.expr(sql)?))
+        let value = self.shown(sql).of(self.expr(sql)?);
+        let is_written = self.is_text(other)
+            && self.shown(sql) == Shown::Plain
+            && self.type_of(sql).is_some_and(|own| is_one(&own));
+        Ok(if is_written {
+            Expr::new(ExprKind::Cast {
+                expr: Box::new(value),
+                target: text(),
+            })
+        } else {
+            value
+        })
+    }
+
+    /// Whether `sql` says that it is a text.
+    fn is_text(self, sql: &sql::Expr) -> bool {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "whatever else is a text says its type"
+        )]
+        match &sql.kind {
+            sql::ExprKind::Paren(inner) => self.is_text(inner),
+            sql::ExprKind::Literal(Value::Text(_)) => true,
+            sql::ExprKind::Binary(left, sql::Operator::Concat, right) => {
+                self.is_text(left) || self.is_text(right)
+            }
+            _ => self.type_of(sql).is_some_and(|own| is_string_vt(&own)),
+        }
     }
 
     /// `array[place]`.
@@ -428,12 +460,26 @@ impl<'a> Scope<'a> {
                 (by == ValueType::Duration && (is_temporal_vt(&when) || when == by))
                     .then(|| moved(when))
             }
-            sql::ExprKind::Element(array, _) => match self.type_of(array)? {
-                ValueType::List { element_type, .. } => Some(nullable(&element_type)),
-                _ => None,
-            },
-            sql::ExprKind::Function(function) => type_given(&function.name),
+            sql::ExprKind::Element(array, _) => entry(&self.type_of(array)?),
+            sql::ExprKind::Function(function) => self.type_given_by(function),
+            sql::ExprKind::Case { whens, .. } => {
+                whens.iter().find_map(|(_, result)| self.type_of(result))
+            }
             _ => None,
+        }
+    }
+
+    /// The type of what `function` gives, as [`type_of`](Self::type_of) has it. Of `unnest`, that
+    /// is the type of each entry.
+    pub(super) fn type_given_by(self, function: &sql::Function) -> Option<ValueType> {
+        let first = || match function.args.first()? {
+            sql::Argument::Value(first) => self.type_of(first),
+            sql::Argument::Star => None,
+        };
+        match function.name.as_str() {
+            "min" | "max" | "coalesce" => first(),
+            "unnest" => entry(&first()?),
+            name => type_given(name),
         }
     }
 
@@ -537,11 +583,30 @@ pub(crate) fn compare(left: Expr, op: CmpOp, right: Expr) -> Expr {
 }
 
 /// `declared` without its `NOT NULL`.
-fn nullable(declared: &ValueType) -> ValueType {
+pub(super) fn nullable(declared: &ValueType) -> ValueType {
     if let ValueType::NotNull(inner) = declared {
         return nullable(inner);
     }
     declared.clone()
+}
+
+/// The type of the entries of an array that is `declared`.
+fn entry(declared: &ValueType) -> Option<ValueType> {
+    if let ValueType::List { element_type, .. } = declared {
+        return Some(nullable(element_type));
+    }
+    None
+}
+
+/// Whether what is `declared` is one value that is no text: no bytes, no document, and not made
+/// of others.
+fn is_one(declared: &ValueType) -> bool {
+    is_numeric_vt(declared)
+        || is_temporal_vt(declared)
+        || matches!(
+            declared,
+            ValueType::Bool { .. } | ValueType::Uuid | ValueType::Duration
+        )
 }
 
 /// What a `when` is that an interval is added to.

@@ -32,7 +32,7 @@ use leaph_gql_planner::for_each_immediate_child_expr;
 
 use self::expr::Scope;
 use self::returning::Rows;
-use self::shown::Shown;
+use self::shown::{Look, Shown};
 use self::subquery::Subqueries;
 use self::table::{Naming, Presence, Table, Vertex};
 use self::tally::Tally;
@@ -141,8 +141,8 @@ fn query(
 struct Heading {
     /// The name, which may be that of another.
     name: String,
-    /// How SQL shows its values.
-    shown: Shown,
+    /// What is known of its values.
+    look: Look,
 }
 
 /// The variables that the columns of a query are bound to where it is called.
@@ -875,9 +875,9 @@ impl Selected {
     fn lower(items: &[sql::SelectItem], scope: Scope<'_>) -> Result<Self, SqlError> {
         let mut lowered = Vec::new();
         let mut names = Vec::new();
-        let mut push = |read: Expr, name: String, shown: Shown| {
+        let mut push = |read: Expr, name: String, look: Look| {
             lowered.push(return_item(read, name.clone()));
-            names.push(Heading { name, shown });
+            names.push(Heading { name, look });
         };
         for item in items {
             match item {
@@ -889,7 +889,7 @@ impl Selected {
                             (scope.expr(expr)?, column_name(expr))
                         };
                     let name = alias.clone().unwrap_or(name);
-                    push(lowered_expr, name, scope.shown(expr));
+                    push(lowered_expr, name, scope.look(expr));
                 }
                 sql::SelectItem::Star => {
                     if scope.tables().is_empty() {
@@ -898,12 +898,12 @@ impl Selected {
                         });
                     }
                     for column in scope.all_columns()? {
-                        push(column.read, column.name, column.shown);
+                        push(column.read, column.name, column.look);
                     }
                 }
                 sql::SelectItem::TableStar(qualifier) => {
                     for column in scope.table(qualifier)?.all_columns()? {
-                        push(column.read, column.name, column.shown);
+                        push(column.read, column.name, column.look);
                     }
                 }
             }
@@ -923,7 +923,7 @@ impl Selected {
     /// Makes of each item what SQL shows of it.
     fn show(&mut self) {
         for (item, heading) in self.items.iter_mut().zip(&mut self.names) {
-            let shown = std::mem::replace(&mut heading.shown, Shown::Plain);
+            let shown = std::mem::replace(&mut heading.look.shown, Shown::Plain);
             item.expr = shown.of(item.expr.clone());
         }
     }
