@@ -19,6 +19,8 @@ use leaph_gql::value::cmp::compare_values;
 use std::cmp::Ordering;
 use std::fmt;
 
+use leaph_gql::value::json::Json;
+
 use crate::scalar::convert_number;
 
 /// Why a value cannot be kept as the type that is declared.
@@ -83,7 +85,8 @@ pub fn is_storable(declared: &ValueType) -> bool {
 /// Numbers go from one numeric type to another when they come out the same, but for the rounding
 /// of digits that a `FLOAT` or a `DECIMAL` does not have. A text becomes any other type that it
 /// spells a value of, since that is how a date or an exact number reaches a query from JSON or
-/// from a literal in quotes; nothing but a UUID becomes a text. A date and time without a zone is one
+/// from a literal in quotes; nothing but a UUID becomes a text.
+/// JSON is any value that [it has words for](Json::of). A date and time without a zone is one
 /// of UTC where a zone is wanted. `CHAR(n)` is not padded.
 ///
 /// # Errors
@@ -121,6 +124,14 @@ pub fn store(value: Value, declared: &ValueType) -> Result<Value, NotStored> {
                 .map_err(|_| NotStored::Mistyped)
                 .map(Value::Uuid),
             _ => Err(NotStored::Mistyped),
+        },
+        ValueType::Json => match value {
+            Value::Json(_) => Ok(value),
+            Value::Text(text) => text
+                .parse()
+                .map_err(|_| NotStored::Mistyped)
+                .map(Value::Json),
+            value => Json::of(&value).map(Value::Json).ok_or(NotStored::Mistyped),
         },
         ValueType::Binary { length } => {
             let length = length.unwrap_or(1);

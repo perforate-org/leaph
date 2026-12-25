@@ -147,6 +147,10 @@ impl Parser<'_> {
                 self.advance();
                 Ok(self.wrap_not_null(ValueType::Uuid))
             }
+            Some(Token::Ident(s)) if kw_eq(s, "JSON") => {
+                self.advance();
+                Ok(self.wrap_not_null(ValueType::Json))
+            }
             Some(Token::Ident(s)) if kw_eq(s, "BINARY") => {
                 self.advance();
                 // BINARY VARYING => VARBINARY

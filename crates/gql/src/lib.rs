@@ -95,6 +95,8 @@ pub const MAX_CHAIN_HOPS: usize = 2;
 /// Qualified names of the Gleaph dialect functions the planner recognises.
 #[cfg(feature = "gleaph")]
 pub use leaph_gql_keywords::dialect;
+/// The names of the functions of JSON documents.
+pub use leaph_gql_keywords::json;
 
 #[doc(inline)]
 pub use leaph_gql_macros::define_gql_extension as gql_extension;

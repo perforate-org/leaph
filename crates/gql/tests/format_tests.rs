@@ -99,6 +99,14 @@ fn match_where_wraps_as_a_block_when_match_exceeds_line_width() {
 }
 
 #[test]
+fn a_document_is_formatted_as_the_cast_that_makes_it() {
+    let source = r#"RETURN CAST('{"a": 1}' AS JSON)"#;
+    let formatted = format_query(source, &FormatOptions::default()).unwrap();
+    let words: Vec<_> = formatted.split_whitespace().collect();
+    assert_eq!(words.join(" "), source);
+}
+
+#[test]
 fn a_uuid_is_formatted_as_the_cast_that_makes_it() {
     let uuid = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
     let source = format!("RETURN CAST('{uuid}' AS UUID NOT NULL)");

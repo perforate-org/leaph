@@ -11,6 +11,8 @@
 use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
 
+use leaph_gql::value::json::{Json, JsonRef, Node};
+
 use crate::scalar::{ExprEvaluationError, convert_number};
 use crate::store::{NotStored, store};
 use crate::temporal::{Clock, Moment};
@@ -38,6 +40,7 @@ pub fn eval_cast_expr(value: Value, target: &ValueType) -> Result<Value, ExprEva
                 max_length: most, ..
             },
         ) => text(&value, *most),
+        (Value::Json(whole), target) if !is_open(target) => of_json(&whole, target),
         (value, ValueType::Char { length, .. }) => text(&value, Some(length.unwrap_or(1))),
         (Value::List(all), ValueType::List { element_type, .. }) => {
             let all = all
@@ -46,12 +49,44 @@ pub fn eval_cast_expr(value: Value, target: &ValueType) -> Result<Value, ExprEva
             let all = all.collect::<Result<_, _>>().map(Value::List)?;
             store(all, target).map_err(refused)
         }
+        (value, ValueType::Json) => store(value, target).map_err(refused),
         (value, target) if value.is_numeric() && !is_open(target) => convert_number(value, target),
         (value, target) => match instant(&value, target) {
             Some(value) => Ok(value),
             None => store(value, target).map_err(refused),
         },
     }
+}
+
+/// What the document `whole` says as a `target`: a string is cast as a text is, a number or a
+/// truth value as one, an array to a list and an object to a record of their parts, and a `null`
+/// is a NULL.
+fn of_json(whole: &Json, target: &ValueType) -> Result<Value, ExprEvaluationError> {
+    if *target == ValueType::Json {
+        return Ok(Value::Json(whole.clone()));
+    }
+    let part = |part: JsonRef<'_>, target| eval_cast_expr(Value::Json(part.to_json()), target);
+    let parts = match (whole.root().node(), target) {
+        (Node::Null, _) => return Ok(Value::Null),
+        (Node::Array(items), ValueType::List { element_type, .. }) => {
+            let all = items.map(|item| part(item, element_type));
+            Value::List(all.collect::<Result<_, _>>()?)
+        }
+        (Node::Object(_), ValueType::Record { fields, .. }) => {
+            let all = fields.iter().map(|field| {
+                let value = whole.root().field(&field.name);
+                let value = value.map_or(Ok(Value::Null), |value| part(value, &field.value_type));
+                Ok((field.name.clone(), value?))
+            });
+            Value::Record(all.collect::<Result<_, _>>()?)
+        }
+        _ => {
+            let plain = whole.root().plain();
+            let plain = plain.ok_or(ExprEvaluationError::InvalidValue)?;
+            return eval_cast_expr(plain, target);
+        }
+    };
+    store(parts, target).map_err(refused)
 }
 
 /// Whether `target` says more than one type.
@@ -179,6 +214,47 @@ mod tests {
         assert_eq!(cast(uuid, "STRING"), Ok(shown));
         for other in [text("a0eebc99"), Value::Bytes(vec![0; 16])] {
             assert_eq!(cast(other, "UUID"), Err(ExprEvaluationError::InvalidValue));
+        }
+    }
+
+    #[test]
+    fn a_document_is_cast_as_what_it_holds() {
+        let json = |spelt: &str| cast(text(spelt), "JSON").expect("a document");
+        let whole = json(r#"{"a": [1, "2"], "b": null}"#);
+        assert_eq!(cast(whole.clone(), "JSON NOT NULL"), Ok(whole.clone()));
+        assert_eq!(cast(whole.clone(), "INT32 | JSON"), Ok(whole.clone()));
+        let shown = text(r#"{"a": [1, "2"], "b": null}"#);
+        assert_eq!(cast(whole.clone(), "STRING"), Ok(shown));
+        assert_eq!(cast(json("\"a\""), "STRING"), Ok(text("\"a\"")));
+        let parts = vec![
+            (
+                "a".to_owned(),
+                Value::List(vec![Value::Int32(1), Value::Int32(2)]),
+            ),
+            ("c".to_owned(), Value::Null),
+        ];
+        let record = "RECORD {a LIST<INT32>, c DATE}";
+        assert_eq!(cast(whole.clone(), record), Ok(Value::Record(parts)));
+        for (spelt, target, value) in [
+            ("5", "INT32", Value::Int32(5)),
+            ("\"5\"", "INT32", Value::Int32(5)),
+            ("5.5", "FLOAT64", Value::Float64(5.5)),
+            ("true", "BOOL", Value::Bool(true)),
+            ("null", "BOOL", Value::Null),
+            ("\"2020-01-02\"", "DATE", Value::Date(18_263)),
+            ("[]", "LIST<INT32>", Value::List(Vec::new())),
+        ] {
+            assert_eq!(cast(json(spelt), target), Ok(value), "{spelt}");
+        }
+        for (spelt, target) in [("[1]", "INT32"), ("{}", "BOOL"), ("1", "LIST<INT32>")] {
+            assert!(cast(json(spelt), target).is_err(), "{spelt}");
+        }
+        assert_eq!(cast(Value::Int64(1), "JSON"), Ok(json("1")));
+        let list = Value::List(vec![text("a"), Value::Null]);
+        assert_eq!(cast(list, "JSON"), Ok(json("[\"a\", null]")));
+        for refused in [text("{"), text(""), Value::Bytes(vec![1])] {
+            let given = cast(refused.clone(), "JSON");
+            assert_eq!(given, Err(ExprEvaluationError::InvalidValue), "{refused}");
         }
     }
 

@@ -8,6 +8,7 @@
 
 pub mod aggregate;
 pub mod cast;
+pub mod json;
 pub mod scalar;
 pub mod sort_order;
 pub mod store;

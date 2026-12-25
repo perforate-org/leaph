@@ -200,6 +200,8 @@ pub enum ValueType {
     },
     /// UUID, which ISO GQL does not have
     Uuid,
+    /// JSON, a document, which ISO GQL does not have
+    Json,
 
     // — Exact numeric types (signed binary) —
     /// INT8 / INTEGER8 / TINYINT / SIGNED INTEGER8 / ...

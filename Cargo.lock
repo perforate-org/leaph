@@ -620,6 +620,7 @@ dependencies = [
  "jiff",
  "num-bigint",
  "num-traits",
+ "proptest",
  "rkyv",
  "rust_decimal",
  "serde",
