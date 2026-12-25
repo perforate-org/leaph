@@ -77,3 +77,13 @@ jobs:
         run: cargo test --workspace
       - name: Tests with every feature
         run: cargo test --workspace --all-features
+
+  kani:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: What decimals do for every input
+        uses: model-checking/kani-github-action@v1
+        with:
+          args: -p leaph-decimal -Z stubbing
