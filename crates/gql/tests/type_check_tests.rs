@@ -2056,6 +2056,7 @@ fn inline_call_exported_alias_preserves_type_for_downstream_exprs() {
 
 use leaph_gql::ast::Statement;
 use leaph_gql::type_check::GraphTypePropertySchema;
+use leaph_gql::type_check::types::shown_scale;
 
 fn road_schema() -> GraphTypePropertySchema {
     let ddl = "CREATE GRAPH TYPE road_type { \
@@ -2383,5 +2384,43 @@ fn a_parameter_beside_a_decimal_is_not_held_to_its_digits() {
     let types = guess_parameter_types_with_schema(&program, &NoSchema);
     for name in ["compared", "reckoned"] {
         assert_eq!(types.get(name), Some(&Type::Scalar(decimal_vt(None))));
+    }
+}
+
+/// The digits after the point that a column of `DECIMAL(10, 2)` is written with go along with what
+/// is reckoned from it, and stop at a division, whose digits nobody declared.
+#[test]
+#[cfg(feature = "decimal")]
+fn a_column_tells_how_many_digits_its_decimals_are_written_with() {
+    let ddl = "CREATE GRAPH TYPE shop { NODE Item LABEL Item \
+               { price DECIMAL(10, 2) NOT NULL, rate DECIMAL(5, 3), loose DECIMAL, n INT64 } }";
+    let program = parser::parse(ddl).expect("graph type");
+    let block = (program.transaction_activity.as_ref())
+        .and_then(|activity| activity.body.as_ref())
+        .expect("statement block");
+    let Statement::CreateGraphType(create) = &block.first else {
+        panic!("a graph type");
+    };
+    let schema = GraphTypePropertySchema::try_from_definition(
+        create.nested_definition().expect("definition"),
+    )
+    .expect("schema");
+    let scale = |expression: &str| {
+        let query = format!("MATCH (i:Item) RETURN {expression} AS x");
+        let program = parser::parse(&query).expect("parse");
+        let block = (program.transaction_activity.as_ref())
+            .and_then(|activity| activity.body.as_ref())
+            .expect("statement block");
+        let columns = infer_statement_block_output_types_with_schema(block, &schema);
+        shown_scale(&columns[0].1)
+    };
+    assert_eq!(scale("i.price"), Some(2));
+    assert_eq!(scale("i.price + i.n"), Some(2));
+    assert_eq!(scale("i.price * i.rate"), Some(5));
+    assert_eq!(scale("SUM(i.price)"), Some(2));
+    assert_eq!(scale("MAX(i.rate)"), Some(3));
+    assert_eq!(scale("CAST(i.loose AS DECIMAL(9, 4))"), Some(4));
+    for unknown in ["i.price / i.rate", "AVG(i.price)", "i.loose", "i.n", "i"] {
+        assert_eq!(scale(unknown), None, "{unknown}");
     }
 }
