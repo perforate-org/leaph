@@ -1504,6 +1504,60 @@ fn a_quoted_literal_is_of_the_type_that_it_is_compared_with() {
 }
 
 #[test]
+fn a_column_of_a_query_is_of_the_type_of_what_computes_it() {
+    for (sql, cast) in [
+        (
+            "SELECT q.d FROM (SELECT day AS d FROM event) q WHERE q.d = '2026-01-02'",
+            "SELECT q.d FROM (SELECT day AS d FROM event) q WHERE q.d = '2026-01-02'::date",
+        ),
+        (
+            "WITH q AS (SELECT * FROM event) SELECT 1 FROM q WHERE day IN ('2026-01-02')",
+            "WITH q AS (SELECT * FROM event) SELECT 1 FROM q WHERE day IN ('2026-01-02'::date)",
+        ),
+        (
+            "SELECT 1 FROM (SELECT max(day) AS d FROM event) q WHERE d < '2026-01-02'",
+            "SELECT 1 FROM (SELECT max(day) AS d FROM event) q WHERE d < '2026-01-02'::date",
+        ),
+        (
+            "SELECT 1 FROM unnest(ARRAY[1]::int[]) AS q(n) WHERE n = '1'",
+            "SELECT 1 FROM unnest(ARRAY[1]::int[]) AS q(n) WHERE n = '1'::int",
+        ),
+        (
+            "SELECT 1 FROM event WHERE CASE WHEN cost > 1 THEN day END = '2026-01-02'",
+            "SELECT 1 FROM event WHERE CASE WHEN cost > 1 THEN day END = '2026-01-02'::date",
+        ),
+        (
+            "SELECT CASE day WHEN '2026-01-02' THEN 1 END FROM event",
+            "SELECT CASE day WHEN '2026-01-02'::date THEN 1 END FROM event",
+        ),
+    ] {
+        let plan = |sql: &str| format!("{:?}", leaph_sql::to_gql(sql, &Events).unwrap());
+        assert_eq!(plan(sql), plan(cast), "{sql}");
+    }
+}
+
+#[test]
+fn what_is_put_to_a_text_is_written_as_one() {
+    for (sql, cast) in [
+        ("'(' || cost || ')'", "'(' || cost::text || ')'"),
+        ("day || name", "day::text || name"),
+        ("name || (cost::int)", "name || (cost::int)::text"),
+    ] {
+        let plan = |expr: &str| {
+            let sql = format!("SELECT {expr} AS x FROM event");
+            format!("{:?}", leaph_sql::to_gql(&sql, &Events).unwrap())
+        };
+        assert_eq!(plan(sql), plan(cast), "{sql}");
+    }
+    // An array takes another, and a document its like.
+    for expr in ["tags || tags", "name || name", "doc || doc"] {
+        let sql = format!("SELECT {expr} AS x FROM event");
+        let gql = leaph_sql::to_gql(&sql, &Events).unwrap();
+        assert!(!format!("{gql:?}").contains("Cast"), "{expr}");
+    }
+}
+
+#[test]
 fn a_quoted_literal_is_written_as_its_column_reads_it() {
     let sql = r"INSERT INTO event (day, at, tags, raw)
         VALUES ('2026-01-02 03:04', '2026-01-02', '{1,NULL}', '\x01ff')";

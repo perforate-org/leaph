@@ -23,6 +23,23 @@ pub(crate) enum Shown {
     Vector,
 }
 
+/// What is known of the values of a column.
+#[derive(Clone, Debug)]
+pub(crate) struct Look {
+    /// How SQL shows them.
+    pub(crate) shown: Shown,
+    /// The type that they say they are of.
+    pub(crate) value_type: Option<ValueType>,
+}
+
+impl Look {
+    /// That of values of which nothing is known.
+    pub(crate) const PLAIN: Self = Self {
+        shown: Shown::Plain,
+        value_type: None,
+    };
+}
+
 impl Shown {
     /// What SQL shows of `value`, which it shows so.
     pub(crate) fn of(self, value: Expr) -> Expr {
@@ -53,6 +70,14 @@ impl Shown {
 }
 
 impl Scope<'_> {
+    /// What is known of what `sql` gives.
+    pub(crate) fn look(self, sql: &sql::Expr) -> Look {
+        Look {
+            shown: self.shown(sql),
+            value_type: self.type_of(sql),
+        }
+    }
+
     /// How SQL shows what `sql` gives.
     pub(crate) fn shown(self, sql: &sql::Expr) -> Shown {
         #[expect(

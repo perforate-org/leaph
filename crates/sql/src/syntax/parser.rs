@@ -676,7 +676,7 @@ impl Parser<'_> {
         } else {
             self.expect("by")?;
             self.expect("default")?;
-            Generated::Serial
+            Generated::Identity
         };
         self.expect("as")?;
         if self.is_symbol(Symbol::Open) || !self.eat("identity") {

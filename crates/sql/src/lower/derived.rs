@@ -9,7 +9,7 @@ use leaph_gql::token::Span;
 
 use super::expr::Scope;
 use super::function::call;
-use super::shown::Shown;
+use super::shown::Look;
 use super::table::{Column, Naming, Presence, Table};
 use super::{Called, Heading, Nest, query_in, returning, variable};
 use crate::error::SqlError;
@@ -130,10 +130,10 @@ fn of_query(
         all.rest.push((*operator, query.left));
     }
     let columns = headings.into_iter().enumerate();
-    let columns = columns.map(|(index, Heading { name, shown })| Column {
+    let columns = columns.map(|(index, Heading { name, look })| Column {
         name,
         read: variable(format!("{prefix}{index}")),
-        shown,
+        look,
     });
     Ok((super::call(all, Presence::Required), columns.collect()))
 }
@@ -164,7 +164,7 @@ fn of_values(rows: &[Vec<sql::Expr>], nest: Nest<'_>, n: usize) -> Result<Bound,
             expr: Box::new(variable(row.clone())),
             property: field(index),
         }),
-        shown: Shown::Plain,
+        look: Look::PLAIN,
     });
     let columns = columns.collect();
     Ok((returning::each(row, entries), columns))
@@ -183,28 +183,36 @@ fn of_functions(
     let mut arrays = Vec::with_capacity(functions.len());
     let mut columns = Vec::with_capacity(functions.len().saturating_add(1));
     for function in functions {
-        let (array, shown) = if let Some(array) = scope.several(function, function.at)? {
-            (array, Shown::Plain)
+        let (array, look) = if let Some(array) = scope.several(function, function.at)? {
+            let look = Look {
+                value_type: scope.type_given_by(function),
+                ..Look::PLAIN
+            };
+            (array, look)
         } else {
             let (value, shown) = scope.alone(function)?;
-            (Expr::new(ExprKind::ListLiteral(vec![value])), shown)
+            let look = Look {
+                shown,
+                value_type: scope.type_given_by(function),
+            };
+            (Expr::new(ExprKind::ListLiteral(vec![value])), look)
         };
         arrays.push(array);
-        columns.push((function.name.clone(), shown));
+        columns.push((function.name.clone(), look));
     }
     if let (Some(alias), [(name, _)]) = (alias, columns.as_mut_slice()) {
         name.clone_from(alias);
     }
     let (mut rows, reads) = side_by_side(n, arrays);
     let columns = columns.into_iter().zip(reads);
-    let columns = columns.map(|((name, shown), read)| Column { name, read, shown });
+    let columns = columns.map(|((name, look), read)| Column { name, read, look });
     let mut columns: Vec<_> = columns.collect();
     if matches!(ordinality, sql::Ordinality::Numbered) {
         let number = format!("__o{n}");
         columns.push(Column {
             name: String::from("ordinality"),
             read: variable(number.clone()),
-            shown: Shown::Plain,
+            look: Look::PLAIN,
         });
         rows.ordinality = Some(ForOrdinality {
             span: Span::DUMMY,
