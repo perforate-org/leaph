@@ -10,6 +10,7 @@ use crate::types::Int256;
 use crate::types::PathElement;
 #[cfg(feature = "u256")]
 use crate::types::Uint256;
+use crate::uuid::Uuid;
 
 // ──── Clone ────
 
@@ -44,6 +45,7 @@ impl Clone for Value {
             Self::Decimal(v) => Self::Decimal(*v),
             Self::Text(v) => Self::Text(v.clone()),
             Self::Bytes(v) => Self::Bytes(v.clone()),
+            Self::Uuid(v) => Self::Uuid(*v),
             Self::Date(v) => Self::Date(*v),
             Self::Time(v) => Self::Time(*v),
             Self::LocalTime(v) => Self::LocalTime(*v),
@@ -93,6 +95,7 @@ impl fmt::Debug for Value {
             Self::Decimal(v) => write!(f, "Decimal({v})"),
             Self::Text(v) => write!(f, "Text({v:?})"),
             Self::Bytes(v) => write!(f, "Bytes(len={})", v.len()),
+            Self::Uuid(v) => write!(f, "Uuid({v})"),
             Self::Date(v) => write!(f, "Date({v})"),
             Self::Time(v) => write!(f, "Time({v})"),
             Self::LocalTime(v) => write!(f, "LocalTime({v})"),
@@ -142,6 +145,7 @@ impl PartialEq for Value {
             (Self::Decimal(a), Self::Decimal(b)) => a == b,
             (Self::Text(a), Self::Text(b)) => a == b,
             (Self::Bytes(a), Self::Bytes(b)) => a == b,
+            (Self::Uuid(a), Self::Uuid(b)) => a == b,
             (Self::Date(a), Self::Date(b)) => a == b,
             (Self::Time(a), Self::Time(b)) => a == b,
             (Self::LocalTime(a), Self::LocalTime(b)) => a == b,
@@ -194,6 +198,7 @@ impl fmt::Display for Value {
             Self::Decimal(v) => write!(f, "{v}"),
             Self::Text(v) => write!(f, "{v}"),
             Self::Bytes(v) => write!(f, "0x{}", hex_encode(v)),
+            Self::Uuid(v) => write!(f, "{v}"),
             Self::Date(v) => write!(f, "{}", crate::temporal::format_date(*v)),
             Self::Time(v) | Self::LocalTime(v) => {
                 write!(f, "{}", crate::temporal::format_time(*v))
@@ -721,6 +726,10 @@ impl Value {
                 out.push(19);
                 write_len_prefixed_bytes(out, v);
             }
+            Self::Uuid(v) => {
+                out.push(38);
+                out.extend_from_slice(&v.into_bytes());
+            }
             Self::Date(v) => {
                 out.push(20);
                 out.extend_from_slice(&v.to_le_bytes());
@@ -863,6 +872,7 @@ impl Value {
             }
             18 => Ok(Self::Text(cursor.read_string()?)),
             19 => Ok(Self::Bytes(cursor.read_len_prefixed_bytes()?.to_vec())),
+            38 => Ok(Self::Uuid(Uuid::from_bytes(cursor.read_array()?))),
             20 => Ok(Self::Date(i32::from_le_bytes(cursor.read_array()?))),
             21 => Ok(Self::Time(u64::from_le_bytes(cursor.read_array()?))),
             22 => Ok(Self::LocalTime(u64::from_le_bytes(cursor.read_array()?))),
@@ -2346,6 +2356,17 @@ mod tests {
         hash_value_for_join(&a, &mut ha);
         hash_value_for_join(&b, &mut hb);
         assert_eq!(ha.finish(), hb.finish());
+    }
+
+    #[test]
+    fn a_uuid_is_kept_in_its_16_bytes() {
+        let uuid = Value::Uuid(Uuid::from_bytes(*b"0123456789abcdef"));
+        let kept = uuid.to_binary_bytes().unwrap();
+        assert_eq!(kept.len(), 17);
+        assert_eq!(Value::from_binary_bytes(&kept).unwrap(), uuid);
+        assert_eq!(uuid.clone(), uuid);
+        assert_ne!(uuid, Value::Uuid(Uuid::from_bytes([0; 16])));
+        assert_eq!(uuid.to_string(), "30313233-3435-3637-3839-616263646566");
     }
 
     #[test]

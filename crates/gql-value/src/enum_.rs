@@ -6,6 +6,7 @@ use crate::types::Int256;
 use crate::types::PathElement;
 #[cfg(feature = "u256")]
 use crate::types::Uint256;
+use crate::uuid::Uuid;
 
 // ──── Value enum ────
 
@@ -89,6 +90,8 @@ pub enum Value {
     Text(String),
     /// Byte string.
     Bytes(Vec<u8>),
+    /// Universally unique identifier.
+    Uuid(Uuid),
 
     // temporalInstantType
     /// Days since 1970-01-01.

@@ -482,8 +482,11 @@ pub enum Generated {
     Serial,
     /// The same, and no row may give another: `GENERATED ALWAYS AS IDENTITY`.
     Always,
-    /// A random (version 4) UUID: `DEFAULT gen_random_uuid()`.
+    /// A random (version 4) UUID: `DEFAULT gen_random_uuid()` or
+    /// `uuidv4()`.
     RandomUuid,
+    /// A UUID of version 7, which sorts by when it was made: `DEFAULT uuidv7()`.
+    TimelyUuid,
 }
 
 /// Where a column's values are stored.

@@ -235,6 +235,7 @@ pub fn infer_literal(v: &Value) -> Type {
             max_length: None,
         }),
         Value::Bytes(_) => Type::Scalar(ValueType::Bytes { max_length: None }),
+        Value::Uuid(_) => Type::Scalar(ValueType::Uuid),
         Value::Date(_) => Type::Scalar(ValueType::Date),
         Value::Time(_) => Type::Scalar(ValueType::Time),
         Value::LocalTime(_) => Type::Scalar(ValueType::LocalTime {

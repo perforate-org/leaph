@@ -1791,6 +1791,12 @@ fn cast_to_char() {
 }
 
 #[test]
+fn parse_cast_uuid() {
+    parse_ok("RETURN CAST('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' AS UUID NOT NULL)");
+    parse_ok("MATCH (uuid {uuid: 1}) RETURN uuid.uuid");
+}
+
+#[test]
 fn cast_to_bytes() {
     parse_ok("RETURN CAST('4142' AS BYTES(10))");
 }

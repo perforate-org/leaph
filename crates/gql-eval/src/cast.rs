@@ -164,6 +164,25 @@ mod tests {
     }
 
     #[test]
+    fn a_uuid_is_told_from_the_text_that_shows_it() {
+        let shown = text("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11");
+        let uuid = cast(text("{A0EEBC999C0B4EF8BB6D6BB9BD380A11}"), "UUID").expect("a UUID");
+        assert_ne!(uuid, shown);
+        let kept = store(
+            uuid.clone(),
+            &parse_value_type("VARCHAR(36)").expect("a type"),
+        );
+        assert_eq!(kept, Ok(shown.clone()));
+        let short = parse_value_type("VARCHAR(35)").expect("a type");
+        assert_eq!(store(uuid.clone(), &short), Err(NotStored::TooLong));
+        assert_eq!(cast(uuid.clone(), "UUID NOT NULL"), Ok(uuid.clone()));
+        assert_eq!(cast(uuid, "STRING"), Ok(shown));
+        for other in [text("a0eebc99"), Value::Bytes(vec![0; 16])] {
+            assert_eq!(cast(other, "UUID"), Err(ExprEvaluationError::InvalidValue));
+        }
+    }
+
+    #[test]
     fn a_text_is_cut_to_the_length_of_its_type() {
         assert_eq!(cast(text("日本語です"), "VARCHAR(3)"), Ok(text("日本語")));
         assert_eq!(cast(text("ab"), "VARCHAR(3)"), Ok(text("ab")));

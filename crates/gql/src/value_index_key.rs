@@ -9,6 +9,7 @@ use crate::numeric_order::{
 };
 use crate::types::PathElement;
 use crate::value::moment::Moment;
+use crate::value::uuid::Uuid;
 use std::fmt;
 
 /// Error returned when a [`Value`] cannot be encoded as an order-preserving
@@ -51,6 +52,8 @@ const INDEX_KEY_TEMPORAL: u8 = 8;
 const INDEX_KEY_LIST: u8 = 9;
 const INDEX_KEY_RECORD: u8 = 10;
 const INDEX_KEY_EXTENSION: u8 = 11;
+/// The 16 bytes of a UUID.
+const INDEX_KEY_UUID: u8 = 13;
 /// The subtypes, the byte after [`INDEX_KEY_TEMPORAL`], of each kind that sorts as time does.
 /// A kind's subtypes lie side by side, so that its keys are one interval.
 const DATE: Subtypes = Subtypes::one(1);
@@ -129,6 +132,10 @@ pub fn index_key_bytes_to_value(bytes: &[u8]) -> Option<Value> {
         INDEX_KEY_TEXT => read_escaped_index_bytes(rest)
             .and_then(|text| String::from_utf8(text).ok().map(Value::Text)),
         INDEX_KEY_BYTES => read_escaped_index_bytes(rest).map(Value::Bytes),
+        INDEX_KEY_UUID => {
+            let bytes = rest.try_into().ok()?;
+            Some(Value::Uuid(Uuid::from_bytes(bytes)))
+        }
         _ => None,
     }
 }
@@ -203,6 +210,10 @@ fn encode_value_key(value: &Value, out: &mut Vec<u8>) -> Result<(), ValueIndexKe
         Value::Bytes(value) => {
             out.push(INDEX_KEY_BYTES);
             push_escaped_index_bytes(out, value);
+        }
+        Value::Uuid(value) => {
+            out.push(INDEX_KEY_UUID);
+            out.extend_from_slice(&value.into_bytes());
         }
         Value::Date(value) => {
             out.extend_from_slice(&[INDEX_KEY_TEMPORAL, DATE.first]);
@@ -415,7 +426,7 @@ fn lex_succ_bytes(b: &[u8]) -> Vec<u8> {
 /// realizes `property OP value` for any supported ordered literal.
 ///
 /// The interval is clamped to the literal's posting-key domain: NUMERIC (`[2]..[3]`), TEXT
-/// (`[6]..[7]`), BYTES (`[7]..[8]`), and each chronologically-ordered TEMPORAL subtype
+/// (`[6]..[7]`), BYTES (`[7]..[8]`), UUID (`[13]..[14]`), and each chronologically-ordered TEMPORAL subtype
 /// (`[8, first]..succ([8, last])`, the kinds Date..ZonedTime). A scan over these bounds returns exactly
 /// the postings whose stored value satisfies the GQL comparison; postings from other domains are
 /// never included, so mixed-type properties cannot leak wrong-domain rows. Bool, List, Record,
@@ -553,7 +564,7 @@ fn one_sided_domain_interval(
 fn comparison_domain_interval(key: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let (&tag, rest) = key.split_first()?;
     let floor = match tag {
-        INDEX_KEY_NUMERIC | INDEX_KEY_TEXT | INDEX_KEY_BYTES => vec![tag],
+        INDEX_KEY_NUMERIC | INDEX_KEY_TEXT | INDEX_KEY_BYTES | INDEX_KEY_UUID => vec![tag],
         INDEX_KEY_TEMPORAL => {
             let (&subtype, _) = rest.split_first()?;
             let subtypes = CHRONOLOGICAL.iter().find(|kind| kind.has(subtype))?;
@@ -685,6 +696,17 @@ mod tests {
         let value = Value::Text("hello\0world".into());
         let key = value_to_index_key_bytes(&value).unwrap().unwrap();
         assert_eq!(index_key_bytes_to_value(&key), Some(value));
+    }
+
+    #[test]
+    fn index_key_of_a_uuid_is_as_long_as_the_uuid() {
+        let value = Value::Uuid(Uuid::from_bytes([
+            0, 1, 2, 3, 0, 0, 6, 7, 0, 9, 0, 11, 0, 0, 0, 0,
+        ]));
+        let key = value_to_index_key_bytes(&value).unwrap().unwrap();
+        assert_eq!(key.len(), 17);
+        assert_eq!(index_key_bytes_to_value(&key), Some(value));
+        assert_eq!(index_key_bytes_to_value(&key[..16]), None);
     }
 
     #[cfg(all(feature = "i256", feature = "u256", feature = "decimal"))]
@@ -1128,6 +1150,16 @@ mod tests {
                 vec![INDEX_KEY_BYTES + 1],
             ),
             (
+                Value::Uuid(Uuid::from_bytes([7; 16])),
+                vec![INDEX_KEY_UUID],
+                vec![INDEX_KEY_UUID + 1],
+            ),
+            (
+                Value::Uuid(Uuid::from_bytes([u8::MAX; 16])),
+                vec![INDEX_KEY_UUID],
+                vec![INDEX_KEY_UUID + 1],
+            ),
+            (
                 Value::Date(19_000),
                 vec![INDEX_KEY_TEMPORAL, 1],
                 vec![INDEX_KEY_TEMPORAL, 2],
@@ -1333,6 +1365,7 @@ mod tests {
             Value::Date(19_000),
             Value::DateTime(1_700_000_000, 1),
             Value::ZonedTime(500, 0),
+            Value::Uuid(Uuid::from_bytes([9; 16])),
         ];
         let foreign_probes = [
             Value::Bool(true),
@@ -1347,6 +1380,7 @@ mod tests {
             Value::ZonedDateTime(1_700_000_000, 1, 0),
             Value::ZonedTime(500, 0),
             Value::Duration(1, 0),
+            Value::Uuid(Uuid::from_bytes([9; 16])),
         ];
         for literal in &literals {
             for op in [CmpOp::Ge, CmpOp::Le] {

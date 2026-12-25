@@ -198,6 +198,8 @@ pub enum ValueType {
         keyword: Keyword,
         max_length: Option<u64>,
     },
+    /// UUID, which ISO GQL does not have
+    Uuid,
 
     // — Exact numeric types (signed binary) —
     /// INT8 / INTEGER8 / TINYINT / SIGNED INTEGER8 / ...

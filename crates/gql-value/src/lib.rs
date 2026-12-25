@@ -15,6 +15,7 @@
 //!   `i64`, where it reaches them (8 bytes)
 //! - tags 23, 24, 25: the same three where it does not = seconds in an `i64`, then the
 //!   nanoseconds past them in a `u32` (12 bytes)
+//! - tag 38: `Uuid` = its bytes, the first of its digits first (16 bytes)
 //! - tag 31: `Float128` bits (see `f128::to_bits()`) (16 bytes)
 //! - tag 32: `Float256` little-endian bytes (32 bytes)
 
@@ -70,6 +71,7 @@ pub mod rkyv_support;
 pub mod serde_support;
 pub mod temporal;
 pub mod types;
+pub mod uuid;
 
 pub use enum_::Value;
 #[cfg(feature = "f128")]

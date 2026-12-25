@@ -10,8 +10,8 @@ use leaph_gql::ast::{GraphTypeDefinition, ValueType};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::{GraphTypePropertySchema, NoSchema, PropertySchema};
 use leaph_sql::schema::{
-    ColumnDefault, Generated, Mode, Nullability, OnDelete, OnExisting, OnMissing, SchemaChange,
-    Shape, Storage, Table, Uniqueness,
+    Column, ColumnDefault, Generated, Mode, Nullability, OnDelete, OnExisting, OnMissing,
+    SchemaChange, Shape, Storage, Table, Uniqueness,
 };
 use leaph_sql::{Construct, Lowered, SqlError};
 
@@ -85,10 +85,7 @@ fn a_vertex_table_declares_typed_columns_and_its_key() {
     assert_eq!(table.existing(), OnExisting::Refuse);
     assert_eq!(table.primary_key(), Some("email"));
     let columns = table.columns();
-    let names: Vec<&str> = columns
-        .iter()
-        .map(leaph_sql::schema::Column::name)
-        .collect();
+    let names: Vec<&str> = columns.iter().map(Column::name).collect();
     assert_eq!(names, ["email", "name", "age", "plan"]);
     let [email, name, age, plan] = columns else {
         panic!("four columns");
@@ -174,13 +171,30 @@ fn a_table_level_primary_key_names_one_of_the_columns() {
 }
 
 #[test]
-fn serial_and_random_uuid_defaults_are_generated_by_the_host() {
+fn serial_and_uuid_defaults_are_generated_by_the_host() {
     let table = created(
-        "CREATE TABLE ticket (n bigserial PRIMARY KEY, code text DEFAULT gen_random_uuid())",
+        "CREATE TABLE ticket (
+           n bigserial PRIMARY KEY,
+           code text DEFAULT gen_random_uuid(),
+           a uuid DEFAULT uuidv4(),
+           b UUID NOT NULL DEFAULT uuidv7(),
+           c uuid DEFAULT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
+         )",
     );
-    let [number, code] = table.columns() else {
-        panic!("two columns");
+    let [number, code, a, b, c] = table.columns() else {
+        panic!("five columns");
     };
+    for column in [a, b, c] {
+        assert_eq!(column.value_type(), &ValueType::Uuid);
+    }
+    assert_eq!(
+        [a, b].map(Column::default),
+        [Generated::RandomUuid, Generated::TimelyUuid]
+            .map(ColumnDefault::Generated)
+            .each_ref()
+            .map(Some)
+    );
+    assert!(matches!(c.default(), Some(ColumnDefault::Value(_))));
     assert!(matches!(number.value_type(), ValueType::Int64 { .. }));
     assert_eq!(
         number.default(),
