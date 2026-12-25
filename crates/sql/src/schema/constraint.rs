@@ -1,7 +1,9 @@
 //! What the rows of a table keep to beside the types of their columns.
 
+use leaph_gql::ast::Expr;
+
 /// One constraint of a table, as `CREATE TABLE` or `ALTER TABLE … ADD` states it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Constraint {
     pub(crate) name: Option<String>,
     pub(crate) rule: Rule,
@@ -29,7 +31,7 @@ impl Constraint {
 }
 
 /// What the rows of a table keep to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Rule {
     /// `PRIMARY KEY`: no two rows have the same in all of these columns, and none is null.
@@ -38,6 +40,38 @@ pub enum Rule {
     Unique(Vec<String>),
     /// `FOREIGN KEY`: another row has what is in some columns, unless one is null.
     References(Reference),
+    /// `CHECK`: a condition is not false of any row.
+    Check(Check),
+}
+
+/// A condition that is true or unknown of every row of a table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Check {
+    pub(crate) condition: Expr,
+    pub(crate) columns: Vec<String>,
+    pub(crate) written: String,
+}
+
+impl Check {
+    /// The condition. It reads each column of the row as the variable of the column's name, and
+    /// has no parameter, subquery or aggregate.
+    #[must_use]
+    pub const fn condition(&self) -> &Expr {
+        &self.condition
+    }
+
+    /// The columns that it reads, in the table's order: a change of a row's other columns leaves
+    /// it as it was.
+    #[must_use]
+    pub fn columns(&self) -> &[String] {
+        &self.columns
+    }
+
+    /// The condition as the SQL text has it, to show it.
+    #[must_use]
+    pub fn written(&self) -> &str {
+        &self.written
+    }
 }
 
 /// The columns of a table that name rows of a table.

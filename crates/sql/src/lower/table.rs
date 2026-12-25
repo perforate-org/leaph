@@ -349,6 +349,31 @@ impl Table {
         }
     }
 
+    /// The table `name` as one row of it is read, with the variable of its name for each of
+    /// `columns`, which have these types.
+    pub(crate) fn of_row(name: String, columns: Vec<(String, ValueType)>) -> Self {
+        let columns = columns.into_iter().map(|(name, value_type)| Column {
+            read: Expr::new(ExprKind::Variable(name.clone())),
+            name,
+            look: Look {
+                value_type: Some(value_type),
+                ..Look::PLAIN
+            },
+        });
+        let columns = columns.collect();
+        Self {
+            variable: name.clone(),
+            name,
+            system: None,
+            merged: Vec::new(),
+            place: 0,
+            source: Source::Derived {
+                rows: None,
+                columns,
+            },
+        }
+    }
+
     /// The table read by `name` whose rows are bound already, with each of `columns` and what
     /// reads it.
     #[cfg(feature = "cypher")]

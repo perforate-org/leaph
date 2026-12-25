@@ -3,7 +3,7 @@
 use leaph_gql::Value;
 use leaph_gql::ast::{
     AggregateFunc, BinaryOp, Expr, ExprKind, Keyword, ObjectName, OrderByClause, SortItem,
-    ValueType,
+    StringFoldKind, ValueType,
 };
 use leaph_gql::json::{JsonFunction, JsonResult};
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction, PostgresResult};
@@ -317,7 +317,7 @@ enum Scalar {
     NullIf,
     /// What the session or the clock says.
     Said(fn() -> ExprKind),
-    /// A function of one number.
+    /// A function of one value.
     Unary(fn(Box<Expr>) -> ExprKind),
     /// A function of two numbers.
     Binary(fn(Box<Expr>, Box<Expr>) -> ExprKind),
@@ -367,6 +367,15 @@ impl Called {
             "localtime" => Self::Scalar(Scalar::Said(|| {
                 said(ExprKind::CurrentLocalTime, local_time())
             })),
+            "length" | "char_length" | "character_length" => {
+                Self::Scalar(Scalar::Unary(char_length))
+            }
+            "octet_length" => Self::Scalar(Scalar::Unary(byte_length)),
+            "btrim" | "trim" => {
+                Self::Scalar(Scalar::Unary(|text| trimmed(text, StringFoldKind::BTrim)))
+            }
+            "ltrim" => Self::Scalar(Scalar::Unary(|text| trimmed(text, StringFoldKind::LTrim))),
+            "rtrim" => Self::Scalar(Scalar::Unary(|text| trimmed(text, StringFoldKind::RTrim))),
             "abs" => Self::Scalar(Scalar::Unary(ExprKind::Abs)),
             "ceil" | "ceiling" => Self::Scalar(Scalar::Unary(ExprKind::Ceil)),
             "floor" => Self::Scalar(Scalar::Unary(ExprKind::Floor)),
@@ -454,6 +463,31 @@ pub(super) fn json(function: JsonFunction, arguments: Vec<Expr>) -> ExprKind {
         }
     });
     call(function.name(), args.collect())
+}
+
+/// How many characters `text` has.
+fn char_length(text: Box<Expr>) -> ExprKind {
+    ExprKind::CharLength {
+        keyword: Keyword::new("CHAR_LENGTH"),
+        expr: text,
+    }
+}
+
+/// How many bytes `text` has.
+fn byte_length(text: Box<Expr>) -> ExprKind {
+    ExprKind::ByteLength {
+        keyword: Keyword::new("OCTET_LENGTH"),
+        expr: text,
+    }
+}
+
+/// `text` without the spaces that it has at the ends which `kind` tells.
+const fn trimmed(text: Box<Expr>, kind: StringFoldKind) -> ExprKind {
+    ExprKind::FoldString {
+        kind,
+        expr: text,
+        chars: None,
+    }
 }
 
 /// The function called `name` of `arguments`.

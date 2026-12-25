@@ -10,11 +10,13 @@ use leaph_gql::ast::ValueType;
 use leaph_gql::type_check::PropertySchema;
 
 use super::expr::Scope;
-use super::table::one_of;
-use crate::error::{Construct, SqlError};
+use super::function::gives_rows;
+use super::subquery::is_aggregated;
+use super::table::{Table as Read, one_of};
+use crate::error::{Construct, Location, SqlError};
 use crate::literal;
 use crate::schema::{
-    AddColumn, AlterColumn, AlterTable, Column, ColumnChange, ColumnDefault, Connection,
+    AddColumn, AlterColumn, AlterTable, Check, Column, ColumnChange, ColumnDefault, Connection,
     Constraint, CreateIndex, DropColumn, DropTable, EdgeShape, IndexColumn, Nullability, Reference,
     Rule, SchemaChange, Shape, Table, TableChange,
 };
@@ -85,9 +87,14 @@ pub(crate) fn create_table(
             column: name.written.clone(),
         })
     };
+    let own = Own {
+        table: &name,
+        columns: columns.iter().map(typed).collect(),
+        schema,
+    };
     let constraints = create.constraints.iter();
     let constraints: Vec<_> = constraints
-        .map(|stated| constraint(stated, &named, (schema, &name)))
+        .map(|stated| constraint(stated, &named, &own))
         .collect::<Result<_, _>>()?;
     let mut keys = create.constraints.iter();
     let mut keys = keys.by_ref().filter(|stated| stated.is_key());
@@ -124,12 +131,65 @@ fn have_keys(columns: &mut [Column], constraint: &Constraint) {
     }
 }
 
-/// The constraint that `stated` is of the table called `of`, whose column of a name `named`
-/// gives; what it refers to is in `schema`, or that table itself.
+/// The table that a constraint is of.
+struct Own<'a> {
+    /// Its label.
+    table: &'a str,
+    /// Its columns and their types, as far as the statement and the schema tell.
+    columns: Vec<(String, ValueType)>,
+    /// Where the other tables are.
+    schema: &'a dyn PropertySchema,
+}
+
+impl Own<'_> {
+    /// The column that `name` refers to: the one that is declared in any case, or else the name
+    /// as SQL folds it.
+    fn named(&self, name: &sql::Name) -> Result<String, SqlError> {
+        referred(self.columns.iter().map(|(column, _)| column.clone()), name)
+    }
+
+    /// The type of the column that `name` refers to, if it is declared.
+    fn type_of(&self, name: &sql::Name) -> Option<&ValueType> {
+        let mut columns = self.columns.iter();
+        columns.find_map(|(column, value_type)| name.names(column).then_some(value_type))
+    }
+
+    /// The condition that each of its rows is to keep to by `stated`, which is `at`.
+    fn check(&self, stated: &sql::CheckDef, at: Location) -> Result<Check, SqlError> {
+        let of_no_row = |expr: &sql::Expr| {
+            matches!(expr.kind, sql::ExprKind::Parameter(_))
+                || is_aggregated(expr)
+                || gives_rows(expr)
+        };
+        if stated.condition.any(&of_no_row) {
+            return Err(SqlError::unsupported(Construct::Constraint, at));
+        }
+        let row = Read::of_row(self.table.to_owned(), self.columns.clone());
+        let condition = Scope::new(&[row]).expr(&stated.condition)?;
+        let reads = |column: &String| {
+            stated.condition.any(&|expr: &sql::Expr| {
+                matches!(&expr.kind, sql::ExprKind::Column { column: read, .. } if read.names(column))
+            })
+        };
+        let columns = self.columns.iter().map(|(column, _)| column);
+        Ok(Check {
+            condition,
+            columns: columns.filter(|column| reads(column)).cloned().collect(),
+            written: stated.written.clone(),
+        })
+    }
+}
+
+/// The name and the type of `column`.
+fn typed(column: &Column) -> (String, ValueType) {
+    (column.name.clone(), column.value_type.clone())
+}
+
+/// The constraint that `stated` is of the table `own`, whose column of a name `named` gives.
 fn constraint(
     stated: &sql::ConstraintDef,
     named: &dyn Fn(&sql::Name) -> Result<String, SqlError>,
-    (schema, of): (&dyn PropertySchema, &str),
+    own: &Own<'_>,
 ) -> Result<Constraint, SqlError> {
     let all = |names: &[sql::Name]| {
         let mut all: Vec<String> = Vec::with_capacity(names.len());
@@ -153,17 +213,17 @@ fn constraint(
                     names: reference.keys.len(),
                 });
             }
-            let table = if reference.table.names(of) {
-                of.to_owned()
+            let table = if reference.table.names(own.table) {
+                own.table.to_owned()
             } else {
-                vertex_label(&reference.table, schema)?
+                vertex_label(&reference.table, own.schema)?
             };
             let keys = reference.keys.iter();
             let keys = keys.map(|key| {
-                if table == of {
+                if table == own.table {
                     named(key)
                 } else {
-                    declared(key, &table, schema)
+                    declared(key, &table, own.schema)
                 }
             });
             Rule::References(Reference {
@@ -174,6 +234,7 @@ fn constraint(
                 on_update: reference.on_update,
             })
         }
+        sql::RuleDef::Check(check) => Rule::Check(own.check(check, stated.at)?),
     };
     Ok(Constraint {
         name: stated.name.clone(),
@@ -189,12 +250,20 @@ fn declared(
     table: &str,
     schema: &dyn PropertySchema,
 ) -> Result<String, SqlError> {
-    let declared = schema
+    let declared = declared_columns(table, schema);
+    referred(declared.map(|(column, _)| column), name)
+}
+
+/// The columns that `schema` declares of `table`, with their types.
+fn declared_columns(
+    table: &str,
+    schema: &dyn PropertySchema,
+) -> impl Iterator<Item = (String, ValueType)> {
+    schema
         .node_property_types(&[table.to_owned()])
         .into_iter()
         .chain(schema.edge_property_types(table))
-        .map(|(property, _, _)| property);
-    referred(declared, name)
+        .map(|(column, value_type, _)| (column, value_type))
 }
 
 /// The schema change `ALTER TABLE` makes.
@@ -203,22 +272,24 @@ pub(crate) fn alter_table(
     schema: &dyn PropertySchema,
 ) -> Result<SchemaChange, SqlError> {
     let table = label(&alter.name, schema)?;
+    let mut own = Own {
+        table: &table,
+        columns: declared_columns(&table, schema).collect(),
+        schema,
+    };
     let changes = alter.actions.iter();
-    let changes = changes.map(|action| table_change(action, &table, schema));
+    let changes = changes.map(|action| table_change(action, &mut own));
     Ok(SchemaChange::AlterTable(AlterTable {
         changes: changes.collect::<Result<_, _>>()?,
         table,
     }))
 }
 
-/// The change that `action` makes to `table`.
-fn table_change(
-    action: &sql::AlterAction,
-    table: &str,
-    schema: &dyn PropertySchema,
-) -> Result<TableChange, SqlError> {
-    let named = |name: &sql::Name| declared(name, table, schema);
-    let is_edge = schema.edge_labels().iter().any(|label| label == table);
+/// The change that `action` makes to the table `own`, which has the columns that the actions
+/// before it add.
+fn table_change(action: &sql::AlterAction, own: &mut Own<'_>) -> Result<TableChange, SqlError> {
+    let mut labels = own.schema.edge_labels().into_iter();
+    let is_edge = labels.any(|label| label == own.table);
     Ok(match action {
         sql::AlterAction::AddColumn(definition, constraints, existing) => {
             let implicit = if is_edge {
@@ -231,17 +302,12 @@ fn table_change(
                 return Err(SqlError::unsupported(Construct::Constraint, key.at));
             }
             let column = column(definition)?;
-            // It may refer to the table that it is added to.
-            let either = |name: &sql::Name| {
-                if name.folded == column.name {
-                    Ok(column.name.clone())
-                } else {
-                    named(name)
-                }
-            };
+            if own.type_of(&definition.name).is_none() {
+                own.columns.push(typed(&column));
+            }
             let constraints = constraints.iter();
             let constraints = constraints
-                .map(|stated| constraint(stated, &either, (schema, table)))
+                .map(|stated| constraint(stated, &|name| own.named(name), own))
                 .collect::<Result<_, _>>()?;
             TableChange::AddColumn(AddColumn {
                 column,
@@ -251,7 +317,7 @@ fn table_change(
         }
         sql::AlterAction::DropColumn(name, missing, dependents) => {
             TableChange::DropColumn(DropColumn {
-                column: named(name)?,
+                column: own.named(name)?,
                 missing: *missing,
                 dependents: *dependents,
             })
@@ -260,23 +326,14 @@ fn table_change(
             if is_edge && stated.is_key() {
                 return Err(SqlError::unsupported(Construct::EdgeKey, stated.at));
             }
-            TableChange::AddConstraint(constraint(stated, &named, (schema, table))?)
+            TableChange::AddConstraint(constraint(stated, &|name| own.named(name), own)?)
         }
         sql::AlterAction::DropConstraint(drop) => TableChange::DropConstraint(drop.clone()),
         sql::AlterAction::AlterColumn(name, action) => TableChange::AlterColumn(AlterColumn {
-            column: named(name)?,
-            said: column_change(action, declared_type(name, table, schema).as_ref())?,
+            column: own.named(name)?,
+            said: column_change(action, own.type_of(name))?,
         }),
     })
-}
-
-/// The type that `schema` has of the column of `table` that `name` refers to.
-fn declared_type(name: &sql::Name, table: &str, schema: &dyn PropertySchema) -> Option<ValueType> {
-    schema
-        .node_property_types(&[table.to_owned()])
-        .into_iter()
-        .chain(schema.edge_property_types(table))
-        .find_map(|(property, value_type, _)| name.names(&property).then_some(value_type))
 }
 
 /// What `action` declares of a column, whose type is `value_type` as far as is known.

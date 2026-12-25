@@ -23,6 +23,7 @@ plan-wire = ["leaph-gql-planner/plan-wire"]
 cypher = ["leaph-gql/cypher", "leaph-gql-planner/cypher"]
 
 [dev-dependencies]
+leaph-gql = { workspace = true, features = ["format"] }
 criterion = { version = "0.8", features = ["html_reports"] }
 proptest = "1"
 
