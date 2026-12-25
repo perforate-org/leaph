@@ -162,16 +162,18 @@ impl Decimal {
         Self(rust_decimal::Decimal::from(v))
     }
 
-    /// Converts an integer; panics when it exceeds the 96-bit decimal mantissa.
+    /// Converts an integer exactly, or returns `None` when it exceeds the 96-bit decimal mantissa.
     #[must_use]
-    pub fn from_i128(v: i128) -> Self {
-        Self(rust_decimal::Decimal::from(v))
+    pub fn from_i128(v: i128) -> Option<Self> {
+        use rust_decimal::prelude::FromPrimitive;
+        rust_decimal::Decimal::from_i128(v).map(Self)
     }
 
-    /// Converts an integer; panics when it exceeds the 96-bit decimal mantissa.
+    /// Converts an integer exactly, or returns `None` when it exceeds the 96-bit decimal mantissa.
     #[must_use]
-    pub fn from_u128(v: u128) -> Self {
-        Self(rust_decimal::Decimal::from(v))
+    pub fn from_u128(v: u128) -> Option<Self> {
+        use rust_decimal::prelude::FromPrimitive;
+        rust_decimal::Decimal::from_u128(v).map(Self)
     }
 
     /// Converts a float, or returns `None` when it is NaN, infinite or out of decimal range.
@@ -636,13 +638,20 @@ mod tests {
     #[test]
     #[cfg(feature = "decimal")]
     fn decimal_from_i128() {
-        assert_eq!(Decimal::from_i128(-1).to_string(), "-1");
+        assert_eq!(Decimal::from_i128(-1).unwrap().to_string(), "-1");
+        assert_eq!(Decimal::from_i128(i128::MIN), None);
     }
 
     #[test]
     #[cfg(feature = "decimal")]
     fn decimal_from_u128() {
-        assert_eq!(Decimal::from_u128(999).to_string(), "999");
+        assert_eq!(Decimal::from_u128(999).unwrap().to_string(), "999");
+        let most = (1 << 96) - 1;
+        assert_eq!(
+            Decimal::from_u128(most).unwrap().to_string(),
+            most.to_string()
+        );
+        assert_eq!(Decimal::from_u128(most + 1), None);
     }
 
     #[test]
