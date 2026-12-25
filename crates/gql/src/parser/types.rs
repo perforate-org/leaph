@@ -143,6 +143,10 @@ impl Parser<'_> {
                 };
                 Ok(self.wrap_not_null(ValueType::Bytes { max_length }))
             }
+            Some(Token::Ident(s)) if kw_eq(s, "UUID") => {
+                self.advance();
+                Ok(self.wrap_not_null(ValueType::Uuid))
+            }
             Some(Token::Ident(s)) if kw_eq(s, "BINARY") => {
                 self.advance();
                 // BINARY VARYING => VARBINARY

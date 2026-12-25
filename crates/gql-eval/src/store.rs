@@ -83,7 +83,7 @@ pub fn is_storable(declared: &ValueType) -> bool {
 /// Numbers go from one numeric type to another when they come out the same, but for the rounding
 /// of digits that a `FLOAT` or a `DECIMAL` does not have. A text becomes any other type that it
 /// spells a value of, since that is how a date or an exact number reaches a query from JSON or
-/// from a literal in quotes; nothing else becomes a text. A date and time without a zone is one
+/// from a literal in quotes; nothing but a UUID becomes a text. A date and time without a zone is one
 /// of UTC where a zone is wanted. `CHAR(n)` is not padded.
 ///
 /// # Errors
@@ -113,6 +113,15 @@ pub fn store(value: Value, declared: &ValueType) -> Result<Value, NotStored> {
         ValueType::Bytes { max_length } | ValueType::Varbinary { max_length, .. } => {
             bytes(value, None, *max_length)
         }
+        ValueType::Uuid => match value {
+            Value::Uuid(_) => Ok(value),
+            Value::Text(text) => text
+                .trim()
+                .parse()
+                .map_err(|_| NotStored::Mistyped)
+                .map(Value::Uuid),
+            _ => Err(NotStored::Mistyped),
+        },
         ValueType::Binary { length } => {
             let length = length.unwrap_or(1);
             bytes(value, Some(length), Some(length))
@@ -243,8 +252,10 @@ fn boolean(text: &str) -> Option<Value> {
 
 /// `value`, a text of at least `least` and at most `most` characters.
 fn text(value: Value, least: Option<u64>, most: Option<u64>) -> Result<Value, NotStored> {
-    let Value::Text(text) = value else {
-        return Err(NotStored::Mistyped);
+    let text = match value {
+        Value::Text(text) => text,
+        Value::Uuid(uuid) => uuid.to_string(),
+        _ => return Err(NotStored::Mistyped),
     };
     if least.is_some() || most.is_some() {
         within(text.chars().count(), least, most)?;

@@ -709,17 +709,23 @@ impl Parser<'_> {
         is_so.then_some(()).ok_or(refused)
     }
 
-    /// The value after `DEFAULT`: `gen_random_uuid()`, which the host generates, or an
-    /// expression.
+    /// The value after `DEFAULT`: a new UUID, which the host generates, or an expression.
     fn default_value(&mut self) -> Result<DefaultDef, SqlError> {
-        if self.is_word(0, "gen_random_uuid")
+        let generated = if self.is_word(0, "gen_random_uuid") || self.is_word(0, "uuidv4") {
+            Some(Generated::RandomUuid)
+        } else if self.is_word(0, "uuidv7") {
+            Some(Generated::TimelyUuid)
+        } else {
+            None
+        };
+        if let Some(generated) = generated
             && matches!(self.kind(1), Kind::Symbol(Symbol::Open))
             && matches!(self.kind(2), Kind::Symbol(Symbol::Close))
         {
             self.bump();
             self.bump();
             self.bump();
-            return Ok(DefaultDef::Generated(Generated::RandomUuid));
+            return Ok(DefaultDef::Generated(generated));
         }
         Ok(DefaultDef::Value(self.concat()?))
     }
@@ -2013,6 +2019,7 @@ const TYPED: &[&str] = &[
     "timestamp",
     "timestamptz",
     "timetz",
+    "uuid",
 ];
 
 /// `inner` as a `target`. PostgreSQL has words of its own for some types, which GQL does not read:

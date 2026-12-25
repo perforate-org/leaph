@@ -3146,6 +3146,7 @@ impl Formatter<'_> {
             ValueType::Binary { length } => {
                 format!("{}{}", self.kw("BINARY"), length_suffix(*length))
             }
+            ValueType::Uuid => self.kw("UUID"),
             ValueType::Float128 => self.kw("FLOAT128"),
             ValueType::Float256 => self.kw("FLOAT256"),
             ValueType::Decimal {
@@ -3255,6 +3256,14 @@ impl Formatter<'_> {
                 } else {
                     self.kw("FALSE")
                 }
+            }
+            Value::Uuid(uuid) => {
+                format!(
+                    "{}('{uuid}' {} {})",
+                    self.kw("CAST"),
+                    self.kw("AS"),
+                    self.kw("UUID")
+                )
             }
             Value::Bytes(_)
             | Value::Extension(_)

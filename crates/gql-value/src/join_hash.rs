@@ -171,6 +171,10 @@ pub fn hash_value_for_join<H: Hasher>(value: &Value, hasher: &mut H) {
             hasher.write_u64(b.len() as u64);
             hasher.write(b.as_slice());
         }
+        Value::Uuid(v) => {
+            hasher.write_u8(54);
+            hasher.write(&v.into_bytes());
+        }
         Value::Date(v) => {
             hasher.write_u8(42);
             hasher.write_i32(*v);

@@ -43,6 +43,8 @@ Silent semantic degradation is not a class: a parsed clause either changes the p
   ALTER PROPERTY <name> SET DEFAULT <expr> | DROP DEFAULT | SET NOT NULL | DROP NOT NULL`. ISO GQL
   has no such statement. `leaph_gql::validate::alter_graph_type` applies the changes to a stored
   definition; the host checks its data against them.
+- `UUID` is a value type of 16 bytes, which ISO GQL does not have. A value is written as
+  `CAST('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' AS UUID)`.
 - In the `gleaph` dialect a property definition may end in `INLINE` (node or edge) and
   `DEFAULT <expr>`.
 - The `cypher` feature adds Cypher's `MERGE <insert path pattern>` with any number of

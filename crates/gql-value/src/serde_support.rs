@@ -12,6 +12,8 @@
 //! - temporals are named objects: `{"DateTime":{"seconds":N,"nanos":M}}`,
 //!   `{"ZonedDateTime":{"seconds":N,"nanos":M,"offset_seconds":O}}`,
 //!   `{"Duration":{"months":M,"nanos":N}}`, `{"Date":12345}`, `{"Time":N}`;
+//! - `Uuid` is a string of five groups of digits
+//!   (`{"Uuid":"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"}`);
 //! - `Bytes` is a base64 string (`{"Bytes":"AQID"}`);
 //! - `Record` is an object whose field order is preserved; duplicate keys are rejected;
 //! - `List` and `Path` are arrays; path elements are `{"Vertex":"id"}` / `{"Edge":"id"}`;
@@ -491,6 +493,7 @@ impl Serialize for Value {
                 let encoded = base64::engine::general_purpose::STANDARD.encode(value);
                 map.serialize_entry("Bytes", &encoded)?;
             }
+            Value::Uuid(value) => map.serialize_entry("Uuid", &value.to_string())?,
             Value::Date(value) => map.serialize_entry("Date", value)?,
             Value::Time(value) => map.serialize_entry("Time", value)?,
             Value::LocalTime(value) => map.serialize_entry("LocalTime", value)?,
@@ -598,6 +601,7 @@ impl<'de> Deserialize<'de> for Value {
                     "Decimal" => Value::Decimal(next_parsed(&mut map, Decimal::parse)?),
                     "Text" => Value::Text(map.next_value::<String>()?),
                     "Bytes" => Value::Bytes(next_base64(&mut map)?),
+                    "Uuid" => Value::Uuid(next_parsed(&mut map, |text| text.parse().ok())?),
                     "Date" => Value::Date(map.next_value_seed(FlexSeed::<i32>(PhantomData))?),
                     "Time" => Value::Time(map.next_value_seed(FlexSeed::<u64>(PhantomData))?),
                     "LocalTime" => {
@@ -707,6 +711,7 @@ mod tests {
             Value::Decimal(Decimal::parse("123.4500").unwrap()),
             Value::Text("hello".into()),
             Value::Bytes(vec![0x01, 0x02, 0x03]),
+            Value::Uuid(crate::uuid::Uuid::from_bytes([7; 16])),
             Value::Date(12345),
             Value::Time(1),
             Value::LocalTime(2),
@@ -797,6 +802,9 @@ mod tests {
             Value::Bytes(vec![0x01, 0x02, 0x03])
         );
         assert!(serde_json::from_str::<Value>(r#"{"Bytes":"!!!"}"#).is_err());
+        let uuid = r#"{"Uuid":"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"}"#;
+        assert_eq!(json(&parse(uuid)), uuid);
+        assert!(serde_json::from_str::<Value>(r#"{"Uuid":"a0ee"}"#).is_err());
     }
 
     #[test]
