@@ -860,7 +860,7 @@ pub(crate) fn numeric_to_i128(value: &Value) -> Result<i128, ExprEvaluationError
         return i128::try_from(v).map_err(|_| ExprEvaluationError::NumericOverflow);
     }
     if let Value::Decimal(d) = value {
-        return Ok(d.trunc().units());
+        return Ok(d.trunc().mantissa());
     }
     if let Some(f) = value.as_f64() {
         if !f.is_finite() {
@@ -889,7 +889,7 @@ fn numeric_to_u128(value: &Value) -> Result<u128, ExprEvaluationError> {
         return u128::try_from(v).map_err(|_| ExprEvaluationError::NumericOverflow);
     }
     if let Value::Decimal(d) = value {
-        return u128::try_from(d.trunc().units()).map_err(|_| ExprEvaluationError::NumericOverflow);
+        return u128::try_from(d.trunc()).map_err(|_| ExprEvaluationError::NumericOverflow);
     }
     if let Some(f) = value.as_f64() {
         if !f.is_finite() {

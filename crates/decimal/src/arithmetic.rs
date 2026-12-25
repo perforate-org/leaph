@@ -135,18 +135,18 @@ impl Decimal {
     #[inline]
     pub(crate) fn from_parts(sign: Sign, magnitude: u128, scale: u32) -> Self {
         debug_assert!(magnitude < END && scale <= Self::DIGITS, "out of range");
-        let units = magnitude.cast_signed();
+        let mantissa = magnitude.cast_signed();
         Self {
-            units: match sign {
-                Sign::Plus => units,
-                Sign::Minus => -units,
+            mantissa: match sign {
+                Sign::Plus => mantissa,
+                Sign::Minus => -mantissa,
             },
             scale: u8::try_from(scale).unwrap_or(u8::MAX),
         }
     }
 
     pub(crate) fn sign(self) -> Sign {
-        Sign::of(self.units)
+        Sign::of(self.mantissa)
     }
 
     /// The one rounding rule: the decimal nearest to `n / 10^scale`, a tie away from zero.
@@ -185,7 +185,7 @@ impl Decimal {
     pub fn checked_add(self, other: Self) -> Result<Self, ArithmeticError> {
         // Two amounts of money: one scale and 64 bits.
         if self.scale == other.scale
-            && let (Ok(a), Ok(b)) = (i64::try_from(self.units), i64::try_from(other.units))
+            && let (Ok(a), Ok(b)) = (i64::try_from(self.mantissa), i64::try_from(other.mantissa))
             && let Some(sum) = a.checked_add(b)
         {
             let (magnitude, scale) = stripped_word(sum.unsigned_abs(), self.scale());
@@ -199,8 +199,8 @@ impl Decimal {
         };
         let raise = pow10(fine.scale() - coarse.scale());
         let (a, b) = (
-            U256::from(fine.units.unsigned_abs()),
-            mul(coarse.units.unsigned_abs(), raise),
+            U256::from(fine.mantissa.unsigned_abs()),
+            mul(coarse.mantissa.unsigned_abs(), raise),
         );
         let (sign, n) = if fine.sign() == coarse.sign() {
             (fine.sign(), a.plus(b))
@@ -232,7 +232,7 @@ impl Decimal {
     pub fn checked_mul(self, other: Self) -> Result<Self, ArithmeticError> {
         Self::nearest(
             self.sign().times(other.sign()),
-            mul(self.units.unsigned_abs(), other.units.unsigned_abs()),
+            mul(self.mantissa.unsigned_abs(), other.mantissa.unsigned_abs()),
             self.scale() + other.scale(),
         )
     }
@@ -251,7 +251,7 @@ impl Decimal {
             return Ok(Self::ZERO);
         }
         let sign = self.sign().times(other.sign());
-        let (a, b) = (self.units.unsigned_abs(), other.units.unsigned_abs());
+        let (a, b) = (self.mantissa.unsigned_abs(), other.mantissa.unsigned_abs());
         // Both raised to 38 digits, so that a / b is between 1/10 and 10.
         let (raise_a, raise_b) = (Self::DIGITS - digit_count(a), Self::DIGITS - digit_count(b));
         let (a, b) = (a * pow10(raise_a), b * pow10(raise_b));
@@ -288,7 +288,7 @@ impl Decimal {
         if other.is_zero() {
             return Err(ArithmeticError::DivisionByZero);
         }
-        let (a, b) = (self.units.unsigned_abs(), other.units.unsigned_abs());
+        let (a, b) = (self.mantissa.unsigned_abs(), other.mantissa.unsigned_abs());
         let magnitude = if self.scale >= other.scale {
             let divisor = mul(b, pow10(self.scale() - other.scale()));
             if divisor.hi == 0 { a % divisor.lo } else { a }
@@ -307,7 +307,7 @@ impl Decimal {
     #[must_use]
     pub fn abs(self) -> Self {
         Self {
-            units: self.units.abs(),
+            mantissa: self.mantissa.abs(),
             ..self
         }
     }
@@ -358,7 +358,7 @@ impl Decimal {
             .scale()
             .checked_sub(scale)
             .filter(|&excess| excess > 0)?;
-        let parts = div_pow10(self.units.unsigned_abs().into(), excess);
+        let parts = div_pow10(self.mantissa.unsigned_abs().into(), excess);
         Some((parts, pow10(excess)))
     }
 }
@@ -369,7 +369,7 @@ impl core::ops::Neg for Decimal {
     #[inline]
     fn neg(self) -> Self {
         Self {
-            units: -self.units,
+            mantissa: -self.mantissa,
             ..self
         }
     }

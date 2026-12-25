@@ -6,11 +6,11 @@ use crate::arithmetic::ends_in_zero;
 use crate::key::Sign;
 use crate::wide::{END, U256};
 
-/// Any units and scale, perhaps with zeros to strip.
+/// Any mantissa and scale, perhaps with zeros to strip.
 fn any() -> Decimal {
-    let (units, scale): (i128, u8) = (kani::any(), kani::any());
-    kani::assume(units.unsigned_abs() < END && scale <= 38);
-    Decimal { units, scale }
+    let (mantissa, scale): (i128, u8) = (kani::any(), kani::any());
+    kani::assume(mantissa.unsigned_abs() < END && scale <= 38);
+    Decimal { mantissa, scale }
 }
 
 /// Bytes that read are the bytes that write: each number has one form.
@@ -63,9 +63,11 @@ fn overflow(_: Sign, _: U256, _: u32) -> Result<Decimal, ArithmeticError> {
 fn units_add() {
     let (a, b) = (any(), any());
     kani::assume(a.scale == b.scale && a.scale == 0);
-    match (a.checked_add(b), a.units.checked_add(b.units)) {
-        (Ok(sum), Some(units)) => assert!(sum.units == units),
+    match (a.checked_add(b), a.mantissa.checked_add(b.mantissa)) {
+        (Ok(sum), Some(mantissa)) => assert!(sum.mantissa == mantissa),
         (Ok(_), None) => unreachable!(),
-        (Err(_), units) => assert!(units.is_none_or(|units| units.unsigned_abs() >= END)),
+        (Err(_), mantissa) => {
+            assert!(mantissa.is_none_or(|mantissa| mantissa.unsigned_abs() >= END))
+        }
     }
 }

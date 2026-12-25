@@ -20,7 +20,7 @@ fn power(k: u32) -> BigInt {
 
 /// The numerator over `10^38`.
 fn at_finest(number: Decimal) -> BigInt {
-    BigInt::from(number.units()) * power(38 - number.scale())
+    BigInt::from(number.mantissa()) * power(38 - number.scale())
 }
 
 /// The decimal nearest to `n / d`, by the definition: the finest scale at which 38 digits hold it.
@@ -33,8 +33,8 @@ fn nearest(n: &BigInt, d: &BigInt) -> Result<Decimal, ArithmeticError> {
     (0..=38)
         .rev()
         .find_map(|scale| {
-            let units = i128::try_from((&n * power(scale) * 2 + &d) / (&d * 2)).ok()?;
-            Decimal::new(if negative { -units } else { units }, scale)
+            let mantissa = i128::try_from((&n * power(scale) * 2 + &d) / (&d * 2)).ok()?;
+            Decimal::new(if negative { -mantissa } else { mantissa }, scale)
         })
         .ok_or(ArithmeticError::Overflow)
 }
@@ -48,8 +48,8 @@ fn digits(most: usize) -> impl Strategy<Value = String> {
 fn decimal() -> impl Strategy<Value = Decimal> {
     let scale = prop_oneof![Just(0), Just(2), 0..10u32, 0..=38u32];
     (digits(38), scale, any::<bool>()).prop_map(|(digits, scale, negative)| {
-        let units: i128 = digits.parse().unwrap();
-        Decimal::new(if negative { -units } else { units }, scale).unwrap()
+        let mantissa: i128 = digits.parse().unwrap();
+        Decimal::new(if negative { -mantissa } else { mantissa }, scale).unwrap()
     })
 }
 
@@ -136,11 +136,11 @@ proptest! {
         let (n, d) = if point >= 0 { (n * power(point.unsigned_abs()), power(0)) } else { (n, power(point.unsigned_abs())) };
 
         let twice = &n * power(scale) * 2;
-        let units = (&twice + if negative { -&d } else { d.clone() }) / (&d * 2);
-        // Trailing zeros may bring the units back within range.
+        let mantissa = (&twice + if negative { -&d } else { d.clone() }) / (&d * 2);
+        // Trailing zeros may bring the mantissa back within range.
         let expected = (0..=scale).rev().find_map(|coarser| {
             let drop = power(scale - coarser);
-            ((&units % &drop) == BigInt::ZERO).then(|| Decimal::new(i128::try_from(&units / drop).ok()?, coarser))?
+            ((&mantissa % &drop) == BigInt::ZERO).then(|| Decimal::new(i128::try_from(&mantissa / drop).ok()?, coarser))?
         });
         prop_assert_eq!(Decimal::parse_rounded(&text, scale), expected.ok_or(ParseError::TooManyDigits), "{}", text);
 
@@ -179,10 +179,10 @@ proptest! {
     }
 }
 
-/// Any number a key is written for, exactly: `units / 10^scale`.
+/// Any number a key is written for, exactly: `mantissa / 10^scale`.
 #[derive(Clone, Debug)]
 struct Number {
-    units: BigInt,
+    mantissa: BigInt,
     scale: u32,
 }
 
@@ -193,26 +193,26 @@ impl Number {
         let fraction = bits & ((1 << 52) - 1);
         let mantissa = fraction | u64::from(exponent > 0) << 52;
         let exponent = exponent.max(1) - 1075;
-        let units = BigInt::from(mantissa) * if value.is_sign_negative() { -1 } else { 1 };
+        let mantissa = BigInt::from(mantissa) * if value.is_sign_negative() { -1 } else { 1 };
         // m / 2^e = m * 5^e / 10^e
         let size = exponent.unsigned_abs();
         if exponent >= 0 {
             Self {
-                units: units << size,
+                mantissa: mantissa << size,
                 scale: 0,
             }
         } else {
             Self {
-                units: units * BigInt::from(5).pow(size),
+                mantissa: mantissa * BigInt::from(5).pow(size),
                 scale: size,
             }
         }
     }
 
     fn key(&self) -> Vec<u8> {
-        let (sign, magnitude) = match self.units.sign() {
-            BigSign::Minus => (Sign::Minus, self.units.magnitude()),
-            BigSign::NoSign | BigSign::Plus => (Sign::Plus, self.units.magnitude()),
+        let (sign, magnitude) = match self.mantissa.sign() {
+            BigSign::Minus => (Sign::Minus, self.mantissa.magnitude()),
+            BigSign::NoSign | BigSign::Plus => (Sign::Plus, self.mantissa.magnitude()),
         };
         let text = if *magnitude == BigUint::ZERO {
             String::new()
@@ -227,26 +227,27 @@ impl Number {
 
     fn cmp(&self, other: &Self) -> Ordering {
         let scale = self.scale.max(other.scale);
-        (&self.units * power(scale - self.scale)).cmp(&(&other.units * power(scale - other.scale)))
+        (&self.mantissa * power(scale - self.scale))
+            .cmp(&(&other.mantissa * power(scale - other.scale)))
     }
 }
 
 fn number() -> impl Strategy<Value = Number> {
     let of = |number: Decimal| Number {
-        units: number.units().into(),
+        mantissa: number.mantissa().into(),
         scale: number.scale(),
     };
     prop_oneof![
         decimal().prop_map(of),
         // Close together, so that many are equal or almost so.
         (-300..300i128, 0..4u32)
-            .prop_map(move |(units, scale)| of(Decimal::new(units, scale).unwrap())),
+            .prop_map(move |(mantissa, scale)| of(Decimal::new(mantissa, scale).unwrap())),
         (-300..300i32).prop_map(|n| Number::of_float(f64::from(n) / 100.0)),
         any::<f64>()
             .prop_filter("finite", |value| value.is_finite())
             .prop_map(Number::of_float),
         any::<[u8; 32]>().prop_map(|bytes| Number {
-            units: BigInt::from_signed_bytes_le(&bytes),
+            mantissa: BigInt::from_signed_bytes_le(&bytes),
             scale: 0
         }),
         prop::sample::select(vec![
@@ -279,7 +280,7 @@ proptest! {
 
     #[test]
     fn a_decimal_has_the_key_of_its_number(a in decimal()) {
-        let number = Number { units: a.units().into(), scale: a.scale() };
+        let number = Number { mantissa: a.mantissa().into(), scale: a.scale() };
         let key = a.to_key();
         prop_assert_eq!(key.as_slice(), number.key());
     }
@@ -345,7 +346,7 @@ fn the_ends_of_the_range() {
         Err(ParseError::TooManyDigits)
     );
     assert_eq!(Decimal::try_from(i128::MAX).ok(), None);
-    assert_eq!(Decimal::try_from(largest.units()), Ok(largest));
+    assert_eq!(Decimal::try_from(largest.mantissa()), Ok(largest));
 }
 
 #[test]
@@ -443,7 +444,7 @@ fn small_numbers_take_few_bytes() {
 #[test]
 fn keys_of_all_short_numbers_sort() {
     let mut numbers: Vec<Decimal> = (0..=38)
-        .flat_map(|scale| (-999..=999).filter_map(move |units| Decimal::new(units, scale)))
+        .flat_map(|scale| (-999..=999).filter_map(move |mantissa| Decimal::new(mantissa, scale)))
         .collect();
     numbers.sort();
     numbers.dedup();
@@ -452,4 +453,23 @@ fn keys_of_all_short_numbers_sort() {
         .map(|n| n.to_key().as_slice().to_vec())
         .collect();
     assert!(keys.is_sorted_by(|a, b| a < b && !b.starts_with(a)));
+}
+
+#[test]
+fn integers_come_and_go() {
+    assert_eq!(Decimal::from(1).to_string(), "1");
+    assert_eq!(Decimal::from(u8::MAX), Decimal::from(i64::from(u8::MAX)));
+    assert_eq!(u64::try_from(Decimal::from(u64::MAX)), Ok(u64::MAX));
+    assert_eq!(i8::try_from(Decimal::from(-128)), Ok(i8::MIN));
+    assert!(i8::try_from(Decimal::from(128)).is_err());
+    assert!(u8::try_from(Decimal::from(-1)).is_err());
+    let half: Decimal = "1.5".parse().unwrap();
+    assert!(i64::try_from(half).is_err());
+    assert_eq!(i64::try_from(half.trunc()), Ok(1));
+}
+
+#[test]
+fn debug_text_is_the_number() {
+    let number: Decimal = "-1.50".parse().unwrap();
+    assert_eq!(format!("{number:?}"), "-1.5");
 }

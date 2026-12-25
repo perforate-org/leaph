@@ -357,9 +357,7 @@ pub fn index_key_bytes_to_integer(bytes: &[u8]) -> Option<i64> {
     let (number, []) = Decimal::from_key(rest)? else {
         return None;
     };
-    (number.scale() == 0)
-        .then(|| i64::try_from(number.units()).ok())
-        .flatten()
+    i64::try_from(number).ok()
 }
 
 fn encode_path_key(elements: &[PathElement], out: &mut Vec<u8>) -> Result<(), ValueIndexKeyError> {

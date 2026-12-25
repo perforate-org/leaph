@@ -71,7 +71,7 @@ impl Decimal {
             len: 0,
         };
         // Neither can fail: the text is shorter than its room, and a float.
-        let written = write!(text, "{}e-{}", self.units, self.scale);
+        let written = write!(text, "{}e-{}", self.mantissa, self.scale);
         written
             .ok()
             .and_then(|()| text.as_str().parse().ok())

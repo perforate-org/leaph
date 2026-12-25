@@ -37,12 +37,12 @@ use core::fmt;
 
 use wide::{END, U256, digit_count, mul, pow10};
 
-/// A number `units / 10^scale` of at most [`DIGITS`](Self::DIGITS) digits.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// A number `mantissa / 10^scale` of at most [`DIGITS`](Self::DIGITS) digits.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Decimal {
     /// Below `10^38` in magnitude, and no multiple of ten unless `scale` is zero.
-    units: i128,
-    /// At most 38; zero if `units` is.
+    mantissa: i128,
+    /// At most 38; zero if `mantissa` is.
     scale: u8,
 }
 
@@ -82,28 +82,43 @@ impl fmt::Display for TooWide {
 
 impl core::error::Error for TooWide {}
 
+/// A decimal that an integer type does not have, as it has a fraction or is out of range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotInteger(());
+
+impl fmt::Display for NotInteger {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("decimal is no integer of that type")
+    }
+}
+
+impl core::error::Error for NotInteger {}
+
 impl Decimal {
     /// How many digits a decimal has at most, and how many of them after the point.
     pub const DIGITS: u32 = 38;
     /// Zero.
-    pub const ZERO: Self = Self { units: 0, scale: 0 };
+    pub const ZERO: Self = Self {
+        mantissa: 0,
+        scale: 0,
+    };
 
-    /// `units / 10^scale`, or `None` if either is beyond 38 digits.
+    /// `mantissa / 10^scale`, or `None` if either is beyond 38 digits.
     ///
     /// ```
     /// use leaph_decimal::Decimal;
     /// assert_eq!(Decimal::new(150, 2), Decimal::new(15, 1));
     /// ```
     #[must_use]
-    pub fn new(units: i128, scale: u32) -> Option<Self> {
-        (scale <= Self::DIGITS && units.unsigned_abs() < END)
-            .then(|| Self::canonical(Sign::of(units), units.unsigned_abs(), scale))
+    pub fn new(mantissa: i128, scale: u32) -> Option<Self> {
+        (scale <= Self::DIGITS && mantissa.unsigned_abs() < END)
+            .then(|| Self::canonical(Sign::of(mantissa), mantissa.unsigned_abs(), scale))
     }
 
     /// The number without its point: `125` of `1.25`.
     #[must_use]
-    pub const fn units(self) -> i128 {
-        self.units
+    pub const fn mantissa(self) -> i128 {
+        self.mantissa
     }
 
     /// How many digits follow the point; the last of them is not zero.
@@ -115,19 +130,19 @@ impl Decimal {
     /// Whether this is zero.
     #[must_use]
     pub const fn is_zero(self) -> bool {
-        self.units == 0
+        self.mantissa == 0
     }
 
     /// Whether this is below zero.
     #[must_use]
     pub const fn is_negative(self) -> bool {
-        self.units < 0
+        self.mantissa < 0
     }
 
     /// Whether `DECIMAL(precision, scale)` holds this number unchanged.
     #[must_use]
     pub fn fits(self, precision: u64, scale: u64) -> bool {
-        let whole = digit_count(self.units.unsigned_abs()).saturating_sub(self.scale());
+        let whole = digit_count(self.mantissa.unsigned_abs()).saturating_sub(self.scale());
         u64::from(self.scale()) <= scale
             && precision
                 .checked_sub(scale)
@@ -135,23 +150,40 @@ impl Decimal {
     }
 }
 
-impl From<i64> for Decimal {
-    fn from(value: i64) -> Self {
-        Self {
-            units: value.into(),
-            scale: 0,
+/// Every integer of these types has a decimal.
+macro_rules! from_integers {
+    ($($integer:ty),+) => {$(
+        impl From<$integer> for Decimal {
+            fn from(value: $integer) -> Self {
+                Self {
+                    mantissa: value.into(),
+                    scale: 0,
+                }
+            }
         }
-    }
+    )+};
 }
 
-impl From<u64> for Decimal {
-    fn from(value: u64) -> Self {
-        Self {
-            units: value.into(),
-            scale: 0,
+from_integers!(i8, i16, i32, i64, u8, u16, u32, u64);
+
+/// Integers are what a decimal is exactly, or not at all: [`Decimal::trunc`] and
+/// [`Decimal::round`] say what becomes of a fraction.
+macro_rules! into_integers {
+    ($($integer:ty),+) => {$(
+        impl TryFrom<Decimal> for $integer {
+            type Error = NotInteger;
+
+            fn try_from(value: Decimal) -> Result<Self, NotInteger> {
+                let whole = (value.scale == 0).then_some(value.mantissa);
+                whole
+                    .and_then(|whole| Self::try_from(whole).ok())
+                    .ok_or(NotInteger(()))
+            }
         }
-    }
+    )+};
 }
+
+into_integers!(i8, i16, i32, i64, i128, u8, u16, u32, u64, u128);
 
 impl TryFrom<i128> for Decimal {
     type Error = TooWide;
@@ -181,10 +213,10 @@ impl PartialOrd for Decimal {
 impl Ord for Decimal {
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
-        if self.scale == other.scale || self.units.signum() != other.units.signum() {
-            return self.units.cmp(&other.units);
+        if self.scale == other.scale || self.mantissa.signum() != other.mantissa.signum() {
+            return self.mantissa.cmp(&other.mantissa);
         }
-        let (a, b) = (self.units.unsigned_abs(), other.units.unsigned_abs());
+        let (a, b) = (self.mantissa.unsigned_abs(), other.mantissa.unsigned_abs());
         let magnitudes = if self.scale < other.scale {
             mul(a, pow10(other.scale() - self.scale())).cmp(&U256::from(b))
         } else {
