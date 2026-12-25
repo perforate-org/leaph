@@ -177,7 +177,7 @@ fn a_parameter_is_likely_what_it_is_reckoned_with_or_cast_to() {
     );
     takes("SELECT 1.5 * $1 AS a", "1 numeric; a numeric");
     takes("SELECT 1e40 * $1 AS a", "1 float8; a float8");
-    takes("SELECT age / $1 AS a FROM person", "1 int8; a numeric");
+    takes("SELECT age / $1 AS a FROM person", "1 int8; a int8");
 }
 
 #[test]
@@ -189,6 +189,7 @@ fn an_integer_is_as_wide_as_sql_has_it() {
             "SELECT 1 + 2 * 3 AS a, 1 + 2147483648 AS b",
             "; a int4, b int8",
         ),
+        ("SELECT 5 / 2 AS a", "; a int4"),
         ("SELECT coalesce(NULL, 1) AS a", "; a int4"),
         ("SELECT coalesce(age, 1) AS a FROM person", "; a int8"),
         ("SELECT age + 1 AS a FROM person", "; a int8"),

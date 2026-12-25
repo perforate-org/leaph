@@ -263,6 +263,9 @@ impl<'a> Scope<'a> {
     ) -> Result<ExprKind, SqlError> {
         let both = || Ok((self.boxed(left)?, self.boxed(right)?));
         match op {
+            sql::Operator::Arithmetic(BinaryOp::Div) => {
+                self.postgres(PostgresFunction::Quotient, left, right)
+            }
             sql::Operator::Arithmetic(op) => self.arithmetic(left, op, right),
             sql::Operator::Compare(op) => Ok(ExprKind::Compare {
                 left: Box::new(self.beside(left, right)?),

@@ -312,8 +312,8 @@ fn rows_group_by_any_expression() {
         "MATCH (person:person) RETURN count(*) AS count GROUP BY person.city",
     );
     // An output column by its name or its position is what it computes.
-    let decades = "MATCH (person:person) RETURN person.age / 10 AS decade, count(*) AS count \
-                   GROUP BY person.age / 10";
+    let decades = "MATCH (person:person) RETURN int8div(person.age, 10) AS decade, count(*) AS count \
+                   GROUP BY int8div(person.age, 10)";
     for key in ["decade", "1", "age / 10"] {
         let sql = format!("SELECT age / 10 AS decade, count(*) FROM person GROUP BY {key}");
         same_plan(&sql, decades);
@@ -321,7 +321,7 @@ fn rows_group_by_any_expression() {
     // A column of the table comes before an output column of the same name.
     same_plan(
         "SELECT age / 10 AS age, count(*) FROM person GROUP BY age",
-        "MATCH (person:person) RETURN person.age / 10 AS age, count(*) AS count \
+        "MATCH (person:person) RETURN int8div(person.age, 10) AS age, count(*) AS count \
          GROUP BY person.age",
     );
     for key in ["0", "3"] {

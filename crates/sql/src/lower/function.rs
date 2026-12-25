@@ -488,7 +488,10 @@ fn given(result: PostgresResult) -> Option<ValueType> {
         PostgresResult::Integer => ColumnType::Int8,
         PostgresResult::Object => ColumnType::Object,
         PostgresResult::Objects => ColumnType::Objects,
-        PostgresResult::Integers | PostgresResult::Element | PostgresResult::Any => return None,
+        PostgresResult::Integers
+        | PostgresResult::Element
+        | PostgresResult::Quotient
+        | PostgresResult::Any => return None,
     };
     Some(column.value_type())
 }

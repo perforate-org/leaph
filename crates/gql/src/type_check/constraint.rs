@@ -6,6 +6,7 @@
 //! from validation and enables future cross-expression type propagation.
 
 use crate::ast::*;
+use crate::postgres::PostgresFunction;
 use crate::token::Span;
 use crate::types::LabelExpr;
 use std::collections::BTreeMap;
@@ -569,21 +570,32 @@ impl ConstraintSet {
         }
     }
 
+    /// As [`Self::collect_from_expr_constraints`], of `left op right`.
+    fn collect_from_arithmetic(
+        &mut self,
+        env: &TypeEnv<'_>,
+        left: &Expr,
+        op: BinaryOp,
+        right: &Expr,
+    ) {
+        self.collect_from_expr_constraints(env, left);
+        self.collect_from_expr_constraints(env, right);
+        self.record_operands(env, left, right);
+        let lt = self.alloc(infer_expr(env, left));
+        let rt = self.alloc(infer_expr(env, right));
+        self.add(TypedConstraint::Arithmetic {
+            op,
+            left: lt,
+            right: rt,
+            span: left.span,
+        });
+    }
+
     /// Recursively collect constraints from an expression tree.
     fn collect_from_expr_constraints(&mut self, env: &TypeEnv<'_>, expr: &Expr) {
         match &expr.kind {
             ExprKind::BinaryOp { op, left, right } => {
-                self.collect_from_expr_constraints(env, left);
-                self.collect_from_expr_constraints(env, right);
-                self.record_operands(env, left, right);
-                let lt = self.alloc(infer_expr(env, left));
-                let rt = self.alloc(infer_expr(env, right));
-                self.add(TypedConstraint::Arithmetic {
-                    op: *op,
-                    left: lt,
-                    right: rt,
-                    span: left.span,
-                });
+                self.collect_from_arithmetic(env, left, *op, right);
             }
             ExprKind::Compare { left, right, .. } => {
                 self.collect_from_expr_constraints(env, left);
@@ -616,6 +628,13 @@ impl ConstraintSet {
                 });
             }
             ExprKind::FunctionCall { name, args, .. } => {
+                if let ([name], [left, right]) = (name.parts.as_slice(), args.as_slice())
+                    && PostgresFunction::named(&name.to_ascii_lowercase())
+                        == Some(PostgresFunction::Quotient)
+                {
+                    self.collect_from_arithmetic(env, left, BinaryOp::Div, right);
+                    return;
+                }
                 for arg in args {
                     self.collect_from_expr_constraints(env, arg);
                 }

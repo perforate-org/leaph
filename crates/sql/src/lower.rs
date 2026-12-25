@@ -210,12 +210,19 @@ fn query_in(
         Some(selected.order_by(&query.order_by, scope)?)
     };
     let (limit, offset) = part_of(query)?;
-    let group_by = selected.group_by(&query.group_by, scope)?;
+    let mut group_by = selected.group_by(&query.group_by, scope)?;
     let having = query
         .having
         .as_ref()
         .map(|having| scope.expr(having))
         .transpose()?;
+    if having.is_some() && !selected.has_aggregate() {
+        // All rows are one group, though nothing may be reckoned of it.
+        let _whole = group_by.get_or_insert(GroupByClause {
+            span: Span::DUMMY,
+            items: Vec::new(),
+        });
+    }
     let grouped = Grouped {
         keys: group_by.as_ref().map_or(&[], |keys| keys.items.as_slice()),
         scope,
@@ -740,25 +747,19 @@ impl<'q> From<'q> {
         }
         let last = self.tables.len().checked_sub(1);
         if let Some(filter) = filter {
-            let Some(last) = last else {
-                return Err(SqlError::NoTable {
-                    name: String::from("WHERE"),
-                });
-            };
             let scope = Scope::nested(&self.tables, outer);
             for condition in conjuncts(filter) {
-                if condition.has_subquery() {
-                    placed
-                        .after
-                        .push(scope.lowering(filtering).condition(condition)?);
-                } else {
-                    let lowered = scope.expr(condition)?;
-                    if self.is_identity(&lowered) {
-                        continue;
-                    }
-                    let from = self.reads_through(condition, &lowered, last, outer)?;
-                    self.put(&mut placed, lowered, from);
+                let Some(last) = last.filter(|_| !condition.has_subquery()) else {
+                    let scope = scope.lowering(filtering);
+                    placed.after.push(scope.condition(condition)?);
+                    continue;
+                };
+                let lowered = scope.expr(condition)?;
+                if self.is_identity(&lowered) {
+                    continue;
                 }
+                let from = self.reads_through(condition, &lowered, last, outer)?;
+                self.put(&mut placed, lowered, from);
             }
         }
         if let Some(extra) = extra {
@@ -821,12 +822,7 @@ impl<'q> From<'q> {
         extra: Option<Extra<'_>>,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
         let filtering = Subqueries::new(nest);
-        let placed = match self.place(query.filter.as_ref(), nest.outer, &filtering, extra) {
-            Err(SqlError::NoTable { .. }) if self.tables.is_empty() => {
-                return Err(SqlError::unsupported(Construct::Clause, query.at));
-            }
-            other => other?,
-        };
+        let placed = self.place(query.filter.as_ref(), nest.outer, &filtering, extra)?;
         let bound: Vec<bool> = self
             .tables
             .iter()
