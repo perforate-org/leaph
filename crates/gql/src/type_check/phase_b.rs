@@ -29,7 +29,7 @@ pub fn type_check_phase_b(
         && let Some(ref body) = ta.body
     {
         let mut cset = constraint::ConstraintSet::new();
-        collect_constraints_from_block(&mut cset, &env, body);
+        collect_constraints_from_block(&mut cset, schema, body);
         cset.solve(&mut env);
     }
     env.warnings
@@ -64,12 +64,10 @@ fn parameter_constraints(
     program: &GqlProgram,
     schema: &dyn PropertySchema,
 ) -> constraint::ConstraintSet {
-    let mut env = TypeEnv::new(schema);
-    check_program(&mut env, program);
     let mut constraints = constraint::ConstraintSet::new();
     let transaction = program.transaction_activity.as_ref();
     if let Some(body) = transaction.and_then(|transaction| transaction.body.as_ref()) {
-        collect_constraints_from_block(&mut constraints, &env, body);
+        collect_constraints_from_block(&mut constraints, schema, body);
     }
     constraints
 }
@@ -227,15 +225,24 @@ pub(super) fn binding_kinds_from_env(env: &TypeEnv<'_>) -> BTreeMap<String, Bind
         .collect()
 }
 
+/// Collects the constraints of the statements of `block`, each of which sees what the one before it
+/// returns.
 fn collect_constraints_from_block(
     cset: &mut constraint::ConstraintSet,
-    env: &TypeEnv<'_>,
+    schema: &dyn PropertySchema,
     block: &StatementBlock,
 ) {
-    collect_constraints_from_statement(cset, env, &block.first);
+    let mut env = TypeEnv::new(schema);
+    let mut statement = &block.first;
     for next in &block.next {
-        collect_constraints_from_statement(cset, env, &next.statement);
+        check_statement(&mut env, statement);
+        collect_constraints_from_statement(cset, &env, statement);
+        let outputs = infer_statement_output_types(&env, statement);
+        env.replace_scope(scope_after_next(&outputs, next));
+        statement = &next.statement;
     }
+    check_statement(&mut env, statement);
+    collect_constraints_from_statement(cset, &env, statement);
 }
 
 fn collect_constraints_from_statement(

@@ -140,6 +140,9 @@ pub enum CatalogFunction {
     PartitionAncestors,
     /// `current_setting(name [, whether it may be missing])`
     Setting,
+    /// `set_config(name, value, whether for one transaction)`: the value. That it is set is for
+    /// whoever holds the connection to see to.
+    SetSetting,
 }
 
 /// Each function with its names, the first of which it is called by.
@@ -226,6 +229,7 @@ const CATALOG: &[(CatalogFunction, &[&str])] = &[
         &["pg_partition_ancestors"],
     ),
     (CatalogFunction::Setting, &["current_setting"]),
+    (CatalogFunction::SetSetting, &["set_config"]),
 ];
 
 /// What a function gives, but for NULL.
@@ -340,7 +344,8 @@ impl CatalogFunction {
             | Self::ColumnDescription
             | Self::EncodingName
             | Self::PrettySize
-            | Self::Setting => PostgresResult::Text,
+            | Self::Setting
+            | Self::SetSetting => PostgresResult::Text,
         }
     }
 }

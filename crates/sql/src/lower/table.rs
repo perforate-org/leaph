@@ -1221,10 +1221,14 @@ impl Table {
         self.declared().map(property_names).unwrap_or_default()
     }
 
-    /// Every column of this table: the implicit ones, then the declared ones in the schema's or
-    /// the `COLUMNS` order (`table.*`).
+    /// Every column of this table (`table.*`): the ends of an edge, then the declared ones in the
+    /// schema's or the `COLUMNS` order.
+    ///
+    /// An id that nobody declared is not among them, as `ctid` is not in PostgreSQL: whoever wants
+    /// it names it.
     pub(crate) fn all_columns(&self) -> Result<Vec<Column>, SqlError> {
-        let implicit = self.plain().map(Named::plain).map(|named| Column {
+        let ends = self.plain().filter(|column| *column != Implicit::Id);
+        let ends = ends.map(Named::plain).map(|named| Column {
             name: named.name.to_owned(),
             read: self.implicit_value(named),
             look: Look::PLAIN,
@@ -1252,7 +1256,7 @@ impl Table {
                         name,
                     }
                 });
-                Ok(implicit.chain(declared).collect())
+                Ok(ends.chain(declared).collect())
             }
         }
     }

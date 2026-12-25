@@ -11,7 +11,7 @@ use leaph_gql::token::Span;
 
 use super::expr::Scope;
 use super::table::Table;
-use super::{Selected, returning_items, variable};
+use super::{Heading, Selected, returning_items, variable};
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast as sql;
 
@@ -80,13 +80,11 @@ impl Returning {
 
     /// The `RETURN` that ends the change, if it returns anything, and what SQL calls each
     /// column.
-    pub(crate) fn into_result(self) -> (Option<ResultStatement>, Vec<String>) {
+    pub(crate) fn into_result(self) -> (Option<ResultStatement>, Vec<Heading>) {
         let Self::Columns(selected) = self else {
             return (None, Vec::new());
         };
-        let names = selected.names.into_iter().map(|heading| heading.name);
-        let names = names.collect();
-        (Some(returning_items(selected.items)), names)
+        (Some(returning_items(selected.items)), selected.names)
     }
 }
 

@@ -481,7 +481,7 @@ fn a_vector_is_counted_from_nothing() {
     same_system(
         "SELECT indkey, indkey[0], indkey[indnatts], array_upper(indkey, 1) FROM pg_index",
         "MATCH (pg_index:`pg_catalog.pg_index`) \
-         RETURN array_to_string(pg_index.indkey, ' ') AS indkey, \
+         RETURN pg_index.indkey AS indkey, \
          array_subscript(pg_index.indkey, 0 + 1) AS __c1, \
          array_subscript(pg_index.indkey, pg_index.indnatts + 1) AS __c2, \
          array_upper(pg_index.indkey, 1) - 1 AS array_upper",

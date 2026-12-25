@@ -8,9 +8,9 @@ use leaph_gql::token::Span;
 use leaph_gql::type_check::types::{is_numeric_vt, is_string_vt, is_temporal_vt};
 
 use super::function::{call, json, result, text, texts, type_given};
-use super::shown::Shown;
 use super::subquery::Subqueries;
 use super::table::{Column, Table};
+use crate::catalog::ColumnType;
 use crate::error::{Construct, SqlError};
 use crate::literal;
 use crate::syntax::ast as sql;
@@ -384,7 +384,7 @@ impl<'a> Scope<'a> {
         }
         let value = self.shown(sql).of(self.expr(sql)?);
         let is_written = self.is_text(other)
-            && self.shown(sql) == Shown::Plain
+            && !self.shown(sql).is_changed()
             && self.type_of(sql).is_some_and(|own| is_one(&own));
         Ok(if is_written {
             Expr::new(ExprKind::Cast {
@@ -479,6 +479,7 @@ impl<'a> Scope<'a> {
         match function.name.as_str() {
             "min" | "max" | "coalesce" => first(),
             "unnest" => entry(&first()?),
+            "generate_subscripts" => Some(ColumnType::Int4.value_type()),
             name => type_given(name),
         }
     }

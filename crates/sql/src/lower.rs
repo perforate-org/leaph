@@ -31,6 +31,7 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::for_each_immediate_child_expr;
 
 use self::expr::Scope;
+use self::function::text;
 use self::returning::Rows;
 use self::shown::{Look, Shown};
 use self::subquery::Subqueries;
@@ -41,21 +42,37 @@ use crate::schema::SchemaChange;
 use crate::syntax::ast as sql;
 use crate::{Lowered, Source};
 
+/// What a statement was lowered to.
+pub(crate) struct Stated {
+    /// It in GQL.
+    pub(crate) lowered: Lowered,
+    /// What SQL says of each column.
+    pub(crate) looks: Vec<Look>,
+}
+
+/// The names of `headings`, and what SQL says of them.
+fn told(headings: Vec<Heading>) -> (Vec<String>, Vec<Look>) {
+    let headings = headings.into_iter();
+    headings.map(|heading| (heading.name, heading.look)).unzip()
+}
+
 /// The GQL statement that means `statement`, which ends in `rows` when it changes a table. It is
 /// known to ask `source`, if it is.
 pub(crate) fn statement(
     statement: &sql::Statement,
     schema: &dyn PropertySchema,
     (rows, source): (Rows, Option<Source>),
-) -> Result<Lowered, SqlError> {
+) -> Result<Stated, SqlError> {
     let tally = Tally::of(source);
     if let sql::Statement::Query(query) = statement {
-        let (query, columns) = self::query(query, schema, &tally)?;
-        return Ok(Lowered::Gql {
+        let (query, headings) = self::query(query, schema, &tally)?;
+        let (columns, looks) = told(headings);
+        let lowered = Lowered::Gql {
             statement: Statement::Query(Box::new(query)),
             columns,
             source: tally.source(),
-        });
+        };
+        return Ok(Stated { lowered, looks });
     }
     tally.read(Source::Own)?;
     let (parts, returning) = match statement {
@@ -67,12 +84,14 @@ pub(crate) fn statement(
         | sql::Statement::AlterTable(_)
         | sql::Statement::DropTable(_) => return Err(SqlError::SchemaStatement),
     };
-    let (result, columns) = returning.into_result();
-    Ok(Lowered::Gql {
+    let (result, headings) = returning.into_result();
+    let (columns, looks) = told(headings);
+    let lowered = Lowered::Gql {
         statement: Statement::Query(Box::new(linear(parts, result))),
         columns,
         source: tally.source(),
-    })
+    };
+    Ok(Stated { lowered, looks })
 }
 
 /// The schema change `statement` makes, or `None` for a statement that reads or writes data.
@@ -125,20 +144,18 @@ fn query(
     query: &sql::Query,
     schema: &dyn PropertySchema,
     tally: &Tally,
-) -> Result<(CompositeQueryExpr, Vec<String>), SqlError> {
+) -> Result<(CompositeQueryExpr, Vec<Heading>), SqlError> {
     let nest = Nest {
         schema,
         tally,
         outer: None,
         naming: Naming::AsWritten,
     };
-    let (query, columns) = query_in(query, nest, Called::AsWritten)?;
-    let names = columns.into_iter().map(|column| column.name);
-    Ok((query, names.collect()))
+    query_in(query, nest, Called::AsWritten)
 }
 
 /// What SQL calls a column that a query returns.
-struct Heading {
+pub(crate) struct Heading {
     /// The name, which may be that of another.
     name: String,
     /// What is known of its values.
@@ -923,7 +940,13 @@ impl Selected {
     /// Makes of each item what SQL shows of it.
     fn show(&mut self) {
         for (item, heading) in self.items.iter_mut().zip(&mut self.names) {
-            let shown = std::mem::replace(&mut heading.look.shown, Shown::Plain);
+            let shown @ Shown::Object(_) = heading.look.shown else {
+                continue;
+            };
+            heading.look = Look {
+                shown: Shown::Plain,
+                value_type: Some(text()),
+            };
             item.expr = shown.of(item.expr.clone());
         }
     }

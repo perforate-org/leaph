@@ -1,6 +1,6 @@
 //! Statements about a session, and texts of several statements.
 
-use leaph_sql::{Access, Session, SqlError, split};
+use leaph_sql::{Access, Construct, Parsed, Session, SetTo, SqlError, split};
 
 fn read(sql: &str) -> Session {
     let read = Session::of(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
@@ -64,6 +64,15 @@ fn a_session_is_set() {
         ),
         ("SET NAMES 'UTF8'", set("client_encoding", "UTF8")),
         ("SET TIME ZONE 'UTC'", set("timezone", "UTC")),
+        (
+            "SET TIME ZONE INTERVAL '+00:00' HOUR TO MINUTE",
+            set("timezone", "<+00>-00"),
+        ),
+        (
+            "SET TIME ZONE INTERVAL '-09:30'",
+            set("timezone", "<-09:30>+09:30"),
+        ),
+        ("SET TIME ZONE INTERVAL '05'", set("timezone", "<+05>-05")),
         ("SET x = on", set("x", "on")),
     ] {
         assert_eq!(read(sql), expected, "{sql}");
@@ -150,4 +159,71 @@ fn a_text_of_several_statements_is_taken_apart() {
     assert_eq!(statements.last(), Some(&"COMMIT"));
     assert!(split("").unwrap().is_empty());
     assert!(split("SELECT 'a").is_err());
+}
+
+#[test]
+fn an_interval_of_a_zone_is_of_hours_and_minutes() {
+    for sql in [
+        "SET TIME ZONE INTERVAL 'an hour'",
+        "SET TIME ZONE INTERVAL '1:00'",
+        "SET TIME ZONE INTERVAL '01:00:00'",
+        "SET TIME ZONE INTERVAL '01:00' HOUR",
+        "SET TIME ZONE INTERVAL 1",
+    ] {
+        assert!(
+            matches!(Session::of(sql), Err(SqlError::Syntax { .. })),
+            "{sql}"
+        );
+    }
+}
+
+/// What `sql` sets, each as `name=value`.
+fn sets(sql: &str) -> Result<Vec<String>, SqlError> {
+    let parsed = Parsed::of(sql)?;
+    let said = parsed.sets().iter().map(|set| match &set.to {
+        SetTo::Text(text) => format!("{}={text}", set.name),
+        SetTo::Parameter(name) => format!("{}=${name}", set.name),
+        SetTo::First => set.name.clone(),
+        other => panic!("{other:?}"),
+    });
+    Ok(said.collect())
+}
+
+#[test]
+fn a_query_may_set_what_the_connection_is_set_to() {
+    for (sql, expected) in [
+        ("SELECT 1", &[][..]),
+        (
+            "SELECT current_setting('jit') AS cur, set_config('jit', 'off', false) AS new",
+            &["jit=off"],
+        ),
+        (
+            "SELECT pg_catalog.set_config('search_path', $1, false), SET_CONFIG('a.b', NULL, true)",
+            &["search_path=$1", "a.b"],
+        ),
+    ] {
+        assert_eq!(sets(sql).unwrap(), expected, "{sql}");
+    }
+    for sql in [
+        "SELECT set_config('jit', 'off')",
+        "SELECT set_config('jit', upper('off'), false)",
+        "SELECT set_config($1, 'off', false)",
+        "SELECT upper(set_config('jit', 'off', false))",
+        "SELECT set_config('jit', 'off', false) FROM person",
+        "SELECT set_config('jit', 'off', false) WHERE false",
+        "SELECT set_config('jit', 'off', false) LIMIT 0",
+        "SELECT 1 WHERE set_config('jit', 'off', false) = 'off'",
+        "SELECT set_config('jit', 'off', false), (SELECT set_config('jit', 'on', false))",
+        "UPDATE person SET name = set_config('jit', 'off', false)",
+    ] {
+        let error = sets(sql).unwrap_err();
+        let is_function = matches!(
+            error,
+            SqlError::Unsupported {
+                construct: Construct::Function,
+                ..
+            }
+        );
+        assert!(is_function, "{sql}: {error}");
+    }
 }

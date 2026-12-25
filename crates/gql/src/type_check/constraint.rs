@@ -301,15 +301,19 @@ impl ConstraintSet {
             .or_insert(ty);
     }
 
-    /// Collect constraints from a composite query expression.
+    /// Collect constraints from a composite query expression, where `env` has what is bound
+    /// around it.
     pub(crate) fn collect_from_composite_query(
         &mut self,
         env: &TypeEnv<'_>,
         cq: &CompositeQueryExpr,
     ) {
-        self.collect_from_linear_query(env, &cq.left);
-        for (_, lq) in &cq.rest {
-            self.collect_from_linear_query(env, lq);
+        let branches = cq.rest.iter().map(|(_, branch)| branch);
+        for branch in std::iter::once(&cq.left).chain(branches) {
+            // What a branch binds is seen in it alone.
+            let mut inner = env.fork();
+            super::check_linear_query(&mut inner, branch);
+            self.collect_from_linear_query(&inner, branch);
         }
     }
 
@@ -369,7 +373,8 @@ impl ConstraintSet {
                 }
             }
             SimpleQueryStatement::InlineProcedureCall(ipc) => {
-                self.collect_from_composite_query(env, &ipc.body);
+                let inner = super::inline_procedure_body_type_env(env, &ipc.scope);
+                self.collect_from_composite_query(&inner, &ipc.body);
             }
             SimpleQueryStatement::Focused {
                 body: Some(body), ..

@@ -122,6 +122,11 @@ impl Parser<'_> {
             String::from("client_encoding")
         } else if self.eat("time") {
             self.expect("zone")?;
+            if self.eat("interval") {
+                let value = Some(self.offset()?);
+                let name = String::from("timezone");
+                return Ok(Session::Set { name, value });
+            }
             String::from("timezone")
         } else {
             let name = self.setting()?;
@@ -132,6 +137,32 @@ impl Parser<'_> {
         };
         let value = self.values()?;
         Ok(Session::Set { name, value })
+    }
+
+    /// `'hours:minutes' [HOUR TO MINUTE]`, by which a zone is ahead of UTC, as PostgreSQL shows such
+    /// a zone: by its name, and by how far it is behind.
+    fn offset(&mut self) -> Result<String, SqlError> {
+        let Kind::Text(ahead) = self.kind(0).clone() else {
+            return Err(self.error("an interval"));
+        };
+        let (sign, back, bare) = match ahead.strip_prefix('-') {
+            Some(bare) => ("-", "+", bare),
+            None => ("+", "-", ahead.strip_prefix('+').unwrap_or(&ahead)),
+        };
+        let is_time = bare.split(':').count() <= 2
+            && bare
+                .split(':')
+                .all(|part| part.len() == 2 && part.bytes().all(|digit| digit.is_ascii_digit()));
+        if !is_time {
+            return Err(self.error("an interval of hours and minutes"));
+        }
+        self.bump();
+        if self.eat("hour") {
+            self.expect("to")?;
+            self.expect("minute")?;
+        }
+        let bare = bare.strip_suffix(":00").unwrap_or(bare);
+        Ok(format!("<{sign}{bare}>{back}{bare}"))
     }
 
     fn reset(&mut self) -> Result<Session, SqlError> {
