@@ -480,10 +480,12 @@ impl Encoder {
                 sub_plan: self.encode_ops(sub_plan)?,
             },
             PlanOp::Merge {
+                by,
                 matcher,
                 on_match,
                 on_create,
             } => PlanOpWire::Merge {
+                by: by.into(),
                 matcher: self.encode_ops(matcher)?,
                 on_match: self.encode_ops(on_match)?,
                 on_create: self.encode_ops(on_create)?,

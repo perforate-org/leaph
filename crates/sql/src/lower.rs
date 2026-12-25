@@ -9,6 +9,8 @@ mod expr;
 pub(crate) mod returning;
 mod subquery;
 mod table;
+#[cfg(feature = "cypher")]
+mod upsert;
 
 use std::cell::Cell;
 

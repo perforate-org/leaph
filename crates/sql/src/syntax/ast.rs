@@ -250,6 +250,9 @@ pub(crate) struct Insert {
     pub(crate) columns: Vec<Name>,
     /// What it adds.
     pub(crate) rows: InsertRows,
+    /// `ON CONFLICT`.
+    #[cfg(feature = "cypher")]
+    pub(crate) conflict: Option<OnConflict>,
     /// `RETURNING`: nothing without one.
     pub(crate) returning: Vec<SelectItem>,
 }
@@ -551,6 +554,33 @@ pub(crate) enum DerivedRows {
     Query(Box<Query>),
     /// `VALUES (…), …`
     Values(Vec<Vec<Expr>>),
+}
+
+/// `ON CONFLICT [(column)] DO …`
+#[cfg(feature = "cypher")]
+#[derive(Debug)]
+pub(crate) struct OnConflict {
+    /// Where it stands.
+    pub(crate) at: Location,
+    /// The unique column to go by.
+    pub(crate) key: Option<Name>,
+    /// What becomes of a row that conflicts.
+    pub(crate) action: ConflictAction,
+}
+
+/// What becomes of a row that conflicts.
+#[cfg(feature = "cypher")]
+#[derive(Debug)]
+pub(crate) enum ConflictAction {
+    /// `DO NOTHING`
+    Nothing,
+    /// `DO UPDATE SET column = value, … [WHERE …]`
+    Update {
+        /// Each column and the value it is set to.
+        assignments: Vec<(Name, Expr)>,
+        /// `WHERE`.
+        filter: Option<Expr>,
+    },
 }
 
 /// The rows that an `INSERT` adds.

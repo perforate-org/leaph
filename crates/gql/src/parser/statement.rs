@@ -1,8 +1,6 @@
 //! Statement-level parsers: program, composite query, linear query, and
 //! individual statement parsers (MATCH, INSERT, SET, REMOVE, DELETE, etc.).
 
-#[cfg(feature = "cypher")]
-use crate::ast::MergeStatement;
 use crate::ast::{
     BindingTypeAnnotation, CallProcedureStatement, CompositeQueryExpr, DeleteDetach,
     DeleteStatement, FilterStatement, ForOrdinality, ForStatement, GqlProgram, InlineProcedureCall,
@@ -13,6 +11,8 @@ use crate::ast::{
     SimpleQueryStatement, Statement, StatementBlock, TransactionActivity, TransactionEnd,
     TypedPrefix,
 };
+#[cfg(feature = "cypher")]
+use crate::ast::{ConflictAction, InsertConflict, MergeBy, MergeStatement};
 #[cfg(feature = "gleaph")]
 use crate::ast::{
     ExplainAuthorizationStatement, Expr, ExprKind, FusionWeights, GrantChain, GrantChainDirection,
@@ -855,9 +855,14 @@ impl Parser<'_> {
 
         // Inline data modification inside a linear query.
         if self.at_keyword("INSERT") {
-            return Ok(Some(SimpleQueryStatement::Insert(
-                self.parse_insert_statement()?,
-            )));
+            let insert = self.parse_insert_statement()?;
+            #[cfg(feature = "cypher")]
+            if self.at_keyword("ON") && self.at_keyword_ahead(1, "CONFLICT") {
+                return Ok(Some(SimpleQueryStatement::Merge(
+                    self.parse_insert_conflict(insert)?,
+                )));
+            }
+            return Ok(Some(SimpleQueryStatement::Insert(insert)));
         }
         if self.at_keyword("SET") {
             return Ok(Some(SimpleQueryStatement::Set(self.parse_set_statement()?)));
@@ -1628,9 +1633,56 @@ impl Parser<'_> {
         }
         Ok(MergeStatement {
             span: self.span_since(start),
+            by: MergeBy::Pattern,
             pattern,
             on_match,
             on_create,
+        })
+    }
+
+    /// Parses `ON CONFLICT [(<property name>)] DO {NOTHING | UPDATE SET … [WHERE …]}` after
+    /// `insert`, which is of one path pattern then.
+    #[cfg(feature = "cypher")]
+    fn parse_insert_conflict(
+        &mut self,
+        insert: InsertStatement,
+    ) -> Result<MergeStatement, GqlError> {
+        self.expect_keyword("ON")?;
+        let Ok([pattern]) = <[_; 1]>::try_from(insert.patterns) else {
+            return Err(self.expected("one pattern before 'ON CONFLICT'"));
+        };
+        if insert.graph_name.is_some() {
+            return Err(self.expected("no graph name before 'ON CONFLICT'"));
+        }
+        self.expect_keyword("CONFLICT")?;
+        let key = if self.eat_token(&Token::LParen) {
+            let key = self.expect_ident()?;
+            self.expect_token(&Token::RParen)?;
+            Some(key)
+        } else {
+            None
+        };
+        self.expect_keyword("DO")?;
+        let mut on_match = Vec::new();
+        let action = if self.eat_keyword("NOTHING") {
+            ConflictAction::Nothing
+        } else {
+            self.expect_keyword("UPDATE")?;
+            self.expect_keyword("SET")?;
+            on_match = self.comma_list(Self::parse_set_item)?;
+            let filter = if self.eat_keyword("WHERE") {
+                Some(self.parse_expr()?)
+            } else {
+                None
+            };
+            ConflictAction::Update { filter }
+        };
+        Ok(MergeStatement {
+            span: insert.span.merge(self.span_since(self.save())),
+            by: MergeBy::Conflict(InsertConflict { key, action }),
+            pattern,
+            on_match,
+            on_create: Vec::new(),
         })
     }
 

@@ -63,6 +63,14 @@ pub enum SqlError {
         /// How many it names.
         names: usize,
     },
+    /// An `ON CONFLICT` that goes by a column that rows may share a value of.
+    #[error("there is no unique constraint on the column {column} of {table}")]
+    NotUnique {
+        /// The table.
+        table: String,
+        /// The column.
+        column: String,
+    },
     /// An `INSERT` row with a different number of values than columns.
     #[error("INSERT has {columns} columns but a row has {values} values")]
     InsertArity {

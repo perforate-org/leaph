@@ -1483,6 +1483,38 @@ fn a_merge_may_have_either_action_or_none() {
     }
 }
 
+#[cfg(feature = "cypher")]
+#[test]
+fn an_insert_on_conflict_is_of_one_new_node_and_updates_that() {
+    for text in [
+        "INSERT (:Person {id: 1}) ON CONFLICT DO NOTHING",
+        "INSERT (:Person {id: 1}) ON CONFLICT (id) DO NOTHING RETURN 1 AS one",
+        "INSERT (n:Person {id: 1}) ON CONFLICT (id) DO UPDATE SET n.x = 1, n:Old WHERE n.x < 1",
+        "FOR x IN [1, 2] INSERT (n:Person {id: x}) ON CONFLICT (id) DO UPDATE SET n.x = x",
+    ] {
+        parse_and_validate(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+    }
+    for text in [
+        "INSERT (:Person {id: 1})-[:KNOWS]->(:Person {id: 2}) ON CONFLICT DO NOTHING",
+        "INSERT ({id: 1}) ON CONFLICT DO NOTHING",
+        "MATCH (n) INSERT (n) ON CONFLICT DO NOTHING",
+        "MATCH (n) INSERT (n:Person) ON CONFLICT DO NOTHING",
+        "INSERT (n:Person {id: 1}) ON CONFLICT DO UPDATE SET n.x = 1",
+        "INSERT (n:Person {id: 1}) ON CONFLICT (id) DO UPDATE SET n.x = 1 WHERE m.x < 1",
+        "MATCH (m) INSERT (n:Person {id: 1}) ON CONFLICT (id) DO UPDATE SET m.x = 1",
+    ] {
+        assert!(parse_and_validate(text).is_err(), "{text}");
+    }
+    for text in [
+        "INSERT (:Person {id: 1}), (:Person {id: 2}) ON CONFLICT DO NOTHING",
+        "INSERT INTO g (:Person {id: 1}) ON CONFLICT DO NOTHING",
+        "INSERT (n:Person {id: 1}) ON CONFLICT (id) DO SET n.x = 1",
+        "INSERT (n:Person {id: 1}) ON CONFLICT (id, x) DO NOTHING",
+    ] {
+        assert!(parser::parse(text).is_err(), "{text}");
+    }
+}
+
 // ── RETURN with LIMIT and OFFSET ──
 
 #[test]

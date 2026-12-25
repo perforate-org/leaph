@@ -943,6 +943,10 @@ fn check_merge(env: &mut TypeEnv<'_>, merge: &MergeStatement) {
     check_insert_path(env, &merge.pattern);
     check_set_items(env, &merge.on_match);
     check_set_items(env, &merge.on_create);
+    if let Some(filter) = merge.filter() {
+        check_boolean_context(env, filter);
+        check_expr_constraints(env, filter);
+    }
 }
 
 fn check_set_items(env: &mut TypeEnv<'_>, items: &[SetItem]) {

@@ -34,6 +34,11 @@ impl PropertySchema for People {
         }
     }
 
+    fn node_unique_properties(&self, label: &str) -> Vec<String> {
+        let unique = ["name", "email"].into_iter().filter(|_| label == "person");
+        unique.map(str::to_owned).collect()
+    }
+
     fn node_labels(&self) -> Vec<String> {
         vec!["person".to_owned()]
     }
@@ -1609,4 +1614,81 @@ fn insert_adds_the_rows_of_a_query() {
     assert!(matches!(few, Err(SqlError::InsertArity { .. })), "{few:?}");
     let with = "INSERT INTO person (name) WITH q AS (SELECT 1) SELECT 1";
     assert!(leaph_sql::to_gql(with, &People).is_err(), "WITH");
+}
+
+#[cfg(feature = "cypher")]
+#[test]
+fn a_row_that_may_be_there_is_gone_by_a_unique_column() {
+    same_plan(
+        "INSERT INTO person (email, name) VALUES ('a@x', 'Ann') ON CONFLICT (email) DO NOTHING",
+        "INSERT (person:person {email: 'a@x', name: 'Ann'}) ON CONFLICT (email) DO NOTHING",
+    );
+    same_plan(
+        "INSERT INTO person (email) VALUES ('a@x') ON CONFLICT DO NOTHING RETURNING email",
+        "INSERT (person:person {email: 'a@x'}) ON CONFLICT DO NOTHING \
+         RETURN person.email AS email",
+    );
+    same_plan(
+        "INSERT INTO person AS p (name, age) VALUES ('Ann', 31) ON CONFLICT (name) \
+         DO UPDATE SET age = excluded.age + p.age, city = 'Oslo' WHERE p.age < EXCLUDED.age \
+         RETURNING age",
+        "INSERT (p:person {name: 'Ann', age: 31}) ON CONFLICT (name) \
+         DO UPDATE SET p.age = 31 + p.age, p.city = 'Oslo' WHERE p.age < 31 RETURN p.age AS age",
+    );
+    same_plan(
+        "INSERT INTO person (name, age) VALUES ($1, 1), ('Bob', $2) ON CONFLICT (name) \
+         DO UPDATE SET age = excluded.age",
+        "FOR __row IN [{name: CAST($1 AS STRING), age: 1}, {name: 'Bob', age: CAST($2 AS INT64)}] \
+         INSERT (person:person {name: __row.name, age: __row.age}) ON CONFLICT (name) \
+         DO UPDATE SET person.age = __row.age",
+    );
+    same_plan(
+        "INSERT INTO person (name) SELECT q.city FROM person q ON CONFLICT (name) DO NOTHING",
+        "CALL { MATCH (__t0_q:person) RETURN __t0_q.city AS __d0_0 } \
+         INSERT (person:person {name: __d0_0}) ON CONFLICT (name) DO NOTHING",
+    );
+}
+
+#[cfg(feature = "cypher")]
+#[test]
+fn conflicts_that_no_column_tells_of_are_refused() {
+    let refused = |sql: &str| leaph_sql::plan(sql, &People, None).unwrap_err();
+    let insert = "INSERT INTO person (name, age) VALUES ('Ann', 1) ON CONFLICT";
+    for rest in [
+        "(name, age) DO NOTHING",
+        "ON CONSTRAINT person_pkey DO NOTHING",
+        "(name) WHERE age > 1 DO NOTHING",
+        "DO UPDATE SET age = 2",
+        "(name) DO UPDATE SET (age) = (2)",
+    ] {
+        let err = refused(&format!("{insert} {rest}"));
+        let is_clause = matches!(&err, SqlError::Unsupported { construct, .. }
+            if *construct == Construct::Clause);
+        assert!(is_clause, "{rest}: {err}");
+    }
+    for sql in [
+        "INSERT INTO person (_id, name) VALUES ($a, 'Ann') ON CONFLICT (name) DO NOTHING",
+        "INSERT INTO person (name, age) VALUES ('Ann', DEFAULT), ('Bob', 1) \
+         ON CONFLICT (name) DO NOTHING",
+    ] {
+        let err = refused(sql);
+        assert!(matches!(err, SqlError::Unsupported { .. }), "{sql}: {err}");
+    }
+    let edge = "INSERT INTO lives_in (src, dst) VALUES ('Ann', 'Oslo') ON CONFLICT DO NOTHING";
+    let err = leaph_sql::plan(edge, &Places, None).unwrap_err();
+    assert!(matches!(err, SqlError::Unsupported { .. }), "{err}");
+    for (rest, why) in [
+        ("(age) DO NOTHING", "no unique constraint on the column age"),
+        ("(size) DO NOTHING", "no column"),
+        ("(name) DO UPDATE SET age = 1, age = 2", "age"),
+        ("(name) DO UPDATE SET age = excluded.email", "email"),
+        ("(name) DO UPDATE SET age = age + 1", "ambiguous"),
+        (
+            "(name) DO UPDATE SET age = 1 RETURNING excluded.age",
+            "excluded",
+        ),
+    ] {
+        let err = refused(&format!("{insert} {rest}")).to_string();
+        assert!(err.contains(why), "{rest}: {err}");
+    }
 }

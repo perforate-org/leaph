@@ -24,6 +24,8 @@ use super::ast::{
     InsertRows, Join, JoinKind, Name, Negation, Operator, OrderKey, Quantity, Query, SelectItem,
     Statement, TableRef, TableSource, Update,
 };
+#[cfg(feature = "cypher")]
+use super::ast::{ConflictAction, OnConflict};
 use super::lexer::{self, Kind, Symbol, Token};
 use crate::error::{Construct, Location, SqlError};
 use crate::literal;
@@ -1169,10 +1171,14 @@ impl Parser<'_> {
                 is_given.then(|| parser.expr()).transpose()
             })?)
         };
+        #[cfg(feature = "cypher")]
+        let conflict = self.is_word(0, "on").then(|| self.conflict()).transpose()?;
         Ok(Insert {
             table,
             columns,
             rows,
+            #[cfg(feature = "cypher")]
+            conflict,
             returning: self.returning()?,
         })
     }
@@ -1182,17 +1188,7 @@ impl Parser<'_> {
         self.expect("update")?;
         let table = self.table_ref()?;
         self.expect("set")?;
-        let assignments = self.list(|parser| {
-            if parser.is_symbol(Symbol::Open) {
-                return Err(parser.unsupported(Construct::Clause));
-            }
-            let column = parser.catalog_name()?;
-            if parser.is_symbol(Symbol::Dot) {
-                return Err(parser.unsupported(Construct::Clause));
-            }
-            parser.expect_symbol(Symbol::Eq, "=")?;
-            Ok((column, parser.expr()?))
-        })?;
+        let assignments = self.list(Self::assignment)?;
         let filter = self.eat("where").then(|| self.expr()).transpose()?;
         Ok(Update {
             table,
@@ -1200,6 +1196,49 @@ impl Parser<'_> {
             filter,
             returning: self.returning()?,
         })
+    }
+
+    /// `column = value`
+    fn assignment(&mut self) -> Result<(Name, Expr), SqlError> {
+        if self.is_symbol(Symbol::Open) {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        let column = self.catalog_name()?;
+        if self.is_symbol(Symbol::Dot) {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        self.expect_symbol(Symbol::Eq, "=")?;
+        Ok((column, self.expr()?))
+    }
+
+    /// `ON CONFLICT [(column)] DO {NOTHING | UPDATE SET column = value, … [WHERE …]}`. A
+    /// constraint by its name, more than one column and a condition on them are not supported.
+    #[cfg(feature = "cypher")]
+    fn conflict(&mut self) -> Result<OnConflict, SqlError> {
+        let at = self.at();
+        self.expect("on")?;
+        self.expect("conflict")?;
+        let mut key = None;
+        if self.eat_symbol(Symbol::Open) {
+            key = Some(self.catalog_name()?);
+            if !self.eat_symbol(Symbol::Close) {
+                return Err(self.unsupported(Construct::Clause));
+            }
+        }
+        if !self.eat("do") {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        let action = if self.eat("nothing") {
+            ConflictAction::Nothing
+        } else {
+            self.expect("update")?;
+            self.expect("set")?;
+            ConflictAction::Update {
+                assignments: self.list(Self::assignment)?,
+                filter: self.eat("where").then(|| self.expr()).transpose()?,
+            }
+        };
+        Ok(OnConflict { at, key, action })
     }
 
     /// `RETURNING item, …`, if it comes next.

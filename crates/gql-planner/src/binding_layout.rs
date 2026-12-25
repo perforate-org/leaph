@@ -200,6 +200,7 @@ fn register_op_bindings(op: &PlanOp, layout: &mut BindingLayout) {
             matcher,
             on_match,
             on_create,
+            ..
         } => {
             register_subplan_bindings(matcher, layout);
             register_subplan_bindings(on_match, layout);

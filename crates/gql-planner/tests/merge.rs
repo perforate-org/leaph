@@ -7,10 +7,14 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
-use leaph_gql::ast::StatementBlock;
+use leaph_gql::Value;
+use leaph_gql::ast::{Expr, ExprKind, StatementBlock, ValueType};
 use leaph_gql::parser::{parse, parse_cypher};
+use leaph_gql::type_check::PropertySchema;
+use leaph_gql_planner::plan::PhysicalPlan;
 use leaph_gql_planner::stats::TableStats;
-use leaph_gql_planner::{build_block_plan, explain_plan};
+use leaph_gql_planner::wire::{physical_plan_from_wire, physical_plan_to_wire};
+use leaph_gql_planner::{build_block_plan, build_block_plan_with_schema, explain_plan};
 
 fn block(program: leaph_gql::ast::GqlProgram) -> StatementBlock {
     program.transaction_activity.unwrap().body.unwrap()
@@ -104,4 +108,86 @@ fn a_result_without_bindings_is_refused() {
     let query = block(parse("MATCH (n) RETURN NO BINDINGS").unwrap());
     let error = build_block_plan(&query, None).unwrap_err().to_string();
     assert!(error.contains("RETURN NO BINDINGS"), "{error}");
+}
+
+/// Its labels have the unique properties `id` and `email`, and `id` is 7 unless it is given.
+struct People;
+
+impl PropertySchema for People {
+    fn node_property_types(&self, _labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+
+    fn node_property_defaults(&self, labels: &[String]) -> Vec<(String, Expr)> {
+        let seven = Expr::new(ExprKind::Literal(Value::Int64(7)));
+        let is_kept = labels.iter().any(|label| label == "Kept");
+        is_kept
+            .then(|| ("id".to_owned(), seven))
+            .into_iter()
+            .collect()
+    }
+
+    fn node_unique_properties(&self, _label: &str) -> Vec<String> {
+        ["id", "email"].map(str::to_owned).into()
+    }
+
+    fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+}
+
+fn of_people(query: &str) -> Result<Vec<String>, String> {
+    let block = block(parse(query).unwrap());
+    let plan = build_block_plan_with_schema(&block, None, &People);
+    let plan = plan.map_err(|error| error.to_string())?;
+    let wire = physical_plan_to_wire(&plan).unwrap();
+    let back = physical_plan_from_wire(&wire).unwrap();
+    assert_eq!(steps(&back), steps(&plan), "{query}");
+    Ok(steps(&plan))
+}
+
+fn steps(plan: &PhysicalPlan) -> Vec<String> {
+    let plan = explain_plan(plan);
+    let steps = plan.lines().filter(|line| line.starts_with("  "));
+    steps.map(|line| line.trim().to_owned()).collect()
+}
+
+#[test]
+fn an_insert_on_conflict_goes_by_what_no_two_share() {
+    let by_id = "NodeScan(p, label=P) -> PropertyFilter(stage=0, 1 predicate)";
+    let steps = |query: &str| of_people(query).unwrap();
+    let one = steps(
+        "INSERT (p:P {id: 1, x: 2}) ON CONFLICT (id) DO UPDATE SET p.x = 3 WHERE p.x < 3 \
+         RETURN p.x",
+    );
+    assert_eq!(
+        one[0],
+        format!(
+            "1. Insert on conflict of (id) Update [{by_id}] \
+             OnMatch [Filter(p.x < Int64(3)) -> SetProperties(1 item)] \
+             OnCreate [InsertVertex(p, labels=[P], 2 props)]"
+        )
+    );
+    // Each unique property that has a value is looked for.
+    let all = steps("INSERT (p:P {x: 2, id: 1, email: 'a'}) ON CONFLICT DO NOTHING RETURN p");
+    assert!(all[0].starts_with("1. OptionalMatch"), "{all:?}");
+    assert!(
+        all[1].starts_with("2. Filter(__conflict0_1 IS NULL"),
+        "{all:?}"
+    );
+    assert!(
+        all[2].starts_with("3. Insert on conflict of (id, email) Skip"),
+        "{all:?}"
+    );
+    assert_eq!(all.len(), 4, "{all:?}");
+    // A default is a value, and without any there is nothing to look for.
+    let kept = steps("INSERT (p:Kept) ON CONFLICT DO NOTHING RETURN p");
+    assert!(
+        kept[0].starts_with("1. Insert on conflict of (id) Skip"),
+        "{kept:?}"
+    );
+    let plain = steps("INSERT (p:P {x: 1}) ON CONFLICT DO NOTHING RETURN p.x");
+    assert_eq!(plain, steps("INSERT (p:P {x: 1}) RETURN p.x"));
+    let error = of_people("INSERT (p:P {x: 1}) ON CONFLICT (x) DO NOTHING").unwrap_err();
+    assert!(error.contains("`x` is none"), "{error}");
 }

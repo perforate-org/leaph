@@ -1,7 +1,7 @@
 use leaph_gql::ast::{AggregateFunc, CmpOp, SetOp};
 use leaph_gql::types::EdgeDirection;
 
-use crate::plan::KeyOrder;
+use crate::plan::{KeyOrder, MergeBy, OnConflict};
 
 use super::PhysicalPlanWire;
 
@@ -201,6 +201,7 @@ pub enum PlanOpWire {
         sub_plan: Vec<PlanOpWire>,
     },
     Merge {
+        by: MergeByWire,
         #[rkyv(omit_bounds)]
         matcher: Vec<PlanOpWire>,
         #[rkyv(omit_bounds)]
@@ -353,6 +354,42 @@ impl From<PropertyMapWriteWire> for leaph_gql::ast::PropertyMapWrite {
         match write {
             PropertyMapWriteWire::Replace => Self::Replace,
             PropertyMapWriteWire::Merge => Self::Merge,
+        }
+    }
+}
+
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub enum MergeByWire {
+    Pattern,
+    Skip(Vec<String>),
+    Update(Vec<String>),
+}
+
+impl From<&MergeBy> for MergeByWire {
+    fn from(by: &MergeBy) -> Self {
+        match by {
+            MergeBy::Pattern => Self::Pattern,
+            MergeBy::Keys { keys, met } => {
+                let keys = keys.iter().map(ToString::to_string).collect();
+                match met {
+                    OnConflict::Skip => Self::Skip(keys),
+                    OnConflict::Update => Self::Update(keys),
+                }
+            }
+        }
+    }
+}
+
+impl From<&MergeByWire> for MergeBy {
+    fn from(by: &MergeByWire) -> Self {
+        let (keys, met) = match by {
+            MergeByWire::Pattern => return Self::Pattern,
+            MergeByWire::Skip(keys) => (keys, OnConflict::Skip),
+            MergeByWire::Update(keys) => (keys, OnConflict::Update),
+        };
+        Self::Keys {
+            keys: keys.iter().map(|key| key.as_str().into()).collect(),
+            met,
         }
     }
 }

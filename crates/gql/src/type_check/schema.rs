@@ -43,6 +43,12 @@ pub trait PropertySchema {
         None
     }
 
+    /// The properties that no two vertices with `label` share a value of: those that `INSERT …
+    /// ON CONFLICT` can go by. The default knows the primary key alone.
+    fn node_unique_properties(&self, label: &str) -> Vec<String> {
+        self.node_key(label).into_iter().collect()
+    }
+
     /// Every edge label the graph type declares.
     ///
     /// The SQL front end reads a table name that names one of these as an edge table. The

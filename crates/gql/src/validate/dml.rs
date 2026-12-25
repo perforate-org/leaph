@@ -68,6 +68,9 @@ pub(super) fn validate_merge(
     graph_scope: &RapidHashSet<String>,
 ) -> VResult {
     let incoming = scope.clone();
+    if let MergeBy::Conflict(conflict) = &merge.by {
+        validate_conflict(merge, conflict, &incoming)?;
+    }
     for element in &merge.pattern.elements {
         match element {
             InsertElement::Node(node) => {
@@ -91,6 +94,38 @@ pub(super) fn validate_merge(
         if !items.is_empty() {
             validate_set_vars(items, scope, graph_scope)?;
         }
+    }
+    merge
+        .filter()
+        .map_or(Ok(()), |filter| validate_expr(filter, scope, graph_scope))
+}
+
+/// Validates what `merge`, an `INSERT … ON CONFLICT`, inserts, where `incoming` is bound: one new
+/// node with a label. What it updates is that node.
+#[cfg(feature = "cypher")]
+fn validate_conflict(
+    merge: &MergeStatement,
+    conflict: &InsertConflict,
+    incoming: &RapidHashSet<String>,
+) -> VResult {
+    let [InsertElement::Node(node)] = merge.pattern.elements.as_slice() else {
+        return Err(verr("INSERT … ON CONFLICT inserts one node"));
+    };
+    let is_new = |variable: &String| !incoming.contains(variable);
+    if node.labels.is_empty() || !node.variable.as_ref().is_none_or(is_new) {
+        return Err(verr("INSERT … ON CONFLICT inserts a new node with a label"));
+    }
+    if matches!(conflict.action, ConflictAction::Update { .. }) && conflict.key.is_none() {
+        return Err(verr("ON CONFLICT DO UPDATE goes by one property"));
+    }
+    let is_of_node = |item: &SetItem| {
+        let (SetItem::Property { variable, .. }
+        | SetItem::AllProperties { variable, .. }
+        | SetItem::Label { variable, .. }) = item;
+        node.variable.as_ref() == Some(variable)
+    };
+    if !merge.on_match.iter().all(is_of_node) {
+        return Err(verr("ON CONFLICT DO UPDATE sets the node that is there"));
     }
     Ok(())
 }
