@@ -4,15 +4,19 @@
 //! OFFSET … LIMIT …`, with every returned column named the way SQL names it.
 
 mod ddl;
+mod derived;
+mod distinct;
 mod dml;
 mod expr;
+mod function;
 pub(crate) mod returning;
+mod shown;
 mod subquery;
+mod system;
 mod table;
+mod tally;
 #[cfg(feature = "cypher")]
 mod upsert;
-
-use std::cell::Cell;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
@@ -28,34 +32,47 @@ use leaph_gql_planner::for_each_immediate_child_expr;
 
 use self::expr::Scope;
 use self::returning::Rows;
+use self::shown::Shown;
 use self::subquery::Subqueries;
 use self::table::{Naming, Presence, Table, Vertex};
+use self::tally::Tally;
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::SchemaChange;
 use crate::syntax::ast as sql;
+use crate::{Lowered, Source};
 
-/// The GQL statement that means `statement`, which ends in `rows` when it changes a table, and
-/// what SQL calls each column it returns.
+/// The GQL statement that means `statement`, which ends in `rows` when it changes a table. It is
+/// known to ask `source`, if it is.
 pub(crate) fn statement(
     statement: &sql::Statement,
     schema: &dyn PropertySchema,
-    rows: Rows,
-) -> Result<(Statement, Vec<String>), SqlError> {
+    (rows, source): (Rows, Option<Source>),
+) -> Result<Lowered, SqlError> {
+    let tally = Tally::of(source);
+    if let sql::Statement::Query(query) = statement {
+        let (query, columns) = self::query(query, schema, &tally)?;
+        return Ok(Lowered::Gql {
+            statement: Statement::Query(Box::new(query)),
+            columns,
+            source: tally.source(),
+        });
+    }
+    tally.read(Source::Own)?;
     let (parts, returning) = match statement {
-        sql::Statement::Query(query) => {
-            let (query, columns) = self::query(query, schema)?;
-            return Ok((Statement::Query(Box::new(query)), columns));
-        }
-        sql::Statement::Insert(insert) => dml::insert(insert, schema, rows)?,
+        sql::Statement::Insert(insert) => dml::insert(insert, (schema, &tally), rows)?,
         sql::Statement::Update(update) => dml::update(update, schema, rows)?,
         sql::Statement::Delete(delete) => dml::delete(delete, schema, rows)?,
-        sql::Statement::CreateTable(_)
+        sql::Statement::Query(_)
+        | sql::Statement::CreateTable(_)
         | sql::Statement::AlterTable(_)
         | sql::Statement::DropTable(_) => return Err(SqlError::SchemaStatement),
     };
     let (result, columns) = returning.into_result();
-    let change = Statement::Query(Box::new(linear(parts, result)));
-    Ok((change, columns))
+    Ok(Lowered::Gql {
+        statement: Statement::Query(Box::new(linear(parts, result))),
+        columns,
+        source: tally.source(),
+    })
 }
 
 /// The schema change `statement` makes, or `None` for a statement that reads or writes data.
@@ -94,8 +111,8 @@ fn linear(parts: Vec<SimpleQueryStatement>, result: Option<ResultStatement>) -> 
 struct Nest<'a> {
     /// The schema the tables are read with.
     schema: &'a dyn PropertySchema,
-    /// The number the next subquery of the statement takes.
-    next: &'a Cell<usize>,
+    /// What is counted of the whole statement.
+    tally: &'a Tally,
     /// The scope of the query this one is a subquery of.
     outer: Option<&'a Scope<'a>>,
     /// The variables this query's tables bind.
@@ -107,15 +124,25 @@ struct Nest<'a> {
 fn query(
     query: &sql::Query,
     schema: &dyn PropertySchema,
+    tally: &Tally,
 ) -> Result<(CompositeQueryExpr, Vec<String>), SqlError> {
-    let next = Cell::new(0);
     let nest = Nest {
         schema,
-        next: &next,
+        tally,
         outer: None,
         naming: Naming::AsWritten,
     };
-    query_in(query, nest, Called::AsWritten)
+    let (query, columns) = query_in(query, nest, Called::AsWritten)?;
+    let names = columns.into_iter().map(|column| column.name);
+    Ok((query, names.collect()))
+}
+
+/// What SQL calls a column that a query returns.
+struct Heading {
+    /// The name, which may be that of another.
+    name: String,
+    /// How SQL shows its values.
+    shown: Shown,
 }
 
 /// The variables that the columns of a query are bound to where it is called.
@@ -133,47 +160,30 @@ fn query_in(
     query: &sql::Query,
     nest: Nest<'_>,
     called: Called,
-) -> Result<(CompositeQueryExpr, Vec<String>), SqlError> {
+) -> Result<(CompositeQueryExpr, Vec<Heading>), SqlError> {
+    if query.items.is_empty() {
+        return Err(SqlError::unsupported(Construct::Clause, query.at));
+    }
     let from = From::lower(query, nest)?;
     let scope = Scope::nested(&from.tables, nest.outer);
-    let selecting = Subqueries::new(nest.schema, nest.next);
+    let selecting = Subqueries::selecting(nest.schema, nest.tally);
     let mut selected = Selected::lower(&query.items, scope.lowering(&selecting))?;
+    let is_shown = matches!(called, Called::AsWritten);
     match called {
         Called::AsWritten => {}
-        Called::Single(name) => selected.name_single(name, query.at)?,
+        Called::Single(name) => selected.name_single(&name, query.at)?,
         Called::Numbered(prefix) => {
             for (index, item) in selected.items.iter_mut().enumerate() {
                 item.alias = Some(format!("{prefix}{index}"));
             }
         }
     }
-    let order_by = if query.order_by.is_empty() {
+    let mut order_by = if query.order_by.is_empty() {
         None
     } else {
         Some(selected.order_by(&query.order_by, scope)?)
     };
-    let constant = Scope::new(&[]);
-    let limit = query
-        .limit
-        .as_ref()
-        .map(|count| {
-            Ok::<_, SqlError>(LimitClause {
-                span: Span::DUMMY,
-                count: constant.expr(count)?,
-            })
-        })
-        .transpose()?;
-    let offset = query
-        .offset
-        .as_ref()
-        .map(|count| {
-            Ok::<_, SqlError>(OffsetClause {
-                span: Span::DUMMY,
-                skip_keyword: false,
-                count: constant.expr(count)?,
-            })
-        })
-        .transpose()?;
+    let (limit, offset) = part_of(query)?;
     let group_by = selected.group_by(&query.group_by, scope)?;
     let having = query
         .having
@@ -185,6 +195,9 @@ fn query_in(
         scope,
     };
     if group_by.is_some() || having.is_some() || selected.has_aggregate() {
+        if selecting.has_rows() || !query.distinct_on.is_empty() {
+            return Err(SqlError::unsupported(Construct::Function, query.at));
+        }
         let returned = selected.items.iter().map(|item| &item.expr);
         let sorted = order_by.iter().flat_map(|order| &order.items);
         let sorted = sorted.map(|key| &key.expr).filter(|key| {
@@ -199,7 +212,21 @@ fn query_in(
             .chain(sorted)
             .try_for_each(|expr| grouped.check(expr))?;
     }
-    let parts = from.into_parts(query, nest, selecting.into_calls(), None)?;
+    let keys = query.distinct_on.iter().map(|key| selected.key(key, scope));
+    let keys = keys.collect::<Result<Vec<_>, _>>()?;
+    let mut parts = from.into_parts(query, nest, selecting.into_calls(), None)?;
+    if !keys.is_empty() {
+        let read = (selected.items.as_mut_slice(), order_by.as_mut());
+        parts = vec![distinct::first_of_each(
+            parts,
+            keys,
+            read,
+            nest.tally.take(),
+        )];
+    }
+    if is_shown {
+        selected.show();
+    }
     let body = ReturnBody::Items {
         items: selected.items,
         group_by,
@@ -219,83 +246,23 @@ fn query_in(
     Ok((query, selected.names))
 }
 
-/// The table of the `rows` that `table` derives, the first of whose columns are called `columns`.
-/// It reads no other table of its `FROM`.
-fn derived(
-    table: &sql::TableRef,
-    (rows, columns): (&sql::DerivedRows, &[sql::Name]),
-    nest: Nest<'_>,
-) -> Result<Table, SqlError> {
-    let n = nest.next.get();
-    nest.next.set(n.saturating_add(1));
-    let (bound, reads) = match rows {
-        sql::DerivedRows::Query(query) => called_rows(query, nest, n)?,
-        sql::DerivedRows::Values(rows) => values(rows, n)?,
-    };
-    if columns.len() > reads.len() {
-        return Err(SqlError::ColumnNames {
-            columns: reads.len(),
-            names: columns.len(),
-        });
-    }
-    let named = columns.iter().map(|name| Some(name.folded.clone()));
-    let named = named.chain(std::iter::repeat(None));
-    let columns = reads.into_iter().zip(named);
-    let columns = columns.map(|((name, read), named)| (named.unwrap_or(name), read));
-    let name = table.alias.clone().unwrap_or_else(|| format!("__d{n}"));
-    Ok(Table::derived(name, bound, columns.collect()))
-}
-
-/// The columns of rows that a statement binds, each with what SQL calls it and what reads it.
-type Reads = Vec<(String, Expr)>;
-
-/// The call that binds the rows of `query`, number `n` of the subqueries, and its columns.
-fn called_rows(
-    query: &sql::Query,
-    nest: Nest<'_>,
-    n: usize,
-) -> Result<(SimpleQueryStatement, Reads), SqlError> {
-    let own = Nest {
-        outer: None,
-        naming: Naming::Fresh(n),
-        ..nest
-    };
-    let prefix = format!("__d{n}_");
-    let (body, names) = query_in(query, own, Called::Numbered(prefix.clone()))?;
-    let reads = names.into_iter().enumerate();
-    let reads = reads.map(|(index, name)| (name, variable(format!("{prefix}{index}"))));
-    Ok((call(body, Presence::Required), reads.collect()))
-}
-
-/// The statement that binds each of `rows` of `VALUES`, number `n` of the subqueries, and their
-/// columns.
-fn values(rows: &[Vec<sql::Expr>], n: usize) -> Result<(SimpleQueryStatement, Reads), SqlError> {
+/// `LIMIT` and `OFFSET` of `query`.
+fn part_of(query: &sql::Query) -> Result<(Option<LimitClause>, Option<OffsetClause>), SqlError> {
     let constant = Scope::new(&[]);
-    let width = rows.first().map_or(0, Vec::len);
-    let row = format!("__d{n}");
-    let field = |index: usize| format!("column{}", index.saturating_add(1));
-    let mut entries = Vec::with_capacity(rows.len());
-    for values in rows {
-        if values.len() != width {
-            return Err(SqlError::InsertArity {
-                columns: width,
-                values: values.len(),
-            });
-        }
-        let values = values.iter().enumerate();
-        let fields = values.map(|(index, value)| Ok((field(index), constant.expr(value)?)));
-        let fields = fields.collect::<Result<_, SqlError>>()?;
-        entries.push(Expr::new(ExprKind::RecordLiteral(fields)));
-    }
-    let reads = (0..width).map(|index| {
-        let read = ExprKind::PropertyAccess {
-            expr: Box::new(variable(row.clone())),
-            property: field(index),
-        };
-        (field(index), Expr::new(read))
+    let count = |count: &Option<sql::Expr>| {
+        let count = count.as_ref();
+        count.map(|count| constant.expr(count)).transpose()
+    };
+    let limit = count(&query.limit)?.map(|count| LimitClause {
+        span: Span::DUMMY,
+        count,
     });
-    let reads = reads.collect();
-    Ok((returning::each(row, entries), reads))
+    let offset = count(&query.offset)?.map(|count| OffsetClause {
+        span: Span::DUMMY,
+        skip_keyword: false,
+        count,
+    });
+    Ok((limit, offset))
 }
 
 /// `CALL { body }`; `OPTIONAL` where its rows may be missing.
@@ -376,8 +343,26 @@ struct From<'q> {
 struct Joined<'q> {
     /// Whether its rows must match.
     presence: Presence,
-    /// The `ON` condition.
-    on: Option<&'q sql::Expr>,
+    /// The conditions of `ON`, or those that `USING` stands for.
+    on: Vec<Condition<'q>>,
+}
+
+/// One of the conditions that join a table.
+enum Condition<'q> {
+    /// As it is written.
+    Written(&'q sql::Expr),
+    /// That a column that `USING` names is the same.
+    Same(Box<sql::Expr>),
+}
+
+impl Condition<'_> {
+    /// The condition.
+    fn expr(&self) -> &sql::Expr {
+        match self {
+            Self::Written(expr) => expr,
+            Self::Same(expr) => expr,
+        }
+    }
 }
 
 /// A condition a subquery adds to its own `WHERE`.
@@ -392,6 +377,8 @@ struct Extra<'q> {
 struct Placed {
     /// The conditions each table's `MATCH` checks, by table index.
     at: Vec<Vec<Expr>>,
+    /// The calls that each table's `MATCH` comes after, for the subqueries in its conditions.
+    before: Vec<Vec<SimpleQueryStatement>>,
     /// The conditions checked after every table is bound.
     after: Vec<Expr>,
 }
@@ -414,28 +401,38 @@ impl<'q> From<'q> {
         };
         let mut graph_table = None;
         for item in from {
-            let joined = std::iter::once((&item.first, Presence::Required, None)).chain(
-                item.joins.iter().map(|join| {
-                    let presence = match join.kind {
-                        sql::JoinKind::Inner => Presence::Required,
-                        sql::JoinKind::Left => Presence::Optional,
-                    };
-                    (&join.table, presence, join.on.as_ref())
-                }),
-            );
-            for (table, presence, on) in joined {
-                let read = match &table.source {
-                    sql::TableSource::Derived { rows, columns } => {
-                        derived(table, (rows, columns), nest)?
+            let joined =
+                std::iter::once((&item.first, Presence::Required, &sql::JoinCondition::All)).chain(
+                    item.joins.iter().map(|join| {
+                        let presence = match join.kind {
+                            sql::JoinKind::Inner => Presence::Required,
+                            sql::JoinKind::Left => Presence::Optional,
+                        };
+                        (&join.table, presence, &join.condition)
+                    }),
+                );
+            for (table, presence, condition) in joined {
+                let mut read = match &table.source {
+                    sql::TableSource::Derived {
+                        rows,
+                        reach,
+                        columns,
+                    } => {
+                        let before = lowered.tables.as_slice();
+                        derived::table(table, (rows, *reach, columns), nest, before)?
                     }
                     sql::TableSource::Graph(_) => {
+                        nest.tally.read(Source::Own)?;
                         graph_table = Some(table.at);
                         Table::from_sql(table, nest.schema, nest.naming)?
                     }
                     sql::TableSource::Named { .. } => {
-                        Table::from_sql(table, nest.schema, nest.naming)?
+                        let read = Table::from_sql(table, nest.schema, nest.naming)?;
+                        nest.tally.read(read.origin())?;
+                        read
                     }
                 };
+                let on = lowered.joined_by(condition, &mut read)?;
                 lowered.push(read, Joined { presence, on })?;
             }
         }
@@ -445,6 +442,49 @@ impl<'q> From<'q> {
             return Err(SqlError::unsupported(Construct::Join, at));
         }
         Ok(lowered)
+    }
+
+    /// The conditions that `condition` says `table` joins the tables before it by.
+    fn joined_by(
+        &self,
+        condition: &'q sql::JoinCondition,
+        table: &mut Table,
+    ) -> Result<Vec<Condition<'q>>, SqlError> {
+        let columns = match condition {
+            sql::JoinCondition::All => return Ok(Vec::new()),
+            sql::JoinCondition::On(on) => {
+                return Ok(conjuncts(on).into_iter().map(Condition::Written).collect());
+            }
+            sql::JoinCondition::Using(columns) => columns,
+        };
+        let scope = Scope::new(&self.tables);
+        let same = columns.iter().map(|column| {
+            let of = |name: &str| sql::Expr {
+                kind: sql::ExprKind::Column {
+                    table: Some(sql::Qualifier {
+                        schema: None,
+                        table: name.to_owned(),
+                    }),
+                    column: column.clone(),
+                },
+                at: Location::START,
+            };
+            let before = of(scope.owner(None, column)?.name());
+            let same = sql::ExprKind::Binary(
+                Box::new(before),
+                sql::Operator::Compare(CmpOp::Eq),
+                Box::new(of(table.name())),
+            );
+            Ok(Condition::Same(Box::new(sql::Expr {
+                kind: same,
+                at: Location::START,
+            })))
+        });
+        let same = same.collect::<Result<_, SqlError>>()?;
+        for column in columns {
+            table.merge(column);
+        }
+        Ok(same)
     }
 
     /// Binds each endpoint of an edge table that a join condition equates with another vertex
@@ -462,13 +502,9 @@ impl<'q> From<'q> {
     ) -> Result<(), SqlError> {
         let mut conditions: Vec<(&sql::Expr, usize, Presence)> = Vec::new();
         for (index, joined) in self.joins.iter().enumerate() {
-            if let Some(on) = joined.on {
-                conditions.extend(
-                    conjuncts(on)
-                        .into_iter()
-                        .map(|c| (c, index, joined.presence)),
-                );
-            }
+            let on = joined.on.iter().map(Condition::expr);
+            let on = on.filter(|condition| !condition.has_subquery());
+            conditions.extend(on.map(|condition| (condition, index, joined.presence)));
         }
         if let (Some(filter), Some(last)) = (filter, self.tables.len().checked_sub(1)) {
             conditions.extend(
@@ -605,13 +641,20 @@ impl<'q> From<'q> {
     ) -> Result<Placed, SqlError> {
         let mut placed = Placed {
             at: self.tables.iter().map(|_| Vec::new()).collect(),
+            before: Vec::with_capacity(self.tables.len()),
             after: Vec::new(),
         };
         for (index, joined) in self.joins.iter().enumerate() {
-            let Some(on) = joined.on else { continue };
             let scope = Scope::nested(self.through(index)?, outer);
-            for condition in conjuncts(on) {
-                let lowered = scope.expr(condition)?;
+            let earlier = Scope::nested(self.tables.get(..index).unwrap_or_default(), outer);
+            let joining = filtering.joining(earlier);
+            for condition in joined.on.iter().map(Condition::expr) {
+                if condition.has_subquery() && matches!(joined.presence, Presence::Required) {
+                    let scope = scope.lowering(filtering);
+                    placed.after.push(scope.condition(condition)?);
+                    continue;
+                }
+                let lowered = scope.lowering(&joining).expr(condition)?;
                 if self.is_identity(&lowered) {
                     continue;
                 }
@@ -627,6 +670,7 @@ impl<'q> From<'q> {
                     }
                 }
             }
+            placed.before.push(joining.into_calls());
         }
         let last = self.tables.len().checked_sub(1);
         if let Some(filter) = filter {
@@ -710,7 +754,7 @@ impl<'q> From<'q> {
         selecting: Vec<SimpleQueryStatement>,
         extra: Option<Extra<'_>>,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
-        let filtering = Subqueries::new(nest.schema, nest.next);
+        let filtering = Subqueries::new(nest.schema, nest.tally);
         let placed = match self.place(query.filter.as_ref(), nest.outer, &filtering, extra) {
             Err(SqlError::NoTable { .. }) if self.tables.is_empty() => {
                 return Err(SqlError::unsupported(Construct::Clause, query.at));
@@ -728,13 +772,15 @@ impl<'q> From<'q> {
             })
             .collect();
         let mut parts: Vec<SimpleQueryStatement> = Vec::new();
-        for (((table, joined), conditions), bound) in self
+        for ((((table, joined), conditions), calls), bound) in self
             .tables
             .into_iter()
             .zip(self.joins)
             .zip(placed.at)
+            .zip(placed.before)
             .zip(bound)
         {
+            parts.extend(calls);
             let condition = all(conditions);
             if bound {
                 parts.extend(condition.map(filter_statement));
@@ -821,13 +867,18 @@ pub(crate) struct Selected {
     /// The returned items; every one has an alias, and no two the same.
     items: Vec<ReturnItem>,
     /// What SQL calls each, which may be what it calls another.
-    names: Vec<String>,
+    names: Vec<Heading>,
 }
 
 impl Selected {
     /// The select list `items`, each named as SQL names its column.
     fn lower(items: &[sql::SelectItem], scope: Scope<'_>) -> Result<Self, SqlError> {
         let mut lowered = Vec::new();
+        let mut names = Vec::new();
+        let mut push = |read: Expr, name: String, shown: Shown| {
+            lowered.push(return_item(read, name.clone()));
+            names.push(Heading { name, shown });
+        };
         for item in items {
             match item {
                 sql::SelectItem::Expr { expr, alias } => {
@@ -837,7 +888,8 @@ impl Selected {
                         } else {
                             (scope.expr(expr)?, column_name(expr))
                         };
-                    lowered.push(return_item(lowered_expr, alias.clone().unwrap_or(name)));
+                    let name = alias.clone().unwrap_or(name);
+                    push(lowered_expr, name, scope.shown(expr));
                 }
                 sql::SelectItem::Star => {
                     if scope.tables().is_empty() {
@@ -845,28 +897,20 @@ impl Selected {
                             name: String::from("*"),
                         });
                     }
-                    for table in scope.tables() {
-                        for (expr, alias) in table.all_columns()? {
-                            lowered.push(return_item(expr, alias));
-                        }
+                    for column in scope.all_columns()? {
+                        push(column.read, column.name, column.shown);
                     }
                 }
                 sql::SelectItem::TableStar(qualifier) => {
-                    for (expr, alias) in scope.table(qualifier.clone())?.all_columns()? {
-                        lowered.push(return_item(expr, alias));
+                    for column in scope.table(qualifier)?.all_columns()? {
+                        push(column.read, column.name, column.shown);
                     }
                 }
             }
         }
-        let names = lowered.iter().filter_map(|item| item.alias.clone());
-        let names: Vec<String> = names.collect();
         for (index, item) in lowered.iter_mut().enumerate() {
-            let name = names.get(index);
-            if names
-                .iter()
-                .take(index)
-                .any(|earlier| Some(earlier) == name)
-            {
+            let mut earlier = names.iter().take(index);
+            if earlier.any(|earlier| Some(&earlier.name) == item.alias.as_ref()) {
                 item.alias = Some(format!("__c{index}"));
             }
         }
@@ -876,17 +920,27 @@ impl Selected {
         })
     }
 
+    /// Makes of each item what SQL shows of it.
+    fn show(&mut self) {
+        for (item, heading) in self.items.iter_mut().zip(&mut self.names) {
+            let shown = std::mem::replace(&mut heading.shown, Shown::Plain);
+            item.expr = shown.of(item.expr.clone());
+        }
+    }
+
     /// Whether an item is made of a group of rows.
     fn has_aggregate(&self) -> bool {
         self.items.iter().any(|item| has_aggregate(&item.expr))
     }
 
     /// Names the one returned item `name`, as a scalar subquery returns its value.
-    fn name_single(&mut self, name: String, at: Location) -> Result<(), SqlError> {
+    fn name_single(&mut self, name: &str, at: Location) -> Result<(), SqlError> {
         match self.items.as_mut_slice() {
             [item] => {
-                item.alias = Some(name.clone());
-                self.names = vec![name];
+                item.alias = Some(name.to_owned());
+                for heading in &mut self.names {
+                    name.clone_into(&mut heading.name);
+                }
                 Ok(())
             }
             _ => Err(SqlError::unsupported(Construct::Subquery, at)),
@@ -898,7 +952,7 @@ impl Selected {
     /// Several may be, as long as they are the same.
     fn named(&self, column: &sql::Name) -> Result<Option<&ReturnItem>, SqlError> {
         let items = self.items.iter().zip(&self.names);
-        let mut called = items.filter(|(_, name)| **name == column.folded);
+        let mut called = items.filter(|(_, heading)| heading.name == column.folded);
         let Some((item, _)) = called.next() else {
             return Ok(None);
         };
@@ -1022,7 +1076,8 @@ fn column_name(expr: &sql::Expr) -> String {
         sql::ExprKind::Function(function) => function.name.clone(),
         sql::ExprKind::Paren(inner) | sql::ExprKind::Cast(inner, _) => column_name(inner),
         sql::ExprKind::Case { .. } => String::from("case"),
-        sql::ExprKind::Array(_) => String::from("array"),
+        sql::ExprKind::Array(_) | sql::ExprKind::Rows(_) => String::from("array"),
+        sql::ExprKind::Element(array, _) => column_name(array),
         sql::ExprKind::Exists(_) => String::from("exists"),
         sql::ExprKind::Subquery(query) => match query.items.as_slice() {
             [

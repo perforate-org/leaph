@@ -6,19 +6,30 @@
 use crate::plan::{PlanOp, ScanValue, TextScanMode, VarLenSpec};
 use crate::stats::{self, GraphStats};
 
-/// Estimate the total cost of a plan (arbitrary units).
+/// What a plan is estimated to take and give.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Estimate {
+    /// The total cost, in arbitrary units.
+    pub cost: f64,
+    /// The final row count.
+    pub rows: f64,
+}
+
+/// Estimate what the plan `ops` takes and gives.
+///
+/// Both come out of one walk, so that a plan within a plan is walked once at every level.
 #[must_use]
-pub fn estimate_cost(ops: &[PlanOp], stats: Option<&dyn GraphStats>) -> f64 {
-    let mut total_cost = 0.0;
-    let mut estimated_rows = estimate_initial_rows(ops, stats);
+pub fn estimate(ops: &[PlanOp], stats: Option<&dyn GraphStats>) -> Estimate {
+    let mut cost = 0.0;
+    let mut rows = estimate_initial_rows(ops, stats);
 
     for op in ops {
-        let (op_cost, new_rows) = estimate_op_cost(op, estimated_rows, stats);
-        total_cost += op_cost;
-        estimated_rows = new_rows;
+        let (op_cost, new_rows) = estimate_op_cost(op, rows, stats);
+        cost += op_cost;
+        rows = new_rows;
     }
 
-    total_cost
+    Estimate { cost, rows }
 }
 
 /// Estimate the number of rows after the initial scan.
@@ -212,7 +223,7 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
         }
 
         PlanOp::SetOperation { right, .. } => {
-            let right_cost = estimate_cost(&right.ops, stats);
+            let right_cost = estimate(&right.ops, stats).cost;
             let right_rows = 1000.0;
             (
                 right_cost + input_rows * stats::COST_PROJECT_PER_ROW,
@@ -228,12 +239,14 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
             ..
         } => (
             input_rows
-                * (estimate_cost(matcher, stats)
-                    + estimate_cost(on_match, stats).max(estimate_cost(on_create, stats))),
+                * (estimate(matcher, stats).cost
+                    + estimate(on_match, stats)
+                        .cost
+                        .max(estimate(on_create, stats).cost)),
             input_rows,
         ),
         PlanOp::OptionalMatch { sub_plan } => {
-            let sub_cost = estimate_cost(sub_plan, stats);
+            let sub_cost = estimate(sub_plan, stats).cost;
             // OPTIONAL MATCH preserves all input rows (left-outer-join).
             (
                 sub_cost + input_rows * stats::COST_EXPAND_MULTIPLIER * 0.1,
@@ -242,7 +255,7 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
         }
 
         PlanOp::SemiApply { sub_plan, .. } => {
-            let sub_cost = estimate_cost(sub_plan, stats);
+            let sub_cost = estimate(sub_plan, stats).cost;
             // Semi-apply probes the bounded chain once per input row and keeps the
             // survivors unchanged (semi-join), so output rows equal surviving inputs.
             (
@@ -331,18 +344,16 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
             stats::COST_PROCEDURE_DEFAULT_ROWS,
         ),
         PlanOp::InlineProcedureCall { sub_plan, .. } => {
-            let sub_cost = estimate_cost(&sub_plan.ops, stats);
-            let sub_rows = estimate_rows(&sub_plan.ops, stats);
+            let sub = estimate(&sub_plan.ops, stats);
             (
-                sub_cost + stats::COST_PROCEDURE_CALL * 0.1,
-                sub_rows.max(input_rows),
+                sub.cost + stats::COST_PROCEDURE_CALL * 0.1,
+                sub.rows.max(input_rows),
             )
         }
         PlanOp::UseGraph { sub_plan, .. } => {
             if let Some(sub_ops) = sub_plan {
-                let sub_cost = estimate_cost(sub_ops, stats);
-                let sub_rows = estimate_rows(sub_ops, stats);
-                (stats::COST_USE_GRAPH + sub_cost, sub_rows)
+                let sub = estimate(sub_ops, stats);
+                (stats::COST_USE_GRAPH + sub.cost, sub.rows)
             } else {
                 (stats::COST_USE_GRAPH, input_rows)
             }
@@ -350,38 +361,23 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
 
         // ──── Join ────
         PlanOp::HashJoin { left, right, .. } => {
-            let left_cost = estimate_cost(left, stats);
-            let right_cost = estimate_cost(right, stats);
-            let left_rows = estimate_rows(left, stats);
-            let right_rows = estimate_rows(right, stats);
-            let build_cost = left_rows.min(right_rows) * stats::COST_HASH_BUILD;
-            let probe_cost = left_rows.max(right_rows) * stats::COST_HASH_PROBE;
-            let join_rows = (left_rows * right_rows * 0.1).max(1.0);
-            (left_cost + right_cost + build_cost + probe_cost, join_rows)
+            let left = estimate(left, stats);
+            let right = estimate(right, stats);
+            let build_cost = left.rows.min(right.rows) * stats::COST_HASH_BUILD;
+            let probe_cost = left.rows.max(right.rows) * stats::COST_HASH_PROBE;
+            let join_rows = (left.rows * right.rows * 0.1).max(1.0);
+            (left.cost + right.cost + build_cost + probe_cost, join_rows)
         }
         PlanOp::CartesianProduct { left, right } => {
-            let left_cost = estimate_cost(left, stats);
-            let right_cost = estimate_cost(right, stats);
-            let left_rows = estimate_rows(left, stats);
-            let right_rows = estimate_rows(right, stats);
-            let product_rows = left_rows * right_rows;
+            let left = estimate(left, stats);
+            let right = estimate(right, stats);
+            let product_rows = left.rows * right.rows;
             (
-                left_cost + right_cost + product_rows * stats::COST_PROJECT_PER_ROW,
+                left.cost + right.cost + product_rows * stats::COST_PROJECT_PER_ROW,
                 product_rows,
             )
         }
     }
-}
-
-/// Estimate the final row count after all plan operators.
-#[must_use]
-pub fn estimate_rows(ops: &[PlanOp], stats: Option<&dyn GraphStats>) -> f64 {
-    let mut rows = estimate_initial_rows(ops, stats);
-    for op in ops {
-        let (_, new_rows) = estimate_op_cost(op, rows, stats);
-        rows = new_rows;
-    }
-    rows
 }
 
 /// Compute the expansion multiplier for variable-length paths.

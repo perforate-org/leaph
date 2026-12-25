@@ -5,11 +5,12 @@
 //! as PostgreSQL folds them, and operators and literals already use the GQL types they lower to.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{
-    BinaryOp, CmpOp, GraphTable, NullOrder, SetQuantifier, SortDirection, TruthValue, UnaryOp,
-    ValueType,
-};
+use std::sync::Arc;
 
+use leaph_gql::ast::{
+    BinaryOp, CmpOp, GraphTable, NullOrder, SetOp, SetQuantifier, SortDirection, TruthValue,
+    UnaryOp, ValueType,
+};
 use leaph_gql::json::JsonFunction;
 
 use crate::error::Location;
@@ -116,7 +117,7 @@ pub(crate) struct AlterTable {
 #[derive(Debug)]
 pub(crate) enum AlterAction {
     /// `ADD [COLUMN] …`
-    AddColumn(ColumnDef),
+    AddColumn(Box<ColumnDef>),
     /// `DROP [COLUMN] [IF EXISTS] name`
     DropColumn(Name, crate::schema::OnMissing),
 }
@@ -137,6 +138,8 @@ pub(crate) struct Query {
     pub(crate) at: Location,
     /// `ALL`, `DISTINCT` or neither.
     pub(crate) quantifier: SetQuantifier,
+    /// What `DISTINCT ON ( … )` keeps one row of each of.
+    pub(crate) distinct_on: Vec<Expr>,
     /// The select list.
     pub(crate) items: Vec<SelectItem>,
     /// The `FROM` items, separated by commas.
@@ -168,7 +171,7 @@ pub(crate) enum SelectItem {
     /// `*`
     Star,
     /// `table.*`
-    TableStar(String),
+    TableStar(Qualifier),
 }
 
 /// A `FROM` item and the tables joined to it.
@@ -187,8 +190,19 @@ pub(crate) struct Join {
     pub(crate) kind: JoinKind,
     /// The table.
     pub(crate) table: TableRef,
-    /// `ON`.
-    pub(crate) on: Option<Expr>,
+    /// Which of its rows join which of those before.
+    pub(crate) condition: JoinCondition,
+}
+
+/// Which rows of two tables join.
+#[derive(Debug)]
+pub(crate) enum JoinCondition {
+    /// All: there is no `ON`.
+    All,
+    /// `ON condition`
+    On(Expr),
+    /// `USING (column, …)`: those with the same value in each, which are one column then.
+    Using(Vec<Name>),
 }
 
 /// How a table joins.
@@ -223,13 +237,24 @@ pub(crate) enum TableSource {
     },
     /// `GRAPH_TABLE ( … )`.
     Graph(Box<GraphTable>),
-    /// `( … ) [AS] alias [(column, …)]`: rows of the statement's own.
+    /// `[LATERAL] ( … ) [AS] alias [(column, …)]`: rows of the statement's own.
     Derived {
         /// The rows.
         rows: DerivedRows,
+        /// What they may be made of.
+        reach: Reach,
         /// What the first of its columns are called, when it says so.
         columns: Vec<Name>,
     },
+}
+
+/// What the rows of a derived table may read.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Reach {
+    /// No other table of its `FROM`.
+    Alone,
+    /// Those before it: `LATERAL`, and any function.
+    Lateral,
 }
 
 /// One `ORDER BY` key.
@@ -303,7 +328,10 @@ impl Expr {
         self.any(&|expr| {
             matches!(
                 expr.kind,
-                ExprKind::Exists(_) | ExprKind::InQuery(..) | ExprKind::Subquery(_)
+                ExprKind::Exists(_)
+                    | ExprKind::InQuery(..)
+                    | ExprKind::Subquery(_)
+                    | ExprKind::Rows(_)
             )
         })
     }
@@ -315,7 +343,8 @@ impl Expr {
             | ExprKind::Literal(_)
             | ExprKind::Parameter(_)
             | ExprKind::Exists(_)
-            | ExprKind::Subquery(_) => Vec::new(),
+            | ExprKind::Subquery(_)
+            | ExprKind::Rows(_) => Vec::new(),
             ExprKind::Paren(inner)
             | ExprKind::Not(inner)
             | ExprKind::Unary(_, inner)
@@ -323,7 +352,9 @@ impl Expr {
             | ExprKind::IsTruth(inner, ..)
             | ExprKind::Cast(inner, _)
             | ExprKind::InQuery(inner, ..) => vec![&**inner],
-            ExprKind::Binary(left, _, right) => vec![&**left, &**right],
+            ExprKind::Binary(left, _, right) | ExprKind::Element(left, right) => {
+                vec![&**left, &**right]
+            }
             ExprKind::Array(entries) => entries.iter().collect(),
             ExprKind::InList(inner, list, _) => std::iter::once(&**inner).chain(list).collect(),
             ExprKind::Between {
@@ -336,6 +367,7 @@ impl Expr {
                     Argument::Star => None,
                     Argument::Value(value) => Some(value),
                 })
+                .chain(function.order_by.iter().map(|key| &key.expr))
                 .chain(function.filter.as_deref())
                 .collect(),
             ExprKind::Case {
@@ -369,7 +401,7 @@ impl Expr {
 /// The catalog is matched without regard to ASCII case, since a graph never holds two labels
 /// (or two declared columns of a label) that differ only in case; a name the catalog does not
 /// hold, such as a property no schema declares, is read as written.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Name {
     /// The name as SQL reads it: folded to lower case unless quoted.
     pub(crate) folded: String,
@@ -384,13 +416,46 @@ impl Name {
     }
 }
 
+/// The table that a column is said to be of: `[schema.]table`.
+#[derive(Debug, Clone)]
+pub(crate) struct Qualifier {
+    /// The schema, when named.
+    pub(crate) schema: Option<String>,
+    /// The name that the query reads the table by.
+    pub(crate) table: String,
+}
+
+/// What a cast makes of a value.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Type {
+    /// A value of GQL's.
+    Value(ValueType),
+    /// An object of the system tables, which a text names and whose `oid` it is.
+    Object(Registry),
+    /// An array of those.
+    Objects(Registry),
+}
+
+/// A kind of object that the system tables have, by the type of PostgreSQL that is of its names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Registry {
+    /// `regclass`: a table, an index or a sequence.
+    Class,
+    /// `regtype`
+    Type,
+    /// `regnamespace`
+    Namespace,
+    /// `regproc`
+    Function,
+}
+
 /// What a value expression is.
 #[derive(Debug)]
 pub(crate) enum ExprKind {
-    /// `column` or `table.column`.
+    /// `column` or `[schema.]table.column`.
     Column {
         /// The table, when named.
-        table: Option<String>,
+        table: Option<Qualifier>,
         /// The column.
         column: Name,
     },
@@ -436,14 +501,18 @@ pub(crate) enum ExprKind {
     },
     /// `ARRAY[…]`
     Array(Vec<Expr>),
+    /// `array[place]`
+    Element(Box<Expr>, Box<Expr>),
     /// `CAST(expr AS type)` or `expr::type`
-    Cast(Box<Expr>, ValueType),
+    Cast(Box<Expr>, Type),
     /// `EXISTS (SELECT …)`
     Exists(Box<Query>),
     /// `expr [NOT] IN (SELECT …)`
     InQuery(Box<Expr>, Box<Query>, Negation),
     /// `(SELECT …)` read as one value.
     Subquery(Box<Query>),
+    /// `ARRAY(SELECT …)`: the values of all its rows.
+    Rows(Box<Query>),
     /// `left op ANY | ALL (array)`, which is a list predicate of GQL's `cypher` dialect.
     #[cfg(feature = "cypher")]
     Quantified {
@@ -483,12 +552,11 @@ pub(crate) enum Quantity {
 }
 
 /// Whether a match tells upper from lower case.
-#[cfg(feature = "cypher")]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LetterCase {
-    /// `LIKE`
+    /// `LIKE`, `~`
     Sensitive,
-    /// `ILIKE`
+    /// `ILIKE`, `~*`
     Insensitive,
 }
 
@@ -509,10 +577,16 @@ pub(crate) enum Operator {
     Concat,
     /// `->`, `@>` and the other operators of JSON documents
     Json(JsonFunction),
+    /// `~` and `~*`, which find a regular expression in a text
+    Matches(LetterCase),
+    /// `&`
+    BitAnd,
+    /// `|`
+    BitOr,
 }
 
 /// Whether a predicate is negated.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Negation {
     /// `IS …`, `IN`, `BETWEEN`
     Plain,
@@ -520,15 +594,19 @@ pub(crate) enum Negation {
     Negated,
 }
 
-/// `name([DISTINCT] args) [FILTER (WHERE …)]`.
+/// `name([DISTINCT] args [ORDER BY …]) [FILTER (WHERE …)]`.
 #[derive(Debug)]
 pub(crate) struct Function {
+    /// Where it stands.
+    pub(crate) at: Location,
     /// The function's name.
     pub(crate) name: String,
     /// `DISTINCT` or not.
     pub(crate) duplicates: Duplicates,
     /// The arguments.
     pub(crate) args: Vec<Argument>,
+    /// `ORDER BY`, by which an aggregate reads its values.
+    pub(crate) order_by: Vec<OrderKey>,
     /// `FILTER (WHERE …)`.
     pub(crate) filter: Option<Box<Expr>>,
 }
@@ -554,10 +632,23 @@ pub(crate) enum Argument {
 /// The rows of a table that a statement makes for itself.
 #[derive(Debug)]
 pub(crate) enum DerivedRows {
-    /// Those of a query.
-    Query(Box<Query>),
+    /// Those of a query, which may stand in several places by the name `WITH` gives it.
+    Query(Arc<Query>),
     /// `VALUES (…), …`
     Values(Vec<Vec<Expr>>),
+    /// Those of a query and of each that `UNION`, `INTERSECT` or `EXCEPT` puts to what is before.
+    Combined(Box<Query>, Vec<(SetOp, Query)>),
+    /// What functions give, side by side: `unnest(…) [WITH ORDINALITY]`.
+    Functions(Vec<Function>, Ordinality),
+}
+
+/// Whether the rows of a function are numbered.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Ordinality {
+    /// They are not.
+    Plain,
+    /// `WITH ORDINALITY`: by one more column.
+    Numbered,
 }
 
 /// `ON CONFLICT [(column)] DO …`

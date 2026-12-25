@@ -11,6 +11,8 @@ use std::str::CharIndices;
 
 use leaph_gql::json::JsonFunction;
 
+use super::ast::{LetterCase, Negation};
+
 use crate::error::{Location, SqlError};
 
 /// One token and where it is.
@@ -86,6 +88,16 @@ pub(crate) enum Symbol {
     Cast,
     /// One of the [`JSON`] operators
     Json(JsonFunction),
+    /// `~`, `~*`, `!~` or `!~*`
+    Matches(LetterCase, Negation),
+    /// `&`
+    BitAnd,
+    /// `|`
+    BitOr,
+    /// `[`
+    OpenArray,
+    /// `]`
+    CloseArray,
 }
 
 /// The operators of JSON documents and the functions that they are, none after one that it begins
@@ -365,6 +377,15 @@ impl Lexer<'_> {
         Some(*function)
     }
 
+    /// Whether the match whose `~` is read tells upper from lower case: not before a `*`.
+    fn letter_case(&mut self) -> LetterCase {
+        if self.eat('*') {
+            LetterCase::Insensitive
+        } else {
+            LetterCase::Sensitive
+        }
+    }
+
     /// The symbol that begins with `c`.
     fn symbol(&mut self, c: char) -> Kind {
         if let Some(function) = self.json(c) {
@@ -388,7 +409,13 @@ impl Lexer<'_> {
             '>' if self.eat('=') => Symbol::GtEq,
             '>' => Symbol::Gt,
             '!' if self.eat('=') => Symbol::NotEq,
+            '!' if self.eat('~') => Symbol::Matches(self.letter_case(), Negation::Negated),
+            '~' => Symbol::Matches(self.letter_case(), Negation::Plain),
             '|' if self.eat('|') => Symbol::Concat,
+            '|' => Symbol::BitOr,
+            '&' => Symbol::BitAnd,
+            '[' => Symbol::OpenArray,
+            ']' => Symbol::CloseArray,
             ':' if self.eat(':') => Symbol::Cast,
             other => return Kind::Other(other),
         };

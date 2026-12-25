@@ -13,8 +13,6 @@
 //! their label or by their `id`; `UPDATE` sets the edges' properties; and `DELETE` deletes the
 //! edges.
 
-use std::cell::Cell;
-
 use leaph_gql::ast::{
     DeleteDetach, DeleteStatement, Expr, ExprKind, FilterStatement, IsOrColon, LetBinding,
     LetStatement, PropertySetting, RemoveItem, RemoveStatement, SetItem, SetStatement,
@@ -27,9 +25,10 @@ use leaph_gql::types::LabelExpr;
 use super::expr::Scope;
 use super::returning::{Returning, Rows};
 use super::table::{EdgeRow, LabelRow, Naming, Table, Written};
+use super::tally::Tally;
 #[cfg(feature = "cypher")]
 use super::upsert;
-use super::{Nest, called_rows};
+use super::{Nest, derived};
 #[cfg(feature = "cypher")]
 use crate::error::Construct;
 use crate::error::SqlError;
@@ -41,17 +40,17 @@ type Changed = (Vec<SimpleQueryStatement>, Returning);
 /// The statements of `INSERT INTO label [(columns)] VALUES (…), …`.
 pub(crate) fn insert(
     insert: &sql::Insert,
-    schema: &dyn PropertySchema,
+    (schema, tally): (&dyn PropertySchema, &Tally),
     rows: Rows,
 ) -> Result<Changed, SqlError> {
-    let table = Table::from_sql(&insert.table, schema, Naming::AsWritten)?;
+    let table = Table::changed(&insert.table, schema)?;
     if table.is_edge() {
         #[cfg(feature = "cypher")]
         if let Some(conflict) = &insert.conflict {
             // No property of an edge is unique.
             return Err(SqlError::unsupported(Construct::Clause, conflict.at));
         }
-        return edge_insert(insert, table, schema, rows);
+        return edge_insert(insert, table, (schema, tally), rows);
     }
     let returning = Returning::of(&insert.returning, rows, (&insert.table, &table))?;
     let columns: Vec<Written> = if insert.columns.is_empty() {
@@ -68,7 +67,7 @@ pub(crate) fn insert(
             .collect::<Result<_, SqlError>>()?
     };
     unique(&column_names(&columns))?;
-    let (mut parts, given) = given(insert, &columns, schema)?;
+    let (mut parts, given) = given(insert, &columns, (schema, tally))?;
     #[cfg(feature = "cypher")]
     if let Some(conflict) = &insert.conflict {
         parts.extend(upsert::upsert(table, conflict, (&columns, given), schema)?);
@@ -128,7 +127,7 @@ fn column_names(columns: &[Written]) -> Vec<String> {
 fn edge_insert(
     insert: &sql::Insert,
     table: Table,
-    schema: &dyn PropertySchema,
+    (schema, tally): (&dyn PropertySchema, &Tally),
     rows: Rows,
 ) -> Result<Changed, SqlError> {
     let columns: Vec<Written> = if insert.columns.is_empty() {
@@ -144,7 +143,7 @@ fn edge_insert(
             .collect::<Result<_, SqlError>>()?
     };
     unique(&column_names(&columns))?;
-    let (mut parts, given) = given(insert, &columns, schema)?;
+    let (mut parts, given) = given(insert, &columns, (schema, tally))?;
     let returning = Returning::of(&insert.returning, rows, (&insert.table, &table))?;
     let rows = given
         .into_iter()
@@ -191,7 +190,7 @@ pub(crate) fn update(
     schema: &dyn PropertySchema,
     rows: Rows,
 ) -> Result<Changed, SqlError> {
-    let tables = [Table::from_sql(&update.table, schema, Naming::AsWritten)?];
+    let tables = [Table::changed(&update.table, schema)?];
     let scope = Scope::new(&tables);
     let [table] = &tables;
     let assignments = assigned(table, &update.assignments, &scope)?;
@@ -234,7 +233,7 @@ pub(crate) fn delete(
     schema: &dyn PropertySchema,
     rows: Rows,
 ) -> Result<Changed, SqlError> {
-    let tables = [Table::from_sql(&delete.table, schema, Naming::AsWritten)?];
+    let tables = [Table::changed(&delete.table, schema)?];
     let filter = delete
         .filter
         .as_ref()
@@ -493,7 +492,7 @@ pub(super) type Given = Vec<Option<Expr>>;
 fn given(
     insert: &sql::Insert,
     columns: &[Written],
-    schema: &dyn PropertySchema,
+    (schema, tally): (&dyn PropertySchema, &Tally),
 ) -> Result<(Vec<SimpleQueryStatement>, Vec<Given>), SqlError> {
     let (parts, rows): (_, Vec<Given>) = match &insert.rows {
         sql::InsertRows::Values(rows) => {
@@ -506,15 +505,14 @@ fn given(
             (Vec::new(), rows.collect::<Result<_, SqlError>>()?)
         }
         sql::InsertRows::Query(query) => {
-            let next = Cell::new(1);
             let nest = Nest {
                 schema,
-                next: &next,
+                tally,
                 outer: None,
                 naming: Naming::AsWritten,
             };
-            let (called, reads) = called_rows(query, nest, 0)?;
-            let row = reads.into_iter().map(|(_, read)| Some(read));
+            let (called, columns) = derived::of_insert(query, nest)?;
+            let row = columns.into_iter().map(|column| Some(column.read));
             (vec![called], vec![row.collect()])
         }
     };

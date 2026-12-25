@@ -2161,6 +2161,14 @@ pub struct OptimizerPlanAnnotations {
     pub use_graph_pushdown: Vec<UseGraphPushdownInfo>,
 }
 
+impl OptimizerPlanAnnotations {
+    /// Records what the plan is estimated to take and give.
+    pub(crate) const fn estimate(&mut self, estimate: crate::cost::Estimate) {
+        self.estimated_cost = Some(estimate.cost);
+        self.estimated_rows = Some(estimate.rows);
+    }
+}
+
 /// A detected cyclic pattern in a graph query (e.g., triangle).
 #[derive(Clone, Debug)]
 pub struct CyclicPattern {

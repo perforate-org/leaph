@@ -96,7 +96,7 @@ pub const MAX_CHAIN_HOPS: usize = 2;
 #[cfg(feature = "gleaph")]
 pub use leaph_gql_keywords::dialect;
 /// The names of the functions of JSON documents.
-pub use leaph_gql_keywords::json;
+pub use leaph_gql_keywords::{json, postgres};
 
 #[doc(inline)]
 pub use leaph_gql_macros::define_gql_extension as gql_extension;

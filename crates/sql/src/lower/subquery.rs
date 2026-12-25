@@ -12,8 +12,10 @@
 //!   is the same with `item = value` added to the subquery's `WHERE`, where an index can serve it.
 //! - Anywhere else, `value [NOT] IN (SELECT item …)` keeps SQL's three values: the call counts
 //!   the rows, the rows whose item equals `value` and the rows whose item is null.
-//! - `(SELECT item …)` must return at most one row by its form (an aggregate without
-//!   `GROUP BY`, or `LIMIT 1`): `OPTIONAL CALL { … RETURN item AS __qN }`, null without a row.
+//! - `(SELECT item …)` that returns at most one row by its form (an aggregate without
+//!   `GROUP BY`, or `LIMIT 1`) is `OPTIONAL CALL { … RETURN item AS __qN }`, null without a row.
+//!   Of any other, all rows are collected, and the only one of them is read.
+//! - `ARRAY(SELECT item …)` collects them.
 
 use std::cell::{Cell, RefCell};
 
@@ -22,23 +24,34 @@ use leaph_gql::ast::{
     AggregateFunc, CmpOp, CompositeQueryExpr, Expr, ExprKind, LimitClause, ReturnItem,
     SimpleQueryStatement, WhenClause,
 };
+use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 
-use super::expr::{Scope, compare, is_aggregate};
+use super::expr::{Scope, compare};
+use super::function::{call, gives_rows, is_aggregate};
 use super::table::{Naming, Presence};
-use super::{Called, Extra, From, Nest, linear, query_in, return_item, returning_items};
-use crate::error::{Construct, SqlError};
+use super::tally::Tally;
+use super::{Called, Extra, From, Nest, derived, linear, query_in, return_item, returning_items};
+use crate::error::{Construct, Location, SqlError};
 use crate::syntax::ast as sql;
 
 /// The subqueries of one part of a query, lowered into the calls that come before it.
 pub(crate) struct Subqueries<'a> {
     /// The schema the subqueries' tables are read with.
     schema: &'a dyn PropertySchema,
-    /// The number the next subquery of the statement takes.
-    next: &'a Cell<usize>,
+    /// What is counted of the whole statement.
+    tally: &'a Tally,
     /// The calls, in the order their subqueries were read.
     calls: RefCell<Vec<SimpleQueryStatement>>,
+    /// The arrays that a select list gives a row for each entry of, side by side: `None` where a
+    /// function may not give rows.
+    arrays: Option<RefCell<Vec<Expr>>>,
+    /// The number of those rows, once there are any.
+    rows: Cell<Option<usize>>,
+    /// The tables that are bound where the calls are made, if not all are that an expression
+    /// reads.
+    within: Option<Scope<'a>>,
 }
 
 /// Whether a call's rows must exist for the enclosing row to stay.
@@ -61,18 +74,62 @@ enum Reads {
 }
 
 impl<'a> Subqueries<'a> {
-    /// No subqueries yet, for tables read with `schema`, numbered from `next`.
-    pub(crate) fn new(schema: &'a dyn PropertySchema, next: &'a Cell<usize>) -> Self {
+    /// No subqueries yet, for tables read with `schema`, counted in `tally`.
+    pub(crate) fn new(schema: &'a dyn PropertySchema, tally: &'a Tally) -> Self {
         Self {
             schema,
-            next,
+            tally,
             calls: RefCell::new(Vec::new()),
+            arrays: None,
+            rows: Cell::new(None),
+            within: None,
         }
     }
 
-    /// The calls, in order.
+    /// The same for a select list, where a function may give several rows.
+    pub(crate) fn selecting(schema: &'a dyn PropertySchema, tally: &'a Tally) -> Self {
+        Self {
+            arrays: Some(RefCell::new(Vec::new())),
+            ..Self::new(schema, tally)
+        }
+    }
+
+    /// The same for a condition on a table that is bound after the calls, which can read those
+    /// `before` it only.
+    pub(crate) fn joining<'n>(&'n self, before: Scope<'n>) -> Subqueries<'n> {
+        Subqueries {
+            within: Some(before),
+            ..Subqueries::new(self.schema, self.tally)
+        }
+    }
+
+    /// The calls, in order, and then the rows of the functions that give several.
     pub(crate) fn into_calls(self) -> Vec<SimpleQueryStatement> {
-        self.calls.into_inner()
+        let mut calls = self.calls.into_inner();
+        if let Some(n) = self.rows.get() {
+            let arrays = self.arrays.map(RefCell::into_inner).unwrap_or_default();
+            calls.extend(derived::bound(n, arrays));
+        }
+        calls
+    }
+
+    /// Whether a function gives several rows.
+    pub(crate) const fn has_rows(&self) -> bool {
+        self.rows.get().is_some()
+    }
+
+    /// The entry of `array` in each of the rows that it gives, beside those of the others: NULL
+    /// past its end.
+    pub(crate) fn row(&self, array: Expr, at: Location) -> Result<ExprKind, SqlError> {
+        let Some(arrays) = &self.arrays else {
+            return Err(SqlError::unsupported(Construct::Function, at));
+        };
+        let n = self.rows.get().unwrap_or_else(|| self.tally.take());
+        self.rows.set(Some(n));
+        let mut arrays = arrays.borrow_mut();
+        let place = arrays.len();
+        arrays.push(array);
+        Ok(ExprKind::Variable(derived::bound_as(n, place)))
     }
 
     /// `EXISTS (query)`, inside `outer`.
@@ -104,7 +161,11 @@ impl<'a> Subqueries<'a> {
         negation: sql::Negation,
         outer: Scope<'_>,
     ) -> Result<ExprKind, SqlError> {
-        let n = self.take();
+        if self.within.is_some() {
+            // The value may be one of a table that the call comes before.
+            return Err(SqlError::unsupported(Construct::Subquery, query.at));
+        }
+        let n = self.tally.take();
         let (parts, item) = self.filtered(query, outer, n, Reads::Item)?;
         let item = item.ok_or_else(|| SqlError::unsupported(Construct::Subquery, query.at))?;
         let [rows, hits, nulls] = [
@@ -154,30 +215,73 @@ impl<'a> Subqueries<'a> {
     }
 
     /// `(query)` as one value, inside `outer`; null when it returns no row.
+    ///
+    /// Where nothing says that it returns but one at most, all are collected, two of them being
+    /// enough to tell that it does not.
     pub(crate) fn scalar(
         &self,
         query: &sql::Query,
         outer: Scope<'_>,
     ) -> Result<ExprKind, SqlError> {
-        let [sql::SelectItem::Expr { expr: item, .. }] = query.items.as_slice() else {
-            return Err(SqlError::unsupported(Construct::Subquery, query.at));
-        };
-        let aggregates = query.group_by.is_empty()
-            && item.any(&|expr| {
-                matches!(&expr.kind, sql::ExprKind::Function(function) if is_aggregate(&function.name))
+        let is_whole = query.group_by.is_empty()
+            && query.items.iter().any(|item| match item {
+                sql::SelectItem::Expr { expr, .. } => expr.any(&is_aggregated),
+                sql::SelectItem::Star | sql::SelectItem::TableStar(_) => false,
             });
-        let at_most_one = matches!(
-            query.limit.as_ref().map(|limit| &limit.kind),
-            Some(sql::ExprKind::Literal(Value::Int64(0 | 1)))
-        );
-        if !aggregates && !at_most_one {
-            return Err(SqlError::unsupported(Construct::Subquery, query.at));
-        }
-        let n = self.take();
+        let limit = query.limit.as_ref().map(|limit| &limit.kind);
+        let is_limited = matches!(limit, Some(sql::ExprKind::Literal(Value::Int64(0 | 1))));
+        let n = self.tally.take();
         let name = format!("__q{n}");
-        let (body, _) = query_in(query, self.nest(&outer, n), Called::Single(name.clone()))?;
-        self.push(body, Rows::AtMostOne);
-        Ok(ExprKind::Variable(name))
+        if is_whole || is_limited {
+            let (body, _) = query_in(query, self.nest(&outer, n), Called::Single(name.clone()))?;
+            self.push(body, Rows::AtMostOne);
+            return Ok(ExprKind::Variable(name));
+        }
+        let mut all = self.collected(query, &outer, n)?;
+        if limit.is_none() {
+            all.push(SimpleQueryStatement::Limit(LimitClause {
+                span: Span::DUMMY,
+                count: literal(Value::Int64(2)),
+            }));
+        }
+        self.collect(all, n);
+        Ok(call(PostgresFunction::Only.name(), vec![variable(name)]))
+    }
+
+    /// `ARRAY(query)`: the values of all its rows, in their order.
+    pub(crate) fn array(&self, query: &sql::Query, outer: Scope<'_>) -> Result<ExprKind, SqlError> {
+        let n = self.tally.take();
+        let all = self.collected(query, &outer, n)?;
+        self.collect(all, n);
+        let none = Expr::new(ExprKind::ListLiteral(Vec::new()));
+        Ok(ExprKind::Coalesce(vec![variable(format!("__q{n}")), none]))
+    }
+
+    /// The statements that bind `__qN_0` to the value of each row of `query`, subquery `n`.
+    fn collected(
+        &self,
+        query: &sql::Query,
+        outer: &Scope<'_>,
+        n: usize,
+    ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+        let called = Called::Single(format!("__q{n}_0"));
+        let (body, _) = query_in(query, self.nest(outer, n), called)?;
+        Ok(vec![super::call(body, Presence::Required)])
+    }
+
+    /// Adds the call that collects what `rows` bind `__qN_0` to.
+    fn collect(&self, rows: Vec<SimpleQueryStatement>, n: usize) {
+        let one = Expr::new(ExprKind::ListLiteral(vec![variable(format!("__q{n}_0"))]));
+        let all = Expr::new(ExprKind::Aggregate {
+            func: AggregateFunc::Collect,
+            expr: Some(Box::new(one)),
+            expr2: None,
+            distinct: false,
+            order_by: None,
+            filter: None,
+        });
+        let all = Expr::new(call(PostgresFunction::Gathered.name(), vec![all]));
+        self.call(rows, vec![return_item(all, format!("__q{n}"))], Rows::One);
     }
 
     /// Whether `query` has a row, reading `reads`: `__qN > 0` over a call that counts at most
@@ -188,7 +292,7 @@ impl<'a> Subqueries<'a> {
         outer: Scope<'_>,
         reads: Reads,
     ) -> Result<ExprKind, SqlError> {
-        let n = self.take();
+        let n = self.tally.take();
         let (mut parts, _) = self.filtered(query, outer, n, reads)?;
         parts.push(SimpleQueryStatement::Limit(LimitClause {
             span: Span::DUMMY,
@@ -206,8 +310,8 @@ impl<'a> Subqueries<'a> {
     /// The statements that bind the rows of `query`, subquery `n` inside `outer`, that its
     /// `WHERE` accepts, and its item lowered when `reads` asks for it.
     ///
-    /// Only `SELECT … FROM … WHERE …` is read: grouping, `LIMIT` and `OFFSET` change which rows
-    /// a filtering subquery has, so they are refused.
+    /// What is more than `SELECT … FROM … WHERE …`, such as one with `GROUP BY`, `LIMIT` or
+    /// `UNION`, is called as a whole, and its rows are filtered then.
     fn filtered(
         &self,
         query: &sql::Query,
@@ -215,16 +319,8 @@ impl<'a> Subqueries<'a> {
         n: usize,
         reads: Reads,
     ) -> Result<(Vec<SimpleQueryStatement>, Option<Expr>), SqlError> {
-        let grouped = !query.group_by.is_empty()
-            || query.having.is_some()
-            || query.items.iter().any(|item| match item {
-                sql::SelectItem::Expr { expr, .. } => expr.any(&|expr| {
-                    matches!(&expr.kind, sql::ExprKind::Function(function) if is_aggregate(&function.name))
-                }),
-                sql::SelectItem::Star | sql::SelectItem::TableStar(_) => false,
-            });
-        if grouped || query.limit.is_some() || query.offset.is_some() {
-            return Err(SqlError::unsupported(Construct::Subquery, query.at));
+        if !is_plain(query) {
+            return self.called(query, &outer, n, reads);
         }
         let nest = self.nest(&outer, n);
         let from = From::lower(query, nest)?;
@@ -247,21 +343,42 @@ impl<'a> Subqueries<'a> {
         Ok((parts, item))
     }
 
+    /// The same of a query that is called as a whole.
+    fn called(
+        &self,
+        query: &sql::Query,
+        outer: &Scope<'_>,
+        n: usize,
+        reads: Reads,
+    ) -> Result<(Vec<SimpleQueryStatement>, Option<Expr>), SqlError> {
+        let prefix = format!("__q{n}_");
+        let nest = self.nest(outer, n);
+        let (body, columns) = query_in(query, nest, Called::Numbered(prefix.clone()))?;
+        let mut parts = vec![super::call(body, Presence::Required)];
+        let only = || match columns.as_slice() {
+            [_] => Ok(variable(format!("{prefix}0"))),
+            _ => Err(SqlError::unsupported(Construct::Subquery, query.at)),
+        };
+        let item = match reads {
+            Reads::Rows => None,
+            Reads::Item => Some(only()?),
+            Reads::Member(value) => {
+                let is_it = compare(only()?, CmpOp::Eq, value);
+                parts.push(super::filter_statement(is_it));
+                None
+            }
+        };
+        Ok((parts, item))
+    }
+
     /// Where subquery `n` inside `outer` is lowered.
     fn nest<'n>(&'n self, outer: &'n Scope<'n>, n: usize) -> Nest<'n> {
         Nest {
             schema: self.schema,
-            next: self.next,
-            outer: Some(outer),
+            tally: self.tally,
+            outer: Some(self.within.as_ref().unwrap_or(outer)),
             naming: Naming::Fresh(n),
         }
-    }
-
-    /// The number of the next subquery.
-    fn take(&self) -> usize {
-        let n = self.next.get();
-        self.next.set(n.saturating_add(1));
-        n
     }
 
     /// Adds the call that runs `parts` and returns `items`.
@@ -277,6 +394,27 @@ impl<'a> Subqueries<'a> {
         };
         self.calls.borrow_mut().push(super::call(body, presence));
     }
+}
+
+/// Whether `expr` calls an aggregate.
+fn is_aggregated(expr: &sql::Expr) -> bool {
+    matches!(&expr.kind, sql::ExprKind::Function(function) if is_aggregate(&function.name))
+}
+
+/// Whether `query` is `SELECT … FROM … WHERE …` and no more, each row of which is one of its
+/// tables.
+fn is_plain(query: &sql::Query) -> bool {
+    let is_of_a_row = |item: &sql::SelectItem| match item {
+        sql::SelectItem::Expr { expr, .. } => {
+            !expr.any(&|expr| is_aggregated(expr) || gives_rows(expr))
+        }
+        sql::SelectItem::Star | sql::SelectItem::TableStar(_) => false,
+    };
+    query.group_by.is_empty()
+        && query.having.is_none()
+        && query.limit.is_none()
+        && query.offset.is_none()
+        && query.items.iter().all(is_of_a_row)
 }
 
 /// `count(*)`, or `count(expr)`.

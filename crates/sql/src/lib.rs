@@ -51,15 +51,18 @@
 //! # Ok::<(), leaph_sql::SqlError>(())
 //! ```
 //!
-//! What is lowered so far: one `SELECT` over labels (`graph.label` names the graph) joined by
-//! commas, `CROSS JOIN`, `[INNER] JOIN … ON` and `LEFT [OUTER] JOIN … ON`, or over one
+//! What is lowered so far: `SELECT` over labels (`graph.label` names the graph) joined by
+//! commas, `CROSS JOIN`, `[INNER] JOIN` and `LEFT [OUTER] JOIN`, with `ON` or `USING`, or over one
 //! `GRAPH_TABLE ( [graph [,]] MATCH … [SEARCH …] COLUMNS ( … ) )`, whose Gleaph `SEARCH` ranks
-//! the matches by a vector index, or a vector and a text index fused, as it does in GQL; with `WHERE`, `DISTINCT`, `GROUP BY`
-//! over any expressions, `HAVING`, the aggregates `count`, `sum`, `avg`, `min` and `max`,
-//! `ORDER BY`, `LIMIT` and `OFFSET`; `CASE`, `CAST`, `LIKE` and comparisons with `ANY` or `ALL`
-//! of an array (both with the `cypher` feature) and
-//! `EXISTS`, `IN` and scalar subqueries, also in `FROM`, where `(VALUES …)` may stand for one; and `INSERT` of `VALUES` or
-//! of a query, `UPDATE` and `DELETE` on one
+//! the matches by a vector index, or a vector and a text index fused, as it does in GQL; with
+//! `WHERE`, `DISTINCT [ON]`, `GROUP BY` over any expressions, `HAVING`, `ORDER BY`, `LIMIT` and
+//! `OFFSET`, the aggregates `count`, `sum`, `avg`, `min`, `max`, `bool_and`, `bool_or`,
+//! `array_agg`, `string_agg` and those of JSON; `CASE`, `CAST`, `LIKE` and comparisons with `ANY`
+//! or `ALL` of an array (both with the `cypher` feature), and `EXISTS`, `IN`, `ARRAY` and scalar
+//! subqueries. In `FROM` there may be `[LATERAL]` queries, `(VALUES …)` and functions such as
+//! `unnest(…) [WITH ORDINALITY]`, `WITH` may name queries, though none that reads itself, and
+//! `UNION`, `INTERSECT` and `EXCEPT` put them together. `INSERT` of `VALUES` or of a query, `UPDATE`
+//! and `DELETE` are on one
 //! vertex label, where `DELETE` takes the label off and deletes only a vertex left with none, or
 //! on one edge label, where `INSERT` names each edge's endpoints in `src` and `dst` by the key
 //! of their label ([`PropertySchema::node_key`]) or else by their `id`, and fails unless every
@@ -74,11 +77,15 @@
 //! condition of `ON` and `WHERE` is checked by the first `MATCH` that has bound every table it
 //! reads, since the planner plans each `MATCH` on its own.
 //!
+//! The tables in which PostgreSQL tells of its own, `pg_catalog` and `information_schema`, are in
+//! [`catalog`]: a statement reads either those or the graph's, which its [`Source`] tells.
+//!
 //! What a client that holds a connection says of its session, such as `BEGIN` and `SET`, means
 //! nothing to a planner: [`Session`] reads it, and [`split`] takes a text of several statements
 //! apart. What a statement asks of the session, such as `current_database()`, the host gives as
 //! the parameter of a [`Setting`].
 
+pub mod catalog;
 mod error;
 pub mod interval;
 pub mod literal;
@@ -113,9 +120,22 @@ pub enum Lowered {
         /// What SQL calls each column that the statement returns, in their order. SQL may call
         /// several the same, which GQL never does: the statement then names them apart.
         columns: Vec<String>,
+        /// Whose tables it reads.
+        source: Source,
     },
     /// Changes the schema.
     Schema(schema::SchemaChange),
+}
+
+/// Whose tables a statement reads. None reads both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "a host must tell every one apart")]
+pub enum Source {
+    /// Those of the graph, or none.
+    Own,
+    /// Those of [`catalog`], or the functions that know of them: the host runs the statement over
+    /// rows that it makes for it, and by [`catalog::SystemSchema`].
+    System,
 }
 
 /// One SQL statement that parsed, whose names may mean anything yet.
@@ -128,6 +148,8 @@ pub struct Parsed {
     rows: lower::returning::Rows,
     /// The names of its parameters, without their `$`.
     parameters: BTreeSet<String>,
+    /// Whose tables it is known to ask, whatever the names in it mean.
+    source: Option<Source>,
 }
 
 /// What a statement is for, which its names have no say in.
@@ -185,15 +207,16 @@ impl Parsed {
     /// this crate gives no meaning to, and [`SqlError::StatementCount`] when it holds other
     /// than one statement.
     pub fn of(sql: &str) -> Result<Self, SqlError> {
-        let (statements, parameters) = syntax::statements(sql)?;
-        let found = statements.len();
-        let Ok([statement]) = <[_; 1]>::try_from(statements) else {
+        let script = syntax::script(sql)?;
+        let found = script.statements.len();
+        let Ok([statement]) = <[_; 1]>::try_from(script.statements) else {
             return Err(SqlError::StatementCount { found });
         };
         Ok(Self {
             statement,
             rows: lower::returning::Rows::Any,
-            parameters,
+            parameters: script.parameters,
+            source: script.source,
         })
     }
 
@@ -255,8 +278,7 @@ impl Parsed {
         if let Some(change) = lower::schema_change(&self.statement, schema)? {
             return Ok(Lowered::Schema(change));
         }
-        let (statement, columns) = lower::statement(&self.statement, schema, self.rows)?;
-        Ok(Lowered::Gql { statement, columns })
+        lower::statement(&self.statement, schema, (self.rows, self.source))
     }
 
     /// What it takes and gives, by what is declared in `schema`.
@@ -265,8 +287,17 @@ impl Parsed {
     ///
     /// The lowering errors of [`SqlError`].
     pub fn shape(&self, schema: &dyn PropertySchema) -> Result<Shape, SqlError> {
-        let Lowered::Gql { statement, columns } = self.lower(schema)? else {
+        let Lowered::Gql {
+            statement,
+            columns,
+            source,
+        } = self.lower(schema)?
+        else {
             return Ok(Shape::default());
+        };
+        let schema = match source {
+            Source::Own => schema,
+            Source::System => &catalog::SystemSchema,
         };
         let program = program(statement);
         let mut parameters = guess_parameter_types_with_schema(&program, schema);
@@ -318,7 +349,13 @@ pub fn lower(sql: &str, schema: &dyn PropertySchema) -> Result<Lowered, SqlError
 /// [`lower`] tells those apart.
 pub fn to_gql(sql: &str, schema: &dyn PropertySchema) -> Result<Statement, SqlError> {
     match lower(sql, schema)? {
-        Lowered::Gql { statement, columns } => {
+        Lowered::Gql {
+            source: Source::System,
+            ..
+        } => Err(SqlError::MixedSources),
+        Lowered::Gql {
+            statement, columns, ..
+        } => {
             let mut called = BTreeSet::new();
             match columns
                 .into_iter()

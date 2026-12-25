@@ -1,0 +1,512 @@
+//! The forms of a query that GQL writes in other words: what each of them is, to the last
+//! expression.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "the helpers fail the test that calls them by panicking"
+)]
+
+use leaph_gql::ast::{AggregateFunc, ExprKind, Keyword, SortDirection, Statement, ValueType};
+use leaph_gql::type_check::PropertySchema;
+use leaph_gql_planner::plan::PlanOp;
+use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema};
+use leaph_sql::catalog::{self, SystemSchema};
+use leaph_sql::{Construct, Lowered, Source, SqlError};
+
+/// `person(name, age, tags)` and nothing more.
+struct People;
+
+impl PropertySchema for People {
+    fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        if labels != ["person"] {
+            return Vec::new();
+        }
+        let text = ValueType::String {
+            min_length: None,
+            max_length: None,
+        };
+        let age = ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        };
+        let tags = ValueType::List {
+            keyword: Keyword::new("LIST"),
+            element_type: Box::new(text.clone()),
+            max_length: None,
+        };
+        let columns = [("name", text), ("age", age), ("tags", tags)];
+        let columns = columns.map(|(name, value_type)| (name.to_owned(), value_type, false));
+        columns.to_vec()
+    }
+
+    fn node_labels(&self) -> Vec<String> {
+        vec!["person".to_owned()]
+    }
+
+    fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+}
+
+/// What `plan` does, but for where in a text its parts stand.
+fn said(plan: &PhysicalPlan) -> String {
+    let said = format!("{:?}", plan.ops());
+    let mut parts = said.split("Span { start: ");
+    let mut told = parts.next().unwrap().to_owned();
+    for part in parts {
+        told.push_str(part.split_once(" }").unwrap().1);
+    }
+    told
+}
+
+/// The statement that `sql` is, and whose tables it reads.
+fn lowered(sql: &str) -> (Statement, Source) {
+    match leaph_sql::lower(sql, &People) {
+        Ok(Lowered::Gql {
+            statement, source, ..
+        }) => (statement, source),
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
+/// `sql` does what `gql` does, over the tables of `source`.
+fn same_of(source: Source, sql: &str, gql: &str) {
+    let schema: &dyn PropertySchema = match source {
+        Source::Own => &People,
+        Source::System => &SystemSchema,
+    };
+    let (statement, read) = lowered(sql);
+    assert_eq!(read, source, "{sql}");
+    let from_sql = build_statement_plan_with_schema(&statement, None, schema).unwrap();
+    let program = leaph_gql::parser::parse(gql).unwrap();
+    let statement = program.transaction_activity.unwrap().body.unwrap().first;
+    let from_gql = build_statement_plan_with_schema(&statement, None, schema).unwrap();
+    let (from_sql, from_gql) = (said(&from_sql), said(&from_gql));
+    if from_sql == from_gql {
+        return;
+    }
+    // A plan is long: what comes from where they part is enough.
+    let mut letters = from_sql.chars().zip(from_gql.chars());
+    let agreed = letters.position(|(sql, gql)| sql != gql).unwrap_or(0);
+    let from = |plan: &str| plan.chars().skip(agreed).take(300).collect::<String>();
+    panic!("{sql}\nis {}\nnot {}", from(&from_sql), from(&from_gql));
+}
+
+/// The same over the tables of the graph.
+fn same(sql: &str, gql: &str) {
+    same_of(Source::Own, sql, gql);
+}
+
+/// The same over those of the system.
+fn same_system(sql: &str, gql: &str) {
+    same_of(Source::System, sql, gql);
+}
+
+/// Why `sql` is refused.
+fn refused(sql: &str) -> SqlError {
+    leaph_sql::lower(sql, &People).unwrap_err()
+}
+
+/// `sql` is refused for a `construct`.
+fn unsupported(sql: &str, construct: Construct) {
+    let error = refused(sql);
+    let is_it =
+        matches!(error, SqlError::Unsupported { construct: found, .. } if found == construct);
+    assert!(is_it, "{sql}: {error}");
+}
+
+#[test]
+fn queries_are_put_together() {
+    same(
+        "SELECT name FROM person UNION ALL SELECT 'x' EXCEPT SELECT 'y' ORDER BY name LIMIT 2",
+        "CALL { MATCH (__t0_person:person) RETURN __t0_person.name AS __d0_0 \
+         UNION ALL RETURN 'x' AS __d0_0 EXCEPT DISTINCT RETURN 'y' AS __d0_0 } \
+         RETURN __d0_0 AS name ORDER BY name LIMIT 2",
+    );
+    assert!(matches!(
+        refused("SELECT 1 UNION SELECT 1, 2"),
+        SqlError::InsertArity { .. }
+    ));
+}
+
+#[test]
+fn a_named_query_stands_wherever_its_name_does() {
+    same(
+        "WITH q (n) AS (SELECT age FROM person) SELECT a.n FROM q a JOIN q b ON a.n = b.n",
+        "CALL { MATCH (__t0_person:person) RETURN __t0_person.age AS __d0_0 } \
+         CALL { MATCH (__t1_person:person) RETURN __t1_person.age AS __d1_0 } \
+         FILTER WHERE __d0_0 = __d1_0 RETURN __d0_0 AS n",
+    );
+}
+
+#[test]
+fn a_lateral_query_reads_the_tables_before_it() {
+    same(
+        "SELECT x.n FROM person p, LATERAL (SELECT p.age + 1 AS n) x",
+        "MATCH (p:person) CALL { RETURN p.age + 1 AS __d0_0 } RETURN __d0_0 AS n",
+    );
+    let error = refused("SELECT x.n FROM person p, (SELECT p.age + 1 AS n) x");
+    assert!(matches!(error, SqlError::NoTable { .. }), "{error}");
+    // It reads what encloses all of its query, though.
+    same(
+        "SELECT (SELECT max(x.n) FROM (SELECT p.age AS n) x) FROM person p",
+        "MATCH (p:person) OPTIONAL CALL { CALL { RETURN p.age AS __d1_0 } \
+         RETURN max(__d1_0) AS __q0 } RETURN __q0 AS max",
+    );
+}
+
+#[test]
+fn functions_give_rows() {
+    same(
+        "SELECT tag FROM person p, unnest(p.tags) AS tag",
+        "MATCH (p:person) FOR __d0 IN p.tags RETURN __d0 AS tag",
+    );
+    same(
+        "SELECT t.a, t.b, t.n FROM unnest(ARRAY['x', 'y'], ARRAY[1]) WITH ORDINALITY AS t (a, b, n)",
+        "FOR __d0 IN array_zipped(['x', 'y'], [1]) WITH ORDINALITY __o0 \
+         RETURN array_subscript(__d0, 1) AS a, array_subscript(__d0, 2) AS b, __o0 AS n",
+    );
+    same(
+        "SELECT n FROM generate_series(1, 3) AS n WHERE n > 1",
+        "FOR __d0 IN generate_series(1, 3) FILTER WHERE __d0 > 1 RETURN __d0 AS n",
+    );
+    // One that gives a value gives one row of it.
+    same(
+        "SELECT * FROM upper('a')",
+        "FOR __d0 IN [upper('a')] RETURN __d0 AS upper",
+    );
+    unsupported("SELECT * FROM max(1)", Construct::Function);
+    unsupported("SELECT * FROM nothing(1)", Construct::Function);
+}
+
+#[test]
+fn a_select_list_gives_a_row_for_each_entry() {
+    same(
+        "SELECT name, unnest(tags) AS tag, generate_series(1, 2) FROM person",
+        "MATCH (person:person) FOR __d0 IN array_zipped(person.tags, generate_series(1, 2)) \
+         LET __d0_0 = array_subscript(__d0, 1), __d0_1 = array_subscript(__d0, 2) \
+         RETURN person.name AS name, __d0_0 AS tag, __d0_1 AS generate_series",
+    );
+    same(
+        "SELECT unnest(tags) FROM person",
+        "MATCH (person:person) FOR __d0 IN person.tags LET __d0_0 = __d0 RETURN __d0_0 AS unnest",
+    );
+    for sql in [
+        "SELECT name FROM person WHERE unnest(tags) = 'a'",
+        "SELECT unnest(tags), count(*) FROM person GROUP BY tags",
+        "SELECT unnest(DISTINCT tags) FROM person",
+    ] {
+        unsupported(sql, Construct::Function);
+    }
+}
+
+#[test]
+fn a_subquery_gives_its_only_value() {
+    let only = |limit: &str| {
+        format!(
+            "MATCH (person:person) CALL {{ CALL {{ MATCH (__t0_f:person) \
+             RETURN __t0_f.name AS __q0_0 {limit} \
+             RETURN array_agg_finalfn(collect_list([__q0_0])) AS __q0 }} \
+             RETURN array_only(__q0) AS x"
+        )
+    };
+    same(
+        "SELECT (SELECT f.name FROM person f) AS x FROM person",
+        &only("} LIMIT 2"),
+    );
+    // A limit of its own stays as it is.
+    same(
+        "SELECT (SELECT f.name FROM person f LIMIT 3) AS x FROM person",
+        &only("LIMIT 3 }"),
+    );
+    same(
+        "SELECT ARRAY(SELECT f.age FROM person f ORDER BY f.age)",
+        "CALL { CALL { MATCH (__t0_f:person) RETURN __t0_f.age AS __q0_0 ORDER BY __q0_0 } \
+         RETURN array_agg_finalfn(collect_list([__q0_0])) AS __q0 } \
+         RETURN coalesce(__q0, []) AS array",
+    );
+}
+
+#[test]
+fn a_filter_reads_any_query() {
+    same(
+        "SELECT name FROM person WHERE EXISTS (SELECT f.age FROM person f GROUP BY f.age)",
+        "MATCH (person:person) CALL { CALL { MATCH (__t0_f:person) RETURN __t0_f.age AS __q0_0 \
+         GROUP BY __t0_f.age } LIMIT 1 RETURN count(*) AS __q0 } FILTER WHERE __q0 > 0 \
+         RETURN person.name AS name",
+    );
+}
+
+#[test]
+fn tables_join_by_the_columns_they_share() {
+    same(
+        "SELECT age, b.name FROM person a JOIN person b USING (age)",
+        "MATCH (a:person) MATCH (b:person) WHERE a.age = b.age RETURN a.age AS age, b.name AS name",
+    );
+    // `*` has them first and once.
+    same(
+        "SELECT * FROM (VALUES (1, 2)) a (x, y) LEFT JOIN (VALUES (3, 2)) b (z, y) USING (y)",
+        "FOR __d0 IN [{column1: 1, column2: 2}] OPTIONAL CALL { \
+         FOR __d1 IN [{column1: 3, column2: 2}] FILTER WHERE __d0.column2 = __d1.column2 \
+         RETURN __d1 AS __d1 } \
+         RETURN __d0.column2 AS y, __d0.column1 AS x, __d1.column1 AS z",
+    );
+    let error = refused("SELECT 1 FROM person a JOIN person b USING (nothing)");
+    assert!(matches!(error, SqlError::UnknownColumn { .. }), "{error}");
+}
+
+#[test]
+fn a_join_reads_a_subquery() {
+    same(
+        "SELECT a.name FROM person a JOIN person b ON b.age = (SELECT max(age) FROM person)",
+        "MATCH (a:person) MATCH (b:person) \
+         OPTIONAL CALL { MATCH (__t0_person:person) RETURN max(__t0_person.age) AS __q0 } \
+         FILTER WHERE b.age = __q0 RETURN a.name AS name",
+    );
+    // Which rows a left join adds is known only by its value.
+    same(
+        "SELECT a.name FROM person a LEFT JOIN person b \
+         ON b.age = (SELECT max(c.age) FROM person c WHERE c.name = a.name)",
+        "MATCH (a:person) \
+         OPTIONAL CALL { MATCH (__t0_c:person) WHERE __t0_c.name = a.name \
+         RETURN max(__t0_c.age) AS __q0 } \
+         OPTIONAL MATCH (b:person) WHERE b.age = __q0 RETURN a.name AS name",
+    );
+    let sql = "SELECT 1 FROM person a LEFT JOIN person b \
+               ON a.age = (SELECT max(age) FROM person WHERE name = b.name)";
+    assert!(matches!(refused(sql), SqlError::NoTable { .. }));
+}
+
+#[test]
+fn operators_are_functions() {
+    same(
+        "SELECT name ~ '^a', name !~* 'b', tags[1], age & 3, age | 4 FROM person",
+        "MATCH (person:person) RETURN textregexeq(person.name, '^a') AS `?column?`, \
+         NOT texticregexeq(person.name, 'b') AS __c1, array_subscript(person.tags, 1) AS tags, \
+         int8and(person.age, 3) AS __c3, int8or(person.age, 4) AS __c4",
+    );
+}
+
+#[test]
+fn aggregates_collect() {
+    same(
+        "SELECT array_agg(name), string_agg(DISTINCT name, ',') FROM person",
+        "MATCH (person:person) RETURN array_agg_finalfn(collect_list([person.name])) AS array_agg, \
+         string_agg_finalfn(collect_list(DISTINCT person.name), ',') AS string_agg",
+    );
+    same(
+        "SELECT bool_and(age > 1), every(age > 2), bool_or(age > 3) FROM person",
+        "MATCH (person:person) RETURN min(person.age > 1) AS bool_and, \
+         min(person.age > 2) AS every, max(person.age > 3) AS bool_or",
+    );
+    unsupported(
+        "SELECT array_agg(name, age) FROM person",
+        Construct::Function,
+    );
+    unsupported("SELECT string_agg(name) FROM person", Construct::Function);
+}
+
+/// The orders by which what `sql` collects is read.
+fn orders(sql: &str) -> Vec<Vec<(ExprKind, Option<SortDirection>)>> {
+    fn within(ops: &[PlanOp], found: &mut Vec<Vec<(ExprKind, Option<SortDirection>)>>) {
+        for op in ops {
+            if let PlanOp::Aggregate { aggregates, .. } = op {
+                for aggregate in aggregates {
+                    assert_eq!(aggregate.func, AggregateFunc::Collect);
+                    let keys = aggregate.order_by.iter().flat_map(|order| &order.items);
+                    let keys = keys.map(|key| (key.expr.kind.clone(), key.direction));
+                    found.push(keys.collect());
+                }
+            } else if let PlanOp::InlineProcedureCall { sub_plan, .. } = op {
+                within(sub_plan.ops(), found);
+            }
+        }
+    }
+    let plan = build_statement_plan_with_schema(&lowered(sql).0, None, &People).unwrap();
+    let mut found = Vec::new();
+    within(plan.ops(), &mut found);
+    found
+}
+
+#[test]
+fn what_is_collected_is_in_order() {
+    let found = orders("SELECT array_agg(name ORDER BY age DESC) FROM person");
+    let [keys] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    let [(ExprKind::PropertyAccess { property, .. }, Some(SortDirection::Desc))] = keys.as_slice()
+    else {
+        panic!("{keys:?}");
+    };
+    assert_eq!(property, "age");
+}
+
+#[test]
+fn the_first_of_each_is_kept() {
+    let sql = "SELECT DISTINCT ON (name) name, age + 1 AS next FROM person \
+               ORDER BY name, tags DESC LIMIT 3";
+    let found = orders(sql);
+    let [keys] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    let read: Vec<_> = keys
+        .iter()
+        .map(|(key, direction)| {
+            let ExprKind::PropertyAccess { property, .. } = key else {
+                panic!("{key:?}");
+            };
+            (property.as_str(), *direction)
+        })
+        .collect();
+    assert_eq!(read, [("name", None), ("tags", Some(SortDirection::Desc))]);
+    // Without an order any of them is.
+    same(
+        "SELECT DISTINCT ON (name) age FROM person",
+        "CALL { MATCH (person:person) \
+         RETURN array_subscript(collect_list({f0: person.age}), 1) AS __f0 GROUP BY person.name } \
+         RETURN __f0.f0 AS age",
+    );
+    unsupported(
+        "SELECT DISTINCT ON (name) count(*) FROM person GROUP BY name",
+        Construct::Function,
+    );
+}
+
+#[test]
+fn the_system_has_tables() {
+    same_system(
+        "SELECT c.relname FROM pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE pg_catalog.pg_table_is_visible(c.oid)",
+        "MATCH (c:`pg_catalog.pg_class`) WHERE pg_table_is_visible(c.oid) \
+         MATCH (n:`pg_catalog.pg_namespace`) WHERE n.oid = c.relnamespace \
+         RETURN c.relname AS relname",
+    );
+    same_system(
+        "SELECT information_schema.tables.table_name FROM information_schema.tables",
+        "MATCH (tables:`information_schema.tables`) RETURN tables.table_name AS table_name",
+    );
+    // `*` has what is declared, and nothing that a table of the graph has besides.
+    let sql = "SELECT * FROM pg_catalog.pg_namespace";
+    let Ok(Lowered::Gql { columns, .. }) = leaph_sql::lower(sql, &People) else {
+        panic!("{sql}");
+    };
+    assert_eq!(columns, ["oid", "nspname", "nspowner", "nspacl"]);
+    let error = refused("SELECT id FROM pg_class");
+    assert!(matches!(error, SqlError::UnknownColumn { .. }), "{error}");
+}
+
+#[test]
+fn a_table_of_the_graph_goes_first_and_apart() {
+    /// A graph with a table that is called what one of the system's is.
+    struct Shadowed;
+    impl PropertySchema for Shadowed {
+        fn node_property_types(&self, _labels: &[String]) -> Vec<(String, ValueType, bool)> {
+            Vec::new()
+        }
+
+        fn node_labels(&self) -> Vec<String> {
+            vec!["pg_class".to_owned()]
+        }
+
+        fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
+            Vec::new()
+        }
+    }
+    let source = |sql| match leaph_sql::lower(sql, &Shadowed) {
+        Ok(Lowered::Gql { source, .. }) => source,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(source("SELECT a FROM pg_class"), Source::Own);
+    assert_eq!(source("SELECT a FROM public.pg_class"), Source::Own);
+    assert_eq!(
+        source("SELECT oid FROM pg_catalog.pg_class"),
+        Source::System
+    );
+    same(
+        "SELECT public.person.name FROM public.person",
+        "MATCH (person:person) RETURN person.name AS name",
+    );
+    for sql in [
+        "SELECT 1 FROM person, pg_class",
+        "SELECT to_regclass(name) FROM person",
+        "SELECT name::regclass FROM person",
+        "SELECT (SELECT count(*) FROM pg_class) FROM person",
+        "INSERT INTO person (name) SELECT relname FROM pg_class",
+        "DELETE FROM person WHERE name = current_setting('x')",
+    ] {
+        let error = refused(sql);
+        assert!(matches!(error, SqlError::MixedSources), "{sql}: {error}");
+    }
+    for sql in [
+        "INSERT INTO pg_class (oid) VALUES (1)",
+        "UPDATE pg_catalog.pg_class SET oid = 1",
+        "DELETE FROM pg_class",
+    ] {
+        let error = refused(sql);
+        assert!(matches!(error, SqlError::SystemTable(_)), "{sql}: {error}");
+    }
+    let error = refused("SELECT 1 FROM pg_catalog.person");
+    assert!(matches!(error, SqlError::UnknownTable(_)), "{error}");
+}
+
+// `= ANY (array)` is of the `cypher` dialect.
+#[cfg(feature = "cypher")]
+#[test]
+fn an_object_is_shown_by_its_name() {
+    // It is its number wherever a statement goes on with it.
+    same_system(
+        "SELECT conrelid::regclass, conrelid::regclass::text || 'x', conrelid::regclass::oid \
+         FROM pg_constraint WHERE conrelid = 'a'::regclass AND conrelid::regclass = 'b'",
+        "MATCH (pg_constraint:`pg_catalog.pg_constraint`) \
+         WHERE pg_constraint.conrelid = regclassin('a') AND pg_constraint.conrelid = regclassin('b') \
+         RETURN regclassout(pg_constraint.conrelid) AS conrelid, \
+         regclassout(pg_constraint.conrelid) || 'x' AS `?column?`, \
+         CAST(pg_constraint.conrelid AS UINT32) AS __c2",
+    );
+    // Also when a query gives it to another.
+    same_system(
+        "SELECT q.t FROM (SELECT 'int4'::regtype AS t) q",
+        "CALL { RETURN regtypein('int4') AS __d0_0 } RETURN regtypeout(__d0_0) AS t",
+    );
+    same_system(
+        "SELECT typinput FROM pg_type WHERE oid = ANY ('{int4,\"char\"}'::regtype[])",
+        "MATCH (pg_type:`pg_catalog.pg_type`) \
+         WHERE any(__each IN [regtypein('int4'), regtypein('char')] WHERE pg_type.oid = __each) \
+         RETURN regprocout(pg_type.typinput) AS typinput",
+    );
+}
+
+#[test]
+fn a_vector_is_counted_from_nothing() {
+    same_system(
+        "SELECT indkey, indkey[0], indkey[indnatts], array_upper(indkey, 1) FROM pg_index",
+        "MATCH (pg_index:`pg_catalog.pg_index`) \
+         RETURN array_to_string(pg_index.indkey, ' ') AS indkey, \
+         array_subscript(pg_index.indkey, 0 + 1) AS __c1, \
+         array_subscript(pg_index.indkey, pg_index.indnatts + 1) AS __c2, \
+         array_upper(pg_index.indkey, 1) - 1 AS array_upper",
+    );
+    same_system(
+        "SELECT k FROM pg_index i, generate_subscripts(i.indkey::int2[], 1) k",
+        "MATCH (i:`pg_catalog.pg_index`) \
+         FOR __d0 IN generate_series(0, array_upper(CAST(i.indkey AS LIST<INT16>), 1) - 1) \
+         RETURN __d0 AS k",
+    );
+}
+
+// `= ANY (array)` is of the `cypher` dialect.
+#[cfg(feature = "cypher")]
+#[test]
+fn every_client_is_read() {
+    let mut read = 0;
+    for sql in include_str!("clients.sql").split("\n----\n") {
+        let (statement, source) = lowered(sql);
+        assert_eq!(source, Source::System, "{sql}");
+        if let Err(error) = build_statement_plan_with_schema(&statement, None, &SystemSchema) {
+            panic!("{sql}: {error}");
+        }
+        read += 1;
+    }
+    assert_eq!(read, 102);
+    assert_eq!(catalog::tables().len(), 87);
+}

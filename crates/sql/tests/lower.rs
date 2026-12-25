@@ -289,13 +289,8 @@ fn unsupported_constructs_are_refused() {
             Construct::Join,
         ),
         (
-            "SELECT name FROM person UNION SELECT name FROM person",
-            Construct::QueryBody,
-        ),
-        ("WITH t AS (SELECT 1) SELECT * FROM t", Construct::With),
-        (
-            "SELECT name FROM person WHERE age IN (SELECT 1 LIMIT 1)",
-            Construct::Subquery,
+            "WITH RECURSIVE t AS (SELECT 1 UNION SELECT * FROM t) SELECT * FROM t",
+            Construct::With,
         ),
         ("SELECT row_number() OVER () FROM person", Construct::Window),
         ("SELECT md5(name) FROM person", Construct::Function),
@@ -340,7 +335,10 @@ fn rows_group_by_any_expression() {
 fn columns_may_be_called_the_same() {
     let sql = "SELECT a.name, b.name, a.age AS name FROM person a, person b ORDER BY 2";
     let lowered = leaph_sql::lower(sql, &People).unwrap();
-    let Lowered::Gql { statement, columns } = lowered else {
+    let Lowered::Gql {
+        statement, columns, ..
+    } = lowered
+    else {
         panic!("it reads");
     };
     assert_eq!(columns, ["name"; 3], "as SQL calls them");
@@ -439,7 +437,6 @@ fn join_names_must_be_unambiguous() {
 fn unlowered_joins_are_refused() {
     for sql in [
         "SELECT a.age FROM person a RIGHT JOIN person b ON a.age = b.age",
-        "SELECT a.age FROM person a JOIN person b USING (age)",
         "SELECT a.age FROM person a NATURAL JOIN person b",
         "SELECT a.age FROM person a LEFT JOIN person b",
         "SELECT a.age FROM person a, GRAPH_TABLE (MATCH (n) COLUMNS (n.age AS x)) g",
@@ -703,21 +700,15 @@ fn scalar_subqueries_are_optional_calls() {
 #[test]
 fn subqueries_this_front_end_does_not_lower_are_refused() {
     for sql in [
-        // A scalar subquery that may return more than one row.
-        "SELECT (SELECT f.name FROM person AS f) AS x FROM person",
         "SELECT (SELECT city, count(*) FROM person GROUP BY city) FROM person",
-        // Grouping or a limit inside a filtering subquery.
-        "SELECT name FROM person WHERE EXISTS (SELECT city FROM person GROUP BY city)",
-        "SELECT name FROM person WHERE EXISTS (SELECT count(*) FROM person)",
-        "SELECT name FROM person WHERE age IN (SELECT age FROM person OFFSET 2)",
         // Outside the select list and WHERE.
         "SELECT city FROM person GROUP BY city HAVING EXISTS (SELECT 1 FROM city)",
         "SELECT name FROM person ORDER BY (SELECT max(age) FROM person)",
-        "SELECT a.name FROM person a JOIN person b ON EXISTS (SELECT 1 FROM city)",
+        "SELECT a.name FROM person a LEFT JOIN person b ON b.age IN (SELECT 1 FROM city)",
         "UPDATE person SET age = 1 WHERE EXISTS (SELECT 1 FROM city)",
         // A graph table inside a subquery.
         "SELECT name FROM person WHERE EXISTS (SELECT 1 FROM GRAPH_TABLE (MATCH (n) COLUMNS (n.x)))",
-        "SELECT name FROM person WHERE age IN (SELECT * FROM city)",
+        "SELECT name FROM person WHERE age IN (SELECT * FROM person)",
     ] {
         let err = leaph_sql::plan(sql, &People, None).unwrap_err();
         assert!(
@@ -1247,7 +1238,10 @@ fn edge_rows_are_returned_with_their_endpoints() {
 fn a_change_by_row_ends_in_a_row_for_each() {
     let by_row = |sql: &str, gql: &str| {
         let parsed = Parsed::of(sql).unwrap().by_row();
-        let Lowered::Gql { statement, columns } = parsed.lower(&People).unwrap() else {
+        let Lowered::Gql {
+            statement, columns, ..
+        } = parsed.lower(&People).unwrap()
+        else {
             panic!("{sql} declares something");
         };
         let from_sql = build_statement_plan_with_schema(&statement, None, &People).unwrap();
@@ -1692,8 +1686,6 @@ fn insert_adds_the_rows_of_a_query() {
     );
     let few = leaph_sql::to_gql("INSERT INTO person (name, age) SELECT 1", &People);
     assert!(matches!(few, Err(SqlError::InsertArity { .. })), "{few:?}");
-    let with = "INSERT INTO person (name) WITH q AS (SELECT 1) SELECT 1";
-    assert!(leaph_sql::to_gql(with, &People).is_err(), "WITH");
 }
 
 #[cfg(feature = "cypher")]

@@ -124,6 +124,23 @@ fn operators_bind_as_in_postgresql() {
 }
 
 #[test]
+fn a_query_may_be_other_than_a_select() {
+    for sql in [
+        "VALUES (1), (2) ORDER BY 1 LIMIT 1",
+        "(SELECT x FROM t) UNION (VALUES (1))",
+        "SELECT x FROM t WHERE EXISTS (VALUES (1))",
+        "SELECT x FROM t WHERE x = ANY (VALUES (1))",
+        "SELECT x FROM t WHERE x = 'a' COLLATE pg_catalog.\"default\"",
+        "SELECT x OPERATOR(pg_catalog.=) 1 FROM t",
+        "SELECT 1 FROM t a CROSS JOIN LATERAL unnest(a.x) WITH ORDINALITY AS u (y, n)",
+        "WITH a AS (SELECT 1 AS x), b AS (SELECT x FROM a) SELECT x FROM b",
+    ] {
+        let read = leaph_sql::to_gql(sql, &NoSchema);
+        assert!(read.is_ok(), "{sql}: {read:?}");
+    }
+}
+
+#[test]
 fn unsupported_forms_are_refused_where_they_begin() {
     let cases = [
         (
@@ -131,36 +148,13 @@ fn unsupported_forms_are_refused_where_they_begin() {
             Construct::Expression,
             25,
         ),
-        ("SELECT ARRAY(SELECT 1) FROM t", Construct::Expression, 8),
-        (
-            "SELECT x FROM t WHERE EXISTS (VALUES (1))",
-            Construct::Subquery,
-            31,
-        ),
-        ("SELECT DISTINCT ON (x) x FROM t", Construct::DistinctOn, 17),
         (
             "SELECT x FROM t FETCH FIRST 1 ROWS ONLY",
             Construct::Clause,
             17,
         ),
-        ("SELECT x FROM (TABLE t) AS s", Construct::TableFactor, 16),
-        (
-            "SELECT x FROM LATERAL (SELECT 1) AS s",
-            Construct::TableFactor,
-            15,
-        ),
-        (
-            "SELECT x FROM generate_series(1, 2)",
-            Construct::TableFactor,
-            15,
-        ),
-        (
-            "SELECT x = ANY (VALUES (1)) FROM t",
-            Construct::Subquery,
-            17,
-        ),
+        ("SELECT x FROM (TABLE t) AS s", Construct::TableFactor, 15),
         ("SELECT x < ANY (SELECT 1) FROM t", Construct::Subquery, 12),
-        ("VALUES (1)", Construct::QueryBody, 1),
         ("SELECT x FROM t GROUP BY ROLLUP (x)", Construct::Clause, 26),
     ];
     for (sql, construct, column) in cases {
@@ -405,12 +399,31 @@ fn what_nests_too_deep_is_refused() {
         let deep = refused(&nested(open, close, 50_000));
         assert!(matches!(deep, SqlError::TooDeep { .. }), "{open}{close}");
     }
-    let nested = format!(
-        "SELECT x FROM t WHERE {}x = 1{}",
-        "EXISTS (SELECT 1 FROM t WHERE ".repeat(50_000),
-        ")".repeat(50_000)
-    );
-    assert!(matches!(refused(&nested), SqlError::TooDeep { .. }));
+    for (open, close) in [
+        ("SELECT x FROM t WHERE EXISTS (", ")"),
+        ("SELECT x FROM t WHERE x IN (", ")"),
+        ("SELECT x FROM t WHERE x = (", ")"),
+        ("SELECT x FROM (", ") AS t"),
+        ("WITH t AS (", ") SELECT x FROM t"),
+        ("(", ") UNION SELECT x FROM t"),
+    ] {
+        let nested = |count: usize| {
+            format!(
+                "{}SELECT x FROM t{}",
+                open.repeat(count),
+                close.repeat(count)
+            )
+        };
+        assert!(
+            leaph_sql::plan(&nested(3), &NoSchema, None).is_ok(),
+            "{open}"
+        );
+        for count in [30, 250] {
+            let _read = leaph_sql::plan(&nested(count), &NoSchema, None);
+        }
+        let deep = refused(&nested(50_000));
+        assert!(matches!(deep, SqlError::TooDeep { .. }), "{open}: {deep}");
+    }
     let nested = format!(
         "SELECT ARRAY{}{} AS x",
         "[".repeat(50_000),

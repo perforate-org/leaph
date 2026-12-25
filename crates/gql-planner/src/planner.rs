@@ -237,10 +237,7 @@ fn build_statement_plan_with_binding_kinds_and_options(
                 &mut plan.ops,
                 &mut plan.annotations,
             )?;
-            plan.annotations.optimizer.estimated_cost =
-                Some(cost::estimate_cost(&plan.ops, options.stats));
-            plan.annotations.optimizer.estimated_rows =
-                Some(cost::estimate_rows(&plan.ops, options.stats));
+            plan.annotations.optimizer.estimate(cost::estimate(&plan.ops, options.stats));
             Ok(plan)
         }
         // Ambient DML has no MATCH to bind its targets, and this planner does not lower the
@@ -296,8 +293,7 @@ fn build_statement_plan_with_binding_kinds(
                 &mut plan.ops,
                 &mut plan.annotations,
             )?;
-            plan.annotations.optimizer.estimated_cost = Some(cost::estimate_cost(&plan.ops, stats));
-            plan.annotations.optimizer.estimated_rows = Some(cost::estimate_rows(&plan.ops, stats));
+            plan.annotations.optimizer.estimate(cost::estimate(&plan.ops, stats));
             Ok(plan)
         }
         // Ambient DML has no MATCH to bind its targets, and this planner does not lower the
@@ -447,8 +443,9 @@ pub fn build_block_plan_with_schema_and_options(
     }
 
     // Re-estimate cost over the full plan using the same options stats.
-    plan.annotations.optimizer.estimated_cost = Some(cost::estimate_cost(&plan.ops, options.stats));
-    plan.annotations.optimizer.estimated_rows = Some(cost::estimate_rows(&plan.ops, options.stats));
+    plan.annotations
+        .optimizer
+        .estimate(cost::estimate(&plan.ops, options.stats));
     apply_type_checker_dml_diagnostics(
         &mut plan.diagnostics,
         &type_check_statement_block_with_schema(block, schema),
@@ -880,8 +877,7 @@ fn build_plan_core(
     set_reoptimization_hints(&ops, &mut annotations, stats);
 
     // Phase 3: Cost estimation.
-    annotations.optimizer.estimated_cost = Some(cost::estimate_cost(&ops, stats));
-    annotations.optimizer.estimated_rows = Some(cost::estimate_rows(&ops, stats));
+    annotations.optimizer.estimate(cost::estimate(&ops, stats));
 
     let output = crate::output_schema::derive_output_schema(&ops);
     let binding_layout = crate::binding_layout::derive_binding_layout(&ops);

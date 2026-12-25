@@ -15,9 +15,16 @@ use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_planner::collect_expr_variables;
 
 use super::returning::{self, Added, Rows};
+use super::shown::Shown;
+use super::system;
+use crate::catalog::SystemTable;
 use crate::error::{Construct, SqlError};
 use crate::literal;
 use crate::syntax::ast as sql;
+
+/// The schema of PostgreSQL that a client finds its own tables in, which is no graph that a
+/// statement would have to name.
+const OWN_SCHEMA: &str = "public";
 
 /// A `FROM` item: a vertex label, an edge label or a graph table, read by one name.
 pub(crate) struct Table {
@@ -28,6 +35,21 @@ pub(crate) struct Table {
     variable: String,
     /// Where its rows come from.
     source: Source,
+    /// The table of the system that it is, if it is one.
+    system: Option<&'static SystemTable>,
+    /// The columns that `USING` has made one with those of a table before.
+    merged: Vec<String>,
+}
+
+/// A column of a table.
+#[derive(Clone)]
+pub(crate) struct Column {
+    /// The name.
+    pub(crate) name: String,
+    /// What reads it.
+    pub(crate) read: Expr,
+    /// How SQL shows it.
+    pub(crate) shown: Shown,
 }
 
 /// Which GQL variable a table binds its rows to.
@@ -96,7 +118,7 @@ enum Source {
         search: Option<Box<SearchStatement>>,
         /// The `COLUMNS`, each with its name and the expression over the pattern's variables
         /// that computes it.
-        columns: Vec<(String, Expr)>,
+        columns: Vec<Column>,
     },
     /// One row per row that the statement makes for itself.
     Derived {
@@ -104,7 +126,7 @@ enum Source {
         rows: Option<Box<SimpleQueryStatement>>,
         /// The columns, each with its name and the expression over what `rows` binds that
         /// reads it.
-        columns: Vec<(String, Expr)>,
+        columns: Vec<Column>,
     },
 }
 
@@ -304,14 +326,12 @@ enum Columns {
 impl Table {
     /// The table read by `name` whose `rows` a statement binds, with each of `columns` and what
     /// reads it.
-    pub(crate) fn derived(
-        name: String,
-        rows: SimpleQueryStatement,
-        columns: Vec<(String, Expr)>,
-    ) -> Self {
+    pub(crate) fn derived(name: String, rows: SimpleQueryStatement, columns: Vec<Column>) -> Self {
         Self {
             variable: name.clone(),
             name,
+            system: None,
+            merged: Vec::new(),
             source: Source::Derived {
                 rows: Some(Box::new(rows)),
                 columns,
@@ -323,9 +343,17 @@ impl Table {
     /// reads it.
     #[cfg(feature = "cypher")]
     pub(crate) fn bound(name: String, columns: Vec<(String, Expr)>) -> Self {
+        let columns = columns.into_iter().map(|(name, read)| Column {
+            name,
+            read,
+            shown: Shown::Plain,
+        });
+        let columns = columns.collect();
         Self {
             variable: name.clone(),
             name,
+            system: None,
+            merged: Vec::new(),
             source: Source::Derived {
                 rows: None,
                 columns,
@@ -400,6 +428,8 @@ impl Table {
                 Ok(Self {
                     variable: name.clone(),
                     name,
+                    system: None,
+                    merged: Vec::new(),
                     source: graph_source(table)?,
                 })
             }
@@ -407,9 +437,82 @@ impl Table {
                 Err(SqlError::unsupported(Construct::TableFactor, relation.at))
             }
             sql::TableSource::Named { graph, label } => {
-                Self::label(graph.clone(), label, relation.alias.clone(), schema, naming)
+                let alias = relation.alias.clone();
+                if let Some(table) = system::named(graph.as_deref(), label, schema)? {
+                    return Ok(Self::system(table, alias, naming));
+                }
+                let graph = graph.clone().filter(|graph| graph != OWN_SCHEMA);
+                Self::label(graph, label, alias, schema, naming)
             }
         }
+    }
+
+    /// The `table` of the system, read by `alias` or else by its name.
+    fn system(table: &'static SystemTable, alias: Option<String>, naming: Naming) -> Self {
+        let name = alias.unwrap_or_else(|| table.name().to_owned());
+        let columns = table.columns().iter().map(|(name, column_type)| Property {
+            name: (*name).to_owned(),
+            value_type: column_type.value_type(),
+        });
+        Self {
+            variable: naming.variable(&name),
+            name,
+            source: Source::Label {
+                label: table.label(),
+                graph: None,
+                columns: Columns::Declared(columns.collect()),
+                key: None,
+            },
+            system: Some(table),
+            merged: Vec::new(),
+        }
+    }
+
+    /// The table that a change is aimed at by `relation`: none of the system's.
+    pub(crate) fn changed(
+        relation: &sql::TableRef,
+        schema: &dyn PropertySchema,
+    ) -> Result<Self, SqlError> {
+        let table = Self::from_sql(relation, schema, Naming::AsWritten)?;
+        match table.system {
+            Some(system) => Err(SqlError::SystemTable(system.name().to_owned())),
+            None => Ok(table),
+        }
+    }
+
+    /// Whose table it is.
+    pub(crate) const fn origin(&self) -> crate::Source {
+        match self.system {
+            Some(_) => crate::Source::System,
+            None => crate::Source::Own,
+        }
+    }
+
+    /// Whether `qualifier` names this table.
+    pub(crate) fn is_named(&self, qualifier: &sql::Qualifier) -> bool {
+        let is_there = qualifier.schema.as_ref().is_none_or(|schema| {
+            let own = self
+                .system
+                .map_or(OWN_SCHEMA, |table| table.namespace().name());
+            schema == own
+                || self
+                    .graph()
+                    .is_some_and(|graph| graph.parts == [schema.as_str()])
+        });
+        self.name == qualifier.table && is_there
+    }
+
+    /// How SQL shows the column `column`.
+    pub(crate) fn shown(&self, column: &sql::Name) -> Shown {
+        if let Source::Graph { columns, .. } | Source::Derived { columns, .. } = &self.source {
+            let mut columns = columns.iter();
+            let found = columns.find(|known| column.names(&known.name));
+            return found.map_or(Shown::Plain, |found| found.shown);
+        }
+        let known = self
+            .system
+            .and_then(|table| table.column_type(&column.folded));
+        known.map_or(Shown::Plain, Shown::column)
     }
 
     /// The vertex label `label`, in `graph` when the query names one, read by `alias` or else
@@ -485,6 +588,8 @@ impl Table {
             name,
             variable,
             source,
+            system: None,
+            merged: Vec::new(),
         })
     }
 
@@ -742,6 +847,7 @@ impl Table {
     /// label whose schema declares nothing, where every name reads a property.
     fn implicit(&self) -> &'static [Implicit] {
         match &self.source {
+            _ if self.system.is_some() => &[],
             Source::Label {
                 columns: Columns::Declared(_),
                 ..
@@ -772,6 +878,7 @@ impl Table {
     /// The implicit column `column` names, if any.
     fn implicit_named(&self, column: &sql::Name) -> Option<Named> {
         let all = match &self.source {
+            _ if self.system.is_some() => &[],
             Source::Label { .. } => Implicit::VERTEX,
             Source::Edge { .. } => Implicit::EDGE,
             Source::Graph { .. } | Source::Derived { .. } => &[],
@@ -933,8 +1040,8 @@ impl Table {
             }
             Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
                 let mut columns = columns.iter();
-                columns.any(|(_, column)| {
-                    let read = collect_expr_variables(column);
+                columns.any(|column| {
+                    let read = collect_expr_variables(&column.read);
                     read.iter().any(|read| read == name)
                 })
             }
@@ -956,12 +1063,23 @@ impl Table {
         self.implicit_named(column).is_some()
             || match &self.source {
                 Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
-                    columns.iter().any(|(name, _)| column.names(name))
+                    columns.iter().any(|known| column.names(&known.name))
                 }
                 Source::Label { .. } | Source::Edge { .. } => {
                     self.has(|declared| column.names(declared))
                 }
             }
+    }
+
+    /// Makes `column` one with that of a table before, which reads it from then on wherever no
+    /// table is named.
+    pub(crate) fn merge(&mut self, column: &sql::Name) {
+        self.merged.push(column.folded.clone());
+    }
+
+    /// The columns that are one with those of a table before.
+    pub(crate) fn merged(&self) -> &[String] {
+        &self.merged
     }
 
     /// Whether this table can have a column named `column`: a label whose schema declares
@@ -987,8 +1105,8 @@ impl Table {
             return one_of(
                 columns
                     .iter()
-                    .filter(|(name, _)| column.names(name))
-                    .map(|(name, expr)| (expr.clone(), name.clone())),
+                    .filter(|known| column.names(&known.name))
+                    .map(|known| (known.read.clone(), known.name.clone())),
                 column,
             )?
             .ok_or_else(|| self.unknown(column));
@@ -1021,8 +1139,8 @@ impl Table {
             Source::Graph { columns, .. } | Source::Derived { columns, .. } => one_of(
                 columns
                     .iter()
-                    .filter(|(name, _)| column.names(name))
-                    .map(|(name, _)| name.clone()),
+                    .filter(|known| column.names(&known.name))
+                    .map(|known| known.name.clone()),
                 column,
             )?
             .ok_or_else(|| self.unknown(column)),
@@ -1090,29 +1208,32 @@ impl Table {
         self.declared().map(property_names).unwrap_or_default()
     }
 
-    /// Every column of this table with its name: the implicit ones, then the declared ones in
-    /// the schema's or the `COLUMNS` order (`table.*`).
-    pub(crate) fn all_columns(&self) -> Result<Vec<(Expr, String)>, SqlError> {
-        let implicit = self
-            .plain()
-            .map(Named::plain)
-            .map(|named| (self.implicit_value(named), named.name.to_owned()));
+    /// Every column of this table: the implicit ones, then the declared ones in the schema's or
+    /// the `COLUMNS` order (`table.*`).
+    pub(crate) fn all_columns(&self) -> Result<Vec<Column>, SqlError> {
+        let implicit = self.plain().map(Named::plain).map(|named| Column {
+            name: named.name.to_owned(),
+            read: self.implicit_value(named),
+            shown: Shown::Plain,
+        });
         match &self.source {
-            Source::Graph { columns, .. } | Source::Derived { columns, .. } => Ok(columns
-                .iter()
-                .map(|(name, expr)| (expr.clone(), name.clone()))
-                .collect()),
+            Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
+                Ok(columns.iter().map(Column::clone).collect())
+            }
             Source::Label { .. } | Source::Edge { .. } => {
                 let declared = self.properties()?;
-                Ok(implicit
-                    .chain(declared.into_iter().map(|column| {
-                        let read = Expr::new(ExprKind::PropertyAccess {
-                            expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
-                            property: column.clone(),
-                        });
-                        (read, column)
-                    }))
-                    .collect())
+                let declared = declared.into_iter().map(|name| Column {
+                    read: Expr::new(ExprKind::PropertyAccess {
+                        expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
+                        property: name.clone(),
+                    }),
+                    shown: self.shown(&sql::Name {
+                        folded: name.clone(),
+                        written: name.clone(),
+                    }),
+                    name,
+                });
+                Ok(implicit.chain(declared).collect())
             }
         }
     }
@@ -1184,7 +1305,7 @@ impl Table {
 /// missing, an optional call gives what `columns` read.
 fn derived_rows(
     rows: Option<SimpleQueryStatement>,
-    columns: &[(String, Expr)],
+    columns: &[Column],
     filter: Option<Expr>,
     presence: Presence,
 ) -> Vec<SimpleQueryStatement> {
@@ -1194,8 +1315,8 @@ fn derived_rows(
         Presence::Required => parts,
         Presence::Optional => {
             let mut bound: Vec<String> = Vec::new();
-            for (_, column) in columns {
-                for name in collect_expr_variables(column) {
+            for column in columns {
+                for name in collect_expr_variables(&column.read) {
                     if !bound.contains(&name) {
                         bound.push(name);
                     }
@@ -1486,7 +1607,7 @@ fn properties(declared: Vec<(String, ValueType, bool)>) -> Vec<Property> {
 
 /// The source of a graph table: its columns named as SQL/PGQ names them.
 fn graph_source(table: &GraphTable) -> Result<Source, SqlError> {
-    let mut columns: Vec<(String, Expr)> = Vec::with_capacity(table.columns.len());
+    let mut columns: Vec<Column> = Vec::with_capacity(table.columns.len());
     for (position, item) in (1_usize..).zip(&table.columns) {
         let name = match (&item.alias, &item.expr.kind) {
             (Some(alias), _) => alias.clone(),
@@ -1496,11 +1617,15 @@ fn graph_source(table: &GraphTable) -> Result<Source, SqlError> {
         };
         if columns
             .iter()
-            .any(|(seen, _)| seen.eq_ignore_ascii_case(&name))
+            .any(|seen| seen.name.eq_ignore_ascii_case(&name))
         {
             return Err(SqlError::DuplicateColumn(name));
         }
-        columns.push((name, item.expr.clone()));
+        columns.push(Column {
+            name,
+            read: item.expr.clone(),
+            shown: Shown::Plain,
+        });
     }
     Ok(Source::Graph {
         graph: table.graph.clone(),

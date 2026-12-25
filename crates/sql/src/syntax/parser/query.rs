@@ -1,0 +1,777 @@
+//! Queries: `SELECT` with all its clauses, what `WITH` names and what `UNION` and its like put
+//! together, and the tables in `FROM`.
+
+use std::sync::Arc;
+
+use leaph_gql::ast::{NullOrder, SetOp, SetQuantifier, SortDirection};
+
+use super::super::ast::{
+    Argument, DerivedRows, Expr, FromItem, Function, Join, JoinCondition, JoinKind, Name, OrderKey,
+    Ordinality, Qualifier, Query, Reach, SelectItem, TableRef, TableSource,
+};
+use super::{Kind, Parser, SYSTEM, Symbol};
+use crate::error::{Construct, Location, SqlError};
+
+/// The keyword that opens a graph table.
+const GRAPH_TABLE: &str = "graph_table";
+
+/// What begins a query.
+const QUERIES: &[&str] = &["select", "values", "with"];
+
+/// What may come after a query in parentheses, so that it is one and not a value.
+const AFTER: &[&str] = &[
+    "except",
+    "intersect",
+    "limit",
+    "offset",
+    "on",
+    "order",
+    "returning",
+    "union",
+];
+
+/// How much of a text there is.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Size {
+    /// How deep it nests.
+    levels: usize,
+    /// How many tables it reads.
+    tables: usize,
+}
+
+impl Size {
+    /// How many tables a statement may read. What `WITH` names is read again wherever it stands,
+    /// so that a short text could read more of them than there is time for.
+    const MOST_TABLES: usize = 1024;
+
+    /// Counts what is `depth` levels deep.
+    pub(super) fn reach(&mut self, depth: usize) {
+        self.levels = self.levels.max(depth);
+    }
+}
+
+/// A query that `WITH` names.
+#[derive(Debug)]
+pub(super) struct Common {
+    /// The name.
+    name: String,
+    /// What the first of its columns are called, when it says so.
+    columns: Vec<Name>,
+    /// The query, unless it is the one that is being read and may not read itself.
+    query: Option<Arc<Query>>,
+    /// How much there is of it, its levels counted from where it stands.
+    size: Size,
+}
+
+/// What `UNION` and its like put together, before `ORDER BY`.
+enum Body {
+    /// One `SELECT`, or a whole query in parentheses.
+    One(Box<Query>),
+    /// Rows that no `SELECT` alone gives.
+    Rows(DerivedRows),
+}
+
+impl Body {
+    /// It as a query that begins `at`.
+    fn into_query(self, at: Location) -> Box<Query> {
+        match self {
+            Self::One(query) => query,
+            Self::Rows(rows) => whole(rows, at),
+        }
+    }
+}
+
+/// `SELECT * FROM ( rows )`
+fn whole(rows: DerivedRows, at: Location) -> Box<Query> {
+    let first = TableRef {
+        at,
+        source: TableSource::Derived {
+            rows,
+            reach: Reach::Alone,
+            columns: Vec::new(),
+        },
+        alias: None,
+    };
+    Box::new(Query {
+        at,
+        quantifier: SetQuantifier::None,
+        distinct_on: Vec::new(),
+        items: vec![SelectItem::Star],
+        from: vec![FromItem {
+            first,
+            joins: Vec::new(),
+        }],
+        filter: None,
+        group_by: Vec::new(),
+        having: None,
+        order_by: Vec::new(),
+        limit: None,
+        offset: None,
+    })
+}
+
+impl Query {
+    /// Whether nothing says which of its rows to give in what order.
+    const fn is_plain(&self) -> bool {
+        self.order_by.is_empty() && self.limit.is_none() && self.offset.is_none()
+    }
+}
+
+impl Parser<'_> {
+    /// Whether a query comes next, also one in parentheses.
+    pub(super) fn at_query(&self) -> bool {
+        if self.is_any(QUERIES) {
+            return true;
+        }
+        let mut opens = 0_usize;
+        while matches!(self.kind(opens), Kind::Symbol(Symbol::Open)) {
+            opens = opens.saturating_add(1);
+        }
+        let is_query = |word: &&str| self.is_word(opens, word);
+        if opens == 0 || !QUERIES.iter().any(is_query) {
+            return false;
+        }
+        let mut depth = 0_usize;
+        let mut ahead = 0_usize;
+        loop {
+            match self.kind(ahead) {
+                Kind::Symbol(Symbol::Open) => depth = depth.saturating_add(1),
+                Kind::Symbol(Symbol::Close) => depth = depth.saturating_sub(1),
+                Kind::End => return false,
+                Kind::Word(_)
+                | Kind::Quoted(_)
+                | Kind::Text(_)
+                | Kind::Number(_)
+                | Kind::Parameter(_)
+                | Kind::Symbol(_)
+                | Kind::Other(_) => {}
+            }
+            ahead = ahead.saturating_add(1);
+            if depth == 0 {
+                break;
+            }
+        }
+        match self.kind(ahead) {
+            Kind::Symbol(Symbol::Close | Symbol::Semicolon) | Kind::End => true,
+            Kind::Word(word) => AFTER.contains(&word.as_str()),
+            Kind::Quoted(_)
+            | Kind::Text(_)
+            | Kind::Number(_)
+            | Kind::Parameter(_)
+            | Kind::Symbol(_)
+            | Kind::Other(_) => false,
+        }
+    }
+
+    /// `WITH name [(column, …)] AS ( query ), …`, and what `parse` reads after it, where each of
+    /// the names is a table.
+    ///
+    /// A name stands for its query wherever it is read. That gives what PostgreSQL gives, as no
+    /// query here changes anything.
+    pub(super) fn with<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, SqlError>,
+    ) -> Result<T, SqlError> {
+        self.expect("with")?;
+        let before = self.named.len();
+        let is_recursive = self.eat("recursive");
+        loop {
+            self.common(is_recursive.then_some(()))?;
+            if !self.eat_symbol(Symbol::Comma) {
+                break;
+            }
+        }
+        let parsed = parse(self);
+        self.named.truncate(before);
+        parsed
+    }
+
+    /// `name [(column, …)] AS [[NOT] MATERIALIZED] ( query )`, which may not read itself, also
+    /// where `RECURSIVE` lets it: that is not supported.
+    fn common(&mut self, recursive: Option<()>) -> Result<(), SqlError> {
+        let name = self.name()?;
+        let columns = self.column_names()?;
+        self.expect("as")?;
+        if self.eat("not") {
+            self.expect("materialized")?;
+        } else {
+            self.eat("materialized");
+        }
+        self.expect_symbol(Symbol::Open, "(")?;
+        if !self.at_query() {
+            return Err(self.unsupported(Construct::With));
+        }
+        if recursive.is_some() {
+            self.named.push(Common {
+                name: name.clone(),
+                columns: Vec::new(),
+                query: None,
+                size: Size::default(),
+            });
+        }
+        let outside = std::mem::replace(
+            &mut self.size,
+            Size {
+                levels: self.depth,
+                tables: 0,
+            },
+        );
+        let query = self.deeper(Self::subquery)?;
+        let size = Size {
+            levels: self.size.levels.saturating_sub(self.depth),
+            tables: self.size.tables,
+        };
+        self.size = outside;
+        if recursive.is_some() {
+            self.named.pop();
+        }
+        self.named.push(Common {
+            name,
+            columns,
+            query: Some(Arc::from(query)),
+            size,
+        });
+        Ok(())
+    }
+
+    /// The query that `WITH` names `name`, read as a table `at`, if one is.
+    fn common_named(&mut self, name: &Name, at: Location) -> Result<Option<TableSource>, SqlError> {
+        let mut named = self.named.iter().rev();
+        let Some(common) = named.find(|common| common.name == name.folded) else {
+            return Ok(None);
+        };
+        let Some(query) = &common.query else {
+            return Err(SqlError::unsupported(Construct::With, at));
+        };
+        let source = TableSource::Derived {
+            rows: DerivedRows::Query(Arc::clone(query)),
+            reach: Reach::Alone,
+            columns: common
+                .columns
+                .iter()
+                .map(|column| Name {
+                    folded: column.folded.clone(),
+                    written: column.written.clone(),
+                })
+                .collect(),
+        };
+        let size = common.size;
+        let depth = self.depth.saturating_add(size.levels);
+        if depth > Self::MAX_DEPTH {
+            return Err(SqlError::TooDeep { at });
+        }
+        self.size.reach(depth);
+        self.count_tables(size.tables, at)?;
+        Ok(Some(source))
+    }
+
+    /// Counts `more` tables that are read `at`.
+    fn count_tables(&mut self, more: usize, at: Location) -> Result<(), SqlError> {
+        self.size.tables = self.size.tables.saturating_add(more);
+        if self.size.tables > Size::MOST_TABLES {
+            return Err(SqlError::TooDeep { at });
+        }
+        Ok(())
+    }
+
+    /// A query: `[WITH …]`, one or more of `SELECT …`, `VALUES …` and queries in parentheses with
+    /// `UNION`, `INTERSECT` or `EXCEPT` between them, and `ORDER BY`, `LIMIT` and `OFFSET`.
+    pub(super) fn query(&mut self) -> Result<Box<Query>, SqlError> {
+        if self.is_word(0, "with") {
+            return self.with(|parser| parser.deeper(Self::query));
+        }
+        let at = self.at();
+        let body = self.combined(&["union", "except"], |parser| {
+            parser.combined(&["intersect"], Self::operand)
+        })?;
+        let order_by = self.order_by()?;
+        let (limit, offset) = self.limits()?;
+        if order_by.is_empty() && limit.is_none() && offset.is_none() {
+            return Ok(body.into_query(at));
+        }
+        let mut query = match body {
+            Body::One(query) if query.is_plain() => query,
+            Body::One(query) => whole(DerivedRows::Query(Arc::from(query)), at),
+            Body::Rows(rows) => whole(rows, at),
+        };
+        query.order_by = order_by;
+        query.limit = limit;
+        query.offset = offset;
+        Ok(query)
+    }
+
+    /// What `operand` reads, and any number of the like after one of `words` each.
+    fn combined(
+        &mut self,
+        words: &[&str],
+        operand: impl Fn(&mut Self) -> Result<Body, SqlError>,
+    ) -> Result<Body, SqlError> {
+        let at = self.at();
+        let first = operand(self)?;
+        let mut rest = Vec::new();
+        while self.is_any(words) {
+            let op = self.set_operator()?;
+            let at = self.at();
+            rest.push((op, *operand(self)?.into_query(at)));
+        }
+        if rest.is_empty() {
+            return Ok(first);
+        }
+        let first = first.into_query(at);
+        Ok(Body::Rows(DerivedRows::Combined(first, rest)))
+    }
+
+    /// `UNION | INTERSECT | EXCEPT [ALL | DISTINCT]`
+    fn set_operator(&mut self) -> Result<SetOp, SqlError> {
+        let (every, distinct) = if self.eat("union") {
+            (SetOp::UnionAll, SetOp::UnionDistinct)
+        } else if self.eat("except") {
+            (SetOp::ExceptAll, SetOp::ExceptDistinct)
+        } else {
+            self.expect("intersect")?;
+            (SetOp::IntersectAll, SetOp::IntersectDistinct)
+        };
+        if self.eat("all") {
+            return Ok(every);
+        }
+        self.eat("distinct");
+        Ok(distinct)
+    }
+
+    /// `SELECT …` up to its `ORDER BY`, `VALUES …` or a query in parentheses.
+    fn operand(&mut self) -> Result<Body, SqlError> {
+        if self.eat("values") {
+            return Ok(Body::Rows(DerivedRows::Values(self.rows(Self::expr)?)));
+        }
+        if self.is_symbol(Symbol::Open) {
+            self.bump();
+            return self.deeper(Self::subquery).map(Body::One);
+        }
+        self.select().map(Body::One)
+    }
+
+    /// `[ORDER BY key, …]`
+    pub(super) fn order_by(&mut self) -> Result<Vec<OrderKey>, SqlError> {
+        if !self.eat("order") {
+            return Ok(Vec::new());
+        }
+        self.expect("by")?;
+        self.list(Self::order_key)
+    }
+
+    /// `[LIMIT count] [OFFSET count]`, in either order.
+    fn limits(&mut self) -> Result<(Option<Expr>, Option<Expr>), SqlError> {
+        let mut limit = None;
+        let mut offset = None;
+        loop {
+            if limit.is_none() && self.eat("limit") {
+                limit = Some(if self.eat("all") {
+                    None
+                } else {
+                    Some(self.expr()?)
+                });
+            } else if offset.is_none() && self.eat("offset") {
+                offset = Some(self.expr()?);
+                if !self.eat("rows") {
+                    self.eat("row");
+                }
+            } else {
+                return Ok((limit.flatten(), offset));
+            }
+        }
+    }
+
+    /// `SELECT …` up to its `ORDER BY`.
+    fn select(&mut self) -> Result<Box<Query>, SqlError> {
+        let at = self.at();
+        self.expect("select")?;
+        let mut distinct_on = Vec::new();
+        let quantifier = if self.eat("distinct") {
+            if self.eat("on") {
+                self.expect_symbol(Symbol::Open, "(")?;
+                distinct_on = self.list(Self::expr)?;
+                self.expect_symbol(Symbol::Close, ")")?;
+                SetQuantifier::None
+            } else {
+                SetQuantifier::Distinct
+            }
+        } else if self.eat("all") {
+            SetQuantifier::All
+        } else {
+            SetQuantifier::None
+        };
+        // What only asks whether there are rows may select nothing of them.
+        let is_empty = self.is_word(0, "from");
+        let items = if is_empty {
+            Vec::new()
+        } else {
+            self.list(Self::select_item)?
+        };
+        let from = if self.eat("from") {
+            self.list(Self::joined_tables)?
+        } else {
+            Vec::new()
+        };
+        let filter = self.eat("where").then(|| self.expr()).transpose()?;
+        let group_by = if self.eat("group") {
+            self.expect("by")?;
+            if self.is_any(&["rollup", "cube", "grouping"]) && self.is_any_open_after() {
+                return Err(self.unsupported(Construct::Clause));
+            }
+            self.list(Self::expr)?
+        } else {
+            Vec::new()
+        };
+        let having = self.eat("having").then(|| self.expr()).transpose()?;
+        Ok(Box::new(Query {
+            at,
+            quantifier,
+            distinct_on,
+            items,
+            from,
+            filter,
+            group_by,
+            having,
+            order_by: Vec::new(),
+            limit: None,
+            offset: None,
+        }))
+    }
+
+    /// The query and the `)` of a subquery whose `(` is already read.
+    pub(super) fn subquery(&mut self) -> Result<Box<Query>, SqlError> {
+        if !self.at_query() {
+            return Err(self.unsupported(Construct::Subquery));
+        }
+        let query = self.query()?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        Ok(query)
+    }
+
+    /// Whether `(` follows the next token, as after `ROLLUP` or `GROUPING SETS`.
+    fn is_any_open_after(&self) -> bool {
+        matches!(self.kind(1), Kind::Symbol(Symbol::Open)) || self.is_word(1, "sets")
+    }
+
+    /// One item of a select list.
+    pub(super) fn select_item(&mut self) -> Result<SelectItem, SqlError> {
+        if self.eat_symbol(Symbol::Star) {
+            return Ok(SelectItem::Star);
+        }
+        if let Some(qualifier) = self.starred()? {
+            return Ok(SelectItem::TableStar(qualifier));
+        }
+        let expr = self.expr()?;
+        let alias = if self.eat("as") {
+            Some(self.label()?)
+        } else {
+            self.alias()?
+        };
+        Ok(SelectItem::Expr { expr, alias })
+    }
+
+    /// `[schema.]table.*`, if it comes next.
+    fn starred(&mut self) -> Result<Option<Qualifier>, SqlError> {
+        let is_dot = |ahead| matches!(self.kind(ahead), Kind::Symbol(Symbol::Dot));
+        let is_star = |ahead| matches!(self.kind(ahead), Kind::Symbol(Symbol::Star));
+        let is_in_schema = is_dot(1) && is_dot(3) && is_star(4);
+        if !self.at_name() || !(is_in_schema || (is_dot(1) && is_star(2))) {
+            return Ok(None);
+        }
+        let mut names = Vec::new();
+        while !self.eat_symbol(Symbol::Star) {
+            names.push(self.name()?);
+            self.bump();
+        }
+        let table = names.pop().unwrap_or_default();
+        let schema = names.pop();
+        Ok(Some(Qualifier { schema, table }))
+    }
+
+    /// `[AS] alias`, if one comes next.
+    fn alias(&mut self) -> Result<Option<String>, SqlError> {
+        if self.eat("as") || self.at_name() {
+            self.name().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// One `ORDER BY` key.
+    fn order_key(&mut self) -> Result<OrderKey, SqlError> {
+        let expr = self.expr()?;
+        let direction = if self.eat("asc") {
+            Some(SortDirection::Asc)
+        } else if self.eat("desc") {
+            Some(SortDirection::Desc)
+        } else if self.is_word(0, "using") {
+            return Err(self.unsupported(Construct::Clause));
+        } else {
+            None
+        };
+        let nulls = if self.eat("nulls") {
+            if self.eat("first") {
+                Some(NullOrder::First)
+            } else {
+                self.expect("last")?;
+                Some(NullOrder::Last)
+            }
+        } else {
+            None
+        };
+        Ok(OrderKey {
+            expr,
+            direction,
+            nulls,
+        })
+    }
+
+    /// A `FROM` item and the tables joined to it.
+    fn joined_tables(&mut self) -> Result<FromItem, SqlError> {
+        let first = self.table_ref()?;
+        let mut joins = Vec::new();
+        loop {
+            let at = self.at();
+            let kind = if self.eat("cross") {
+                self.expect("join")?;
+                let table = self.table_ref()?;
+                joins.push(Join {
+                    kind: JoinKind::Inner,
+                    table,
+                    condition: JoinCondition::All,
+                });
+                continue;
+            } else if self.is_any(&["natural", "right", "full"]) {
+                return Err(self.unsupported(Construct::Join));
+            } else if self.eat("left") {
+                self.eat("outer");
+                self.expect("join")?;
+                JoinKind::Left
+            } else if self.eat("inner") {
+                self.expect("join")?;
+                JoinKind::Inner
+            } else if self.eat("join") {
+                JoinKind::Inner
+            } else {
+                return Ok(FromItem { first, joins });
+            };
+            let table = self.table_ref()?;
+            let condition = if self.eat("on") {
+                JoinCondition::On(self.expr()?)
+            } else if self.eat("using") {
+                JoinCondition::Using(self.column_names()?)
+            } else {
+                JoinCondition::All
+            };
+            let is_said = match &condition {
+                JoinCondition::All => matches!(kind, JoinKind::Inner),
+                JoinCondition::On(_) => true,
+                JoinCondition::Using(columns) => !columns.is_empty(),
+            };
+            if !is_said {
+                return Err(SqlError::unsupported(Construct::Join, at));
+            }
+            joins.push(Join {
+                kind,
+                table,
+                condition,
+            });
+        }
+    }
+
+    /// A table: `[schema.]label [[AS] alias]`, `GRAPH_TABLE ( … ) [[AS] alias]`,
+    /// `[LATERAL] ( query ) [[AS] alias [(column, …)]]` or
+    /// `[LATERAL] function(…) [WITH ORDINALITY] [[AS] alias [(column, …)]]`.
+    pub(super) fn table_ref(&mut self) -> Result<TableRef, SqlError> {
+        let at = self.at();
+        self.count_tables(1, at)?;
+        if self.is_word(0, GRAPH_TABLE) && matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
+            let source = self.graph_table()?;
+            let alias = self.alias()?;
+            return Ok(TableRef { at, source, alias });
+        }
+        let is_lateral = self.eat("lateral");
+        if self.is_symbol(Symbol::Open) {
+            self.bump();
+            if !self.at_query() {
+                return Err(SqlError::unsupported(Construct::TableFactor, at));
+            }
+            let rows = DerivedRows::Query(Arc::from(self.deeper(Self::subquery)?));
+            let reach = if is_lateral {
+                Reach::Lateral
+            } else {
+                Reach::Alone
+            };
+            return self.derived_table(at, rows, reach);
+        }
+        if self.is_word(0, "only") {
+            return Err(self.unsupported(Construct::TableFactor));
+        }
+        let first = self.catalog_name()?;
+        let (graph, label) = if self.eat_symbol(Symbol::Dot) {
+            (Some(first.folded), self.catalog_name()?)
+        } else {
+            (None, first)
+        };
+        if self.is_symbol(Symbol::Open) && graph.as_ref().is_none_or(|graph| graph == SYSTEM) {
+            let rows = self.function_rows(label.folded, at)?;
+            let mut table = self.derived_table(at, rows, Reach::Lateral)?;
+            table.alias = table.alias.or(Some(label.written));
+            return Ok(table);
+        }
+        if is_lateral || self.is_symbol(Symbol::Dot) || self.is_symbol(Symbol::Open) {
+            return Err(SqlError::unsupported(Construct::TableFactor, at));
+        }
+        let common = match graph {
+            None => self.common_named(&label, at)?,
+            Some(_) => None,
+        };
+        if let Some(TableSource::Derived {
+            rows,
+            reach,
+            columns,
+        }) = common
+        {
+            let mut table = self.derived_table(at, rows, reach)?;
+            table.alias = table.alias.or(Some(label.folded));
+            if let TableSource::Derived { columns: named, .. } = &mut table.source {
+                let given = std::mem::take(named);
+                let kept = columns.into_iter().skip(given.len());
+                *named = given.into_iter().chain(kept).collect();
+            }
+            return Ok(table);
+        }
+        let alias = self.alias()?;
+        if self.is_symbol(Symbol::Open) {
+            return Err(SqlError::unsupported(Construct::TableFactor, at));
+        }
+        let source = TableSource::Named { graph, label };
+        Ok(TableRef { at, source, alias })
+    }
+
+    /// `(argument, …) [WITH ORDINALITY]` after the name of a function in `FROM`. Several arguments
+    /// of `unnest` are as many calls, side by side.
+    fn function_rows(&mut self, name: String, at: Location) -> Result<DerivedRows, SqlError> {
+        let function = self.function(name, at)?;
+        let ordinality = if self.is_word(0, "with") && self.is_word(1, "ordinality") {
+            self.bump();
+            self.bump();
+            Ordinality::Numbered
+        } else {
+            Ordinality::Plain
+        };
+        if function.name != "unnest" {
+            return Ok(DerivedRows::Functions(vec![function], ordinality));
+        }
+        let Function {
+            at,
+            name,
+            duplicates,
+            args,
+            order_by,
+            filter,
+        } = function;
+        if !order_by.is_empty() || filter.is_some() {
+            return Err(SqlError::unsupported(Construct::Function, at));
+        }
+        let each = |argument: Argument| Function {
+            at,
+            name: name.clone(),
+            duplicates,
+            args: vec![argument],
+            order_by: Vec::new(),
+            filter: None,
+        };
+        let functions = args.into_iter().map(each).collect();
+        Ok(DerivedRows::Functions(functions, ordinality))
+    }
+
+    /// `[[AS] alias [(column, …)]]` after `rows`, which begin `at`.
+    fn derived_table(
+        &mut self,
+        at: Location,
+        rows: DerivedRows,
+        reach: Reach,
+    ) -> Result<TableRef, SqlError> {
+        let alias = self.alias()?;
+        let columns = if alias.is_some() {
+            self.column_names()?
+        } else {
+            Vec::new()
+        };
+        Ok(TableRef {
+            at,
+            source: TableSource::Derived {
+                rows,
+                reach,
+                columns,
+            },
+            alias,
+        })
+    }
+
+    /// `[(column, …)]`
+    fn column_names(&mut self) -> Result<Vec<Name>, SqlError> {
+        if !self.eat_symbol(Symbol::Open) {
+            return Ok(Vec::new());
+        }
+        let columns = self.list(Self::catalog_name)?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        Ok(columns)
+    }
+
+    /// `(…), …`, whose entries `parse` reads.
+    pub(super) fn rows<T>(
+        &mut self,
+        parse: impl Fn(&mut Self) -> Result<T, SqlError>,
+    ) -> Result<Vec<Vec<T>>, SqlError> {
+        self.list(|parser| {
+            parser.expect_symbol(Symbol::Open, "(")?;
+            let row = parser.list(&parse)?;
+            parser.expect_symbol(Symbol::Close, ")")?;
+            Ok(row)
+        })
+    }
+
+    /// `GRAPH_TABLE ( … )`: the GQL between the parentheses, parsed by `leaph-gql`.
+    fn graph_table(&mut self) -> Result<TableSource, SqlError> {
+        let at = self.at();
+        let open = self.next.saturating_add(1);
+        let mut depth = 0_usize;
+        let mut close = None;
+        for (index, token) in self.tokens.iter().enumerate().skip(open) {
+            match token.kind {
+                Kind::Symbol(Symbol::Open) => depth = depth.saturating_add(1),
+                Kind::Symbol(Symbol::Close) => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        close = Some(index);
+                        break;
+                    }
+                }
+                Kind::End => break,
+                Kind::Word(_)
+                | Kind::Quoted(_)
+                | Kind::Text(_)
+                | Kind::Number(_)
+                | Kind::Parameter(_)
+                | Kind::Symbol(_)
+                | Kind::Other(_) => {}
+            }
+        }
+        let start = |index: usize| self.tokens.get(index).map(|token| token.start);
+        let operand = close
+            .and_then(|close| {
+                let from = start(open)?.checked_add(1)?;
+                self.sql.get(from..start(close)?)
+            })
+            .ok_or(SqlError::Syntax {
+                at,
+                expected: "the ) that closes GRAPH_TABLE",
+                found: String::from("the end"),
+            })?;
+        let table = leaph_gql::parser::parse_graph_table(operand)?;
+        self.next = close.map_or(self.tokens.len(), |close| close.saturating_add(1));
+        Ok(TableSource::Graph(Box::new(table)))
+    }
+}

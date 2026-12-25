@@ -51,6 +51,8 @@ pub enum ExprEvaluationError {
     IncomparableValues,
     /// A numeric conversion that does not exist.
     UnsupportedNumericConversion,
+    /// A query in the place of a value that gives more than one row.
+    MoreThanOne,
 }
 
 impl fmt::Display for ExprEvaluationError {
@@ -63,6 +65,7 @@ impl fmt::Display for ExprEvaluationError {
             Self::NonFiniteNumeric => "non-finite float result",
             Self::IncomparableValues => "incomparable values",
             Self::UnsupportedNumericConversion => "unsupported numeric conversion",
+            Self::MoreThanOne => "more than one row returned by a subquery used as an expression",
         })
     }
 }
@@ -328,7 +331,7 @@ fn sql_like_match(text: &str, pattern: &str, escape: Option<char>) -> bool {
     pattern.iter().all(|scalar| *scalar == '%')
 }
 
-/// `left || right` over two texts or two byte strings.
+/// `left || right` over two texts, two byte strings or two lists.
 ///
 /// # Errors
 ///
@@ -340,6 +343,10 @@ pub fn eval_concat_expr(left: Value, right: Value) -> Result<Value, ExprEvaluati
         (Value::Bytes(mut left), Value::Bytes(right)) => {
             left.extend_from_slice(&right);
             Ok(Value::Bytes(left))
+        }
+        (Value::List(mut left), Value::List(right)) => {
+            left.extend(right);
+            Ok(Value::List(left))
         }
         (left, right) if is_json(&left) || is_json(&right) => {
             eval_json_function(JsonFunction::Concat, vec![left, right])
