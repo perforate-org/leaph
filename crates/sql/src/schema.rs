@@ -11,14 +11,24 @@
 //! say (a primary key, `UNIQUE`, a generated default, `STRICT`, `ON DELETE`) the host keeps
 //! beside them.
 
+mod alter;
+mod constraint;
+mod index;
+
 use leaph_gql::ast::{
     AlterGraphTypeStatement, AlteredType, EdgeEndpoint, EdgeTypeDef, ElementKind, ElementTypeRef,
     Expr, GqlProgram, GraphTypeAlteration, GraphTypeDefinition, GraphTypeElement, KeyLabelSet,
-    Keyword, NodeTypeDef, ObjectName, PropertyDef, Statement, ValueType,
+    Keyword, NodeTypeDef, ObjectName, PropertyChange, PropertyDef, Statement, ValueType,
 };
 use leaph_gql::token::Span;
 use leaph_gql::types::EdgeDirection;
 
+pub use self::alter::{
+    AddColumn, AlterColumn, AlterTable, ColumnChange, Dependents, DropColumn, DropConstraint,
+    DropTable, TableChange,
+};
+pub use self::constraint::{Action, Checked, Constraint, Reference, Rule};
+pub use self::index::{CreateIndex, Direction, DropIndex, IndexColumn};
 use crate::SqlError;
 
 /// One change to a graph's schema.
@@ -27,12 +37,14 @@ use crate::SqlError;
 pub enum SchemaChange {
     /// `CREATE [EDGE] TABLE`: declare a label.
     CreateTable(Table),
-    /// `ALTER TABLE … ADD COLUMN`: declare one more column of a label.
-    AddColumn(AddColumn),
-    /// `ALTER TABLE … DROP COLUMN`: stop declaring a column of a label.
-    DropColumn(DropColumn),
+    /// `ALTER TABLE`: declare something else of a label.
+    AlterTable(AlterTable),
     /// `DROP TABLE`: stop declaring a label, which the host refuses while any element has it.
     DropTable(DropTable),
+    /// `CREATE INDEX`: keep the elements of a label in an order.
+    CreateIndex(CreateIndex),
+    /// `DROP INDEX`: stop keeping them so.
+    DropIndex(DropIndex),
 }
 
 impl SchemaChange {
@@ -63,29 +75,22 @@ impl SchemaChange {
                 Some(_) if table.existing == OnExisting::Keep => Ok(Vec::new()),
                 Some(element) => Err(SqlError::TableExists(element.name)),
             },
-            Self::AddColumn(add) => Ok(vec![GraphTypeAlteration::AddProperty {
-                element: table(definition, &add.table)?,
-                property: add.column.property(),
-            }]),
-            Self::DropColumn(drop) => {
-                let element = table(definition, &drop.table)?;
-                match declared_column(definition, &element, &drop.column) {
-                    Some(property) => Ok(vec![GraphTypeAlteration::DropProperty {
-                        element,
-                        property,
-                    }]),
-                    None if drop.missing == OnMissing::Ignore => Ok(Vec::new()),
-                    None => Err(SqlError::UnknownColumn {
-                        table: drop.table.clone(),
-                        column: drop.column.clone(),
-                    }),
+            Self::AlterTable(alter) => {
+                let element = table(definition, &alter.table)?;
+                let mut alterations = Vec::new();
+                for change in &alter.changes {
+                    let of = (definition, alter.table.as_str(), &element);
+                    altered(change, of, &mut alterations)?;
                 }
+                Ok(alterations)
             }
             Self::DropTable(drop) => match declared(definition, &drop.table)? {
                 Some(element) => Ok(vec![GraphTypeAlteration::DropElement(element)]),
                 None if drop.missing == OnMissing::Ignore => Ok(Vec::new()),
                 None => Err(SqlError::UnknownTable(drop.table.clone())),
             },
+            // A graph type says nothing of indexes.
+            Self::CreateIndex(_) | Self::DropIndex(_) => Ok(Vec::new()),
         }
     }
 }
@@ -111,6 +116,67 @@ impl SchemaChange {
                 alterations: self.alterations(definition)?,
             },
         )))
+    }
+}
+
+/// Adds to `alterations` those that `change` makes to a table: `definition` declares it, `name`
+/// is what the statement calls it, and `element` is it. A constraint is nothing that a graph type
+/// says.
+fn altered(
+    change: &TableChange,
+    (definition, name, element): (&GraphTypeDefinition, &str, &ElementTypeRef),
+    alterations: &mut Vec<GraphTypeAlteration>,
+) -> Result<(), SqlError> {
+    let there = |column: &str| declared_column(definition, element, column);
+    let unknown = |column: &str| SqlError::UnknownColumn {
+        table: name.to_owned(),
+        column: column.to_owned(),
+    };
+    let drop = |property: String| GraphTypeAlteration::DropProperty {
+        element: element.clone(),
+        property,
+    };
+    let add = |property: PropertyDef| GraphTypeAlteration::AddProperty {
+        element: element.clone(),
+        property,
+    };
+    match change {
+        TableChange::AddColumn(added) => {
+            let keeps = added.existing == OnExisting::Keep;
+            if !(keeps && there(&added.column.name).is_some()) {
+                alterations.push(add(added.column.property()));
+            }
+        }
+        TableChange::DropColumn(dropped) => match there(&dropped.column) {
+            Some(property) => alterations.push(drop(property.name.clone())),
+            None if dropped.missing == OnMissing::Ignore => {}
+            None => return Err(unknown(&dropped.column)),
+        },
+        TableChange::AlterColumn(alter) => {
+            let property = there(&alter.column).ok_or_else(|| unknown(&alter.column))?;
+            alterations.push(GraphTypeAlteration::AlterProperty {
+                element: element.clone(),
+                property: property.name.clone(),
+                change: alter.said.property(),
+            });
+        }
+        TableChange::AddConstraint(_) | TableChange::DropConstraint(_) => {}
+    }
+    Ok(())
+}
+
+impl ColumnChange {
+    /// What a graph type says from then on of the column.
+    fn property(&self) -> PropertyChange {
+        match self {
+            Self::Type(value_type) => PropertyChange::SetType(value_type.clone()),
+            Self::Nullability(Nullability::NotNull) => PropertyChange::SetNotNull,
+            Self::Nullability(Nullability::Nullable) => PropertyChange::DropNotNull,
+            Self::Default(default) => stated(default.as_ref())
+                .map_or(PropertyChange::DropDefault, |value| {
+                    PropertyChange::SetDefault(value)
+                }),
+        }
     }
 }
 
@@ -154,12 +220,12 @@ fn declared(
     Ok(found)
 }
 
-/// The property of `element` named `column` without regard to case, as the graph type spells it.
-fn declared_column(
-    definition: &GraphTypeDefinition,
+/// The property of `element` named `column` without regard to case.
+fn declared_column<'d>(
+    definition: &'d GraphTypeDefinition,
     element: &ElementTypeRef,
     column: &str,
-) -> Option<String> {
+) -> Option<&'d PropertyDef> {
     definition
         .elements
         .iter()
@@ -178,7 +244,6 @@ fn declared_column(
         })
         .flat_map(|(_, properties)| properties.iter())
         .find(|property| property.name.eq_ignore_ascii_case(column))
-        .map(|property| property.name.clone())
 }
 
 /// A table: a vertex or edge label with its declared columns.
@@ -188,7 +253,7 @@ pub struct Table {
     pub(crate) existing: OnExisting,
     pub(crate) shape: Shape,
     pub(crate) columns: Vec<Column>,
-    pub(crate) primary_key: Option<String>,
+    pub(crate) constraints: Vec<Constraint>,
     pub(crate) mode: Mode,
 }
 
@@ -217,11 +282,22 @@ impl Table {
         &self.columns
     }
 
-    /// The column whose values identify a vertex, if any: unique and not null, apart from the
-    /// vertex's own `id`.
+    /// What the rows keep to beside their types, whether a column or the table states it.
     #[must_use]
-    pub fn primary_key(&self) -> Option<&str> {
-        self.primary_key.as_deref()
+    pub fn constraints(&self) -> &[Constraint] {
+        &self.constraints
+    }
+
+    /// The columns whose values identify a vertex, if any: unique together and not null, apart
+    /// from the vertex's own `id`.
+    #[must_use]
+    pub fn primary_key(&self) -> Option<&[String]> {
+        self.constraints
+            .iter()
+            .find_map(|constraint| match &constraint.rule {
+                Rule::Primary(columns) => Some(columns.as_slice()),
+                Rule::Unique(_) | Rule::References(_) => None,
+            })
     }
 
     /// Whether a property the table does not declare is refused.
@@ -383,7 +459,6 @@ pub struct Column {
     pub(crate) name: String,
     pub(crate) value_type: ValueType,
     pub(crate) nullability: Nullability,
-    pub(crate) uniqueness: Uniqueness,
     pub(crate) default: Option<ColumnDefault>,
     pub(crate) storage: Storage,
 }
@@ -407,12 +482,6 @@ impl Column {
         self.nullability
     }
 
-    /// Whether two elements may share a value.
-    #[must_use]
-    pub const fn uniqueness(&self) -> Uniqueness {
-        self.uniqueness
-    }
-
     /// The value a row that leaves the column out takes, if any.
     #[must_use]
     pub const fn default(&self) -> Option<&ColumnDefault> {
@@ -433,11 +502,16 @@ impl Column {
             value_type: self.value_type.clone(),
             not_null: matches!(self.nullability, Nullability::NotNull),
             inline: matches!(self.storage, Storage::Inline),
-            default_value: match &self.default {
-                Some(ColumnDefault::Value(value)) => Some(value.clone()),
-                Some(ColumnDefault::Generated(_)) | None => None,
-            },
+            default_value: stated(self.default.as_ref()),
         }
+    }
+}
+
+/// What a graph type says of `default`: nothing of a value that the host generates.
+fn stated(default: Option<&ColumnDefault>) -> Option<Expr> {
+    match default? {
+        ColumnDefault::Value(value) => Some(value.clone()),
+        ColumnDefault::Generated(_) => None,
     }
 }
 
@@ -452,14 +526,14 @@ pub enum Nullability {
     NotNull,
 }
 
-/// Whether two elements of a table may share a column's value.
+/// Whether two rows may have the same in all columns of an index.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Uniqueness {
     /// They may (the default).
     #[default]
     Shared,
-    /// `UNIQUE`, or the primary key.
+    /// `UNIQUE`: they may not, unless something is null.
     Unique,
 }
 
@@ -500,74 +574,4 @@ pub enum Storage {
     /// In the graph's own storage, beside the vertex or edge: `STORAGE INLINE`, for a
     /// fixed-width column.
     Inline,
-}
-
-/// `ALTER TABLE table ADD COLUMN column`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AddColumn {
-    pub(crate) table: String,
-    pub(crate) column: Column,
-}
-
-impl AddColumn {
-    /// The table's label.
-    #[must_use]
-    pub fn table(&self) -> &str {
-        &self.table
-    }
-
-    /// The column declared.
-    #[must_use]
-    pub const fn column(&self) -> &Column {
-        &self.column
-    }
-}
-
-/// `ALTER TABLE table DROP COLUMN column`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DropColumn {
-    pub(crate) table: String,
-    pub(crate) column: String,
-    pub(crate) missing: OnMissing,
-}
-
-impl DropColumn {
-    /// The table's label.
-    #[must_use]
-    pub fn table(&self) -> &str {
-        &self.table
-    }
-
-    /// The column no longer declared.
-    #[must_use]
-    pub fn column(&self) -> &str {
-        &self.column
-    }
-
-    /// What to do when the table declares no such column.
-    #[must_use]
-    pub const fn missing(&self) -> OnMissing {
-        self.missing
-    }
-}
-
-/// `DROP TABLE table`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DropTable {
-    pub(crate) table: String,
-    pub(crate) missing: OnMissing,
-}
-
-impl DropTable {
-    /// The table's label.
-    #[must_use]
-    pub fn table(&self) -> &str {
-        &self.table
-    }
-
-    /// What to do when no table has that label.
-    #[must_use]
-    pub const fn missing(&self) -> OnMissing {
-        self.missing
-    }
 }

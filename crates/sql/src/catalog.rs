@@ -13,6 +13,10 @@ mod tables;
 use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::type_check::PropertySchema;
 
+/// The schema of PostgreSQL that a client finds its own tables in, which is no graph that a
+/// statement would have to name.
+pub(crate) const OWN_SCHEMA: &str = "public";
+
 /// The schema that a table of the system is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[expect(clippy::exhaustive_enums, reason = "PostgreSQL has these two")]

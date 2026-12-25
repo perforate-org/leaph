@@ -4,7 +4,7 @@
 
 use leaph_gql::ast::{
     ElementKind, GqlProgram, GraphTypeAlteration, GraphTypeDefinition, GraphTypeElement,
-    PropertyChange, Statement,
+    PropertyChange, Statement, ValueType,
 };
 use leaph_gql::parser;
 use leaph_gql::validate::{alter_graph_type, validate};
@@ -59,9 +59,10 @@ fn every_alteration_parses() {
          ALTER NODE TYPE Person ADD PROPERTY email STRING DEFAULT 'none', \
          ALTER NODE TYPE Person DROP PROPERTY age, \
          ALTER NODE TYPE Person ALTER PROPERTY name DROP NOT NULL, \
-         ALTER NODE TYPE City ALTER PROPERTY name SET DEFAULT 'unknown'",
+         ALTER NODE TYPE City ALTER PROPERTY name SET DEFAULT 'unknown', \
+         ALTER NODE TYPE City ALTER PROPERTY name SET TYPE STRING(9)",
     );
-    assert_eq!(parsed.len(), 6);
+    assert_eq!(parsed.len(), 7);
     let Some(GraphTypeAlteration::DropElement(dropped)) = parsed.get(1) else {
         panic!("expected DROP EDGE TYPE, got {parsed:?}");
     };
@@ -84,6 +85,9 @@ fn an_alteration_needs_a_known_form() {
         parser::parse("ALTER GRAPH TYPE social ALTER NODE TYPE Person ALTER PROPERTY age SET")
             .is_err()
     );
+    // Two changes, not one.
+    let source = "ALTER GRAPH TYPE t ALTER NODE TYPE P ALTER PROPERTY a SET TYPE INT64 NOT NULL";
+    assert!(parser::parse(source).is_err());
 }
 
 #[cfg(feature = "format")]
@@ -94,12 +98,13 @@ fn formatting_is_stable() {
     let source = "ALTER GRAPH social ADD (:Company { name STRING INLINE }), \
                   ALTER NODE TYPE Person ADD PROPERTY score INT64 NOT NULL DEFAULT 0, \
                   ALTER NODE TYPE Person ALTER PROPERTY age SET NOT NULL, \
+                  ALTER NODE TYPE Person ALTER PROPERTY age SET TYPE INT16, \
                   DROP NODE TYPE City";
     let formatted = format_program(&program(source), &FormatOptions::default()).expect("format");
     let again =
         format_program(&program(&formatted), &FormatOptions::default()).expect("format again");
     assert_eq!(again, formatted);
-    assert_eq!(alterations(&formatted).len(), 4);
+    assert_eq!(alterations(&formatted).len(), 5);
 }
 
 #[test]
@@ -111,7 +116,8 @@ fn changes_apply_in_order() {
              ADD NODE Company LABEL Company { name STRING }, \
              ALTER NODE TYPE Person ADD PROPERTY email STRING, \
              ALTER NODE TYPE Person DROP PROPERTY age, \
-             ALTER NODE TYPE Person ALTER PROPERTY name DROP NOT NULL",
+             ALTER NODE TYPE Person ALTER PROPERTY name DROP NOT NULL, \
+             ALTER NODE TYPE Person ALTER PROPERTY name SET TYPE INT16",
         ),
     )
     .expect("alter");
@@ -125,6 +131,8 @@ fn changes_apply_in_order() {
         .map(|property| (property.name.as_str(), property.not_null))
         .collect();
     assert_eq!(properties, [("name", false), ("email", false)]);
+    let name = person.properties.first().expect("a property");
+    assert!(matches!(name.value_type, ValueType::Int16 { .. }));
 }
 
 #[test]

@@ -349,6 +349,13 @@ impl Parser<'_> {
                 PropertyChange::DropDefault
             });
         }
+        if set && self.eat_keyword("TYPE") {
+            return match self.parse_value_type()? {
+                // That is another change.
+                ValueType::NotNull(_) => Err(self.expected("a type without 'NOT NULL'")),
+                value_type => Ok(PropertyChange::SetType(value_type)),
+            };
+        }
         self.expect_keyword("NOT")?;
         self.expect_keyword("NULL")?;
         Ok(if set {

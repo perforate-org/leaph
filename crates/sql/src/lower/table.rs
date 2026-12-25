@@ -18,14 +18,10 @@ use super::expr::nullable;
 use super::returning::{self, Added, Rows};
 use super::shown::{Look, Shown};
 use super::system;
-use crate::catalog::SystemTable;
+use crate::catalog::{OWN_SCHEMA, SystemTable};
 use crate::error::{Construct, SqlError};
 use crate::literal;
 use crate::syntax::ast as sql;
-
-/// The schema of PostgreSQL that a client finds its own tables in, which is no graph that a
-/// statement would have to name.
-const OWN_SCHEMA: &str = "public";
 
 /// A `FROM` item: a vertex label, an edge label or a graph table, read by one name.
 pub(crate) struct Table {

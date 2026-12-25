@@ -208,6 +208,10 @@ pub enum Verb {
     AlterTable,
     /// `DROP TABLE`
     DropTable,
+    /// `CREATE INDEX`
+    CreateIndex,
+    /// `DROP INDEX`
+    DropIndex,
 }
 
 impl fmt::Display for Verb {
@@ -220,6 +224,8 @@ impl fmt::Display for Verb {
             Self::CreateTable => "CREATE TABLE",
             Self::AlterTable => "ALTER TABLE",
             Self::DropTable => "DROP TABLE",
+            Self::CreateIndex => "CREATE INDEX",
+            Self::DropIndex => "DROP INDEX",
         })
     }
 }
@@ -270,6 +276,8 @@ impl Parsed {
             syntax::ast::Statement::CreateTable(_) => Verb::CreateTable,
             syntax::ast::Statement::AlterTable(_) => Verb::AlterTable,
             syntax::ast::Statement::DropTable(_) => Verb::DropTable,
+            syntax::ast::Statement::CreateIndex(_) => Verb::CreateIndex,
+            syntax::ast::Statement::DropIndex(_) => Verb::DropIndex,
         }
     }
 
@@ -286,7 +294,11 @@ impl Parsed {
         match self.verb() {
             Verb::Select => Effect::Reads,
             Verb::Insert | Verb::Update | Verb::Delete => Effect::Writes,
-            Verb::CreateTable | Verb::AlterTable | Verb::DropTable => Effect::Defines,
+            Verb::CreateTable
+            | Verb::AlterTable
+            | Verb::DropTable
+            | Verb::CreateIndex
+            | Verb::DropIndex => Effect::Defines,
         }
     }
 
@@ -300,7 +312,9 @@ impl Parsed {
             syntax::ast::Statement::Delete(delete) => !delete.returning.is_empty(),
             syntax::ast::Statement::CreateTable(_)
             | syntax::ast::Statement::AlterTable(_)
-            | syntax::ast::Statement::DropTable(_) => false,
+            | syntax::ast::Statement::DropTable(_)
+            | syntax::ast::Statement::CreateIndex(_)
+            | syntax::ast::Statement::DropIndex(_) => false,
         }
     }
 
