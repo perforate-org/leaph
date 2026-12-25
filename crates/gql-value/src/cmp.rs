@@ -160,7 +160,7 @@ mod tests {
     fn compares_decimal_and_float256_using_float256() {
         assert_eq!(
             compare_values(
-                &Value::Decimal(Decimal::parse("1.0000000000000000000000000001").unwrap()),
+                &Value::Decimal("1.0000000000000000000000000001".parse::<Decimal>().unwrap()),
                 &Value::Float256("1.0000000000000000000000000000".parse().unwrap()),
             ),
             Some(Ordering::Greater)
@@ -242,8 +242,8 @@ mod tests {
 
     #[test]
     fn compares_decimals() {
-        let a = Value::Decimal(Decimal::from_i64(10));
-        let b = Value::Decimal(Decimal::from_i64(20));
+        let a = Value::Decimal(Decimal::from(10_i64));
+        let b = Value::Decimal(Decimal::from(20_i64));
         assert_eq!(compare_values(&a, &b), Some(Ordering::Less));
 
         // Int x Decimal
@@ -516,7 +516,7 @@ mod tests {
     // ── Integer x Decimal (signed) ─────────────────────────────────────
     #[test]
     fn signed_int_x_decimal() {
-        let d = Value::Decimal(Decimal::from_i64(42));
+        let d = Value::Decimal(Decimal::from(42_i64));
         let i = Value::Int64(42);
         assert_eq!(compare_values(&i, &d), Some(Ordering::Equal));
         assert_eq!(compare_values(&d, &i), Some(Ordering::Equal));
@@ -537,7 +537,7 @@ mod tests {
     // ── Integer x Decimal (unsigned) ───────────────────────────────────
     #[test]
     fn unsigned_int_x_decimal() {
-        let d = Value::Decimal(Decimal::from_i64(50));
+        let d = Value::Decimal(Decimal::from(50_i64));
         let u = Value::Uint64(50);
         assert_eq!(compare_values(&u, &d), Some(Ordering::Equal));
         assert_eq!(compare_values(&d, &u), Some(Ordering::Equal));
@@ -550,7 +550,7 @@ mod tests {
     // ── Float x Decimal ────────────────────────────────────────────────
     #[test]
     fn float_x_decimal() {
-        let d = Value::Decimal(Decimal::from_i64(10));
+        let d = Value::Decimal(Decimal::from(10_i64));
 
         // Float16 x Decimal
         let f16 = Value::Float16(half::f16::from_f32(10.0));

@@ -9,6 +9,12 @@ use crate::types::Int256;
 #[cfg(feature = "u256")]
 use crate::types::Uint256;
 use crate::types::{narrow_signed, narrow_unsigned};
+#[cfg(feature = "decimal")]
+use leaph_decimal::ArithmeticError;
+#[cfg(feature = "decimal")]
+use num_bigint::BigUint;
+#[cfg(feature = "decimal")]
+use num_traits::CheckedDiv;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumericOpError {
@@ -40,13 +46,7 @@ pub fn eval_abs_numeric(value: Value) -> Result<Value, NumericOpError> {
     }
     match value {
         #[cfg(feature = "decimal")]
-        Value::Decimal(value) => {
-            if value.0.is_sign_negative() {
-                Ok(Value::Decimal(Decimal::new(-value.0)))
-            } else {
-                Ok(Value::Decimal(value))
-            }
-        }
+        Value::Decimal(value) => Ok(Value::Decimal(value.abs())),
         #[cfg(feature = "f16")]
         Value::Float16(value) => finite_float16(half::f16::from_f32(value.to_f32().abs())),
         Value::Float32(value) => finite_float32(value.abs()),
@@ -89,7 +89,7 @@ pub fn eval_binary_numeric(
     if (matches!(left, Value::Decimal(_)) || matches!(right, Value::Decimal(_)))
         && (left.is_float() || right.is_float())
     {
-        return eval_float_binary(left, op, right);
+        return eval_float_binary(left, op.into(), right);
     }
 
     #[cfg(feature = "decimal")]
@@ -102,10 +102,106 @@ pub fn eval_binary_numeric(
     }
 
     if left.is_float() || right.is_float() {
-        return eval_float_binary(left, op, right);
+        return eval_float_binary(left, op.into(), right);
     }
 
     Err(NumericOpError::InvalidOperand)
+}
+
+/// `FLOOR(value)`: the largest whole number that is no larger, of the type of `value`.
+pub fn eval_floor_numeric(value: Value) -> Result<Value, NumericOpError> {
+    match value {
+        #[cfg(feature = "decimal")]
+        Value::Decimal(value) => Ok(Value::Decimal(value.floor())),
+        #[cfg(feature = "f16")]
+        Value::Float16(value) => finite_float16(half::f16::from_f32(value.to_f32().floor())),
+        Value::Float32(value) => finite_float32(value.floor()),
+        Value::Float64(value) => finite_float64(value.floor()),
+        #[cfg(feature = "f128")]
+        Value::Float128(value) => finite_float128(value.floor()),
+        #[cfg(feature = "f256")]
+        Value::Float256(value) => finite_float256(value.floor()),
+        value if value == Value::Null || value.is_any_int() => Ok(value),
+        _ => Err(NumericOpError::InvalidOperand),
+    }
+}
+
+/// `CEIL(value)`: the smallest whole number that is no smaller, of the type of `value`.
+pub fn eval_ceil_numeric(value: Value) -> Result<Value, NumericOpError> {
+    match value {
+        #[cfg(feature = "decimal")]
+        Value::Decimal(value) => Ok(Value::Decimal(value.ceil())),
+        #[cfg(feature = "f16")]
+        Value::Float16(value) => finite_float16(half::f16::from_f32(value.to_f32().ceil())),
+        Value::Float32(value) => finite_float32(value.ceil()),
+        Value::Float64(value) => finite_float64(value.ceil()),
+        #[cfg(feature = "f128")]
+        Value::Float128(value) => finite_float128(value.ceil()),
+        #[cfg(feature = "f256")]
+        Value::Float256(value) => finite_float256(value.ceil()),
+        value if value == Value::Null || value.is_any_int() => Ok(value),
+        _ => Err(NumericOpError::InvalidOperand),
+    }
+}
+
+/// `MOD(left, right)`: what is left of `left` after `right` is taken from it a whole number of
+/// times, with the sign of `left`. Its type is that of a sum of the two.
+pub fn eval_mod_numeric(left: Value, right: Value) -> Result<Value, NumericOpError> {
+    if left == Value::Null || right == Value::Null {
+        return Ok(Value::Null);
+    }
+    if left.is_any_int() && right.is_any_int() {
+        return eval_integer_mod(&left, &right);
+    }
+    #[cfg(feature = "decimal")]
+    if !left.is_float() && !right.is_float() {
+        let (left, right) = (value_to_decimal(&left)?, value_to_decimal(&right)?);
+        return Ok(Value::Decimal(left.checked_rem(right)?));
+    }
+    if right.is_numeric() && right.as_f64() == Some(0.0) {
+        return Err(NumericOpError::DivisionByZero);
+    }
+    eval_float_binary(left, FloatOp::Rem, right)
+}
+
+fn eval_integer_mod(left: &Value, right: &Value) -> Result<Value, NumericOpError> {
+    let width = max_int_width(left, right);
+    if let (Some(left), Some(right)) = (left.as_u128(), right.as_u128()) {
+        let rest = left
+            .checked_rem(right)
+            .ok_or(NumericOpError::DivisionByZero)?;
+        return narrow_unsigned_min_width(rest, width).ok_or(NumericOpError::Overflow);
+    }
+    if let (Some(left), Some(right)) = (signed_i128(left), signed_i128(right)) {
+        if right == 0 {
+            return Err(NumericOpError::DivisionByZero);
+        }
+        // What overflows is the smallest integer by -1, which divides it.
+        let rest = left.checked_rem(right).unwrap_or(0);
+        return narrow_signed_min_width(rest, width).ok_or(NumericOpError::Overflow);
+    }
+    #[cfg(feature = "u256")]
+    if left.is_unsigned_int()
+        && right.is_unsigned_int()
+        && let (Some(left), Some(right)) = (left.as_u256(), right.as_u256())
+    {
+        let rest = left
+            .checked_rem(right)
+            .ok_or(NumericOpError::DivisionByZero)?;
+        return Ok(Value::Uint256(Uint256::new(rest)));
+    }
+    #[cfg(feature = "i256")]
+    {
+        let left = left.as_i256().ok_or(NumericOpError::Overflow)?;
+        let right = right.as_i256().ok_or(NumericOpError::Overflow)?;
+        if right == ethnum::I256::ZERO {
+            return Err(NumericOpError::DivisionByZero);
+        }
+        let rest = left.checked_rem(right).unwrap_or(ethnum::I256::ZERO);
+        Ok(Value::Int256(Int256::new(rest)))
+    }
+    #[cfg(not(feature = "i256"))]
+    Err(NumericOpError::Overflow)
 }
 
 fn eval_neg(value: Value) -> Result<Value, NumericOpError> {
@@ -114,7 +210,7 @@ fn eval_neg(value: Value) -> Result<Value, NumericOpError> {
     }
     match value {
         #[cfg(feature = "decimal")]
-        Value::Decimal(value) => Ok(Value::Decimal(Decimal::new(-value.0))),
+        Value::Decimal(value) => Ok(Value::Decimal(-value)),
         #[cfg(feature = "f16")]
         Value::Float16(value) => finite_float16(-value),
         Value::Float32(value) => finite_float32(-value),
@@ -164,48 +260,114 @@ fn eval_neg(value: Value) -> Result<Value, NumericOpError> {
 fn eval_decimal_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, NumericOpError> {
     let left = value_to_decimal(&left)?;
     let right = value_to_decimal(&right)?;
-
     let value = match op {
-        BinaryOp::Add => left.0.checked_add(right.0),
-        BinaryOp::Sub => left.0.checked_sub(right.0),
-        BinaryOp::Mul => left.0.checked_mul(right.0),
-        BinaryOp::Div => {
-            if right.0.is_zero() {
-                return Err(NumericOpError::DivisionByZero);
-            }
-            left.0.checked_div(right.0)
-        }
+        BinaryOp::Add => left.checked_add(right),
+        BinaryOp::Sub => left.checked_sub(right),
+        BinaryOp::Mul => left.checked_mul(right),
+        BinaryOp::Div => left.checked_div(right),
     };
-    value
-        .map(|value| Value::Decimal(Decimal::new(value).normalize()))
-        .ok_or(NumericOpError::Overflow)
+    Ok(Value::Decimal(value?))
 }
 
-/// `left / right` for integers whose quotient is not one. Either may exceed what a decimal holds.
 #[cfg(feature = "decimal")]
-fn fractional_quotient(
-    left: Option<Decimal>,
-    right: Option<Decimal>,
-) -> Result<Value, NumericOpError> {
-    left.zip(right)
-        .and_then(|(left, right)| left.0.checked_div(right.0))
-        .map(|value| Value::Decimal(Decimal::new(value).normalize()))
-        .ok_or(NumericOpError::Overflow)
+impl From<ArithmeticError> for NumericOpError {
+    fn from(error: ArithmeticError) -> Self {
+        match error {
+            ArithmeticError::Overflow => Self::Overflow,
+            ArithmeticError::DivisionByZero => Self::DivisionByZero,
+        }
+    }
 }
 
+/// `left / right` for integers whose quotient is not one: a decimal of as many digits as it has.
+#[cfg(feature = "decimal")]
+fn fractional_quotient(left: &Value, right: &Value) -> Result<Value, NumericOpError> {
+    if let (Ok(left), Ok(right)) = (value_to_decimal(left), value_to_decimal(right)) {
+        return Ok(Value::Decimal(left.checked_div(right)?));
+    }
+    let ((left_sign, left), (right_sign, right)) = sign_and_magnitude(left)
+        .zip(sign_and_magnitude(right))
+        .ok_or(NumericOpError::InvalidOperand)?;
+    let magnitude = wide_quotient(&left, &right).ok_or(NumericOpError::Overflow)?;
+    Ok(Value::Decimal(if left_sign == right_sign {
+        magnitude
+    } else {
+        -magnitude
+    }))
+}
+
+#[cfg(not(feature = "decimal"))]
+fn fractional_quotient(_: &Value, _: &Value) -> Result<Value, NumericOpError> {
+    Err(NumericOpError::UnsupportedConversion)
+}
+
+/// `left / right` rounded once, as [`Decimal::checked_div`] does, where either has more digits
+/// than a decimal.
+#[cfg(feature = "decimal")]
+fn wide_quotient(left: &BigUint, right: &BigUint) -> Option<Decimal> {
+    let ten = BigUint::from(10u8);
+    let whole = left.checked_div(right)?;
+    let whole_digits = if whole == BigUint::ZERO {
+        0
+    } else {
+        u32::try_from(whole.to_string().len()).ok()?
+    };
+    let scale = Decimal::DIGITS.checked_sub(whole_digits)?;
+    // Twice the quotient tells which way half a unit rounds.
+    let twice = left * ten.pow(scale) * 2u8 / right;
+    let units = (twice + 1u8) / 2u8;
+    if units == ten.pow(Decimal::DIGITS) {
+        return Decimal::new(i128::try_from(units / ten).ok()?, scale.checked_sub(1)?);
+    }
+    Decimal::new(i128::try_from(units).ok()?, scale)
+}
+
+/// Whether an integer is negative, and how far it is from zero.
+#[cfg(feature = "decimal")]
+fn sign_and_magnitude(value: &Value) -> Option<(bool, BigUint)> {
+    #[cfg(feature = "i256")]
+    if let Value::Int256(value) = value {
+        let magnitude = value.0.unsigned_abs();
+        return Some((
+            value.0.is_negative(),
+            BigUint::from_bytes_le(&magnitude.to_le_bytes()),
+        ));
+    }
+    #[cfg(feature = "u256")]
+    if let Value::Uint256(value) = value {
+        return Some((false, BigUint::from_bytes_le(&value.0.to_le_bytes())));
+    }
+    match value.as_i128() {
+        Some(value) => Some((value < 0, BigUint::from(value.unsigned_abs()))),
+        None => value.as_u128().map(|value| (false, BigUint::from(value))),
+    }
+}
+
+/// A decimal or an integer of no more digits than one as a decimal.
 #[cfg(feature = "decimal")]
 fn value_to_decimal(value: &Value) -> Result<Decimal, NumericOpError> {
     if let Value::Decimal(value) = value {
         return Ok(*value);
     }
-    if !value.is_any_int() {
-        return Err(NumericOpError::InvalidOperand);
+    #[cfg(feature = "i256")]
+    if let Value::Int256(value) = value {
+        return i128::try_from(value.0)
+            .ok()
+            .and_then(|value| Decimal::try_from(value).ok())
+            .ok_or(NumericOpError::Overflow);
     }
-    value
-        .as_i128()
-        .and_then(Decimal::from_i128)
-        .or_else(|| value.as_u128().and_then(Decimal::from_u128))
-        .ok_or(NumericOpError::Overflow)
+    #[cfg(feature = "u256")]
+    if let Value::Uint256(value) = value {
+        return u128::try_from(value.0)
+            .ok()
+            .and_then(|value| Decimal::try_from(value).ok())
+            .ok_or(NumericOpError::Overflow);
+    }
+    if let Some(value) = value.as_i128() {
+        return Decimal::try_from(value).map_err(|_| NumericOpError::Overflow);
+    }
+    let value = value.as_u128().ok_or(NumericOpError::InvalidOperand)?;
+    Decimal::try_from(value).map_err(|_| NumericOpError::Overflow)
 }
 
 fn eval_integer_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, NumericOpError> {
@@ -237,8 +399,13 @@ fn eval_i128_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, Nu
     let width = max_int_width(&left, &right);
     let left_value = left;
     let right_value = right;
-    let left = signed_i128(&left_value).ok_or(NumericOpError::InvalidOperand)?;
-    let right = signed_i128(&right_value).ok_or(NumericOpError::InvalidOperand)?;
+    let (Some(left), Some(right)) = (signed_i128(&left_value), signed_i128(&right_value)) else {
+        // One is an unsigned integer of 128 bits past the signed ones.
+        #[cfg(feature = "i256")]
+        return eval_i256_binary(left_value, op, right_value);
+        #[cfg(not(feature = "i256"))]
+        return Err(NumericOpError::Overflow);
+    };
     let value = match op {
         BinaryOp::Add => left.checked_add(right),
         BinaryOp::Sub => left.checked_sub(right),
@@ -268,14 +435,7 @@ fn eval_i128_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, Nu
                     None => Err(NumericOpError::Overflow),
                 };
             }
-            #[cfg(feature = "decimal")]
-            {
-                return fractional_quotient(Decimal::from_i128(left), Decimal::from_i128(right));
-            }
-            #[cfg(not(feature = "decimal"))]
-            {
-                return Err(NumericOpError::UnsupportedConversion);
-            }
+            return fractional_quotient(&left_value, &right_value);
         }
     };
     match value.and_then(|value| narrow_signed_min_width(value, width)) {
@@ -354,22 +514,18 @@ fn eval_u128_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, Nu
                     .and_then(|value| narrow_unsigned_min_width(value, width))
                     .ok_or(NumericOpError::Overflow);
             }
-            #[cfg(feature = "decimal")]
-            {
-                fractional_quotient(Decimal::from_u128(left), Decimal::from_u128(right))
-            }
-            #[cfg(not(feature = "decimal"))]
-            {
-                Err(NumericOpError::UnsupportedConversion)
-            }
+            fractional_quotient(&left_value, &right_value)
         }
     }
 }
 
 #[cfg(feature = "i256")]
 fn eval_i256_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, NumericOpError> {
-    let left = left.as_i256().ok_or(NumericOpError::InvalidOperand)?;
-    let right = right.as_i256().ok_or(NumericOpError::InvalidOperand)?;
+    let (left_value, right_value) = (left, right);
+    let left = left_value.as_i256().ok_or(NumericOpError::InvalidOperand)?;
+    let right = right_value
+        .as_i256()
+        .ok_or(NumericOpError::InvalidOperand)?;
     let value = match op {
         BinaryOp::Add => left.checked_add(right),
         BinaryOp::Sub => left.checked_sub(right),
@@ -384,15 +540,7 @@ fn eval_i256_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, Nu
                     .map(|value| Value::Int256(Int256::new(value)))
                     .ok_or(NumericOpError::Overflow);
             }
-            #[cfg(feature = "f256")]
-            {
-                let value = i256_to_f256(left)? / i256_to_f256(right)?;
-                return finite_float256(value);
-            }
-            #[cfg(not(feature = "f256"))]
-            {
-                return Err(NumericOpError::InvalidOperand);
-            }
+            return fractional_quotient(&left_value, &right_value);
         }
     };
     value
@@ -402,8 +550,11 @@ fn eval_i256_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, Nu
 
 #[cfg(feature = "u256")]
 fn eval_u256_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, NumericOpError> {
-    let left = left.as_u256().ok_or(NumericOpError::InvalidOperand)?;
-    let right = right.as_u256().ok_or(NumericOpError::InvalidOperand)?;
+    let (left_value, right_value) = (left, right);
+    let left = left_value.as_u256().ok_or(NumericOpError::InvalidOperand)?;
+    let right = right_value
+        .as_u256()
+        .ok_or(NumericOpError::InvalidOperand)?;
     let value = match op {
         BinaryOp::Add => left.checked_add(right),
         BinaryOp::Sub => {
@@ -428,15 +579,7 @@ fn eval_u256_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, Nu
                     .map(|value| Value::Uint256(Uint256::new(value)))
                     .ok_or(NumericOpError::Overflow);
             }
-            #[cfg(feature = "f256")]
-            {
-                let value = u256_to_f256(left)? / u256_to_f256(right)?;
-                return finite_float256(value);
-            }
-            #[cfg(not(feature = "f256"))]
-            {
-                return Err(NumericOpError::InvalidOperand);
-            }
+            return fractional_quotient(&left_value, &right_value);
         }
     };
     value
@@ -444,7 +587,28 @@ fn eval_u256_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, Nu
         .ok_or(NumericOpError::Overflow)
 }
 
-fn eval_float_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, NumericOpError> {
+/// What is done with two floats: a [`BinaryOp`] or the remainder.
+#[derive(Clone, Copy)]
+enum FloatOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+}
+
+impl From<BinaryOp> for FloatOp {
+    fn from(op: BinaryOp) -> Self {
+        match op {
+            BinaryOp::Add => Self::Add,
+            BinaryOp::Sub => Self::Sub,
+            BinaryOp::Mul => Self::Mul,
+            BinaryOp::Div => Self::Div,
+        }
+    }
+}
+
+fn eval_float_binary(left: Value, op: FloatOp, right: Value) -> Result<Value, NumericOpError> {
     match max_float_rank(&left, &right) {
         #[cfg(feature = "f16")]
         Some(FloatRank::F16) => {
@@ -488,19 +652,21 @@ fn eval_float_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, N
     }
 }
 
-fn apply_float_op<T>(left: T, op: BinaryOp, right: T) -> T
+fn apply_float_op<T>(left: T, op: FloatOp, right: T) -> T
 where
     T: Copy
         + std::ops::Add<Output = T>
         + std::ops::Sub<Output = T>
         + std::ops::Mul<Output = T>
-        + std::ops::Div<Output = T>,
+        + std::ops::Div<Output = T>
+        + std::ops::Rem<Output = T>,
 {
     match op {
-        BinaryOp::Add => left + right,
-        BinaryOp::Sub => left - right,
-        BinaryOp::Mul => left * right,
-        BinaryOp::Div => left / right,
+        FloatOp::Add => left + right,
+        FloatOp::Sub => left - right,
+        FloatOp::Mul => left * right,
+        FloatOp::Div => left / right,
+        FloatOp::Rem => left % right,
     }
 }
 
@@ -609,22 +775,6 @@ fn float32_value(value: &Value) -> Option<f32> {
     }
 }
 
-#[cfg(all(feature = "f256", feature = "i256"))]
-fn i256_to_f256(value: ethnum::I256) -> Result<f256::f256, NumericOpError> {
-    value
-        .to_string()
-        .parse::<f256::f256>()
-        .map_err(|_| NumericOpError::UnsupportedConversion)
-}
-
-#[cfg(all(feature = "f256", feature = "u256"))]
-fn u256_to_f256(value: ethnum::U256) -> Result<f256::f256, NumericOpError> {
-    value
-        .to_string()
-        .parse::<f256::f256>()
-        .map_err(|_| NumericOpError::UnsupportedConversion)
-}
-
 #[cfg(feature = "f16")]
 fn finite_float16(value: half::f16) -> Result<Value, NumericOpError> {
     if value.is_finite() {
@@ -699,17 +849,76 @@ mod tests {
     fn returns_decimal_for_fractional_128_bit_integer_division() {
         assert_eq!(
             eval_binary_numeric(Value::Int64(1), BinaryOp::Div, Value::Int64(4)).unwrap(),
-            Value::Decimal(Decimal::parse("0.25").unwrap())
+            Value::Decimal("0.25".parse::<Decimal>().unwrap())
         );
+    }
+
+    #[cfg(feature = "decimal")]
+    fn decimal(text: &str) -> Value {
+        Value::Decimal(text.parse().expect("a decimal"))
+    }
+
+    #[cfg(feature = "decimal")]
+    #[test]
+    fn integers_of_any_width_divide_to_a_decimal_rounded_once() {
+        for (left, right, quotient) in [
+            (Value::Int64(1), Value::Int64(4), decimal("0.25")),
+            (
+                Value::Int64(-2),
+                Value::Int64(3),
+                decimal("-0.66666666666666666666666666666666666667"),
+            ),
+            (
+                Value::Int128(i128::MAX),
+                Value::Int64(2),
+                decimal("85070591730234615865843651857942052864"),
+            ),
+            (
+                Value::Int128(i128::MAX),
+                Value::Int64(-20),
+                decimal("-8507059173023461586584365185794205286.4"),
+            ),
+            (Value::Int64(1), Value::Int128(i128::MIN), decimal("-1e-38")),
+            (Value::Int64(1), Value::Uint128(u128::MAX), decimal("0")),
+        ] {
+            assert_eq!(
+                eval_binary_numeric(left, BinaryOp::Div, right),
+                Ok(quotient)
+            );
+        }
+    }
+
+    #[cfg(all(feature = "i256", feature = "decimal"))]
+    #[test]
+    fn a_wide_quotient_rounds_as_one_of_decimals_does() {
+        let numbers = [1, 2, 3, 7, 60, 99, 1_000_003, i64::MAX];
+        for (left, right) in numbers
+            .iter()
+            .flat_map(|left| numbers.map(|right| (*left, right)))
+        {
+            let quotient = Decimal::from(left).checked_div(Decimal::from(right));
+            let magnitude = |value: i64| BigUint::from(value.unsigned_abs());
+            assert_eq!(
+                wide_quotient(&magnitude(left), &magnitude(right)),
+                quotient.ok(),
+                "{left} / {right}"
+            );
+        }
+        let ten = BigUint::from(10u8);
+        // All nines round up to a power of ten, which still has room or has none.
+        let nines = ten.pow(39) - 1u8;
+        assert_eq!(
+            wide_quotient(&nines, &ten.pow(20)),
+            "1e19".parse::<Decimal>().ok()
+        );
+        assert_eq!(wide_quotient(&nines, &ten), None);
     }
 
     #[cfg(feature = "decimal")]
     #[test]
     fn integers_too_wide_for_a_decimal_overflow() {
-        let one = Value::Decimal(Decimal::from_i64(1));
+        let one = Value::Decimal(Decimal::from(1_i64));
         for (left, op, right) in [
-            (Value::Int128(i128::MAX), BinaryOp::Div, Value::Int64(2)),
-            (Value::Int64(1), BinaryOp::Div, Value::Int128(i128::MIN)),
             (Value::Uint128(u128::MAX), BinaryOp::Div, Value::Uint8(2)),
             (Value::Int128(i128::MAX), BinaryOp::Add, one.clone()),
             (one, BinaryOp::Mul, Value::Uint128(u128::MAX)),
@@ -721,17 +930,95 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "f256", feature = "i256"))]
+    #[cfg(all(feature = "i256", feature = "decimal"))]
     #[test]
-    fn returns_float256_for_fractional_256_bit_integer_division() {
+    fn integers_of_256_bits_divide_to_a_decimal() {
+        let wide = |value: i64| Value::Int256(Int256::new(ethnum::I256::from(value)));
         assert_eq!(
-            eval_binary_numeric(
-                Value::Int256(Int256::new(ethnum::I256::from(1))),
-                BinaryOp::Div,
-                Value::Int256(Int256::new(ethnum::I256::from(4))),
-            )
-            .unwrap(),
-            Value::Float256("0.25".parse::<f256::f256>().unwrap())
+            eval_binary_numeric(wide(1), BinaryOp::Div, wide(4)),
+            Ok(decimal("0.25"))
+        );
+        assert_eq!(
+            eval_binary_numeric(wide(3), BinaryOp::Add, decimal("0.5")),
+            Ok(decimal("3.5"))
+        );
+    }
+
+    #[test]
+    fn mod_is_exact_and_has_the_sign_of_the_left() {
+        for (left, right, rest) in [
+            (
+                Value::Int64(16_777_217),
+                Value::Int64(100_000_000),
+                Value::Int64(16_777_217),
+            ),
+            (Value::Int64(-7), Value::Int32(3), Value::Int64(-1)),
+            (Value::Uint8(200), Value::Uint64(7), Value::Uint64(4)),
+            (Value::Int64(7), Value::Uint8(4), Value::Int64(3)),
+            (Value::Int128(i128::MIN), Value::Int64(-1), Value::Int128(0)),
+            (Value::Float64(7.5), Value::Int64(2), Value::Float64(1.5)),
+            #[cfg(feature = "decimal")]
+            (decimal("-7.5"), Value::Int64(2), decimal("-1.5")),
+            #[cfg(feature = "i256")]
+            (
+                Value::Uint128(u128::MAX),
+                Value::Int64(-10),
+                Value::Int256(Int256::new(ethnum::I256::from(5))),
+            ),
+            (Value::Null, Value::Int64(0), Value::Null),
+        ] {
+            assert_eq!(eval_mod_numeric(left, right), Ok(rest));
+        }
+        for zero in [
+            Value::Int64(0),
+            Value::Uint8(0),
+            Value::Float64(0.0),
+            #[cfg(feature = "decimal")]
+            decimal("0"),
+        ] {
+            assert_eq!(
+                eval_mod_numeric(Value::Uint8(1), zero),
+                Err(NumericOpError::DivisionByZero)
+            );
+        }
+        assert_eq!(
+            eval_mod_numeric(Value::Int64(1), Value::Bool(true)),
+            Err(NumericOpError::InvalidOperand)
+        );
+    }
+
+    #[test]
+    fn floor_and_ceil_keep_the_type_and_every_digit() {
+        for (value, floor, ceil) in [
+            (
+                Value::Int64(i64::MAX),
+                Value::Int64(i64::MAX),
+                Value::Int64(i64::MAX),
+            ),
+            (
+                Value::Float64(-1e40),
+                Value::Float64(-1e40),
+                Value::Float64(-1e40),
+            ),
+            (
+                Value::Float32(1.5),
+                Value::Float32(1.0),
+                Value::Float32(2.0),
+            ),
+            #[cfg(feature = "decimal")]
+            (
+                decimal("-1234567890123456789012.5"),
+                decimal("-1234567890123456789013"),
+                decimal("-1234567890123456789012"),
+            ),
+            (Value::Null, Value::Null, Value::Null),
+        ] {
+            assert_eq!(eval_floor_numeric(value.clone()), Ok(floor));
+            assert_eq!(eval_ceil_numeric(value), Ok(ceil));
+        }
+        assert_eq!(
+            eval_floor_numeric(Value::Bool(true)),
+            Err(NumericOpError::InvalidOperand)
         );
     }
 
@@ -754,7 +1041,7 @@ mod tests {
     fn promotes_decimal_and_float256_to_float256() {
         assert_eq!(
             eval_binary_numeric(
-                Value::Decimal(Decimal::parse("1.25").unwrap()),
+                Value::Decimal("1.25".parse::<Decimal>().unwrap()),
                 BinaryOp::Add,
                 Value::Float256("2.25".parse::<f256::f256>().unwrap()),
             )

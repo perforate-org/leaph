@@ -48,7 +48,10 @@ pub struct Decimal {
 
 /// Why an operation has no result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a result has too many digits or a divisor is zero, and a caller tells the two apart"
+)]
 pub enum ArithmeticError {
     /// The result has more than 38 digits before the point.
     Overflow,

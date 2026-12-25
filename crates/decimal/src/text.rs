@@ -9,7 +9,10 @@ use crate::{ArithmeticError, Decimal};
 
 /// Why text is no decimal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a text is no number or one of too many digits, and a caller tells the two apart"
+)]
 pub enum ParseError {
     /// The text writes no number.
     Malformed,

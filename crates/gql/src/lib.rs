@@ -21,7 +21,7 @@
 //! - `format` -- Enables the AST-based query formatter (`crate::format`). Does not imply `gleaph`;
 //!   select both features to format Gleaph-specific syntax.
 //! - `i256` / `u256` / `f16` / `decimal` -- Enable the matching `Value` variants and numeric
-//!   operations (default). Turn them off to drop `ethnum` / `half` / `rust_decimal` from the
+//!   operations (default). Turn them off to drop `ethnum` / `half` / `leaph-decimal` from the
 //!   build (e.g. a format-only WASM bundle).
 //! - `f128` -- Enables `Value::Float128` using `std::f128` (requires nightly).
 //! - `f256` -- Enables `Value::Float256` using the `f256` crate (large; opt-in, not default).

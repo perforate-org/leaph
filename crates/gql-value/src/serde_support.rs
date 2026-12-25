@@ -32,8 +32,6 @@ use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::Value;
-#[cfg(feature = "decimal")]
-use crate::types::Decimal;
 #[cfg(feature = "i256")]
 use crate::types::Int256;
 #[cfg(feature = "u256")]
@@ -489,7 +487,7 @@ impl Serialize for Value {
                 map.serialize_entry("Float256", &value.to_string())?;
             }
             #[cfg(feature = "decimal")]
-            Value::Decimal(value) => map.serialize_entry("Decimal", &value.0.to_string())?,
+            Value::Decimal(value) => map.serialize_entry("Decimal", &value.to_string())?,
             Value::Text(value) => map.serialize_entry("Text", value)?,
             Value::Bytes(value) => {
                 let encoded = base64::engine::general_purpose::STANDARD.encode(value);
@@ -601,7 +599,7 @@ impl<'de> Deserialize<'de> for Value {
                     #[cfg(feature = "f256")]
                     "Float256" => Value::Float256(next_float256(&mut map)?),
                     #[cfg(feature = "decimal")]
-                    "Decimal" => Value::Decimal(next_parsed(&mut map, Decimal::parse)?),
+                    "Decimal" => Value::Decimal(next_parsed(&mut map, |text| text.parse().ok())?),
                     "Text" => Value::Text(map.next_value::<String>()?),
                     "Bytes" => Value::Bytes(next_base64(&mut map)?),
                     "Uuid" => Value::Uuid(next_parsed(&mut map, |text| text.parse().ok())?),
@@ -712,7 +710,7 @@ mod tests {
             Value::Float16(half::f16::from_f64(1.5)),
             Value::Float32(0.5),
             Value::Float64(-2.25),
-            Value::Decimal(Decimal::parse("123.4500").unwrap()),
+            Value::Decimal("123.4500".parse().unwrap()),
             Value::Text("hello".into()),
             Value::Bytes(vec![0x01, 0x02, 0x03]),
             Value::Uuid(crate::uuid::Uuid::from_bytes([7; 16])),

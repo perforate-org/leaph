@@ -581,8 +581,6 @@ fn comparison_domain_interval(key: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "decimal")]
-    use crate::types::Decimal;
     #[cfg(feature = "i256")]
     use crate::types::Int256;
     #[cfg(feature = "u256")]
@@ -599,7 +597,7 @@ mod tests {
 
     #[cfg(feature = "decimal")]
     fn decimal(value: &str) -> Value {
-        Value::Decimal(Decimal::parse(value).expect("decimal"))
+        Value::Decimal(value.parse().expect("decimal"))
     }
 
     #[derive(Clone, Debug)]

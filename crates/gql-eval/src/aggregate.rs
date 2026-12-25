@@ -9,11 +9,12 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::num::NonZeroU64;
 
+use leaph_decimal::{ArithmeticError, Decimal, Sum};
 use leaph_gql::Value;
 use leaph_gql::ast::{AggregateFunc, BinaryOp};
 use leaph_gql::value::cmp::compare_values;
 
-use crate::scalar::{ExprEvaluationError, eval_binary_expr};
+use crate::scalar::{ExprEvaluationError, cast_to_decimal, eval_binary_expr};
 use crate::sort_order::{Incomparable, SortKey, compare_sort_keys, try_sort_by};
 
 /// How far two percentile fractions of one group may differ, and how far outside `[0, 1]` one may
@@ -237,6 +238,81 @@ impl Moments {
     }
 }
 
+/// What `SUM` and `AVG` have added up.
+#[derive(Clone, Debug)]
+enum Total {
+    Empty,
+    /// The sum of values of which none is a decimal, or one is a float.
+    Rounded(Value),
+    /// The sum of decimals and integers, which is rounded only when it is read.
+    Exact(Sum),
+}
+
+impl Total {
+    /// Adds `value` `times` times.
+    fn add(&mut self, value: Value, times: NonZeroU64) -> Result<(), AggregateError> {
+        *self = match (std::mem::replace(self, Self::Empty), value) {
+            (Self::Exact(mut sum), Value::Decimal(value)) => {
+                sum.add_times(value, times.get());
+                Self::Exact(sum)
+            }
+            (Self::Empty, Value::Decimal(value)) => {
+                let mut sum = Sum::default();
+                sum.add_times(value, times.get());
+                Self::Exact(sum)
+            }
+            (Self::Rounded(before), Value::Decimal(value)) if before.is_any_int() => {
+                let mut sum = Sum::from_iter([exact(&before)?]);
+                sum.add_times(value, times.get());
+                Self::Exact(sum)
+            }
+            (Self::Exact(mut sum), value) if value.is_any_int() => {
+                sum.add_times(exact(&value)?, times.get());
+                Self::Exact(sum)
+            }
+            (before, value) => {
+                let before = match before {
+                    Self::Empty => None,
+                    before @ (Self::Rounded(_) | Self::Exact(_)) => Some(before.value()?),
+                };
+                Self::Rounded(add_times(before, value, times)?)
+            }
+        };
+        Ok(())
+    }
+
+    fn value(self) -> Result<Value, AggregateError> {
+        match self {
+            Self::Empty => Ok(Value::Null),
+            Self::Rounded(sum) => Ok(sum),
+            Self::Exact(sum) => Ok(Value::Decimal(sum.total().map_err(arithmetic)?)),
+        }
+    }
+
+    /// It divided by `count`, rounded once.
+    fn mean(self, count: Count) -> Result<Value, AggregateError> {
+        match self {
+            Self::Empty => Ok(Value::Null),
+            Self::Rounded(sum) => Ok(eval_binary_expr(sum, BinaryOp::Div, Value::Int64(count.0))?),
+            Self::Exact(sum) => {
+                let mean = sum.mean(count.0.unsigned_abs());
+                Ok(Value::Decimal(mean.map_err(arithmetic)?))
+            }
+        }
+    }
+}
+
+fn exact(integer: &Value) -> Result<Decimal, AggregateError> {
+    Ok(cast_to_decimal(integer)?)
+}
+
+fn arithmetic(error: ArithmeticError) -> AggregateError {
+    AggregateError::Arithmetic(match error {
+        ArithmeticError::Overflow => ExprEvaluationError::NumericOverflow,
+        ArithmeticError::DivisionByZero => ExprEvaluationError::DivisionByZero,
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Percentile {
     /// Interpolates between the two values around the fraction.
@@ -267,7 +343,7 @@ enum State {
     },
     Sum {
         seen: Seen,
-        sum: Option<Value>,
+        sum: Total,
     },
     Extreme {
         kind: Extreme,
@@ -275,7 +351,7 @@ enum State {
     },
     Average {
         seen: Seen,
-        sum: Option<Value>,
+        sum: Total,
         count: Count,
     },
     Collect {
@@ -340,12 +416,15 @@ impl Accumulator {
                 seen,
                 count: Count::default(),
             },
-            AggregateFunc::Sum => State::Sum { seen, sum: None },
+            AggregateFunc::Sum => State::Sum {
+                seen,
+                sum: Total::Empty,
+            },
             AggregateFunc::Min => extreme(Extreme::Min),
             AggregateFunc::Max => extreme(Extreme::Max),
             AggregateFunc::Avg => State::Average {
                 seen,
-                sum: None,
+                sum: Total::Empty,
                 count: Count::default(),
             },
             AggregateFunc::Collect => State::Collect {
@@ -413,7 +492,7 @@ impl Accumulator {
                 if value != Value::Null
                     && let Some(times) = seen.admits(&value, times)
                 {
-                    *sum = Some(add_times(sum.take(), value, times)?);
+                    sum.add(value, times)?;
                 }
             }
             State::Average { seen, sum, count } => {
@@ -421,7 +500,7 @@ impl Accumulator {
                 if value != Value::Null
                     && let Some(times) = seen.admits(&value, times)
                 {
-                    *sum = Some(add_times(sum.take(), value, times)?);
+                    sum.add(value, times)?;
                     count.add(times)?;
                 }
             }
@@ -488,12 +567,9 @@ impl Accumulator {
     pub fn finish(self) -> Result<Value, AggregateError> {
         Ok(match self.0 {
             State::CountStar(count) | State::Count { count, .. } => Value::Int64(count.0),
-            State::Sum { sum, .. } => sum.unwrap_or(Value::Null),
+            State::Sum { sum, .. } => sum.value()?,
             State::Extreme { kept, .. } => kept.unwrap_or(Value::Null),
-            State::Average { sum, count, .. } => match sum {
-                Some(sum) => eval_binary_expr(sum, BinaryOp::Div, Value::Int64(count.0))?,
-                None => Value::Null,
-            },
+            State::Average { sum, count, .. } => sum.mean(count)?,
             State::Collect { order, samples, .. } => Value::List(
                 sorted(samples, &order)?
                     .into_iter()
@@ -693,6 +769,63 @@ mod tests {
             | AggregateFunc::PercentileCont
             | AggregateFunc::PercentileDisc => Value::Null,
         }
+    }
+
+    fn numbers(texts: &[&str]) -> Vec<Row> {
+        let read = |text: &&str| {
+            let whole = text.parse().map(Value::Int64);
+            whole.unwrap_or_else(|_| Value::Decimal(text.parse().expect("a number")))
+        };
+        let rows = texts.iter().map(read);
+        rows.map(|value| Row(Some(value), None, None)).collect()
+    }
+
+    fn decimal(text: &str) -> Value {
+        Value::Decimal(text.parse().expect("a decimal"))
+    }
+
+    #[test]
+    fn decimals_are_added_exactly_in_any_order() {
+        let most = "99999999999999999999999999999999999999.0";
+        let less = "-99999999999999999999999999999999999998.0";
+        for (rows, sum, mean) in [
+            // The sum on the way has more digits than a decimal.
+            (vec![most, "1", "0.5", less], "2.5", "0.625"),
+            (vec!["1", "0.5"], "1.5", "0.75"),
+            (
+                vec!["0.5", "1", "1"],
+                "2.5",
+                "0.83333333333333333333333333333333333333",
+            ),
+        ] {
+            for rows in [rows.clone(), rows.into_iter().rev().collect()] {
+                let folded = |func| fold(func, Duplicates::Keep, Vec::new(), &numbers(&rows));
+                assert_eq!(folded(AggregateFunc::Sum), Ok(decimal(sum)));
+                assert_eq!(folded(AggregateFunc::Avg), Ok(decimal(mean)));
+            }
+        }
+        let rows = numbers(&[most, most]);
+        assert_eq!(
+            fold(AggregateFunc::Sum, Duplicates::Keep, Vec::new(), &rows),
+            Err(Failure::Aggregate(AggregateError::Arithmetic(
+                ExprEvaluationError::NumericOverflow
+            )))
+        );
+        assert_eq!(
+            fold(AggregateFunc::Avg, Duplicates::Keep, Vec::new(), &rows),
+            Ok(decimal(most))
+        );
+    }
+
+    #[test]
+    fn a_float_among_decimals_makes_the_sum_one() {
+        let mut rows = numbers(&["0.5", "1"]);
+        rows.push(Row(Some(Value::Float64(0.25)), None, None));
+        rows.extend(numbers(&["0.5"]));
+        assert_eq!(
+            fold(AggregateFunc::Sum, Duplicates::Keep, Vec::new(), &rows),
+            Ok(Value::Float64(2.25))
+        );
     }
 
     #[test]

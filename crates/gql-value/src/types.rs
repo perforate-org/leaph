@@ -3,6 +3,7 @@
 //! These are GQL-centric types, independent of any specific platform (IC, etc.).
 
 #[cfg(any(feature = "i256", feature = "u256", feature = "decimal"))]
+#[cfg(any(feature = "i256", feature = "u256"))]
 use std::fmt;
 use std::ops::Deref;
 
@@ -122,143 +123,10 @@ impl fmt::Display for Uint256 {
     }
 }
 
-// ──── Decimal wrapper ────
-
-/// Fixed-point decimal wrapping [`rust_decimal::Decimal`].
-#[cfg(feature = "decimal")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Decimal(pub rust_decimal::Decimal);
+// ──── Decimal ────
 
 #[cfg(feature = "decimal")]
-impl Decimal {
-    /// Wraps a raw decimal.
-    #[must_use]
-    pub fn new(d: rust_decimal::Decimal) -> Self {
-        Self(d)
-    }
-
-    /// Parses a decimal string exactly, or returns `None` when it is malformed or would need
-    /// rounding to fit.
-    pub fn parse(s: &str) -> Option<Self> {
-        rust_decimal::Decimal::from_str_exact(s).ok().map(Decimal)
-    }
-
-    /// The nearest `f64`, or `None` when the conversion fails.
-    #[must_use]
-    pub fn to_f64(&self) -> Option<f64> {
-        use rust_decimal::prelude::ToPrimitive;
-        self.0.to_f64()
-    }
-
-    /// Converts an integer exactly.
-    #[must_use]
-    pub fn from_i64(v: i64) -> Self {
-        Self(rust_decimal::Decimal::from(v))
-    }
-
-    /// Converts an integer exactly.
-    #[must_use]
-    pub fn from_u64(v: u64) -> Self {
-        Self(rust_decimal::Decimal::from(v))
-    }
-
-    /// Converts an integer exactly, or returns `None` when it exceeds the 96-bit decimal mantissa.
-    #[must_use]
-    pub fn from_i128(v: i128) -> Option<Self> {
-        use rust_decimal::prelude::FromPrimitive;
-        rust_decimal::Decimal::from_i128(v).map(Self)
-    }
-
-    /// Converts an integer exactly, or returns `None` when it exceeds the 96-bit decimal mantissa.
-    #[must_use]
-    pub fn from_u128(v: u128) -> Option<Self> {
-        use rust_decimal::prelude::FromPrimitive;
-        rust_decimal::Decimal::from_u128(v).map(Self)
-    }
-
-    /// Converts a float, or returns `None` when it is NaN, infinite or out of decimal range.
-    pub fn from_f64(v: f64) -> Option<Self> {
-        use rust_decimal::prelude::FromPrimitive;
-        if !v.is_finite() {
-            return None;
-        }
-        rust_decimal::Decimal::from_f64(v).map(Decimal)
-    }
-
-    /// The integer part, truncated toward zero.
-    #[must_use]
-    pub fn trunc_to_i128(self) -> Option<i128> {
-        use rust_decimal::prelude::ToPrimitive;
-        self.0.trunc().to_i128()
-    }
-
-    /// The integer part, truncated toward zero, or `None` when it is negative.
-    #[must_use]
-    pub fn trunc_to_u128(self) -> Option<u128> {
-        use rust_decimal::prelude::ToPrimitive;
-        let truncated = self.0.trunc();
-        if truncated.is_sign_negative() {
-            return None;
-        }
-        truncated.to_u128()
-    }
-
-    /// The same value with trailing fractional zeros removed (`1.50` becomes `1.5`).
-    #[must_use]
-    pub fn normalize(&self) -> Self {
-        Self(self.0.normalize())
-    }
-
-    /// Rounds to at most `scale` fractional digits, half to even.
-    #[must_use]
-    pub fn round_to_scale(self, scale: u32) -> Self {
-        Self(self.0.round_dp(scale))
-    }
-
-    /// Whether this value fits `DECIMAL(precision, scale)` / `FLOAT(precision, scale)` digit rules.
-    #[must_use]
-    pub fn fits_sql_precision_scale(self, precision: u64, scale: u64) -> bool {
-        if precision == 0 {
-            return self.0.is_zero();
-        }
-        if scale > precision {
-            return false;
-        }
-        let rounded = self.0.round_dp(scale as u32);
-        if rounded.scale() > scale as u32 {
-            return false;
-        }
-        if sql_mantissa_digit_count(&rounded) as u64 > precision {
-            return false;
-        }
-        sql_integer_mantissa_digit_count(&rounded) as u64 <= precision - scale
-    }
-}
-
-#[cfg(feature = "decimal")]
-fn sql_mantissa_digit_count(decimal: &rust_decimal::Decimal) -> usize {
-    if decimal.is_zero() {
-        return 1;
-    }
-    let mantissa = decimal.mantissa().unsigned_abs();
-    (mantissa.ilog10() as usize) + 1
-}
-
-#[cfg(feature = "decimal")]
-fn sql_integer_mantissa_digit_count(decimal: &rust_decimal::Decimal) -> usize {
-    let truncated = decimal.trunc().abs();
-    if truncated.is_zero() {
-        return 0;
-    }
-    sql_mantissa_digit_count(&truncated)
-}
-
-#[cfg(feature = "decimal")]
-impl fmt::Display for Decimal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
+pub use leaph_decimal::Decimal;
 
 // ──── Label expression ────
 
@@ -495,26 +363,87 @@ impl From<Uint256Def> for Uint256 {
     }
 }
 
+/// A [`Decimal`] archived as its value bytes, with zeros after them.
 #[cfg(all(feature = "rkyv", feature = "decimal"))]
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-#[rkyv(remote = Decimal)]
-pub(crate) struct DecimalDef(#[rkyv(getter = decimal_le_bytes)] [u8; 16]);
+pub(crate) struct DecimalAsBytes;
 
 #[cfg(all(feature = "rkyv", feature = "decimal"))]
-fn decimal_le_bytes(d: &Decimal) -> [u8; 16] {
-    d.0.serialize()
-}
+mod decimal_as_bytes {
+    use super::{Decimal, DecimalAsBytes};
+    use rkyv::rancor::{Fallible, Source, fail};
+    use rkyv::with::{ArchiveWith, DeserializeWith, SerializeWith};
+    use rkyv::{Archive, Place, Serialize};
 
-#[cfg(all(feature = "rkyv", feature = "decimal"))]
-impl From<DecimalDef> for Decimal {
-    fn from(DecimalDef(bytes): DecimalDef) -> Self {
-        Decimal(rust_decimal::Decimal::deserialize(bytes))
+    type Bytes = [u8; Decimal::MAX_BYTES];
+
+    /// The bytes of an archive are not those of a decimal.
+    #[derive(Debug, thiserror::Error)]
+    #[error("invalid decimal in archived value")]
+    struct NotADecimal;
+
+    fn padded(decimal: Decimal) -> Bytes {
+        let mut bytes = [0; Decimal::MAX_BYTES];
+        bytes
+            .iter_mut()
+            .zip(decimal.to_bytes().as_slice())
+            .for_each(|(out, byte)| *out = *byte);
+        bytes
+    }
+
+    impl ArchiveWith<Decimal> for DecimalAsBytes {
+        type Archived = <Bytes as Archive>::Archived;
+        type Resolver = <Bytes as Archive>::Resolver;
+
+        fn resolve_with(field: &Decimal, resolver: Self::Resolver, out: Place<Self::Archived>) {
+            padded(*field).resolve(resolver, out);
+        }
+    }
+
+    impl<S: Fallible + ?Sized> SerializeWith<Decimal, S> for DecimalAsBytes {
+        fn serialize_with(field: &Decimal, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
+            padded(*field).serialize(serializer)
+        }
+    }
+
+    impl<D> DeserializeWith<<Bytes as Archive>::Archived, Decimal, D> for DecimalAsBytes
+    where
+        D: Fallible + ?Sized,
+        D::Error: Source,
+    {
+        fn deserialize_with(
+            field: &<Bytes as Archive>::Archived,
+            _: &mut D,
+        ) -> Result<Decimal, D::Error> {
+            match Decimal::from_bytes(field) {
+                Some((decimal, _)) => Ok(decimal),
+                None => fail!(NotADecimal),
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(all(feature = "rkyv", feature = "decimal"))]
+    fn an_archived_decimal_reads_back_and_a_broken_one_is_refused() {
+        use crate::Value;
+        use rkyv::rancor::Error;
+        for text in ["0", "-1.5", "0.99999999999999999999999999999999999999"] {
+            let value = Value::Decimal(text.parse().expect("a decimal"));
+            let bytes = rkyv::to_bytes::<Error>(&value).expect("archived");
+            assert_eq!(rkyv::from_bytes::<Value, Error>(&bytes).ok(), Some(value));
+        }
+        let archived = [0xff; Decimal::MAX_BYTES];
+        let mut pool = rkyv::de::Pool::new();
+        let read = <DecimalAsBytes as rkyv::with::DeserializeWith<_, Decimal, _>>::deserialize_with(
+            &archived,
+            rkyv::rancor::Strategy::<_, Error>::wrap(&mut pool),
+        );
+        assert!(read.is_err());
+    }
 
     #[test]
     fn label_expr_matching() {
@@ -553,13 +482,6 @@ mod tests {
     fn uint256_display() {
         let v = Uint256::new(ethnum::U256::from(100u128));
         assert_eq!(v.to_string(), "100");
-    }
-
-    #[test]
-    #[cfg(feature = "decimal")]
-    fn decimal_roundtrip() {
-        let d = Decimal::parse("123.456").unwrap();
-        assert_eq!(d.to_string(), "123.456");
     }
 
     #[test]
@@ -607,103 +529,6 @@ mod tests {
     fn uint256_from_str() {
         let v: Uint256 = "100".parse().unwrap();
         assert_eq!(v.0, ethnum::U256::from(100u128));
-    }
-
-    #[test]
-    #[cfg(feature = "decimal")]
-    fn decimal_new_and_display() {
-        let d = Decimal::new(rust_decimal::Decimal::new(314, 2));
-        assert_eq!(d.to_string(), "3.14");
-    }
-
-    #[test]
-    #[cfg(feature = "decimal")]
-    fn decimal_to_f64() {
-        let d = Decimal::parse("2.5").unwrap();
-        assert_eq!(d.to_f64(), Some(2.5));
-    }
-
-    #[test]
-    #[cfg(feature = "decimal")]
-    fn decimal_from_i64() {
-        assert_eq!(Decimal::from_i64(42).to_string(), "42");
-    }
-
-    #[test]
-    #[cfg(feature = "decimal")]
-    fn decimal_from_u64() {
-        assert_eq!(Decimal::from_u64(100).to_string(), "100");
-    }
-
-    #[test]
-    #[cfg(feature = "decimal")]
-    fn decimal_from_i128() {
-        assert_eq!(Decimal::from_i128(-1).unwrap().to_string(), "-1");
-        assert_eq!(Decimal::from_i128(i128::MIN), None);
-    }
-
-    #[test]
-    #[cfg(feature = "decimal")]
-    fn decimal_from_u128() {
-        assert_eq!(Decimal::from_u128(999).unwrap().to_string(), "999");
-        let most = (1 << 96) - 1;
-        assert_eq!(
-            Decimal::from_u128(most).unwrap().to_string(),
-            most.to_string()
-        );
-        assert_eq!(Decimal::from_u128(most + 1), None);
-    }
-
-    #[test]
-    #[cfg(feature = "decimal")]
-    fn decimal_normalize() {
-        let d = Decimal::parse("1.2000").unwrap();
-        assert_eq!(d.normalize().to_string(), "1.2");
-    }
-
-    #[test]
-    #[cfg(feature = "decimal")]
-    fn decimal_parse_invalid() {
-        assert!(Decimal::parse("not_decimal").is_none());
-    }
-
-    #[test]
-    #[cfg(feature = "decimal")]
-    fn decimal_from_f64_rejects_non_finite() {
-        assert!(Decimal::from_f64(f64::NAN).is_none());
-        assert!(Decimal::from_f64(f64::INFINITY).is_none());
-    }
-
-    #[test]
-    #[cfg(feature = "decimal")]
-    fn decimal_from_f64_round_trips_simple_values() {
-        let d = Decimal::from_f64(2.5).expect("finite float");
-        assert_eq!(d.to_f64(), Some(2.5));
-    }
-
-    #[test]
-    #[cfg(feature = "decimal")]
-    fn decimal_fits_sql_precision_scale() {
-        let d = Decimal::parse("12.34").expect("decimal");
-        assert!(d.fits_sql_precision_scale(4, 2));
-        assert!(d.fits_sql_precision_scale(4, 1));
-        assert!(!d.fits_sql_precision_scale(3, 2));
-    }
-
-    #[test]
-    #[cfg(feature = "decimal")]
-    fn decimal_round_to_scale() {
-        let d = Decimal::parse("12.345").expect("decimal");
-        assert_eq!(d.round_to_scale(2).to_string(), "12.34");
-    }
-
-    #[test]
-    #[cfg(feature = "decimal")]
-    fn decimal_fits_sql_precision_scale_rejects_large_integer_part() {
-        let d = Decimal::from_f64(999.9).expect("decimal");
-        assert!(!d.fits_sql_precision_scale(4, 2));
-        let d = Decimal::from_f64(99.99).expect("decimal");
-        assert!(d.fits_sql_precision_scale(4, 2));
     }
 
     #[test]
