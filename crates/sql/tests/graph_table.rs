@@ -91,7 +91,7 @@ fn search_is_hybrid_and_filtered_after_by_score() {
          WHERE s > 0.01",
         "MATCH (d:doc) \
          SEARCH d IN (VECTOR INDEX e FOR $v, TEXT INDEX body FOR $q WEIGHT 0.5 LIMIT 10) \
-         SCORE AS s FILTER WHERE s > 0.01 RETURN d.title AS title",
+         SCORE AS s FILTER WHERE s > 0.01M RETURN d.title AS title",
     );
 }
 

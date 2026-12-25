@@ -11,7 +11,7 @@ use crate::types::LabelExpr;
 use std::collections::BTreeMap;
 
 use super::env::{TypeEnv, WarningKind};
-use super::infer::infer_expr;
+use super::infer::{infer_expr, with_scale};
 use super::types::*;
 
 /// Which schema table an inline pattern property belongs to.
@@ -80,6 +80,12 @@ impl Default for ConstraintSet {
     }
 }
 
+/// `ty`, or a decimal of any scale for one of some: what a decimal is compared or reckoned with
+/// may have more digits than it, and must not be rounded to those that it has.
+fn any_scale(ty: Type) -> Type {
+    with_scale(ty, None)
+}
+
 impl ConstraintSet {
     #[must_use]
     pub fn new() -> Self {
@@ -136,7 +142,7 @@ impl ConstraintSet {
         for (one, other) in [(left, right), (right, left)] {
             let ty = infer_expr(env, other);
             if is_numeric(unwrap_nonnull(&ty)) {
-                self.record_likely_type(one, unwrap_nonnull(&ty).clone());
+                self.record_likely_type(one, any_scale(unwrap_nonnull(&ty).clone()));
             }
         }
     }
@@ -238,7 +244,7 @@ impl ConstraintSet {
         if is_unknown(&ty) || is_null(&ty) || is_never(&ty) {
             return;
         }
-        self.merge_parameter_type(name, ty);
+        self.merge_parameter_type(name, any_scale(ty));
     }
 
     /// A parameter that is the `list` whose each element, `variable`, `predicate` compares with
@@ -262,14 +268,14 @@ impl ConstraintSet {
         };
         self.collect_from_expr_constraints(env, other);
         if let Type::TypedList(each) = infer_expr(env, list) {
-            self.record_likely_type(other, *each);
+            self.record_likely_type(other, any_scale(*each));
         }
         let ty = infer_expr(env, other);
         let element = unwrap_nonnull(&ty);
         if let Some(name) = parameter_name(list)
             && !(is_unknown(element) || is_null(element) || is_never(element))
         {
-            self.merge_parameter_type(name, Type::TypedList(Box::new(element.clone())));
+            self.merge_parameter_type(name, Type::TypedList(Box::new(any_scale(element.clone()))));
         }
     }
 
@@ -278,7 +284,12 @@ impl ConstraintSet {
         self.parameter_types
             .entry(name.to_owned())
             .and_modify(|existing| {
-                if existing != &ty {
+                if *existing == ty {
+                    return;
+                }
+                if any_scale(existing.clone()) == any_scale(ty.clone()) {
+                    *existing = any_scale(ty.clone());
+                } else {
                     let mut types = flatten_union(existing)
                         .into_iter()
                         .cloned()

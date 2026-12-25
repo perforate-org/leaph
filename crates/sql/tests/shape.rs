@@ -174,7 +174,8 @@ fn a_parameter_is_likely_what_it_is_reckoned_with_or_cast_to() {
         "SELECT $1::int4 AS a FROM person WHERE name = $1",
         "1 text; a int4",
     );
-    takes("SELECT 1.5 * $1 AS a", "1 float8; a float8");
+    takes("SELECT 1.5 * $1 AS a", "1 numeric; a numeric");
+    takes("SELECT 1e40 * $1 AS a", "1 float8; a float8");
     takes("SELECT age / $1 AS a FROM person", "1 int8; a numeric");
 }
 

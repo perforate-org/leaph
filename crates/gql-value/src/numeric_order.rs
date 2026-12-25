@@ -1,4 +1,11 @@
 //! Exact numeric normalization for comparisons and sortable index keys.
+//!
+//! Numbers of all types are ordered by one number that each stands for. That of an integer, a
+//! decimal and a whole float is its value. A float of 16, 32 or 64 bits with a fraction stands for
+//! the shortest decimal that reads back as it, which is how it is written and shown: `0.1` is the
+//! same number as a float of 32 or 64 bits and as a decimal. Each float has an interval of numbers
+//! that read as it, and stands for one in its own, so floats of one type are in the order of their
+//! values, and the order of all numbers is total.
 
 use crate::Value;
 #[cfg(feature = "decimal")]
@@ -42,8 +49,8 @@ impl NormalizedNumeric {
     }
 }
 
-/// The exact normal form of a numeric value, so that values of different numeric types compare
-/// by value. Returns `Ok(None)` for zero (of any sign).
+/// The normal form of the number that a numeric value stands for, so that values of different
+/// numeric types compare by it. Returns `Ok(None)` for zero (of any sign).
 ///
 /// # Errors
 ///
@@ -73,6 +80,9 @@ pub fn normalized_numeric_parts(
             if !value.is_finite() {
                 return Err(NumericOrderError::NonFiniteFloat);
             }
+            if value.to_f64().fract() != 0.0 {
+                return shortest_f16_parts(*value);
+            }
             binary_float_parts(
                 value.is_sign_negative(),
                 u64::from(value.to_bits() & 0x03ff),
@@ -84,6 +94,9 @@ pub fn normalized_numeric_parts(
         Value::Float32(value) => {
             if !value.is_finite() {
                 return Err(NumericOrderError::NonFiniteFloat);
+            }
+            if value.fract() != 0.0 {
+                return written_parts(&format!("{value:e}"));
             }
             let bits = value.to_bits();
             binary_float_parts(
@@ -97,6 +110,9 @@ pub fn normalized_numeric_parts(
         Value::Float64(value) => {
             if !value.is_finite() {
                 return Err(NumericOrderError::NonFiniteFloat);
+            }
+            if value.fract() != 0.0 {
+                return written_parts(&format!("{value:e}"));
             }
             let bits = value.to_bits();
             binary_float_parts(
@@ -158,6 +174,10 @@ pub fn compare_normalized_numeric(left: &Value, right: &Value) -> Option<Orderin
     #[cfg(feature = "decimal")]
     if let (Some(left), Some(right)) = (small_decimal(left), small_decimal(right)) {
         return Some(left.cmp(&right));
+    }
+    if let (Value::Float64(left), Value::Float64(right)) = (left, right) {
+        let is_finite = left.is_finite() && right.is_finite();
+        return is_finite.then(|| left.partial_cmp(right)).flatten();
     }
     let left = normalized_numeric_parts(left).ok()?;
     let right = normalized_numeric_parts(right).ok()?;
@@ -301,6 +321,38 @@ fn small_decimal(value: &Value) -> Option<Decimal> {
     let (negative, magnitude) = small_integer(value)?;
     let magnitude = Decimal::from(magnitude);
     Some(if negative { -magnitude } else { magnitude })
+}
+
+/// The parts of a number written as Rust writes a float with an exponent, like `-1.25e-3`.
+fn written_parts(text: &str) -> Result<Option<NormalizedNumeric>, NumericOrderError> {
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(text) => (true, text),
+        None => (false, text),
+    };
+    let (significand, exponent) = text
+        .split_once('e')
+        .ok_or(NumericOrderError::UnsupportedValue)?;
+    let exponent: i32 = exponent
+        .parse()
+        .map_err(|_| NumericOrderError::UnsupportedValue)?;
+    let mut digits = significand.to_owned();
+    digits.retain(|digit| digit != '.');
+    // The point is after the first digit, which is not zero.
+    Ok(Some(NormalizedNumeric {
+        negative,
+        digits,
+        point_pos: exponent + 1,
+    }))
+}
+
+/// The parts of the shortest decimal that reads back as `value`, which has a fraction.
+#[cfg(feature = "f16")]
+fn shortest_f16_parts(value: half::f16) -> Result<Option<NormalizedNumeric>, NumericOrderError> {
+    // Five digits tell any two floats of 16 bits apart.
+    let text = (0..5)
+        .map(|places| format!("{:.places$e}", value.to_f64()))
+        .find(|text| text.parse().map(half::f16::from_f64) == Ok(value));
+    written_parts(&text.ok_or(NumericOrderError::UnsupportedValue)?)
 }
 
 fn binary_float_parts(
@@ -593,17 +645,83 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "decimal")]
+    #[cfg(all(feature = "decimal", feature = "f16"))]
     #[test]
-    fn exact_numeric_comparison_distinguishes_binary_and_decimal_literals() {
+    fn a_float_equals_the_decimal_that_it_is_written_as() {
+        for text in ["0.1", "19.99", "-0.007", "3.14"] {
+            let written = [
+                decimal(text),
+                Value::Float64(text.parse().expect("a float")),
+                Value::Float32(text.parse().expect("a float")),
+            ];
+            for (left, right) in written
+                .iter()
+                .flat_map(|left| written.iter().map(move |right| (left, right)))
+            {
+                assert_eq!(
+                    compare_normalized_numeric(left, right),
+                    Some(Ordering::Equal)
+                );
+            }
+        }
+        let tenth = Value::Float16(half::f16::from_f32(0.1));
         assert_eq!(
-            compare_normalized_numeric(&decimal("0.1"), &Value::Float64(0.1)),
-            Some(Ordering::Less)
-        );
-        assert_eq!(
-            compare_normalized_numeric(&decimal("0.5"), &Value::Float64(0.5)),
+            compare_normalized_numeric(&tenth, &decimal("0.1")),
             Some(Ordering::Equal)
         );
+        // What a float is not written as is another number, however near.
+        assert_eq!(
+            compare_normalized_numeric(&decimal("0.10000000000000000555"), &Value::Float64(0.1)),
+            Some(Ordering::Greater)
+        );
+    }
+
+    /// The parts of floats next to each other, whole or not, are in their order.
+    #[test]
+    fn parts_keep_the_order_of_floats() {
+        let parts = |value: Value| {
+            normalized_numeric_parts(&value)
+                .expect("finite")
+                .expect("not zero")
+        };
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let whole = (0..200).map(|power| 2f64.powi(power).to_bits() - 1);
+        let any = (0..5_000).map(|_| next());
+        for bits in whole.collect::<Vec<_>>().into_iter().chain(any) {
+            let (below, above) = (f64::from_bits(bits), f64::from_bits(bits).next_up());
+            if below.is_finite() && above.is_finite() && below != 0.0 && above != 0.0 {
+                let (below, above) = (parts(Value::Float64(below)), parts(Value::Float64(above)));
+                assert_eq!(below.cmp_numeric(&above), Ordering::Less, "{bits:#x}");
+            }
+            let Ok(bits) = u32::try_from(bits >> 32) else {
+                continue;
+            };
+            let (below, above) = (f32::from_bits(bits), f32::from_bits(bits).next_up());
+            if below.is_finite() && above.is_finite() && below != 0.0 && above != 0.0 {
+                let (below, above) = (parts(Value::Float32(below)), parts(Value::Float32(above)));
+                assert_eq!(below.cmp_numeric(&above), Ordering::Less, "{bits:#x}");
+            }
+        }
+    }
+
+    #[cfg(feature = "f16")]
+    #[test]
+    fn parts_keep_the_order_of_every_f16() {
+        // From the smallest above zero to the largest.
+        let parts = (1..0x7c00)
+            .map(|bits| Value::Float16(half::f16::from_bits(bits)))
+            .map(|value| normalized_numeric_parts(&value).expect("finite"));
+        let parts: Vec<_> = parts.map(|parts| parts.expect("not zero")).collect();
+        for pair in parts.windows(2) {
+            let [below, above] = pair else { continue };
+            assert_eq!(below.cmp_numeric(above), Ordering::Less);
+        }
     }
 
     #[cfg(all(feature = "decimal", feature = "f16"))]

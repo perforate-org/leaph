@@ -60,6 +60,8 @@ use std::str;
 #[cfg(feature = "cmp")]
 pub mod cmp;
 mod enum_;
+#[cfg(feature = "join_hash")]
+pub mod group_key;
 /// Trait implementations for [`Value`], conversions from Rust types, and the rewrite-side binary
 /// byte format.
 pub mod impls;

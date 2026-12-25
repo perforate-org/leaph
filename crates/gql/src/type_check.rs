@@ -47,13 +47,14 @@ pub use types::{EdgeTypeInfo, NodeTypeInfo, PathTypeInfo, Type};
 use env::TypeEnv;
 use infer::{
     check_arithmetic, check_boolean_context, check_comparison, check_function_args,
-    check_null_test, check_string_predicate, check_unary_op, infer_expr,
+    check_null_test, check_string_predicate, check_unary_op, infer_expr, with_scale,
 };
 use narrowing::{apply_narrowing, extract_narrowing_facts};
 use pattern::{
     build_env_from_graph_pattern, check_graph_pattern_schema_edge_direction,
     check_insert_path_schema_edge_direction,
 };
+use types::exact_union;
 
 /// Run static type checking on a parsed program. Returns warnings.
 #[must_use]
@@ -290,7 +291,20 @@ fn infer_composite_query_return_types(
     env: &TypeEnv<'_>,
     cq: &CompositeQueryExpr,
 ) -> Vec<(String, Type)> {
-    infer_linear_query_return_types(env, &cq.left)
+    let mut columns = infer_linear_query_return_types(env, &cq.left);
+    // Decimals of several branches are shown with the digits of the one that has most.
+    for (_, branch) in &cq.rest {
+        let mut branch_env = env.fork();
+        check_linear_query(&mut branch_env, branch);
+        let others = infer_linear_query_return_types(&branch_env, branch);
+        for ((_, column), (_, other)) in columns.iter_mut().zip(others) {
+            if *column != other {
+                let both = [column.clone(), other];
+                *column = exact_union(&both).unwrap_or_else(|| with_scale(column.clone(), None));
+            }
+        }
+    }
+    columns
 }
 
 fn infer_linear_query_return_types(
