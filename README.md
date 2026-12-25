@@ -12,6 +12,7 @@ and Oleaph. *leaph* is what the two names have in common.
 | `leaph-gql-keywords` | `crates/gql-keywords` | Reserved and prereserved keywords, and the Gleaph dialect's qualified names  |
 | `leaph-gql-macros`   | `crates/gql-macros`   | `gql_extension!`, which registers a host's extension types and functions     |
 | `leaph-sql`          | `crates/sql`          | SQL front end: lowers SQL to the GQL AST so both languages share the planner |
+| `leaph-decimal`      | `crates/decimal`      | The `DECIMAL` type: 38 digits, exact sums, one form for each number          |
 
 `leaph-gql-keywords` and `leaph-gql-macros` are internal to `leaph-gql`; depend on `leaph-gql`.
 

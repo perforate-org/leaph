@@ -555,6 +555,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "leaph-decimal"
+version = "0.0.1"
+dependencies = [
+ "num-bigint",
+ "proptest",
+ "rust_decimal",
+]
+
+[[package]]
 name = "leaph-gql"
 version = "0.0.1"
 dependencies = [

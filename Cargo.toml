@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/decimal",
     "crates/gql",
     "crates/gql-eval",
     "crates/gql-keywords",
@@ -60,6 +61,7 @@ unsafe_code = "deny"
 missing_docs = "deny"                  # [encap]
 unreachable_pub = "deny"               # [encap] `pub` only where it is actually exported
 unused_qualifications = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 rust_2018_idioms = { level = "deny", priority = -1 }
 
 [workspace.lints.clippy]

@@ -39,4 +39,5 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 cargo test --workspace
 cargo test --workspace --all-features
+cargo kani -p leaph-decimal -Z stubbing
 ```
