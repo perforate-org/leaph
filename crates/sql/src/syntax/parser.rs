@@ -9,6 +9,7 @@ mod session;
 
 use std::collections::BTreeSet;
 
+use leaph_decimal::Decimal;
 use leaph_gql::ast::{
     BinaryOp, CmpOp, Keyword, NullOrder, SetQuantifier, SortDirection, TruthValue, UnaryOp,
     ValueType,
@@ -2072,17 +2073,20 @@ fn gql_type(text: &str) -> &str {
 
 /// A number literal as a GQL value.
 ///
-/// A number with a fraction or an exponent is a `Float64`, as the GQL lexer reads it, so the
-/// same literal means the same in both languages.
+/// One with a fraction or an exponent is a decimal, as in PostgreSQL, or a `Float64` where it has
+/// more digits than a decimal.
 fn number(text: &str) -> Result<Value, SqlError> {
-    match text.parse::<i64>() {
-        Ok(integer) => Ok(Value::Int64(integer)),
-        Err(_) if text.contains(['.', 'e', 'E']) => text
-            .parse::<f64>()
-            .map(Value::Float64)
-            .map_err(|_| SqlError::Number(text.to_owned())),
-        Err(_) => Err(SqlError::Number(text.to_owned())),
+    let refused = || SqlError::Number(text.to_owned());
+    if let Ok(integer) = text.parse::<i64>() {
+        return Ok(Value::Int64(integer));
     }
+    if !text.contains(['.', 'e', 'E']) {
+        return Err(refused());
+    }
+    if let Ok(decimal) = text.parse::<Decimal>() {
+        return Ok(Value::Decimal(decimal));
+    }
+    text.parse().map(Value::Float64).map_err(|_| refused())
 }
 
 /// How an error shows the token `kind`.

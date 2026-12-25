@@ -9,6 +9,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+leaph-decimal.workspace = true
 leaph-gql = { workspace = true, features = ["gleaph", "sql-pgq"] }
 leaph-gql-planner.workspace = true
 thiserror.workspace = true

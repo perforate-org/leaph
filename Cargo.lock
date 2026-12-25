@@ -643,6 +643,7 @@ name = "leaph-sql"
 version = "0.0.1"
 dependencies = [
  "criterion",
+ "leaph-decimal",
  "leaph-gql",
  "leaph-gql-planner",
  "proptest",
