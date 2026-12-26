@@ -1681,10 +1681,16 @@ fn what_is_written_to_a_timestamptz_is_cast_to_one() {
         written("UPDATE event SET at = day"),
         written("UPDATE event SET at = day::timestamptz")
     );
+    assert_eq!(
+        written("UPDATE event SET day = at"),
+        written("UPDATE event SET day = at::date")
+    );
     for (sql, casts) in [
         ("INSERT INTO event (at) VALUES (now())", 1),
         ("INSERT INTO event (at) VALUES (NULL)", 0),
         ("INSERT INTO event (day, name) VALUES ($1, 'a')", 0),
+        ("INSERT INTO event (day) VALUES ('2026-01-02')", 0),
+        ("UPDATE event SET day = NULL, name = name", 0),
     ] {
         assert_eq!(written(sql).matches("Cast").count(), casts, "{sql}");
     }

@@ -6,19 +6,39 @@ use super::interval;
 use crate::Value;
 use crate::value::temporal::{days_to_ymd, format_date, format_time};
 
+/// The clock that a moment is told by.
+#[derive(Clone, Copy)]
+enum Clock {
+    Utc,
+    /// The one that is ahead of UTC as the moment says.
+    Own,
+}
+
 /// `value` as PostgreSQL writes it: a truth value is `t`, a timestamp has a space before its time
 /// and one with a zone is told in UTC, down to a microsecond, and an array is in braces.
 ///
 /// There is no text for a record, a path or what an extension has.
 #[must_use]
 pub fn write(value: &Value) -> Option<String> {
+    by(Clock::Utc, value)
+}
+
+/// `value` as [`write()`] has it, but with each moment told by a clock that is ahead of UTC as it
+/// says.
+#[must_use]
+pub fn write_on_clock(value: &Value) -> Option<String> {
+    by(Clock::Own, value)
+}
+
+/// `value`, whose moments are told by `clock`.
+fn by(clock: Clock, value: &Value) -> Option<String> {
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "the rest are numbers and texts, which are written as they are shown"
     )]
     Some(match value {
         Value::Record(_) | Value::Path(_) | Value::Extension(_) => return None,
-        Value::List(entries) => array(entries)?,
+        Value::List(entries) => array(clock, entries)?,
         Value::Bool(is) => String::from(if *is { "t" } else { "f" }),
         Value::Float32(number) => float(f64::from(*number), 1e6, &number.to_string()),
         Value::Float64(number) => float(*number, 1e15, &number.to_string()),
@@ -31,6 +51,10 @@ pub fn write(value: &Value) -> Option<String> {
         Value::Time(nanos) | Value::LocalTime(nanos) => time(*nanos),
         Value::ZonedTime(nanos, offset) => format!("{}{}", time(*nanos), write_offset(*offset)),
         Value::LocalDateTime(seconds, nanos) => instant(*seconds, *nanos, ""),
+        Value::ZonedDateTime(seconds, nanos, ahead) if matches!(clock, Clock::Own) => {
+            let local = seconds.saturating_add(i64::from(*ahead));
+            instant(local, *nanos, &write_offset(*ahead))
+        }
         Value::DateTime(seconds, nanos) | Value::ZonedDateTime(seconds, nanos, _) => {
             instant(*seconds, *nanos, "+00")
         }
@@ -39,22 +63,12 @@ pub fn write(value: &Value) -> Option<String> {
     })
 }
 
-/// `value` as [`write()`] has it, but with a moment told by a clock that is ahead of UTC as it says.
-#[must_use]
-pub fn write_on_clock(value: &Value) -> Option<String> {
-    if let Value::ZonedDateTime(seconds, nanos, offset) = value {
-        let local = seconds.saturating_add(i64::from(*offset));
-        return Some(instant(local, *nanos, &write_offset(*offset)));
-    }
-    write(value)
-}
-
-/// `entries` in braces.
-fn array(entries: &[Value]) -> Option<String> {
+/// `entries` in braces, whose moments are told by `clock`.
+fn array(clock: Clock, entries: &[Value]) -> Option<String> {
     let entries = entries.iter().map(|entry| match entry {
         Value::Null => Some(String::from("NULL")),
-        Value::List(inner) => array(inner),
-        entry => write(entry).map(|entry| quoted(&entry)),
+        Value::List(inner) => array(clock, inner),
+        entry => by(clock, entry).map(|entry| quoted(&entry)),
     });
     let entries = entries.collect::<Option<Vec<_>>>()?;
     Some(format!("{{{}}}", entries.join(",")))
@@ -210,6 +224,17 @@ mod tests {
         }
         let date = write_on_clock(&Value::Date(0));
         assert_eq!(date.as_deref(), Some("1970-01-01"));
+        let all = Value::List(vec![Value::ZonedDateTime(0, 0, 3_600), Value::Null]);
+        let nested = Value::List(vec![all]);
+        for (told, wanted) in [
+            (
+                write_on_clock(&nested),
+                "{{\"1970-01-01 01:00:00+01\",NULL}}",
+            ),
+            (write(&nested), "{{\"1970-01-01 00:00:00+00\",NULL}}"),
+        ] {
+            assert_eq!(told.as_deref(), Some(wanted));
+        }
     }
 
     #[test]
