@@ -122,13 +122,13 @@ fn a_row_is_set_once_by_the_first_beside_it() {
     same(
         "UPDATE person SET age = c.size FROM city c WHERE c.name = person.city \
          RETURNING id, c.size, age + c.size AS sum",
-        "CALL { MATCH (c:city) MATCH (person:person) WHERE c.name = person.city \
+        "CALL { MATCH (person:person) MATCH (c:city) WHERE c.name = person.city \
          RETURN person AS person, array_subscript(collect_list(\
          {f0: c.size, f1: c.size, f2: c.size}), 1) AS __f0 GROUP BY person } \
          SET person.age = __f0.f0 \
          RETURN person.id AS id, __f0.f1 AS size, person.age + __f0.f2 AS sum",
     );
-    // What `WHERE` tells is looked for first.
+    // What tells of the others is looked for first.
     same(
         "UPDATE person p SET age = c.size FROM city c WHERE p.id = 1 AND c.name = p.city",
         "CALL { MATCH (p:person) WHERE p.id = 1 MATCH (c:city) WHERE c.name = p.city \
@@ -174,8 +174,7 @@ fn rows_go_once_by_those_beside_them() {
     same(
         "DELETE FROM lives_in l USING person p, city c \
          WHERE l.src = p.id AND l.dst = c.id AND c.size < 5 RETURNING p.name, since",
-        "CALL { MATCH (p:person) \
-         MATCH (c:city) WHERE c.size < 5 \
+        "CALL { MATCH (c:city) WHERE c.size < 5 \
          MATCH (p:person)-[l:lives_in]->(c:city) \
          RETURN l AS l, array_subscript(collect_list({f0: p.name, f1: l.since}), 1) AS __f0 \
          GROUP BY l } LET __returned0 = __f0.f0, __returned1 = __f0.f1 DELETE l \
@@ -184,10 +183,10 @@ fn rows_go_once_by_those_beside_them() {
     same(
         "WITH old AS (SELECT size FROM city WHERE size > 9) \
          DELETE FROM lives_in USING old WHERE since = old.size",
-        "CALL { CALL { MATCH (__t0_city:city) WHERE __t0_city.size > 9 \
+        "CALL { MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) \
+         CALL { MATCH (__t0_city:city) WHERE __t0_city.size > 9 \
          RETURN __t0_city.size AS __d0_0 } \
-         MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) \
-         WHERE lives_in.since = __d0_0 \
+         FILTER WHERE lives_in.since = __d0_0 \
          RETURN lives_in AS lives_in GROUP BY lives_in } DELETE lives_in",
     );
 }

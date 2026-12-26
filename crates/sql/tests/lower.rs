@@ -1777,8 +1777,8 @@ fn a_from_item_may_be_rows_of_its_own() {
     same_plan(
         "SELECT p.name, x FROM person p JOIN (SELECT n AS x FROM (VALUES (1)) v (n)) t \
          ON p.age = t.x",
-        "MATCH (p:person) CALL { FOR __d1 IN [{column1: 1}] RETURN __d1.column1 AS __d0_0 } \
-         FILTER WHERE p.age = __d0_0 RETURN p.name AS name, __d0_0 AS x",
+        "CALL { FOR __d1 IN [{column1: 1}] RETURN __d1.column1 AS __d0_0 } \
+         MATCH (p:person) WHERE p.age = __d0_0 RETURN p.name AS name, __d0_0 AS x",
     );
     same_plan(
         "SELECT p.name, t.n FROM person p LEFT JOIN (VALUES (1, 2)) t (n, m) \
