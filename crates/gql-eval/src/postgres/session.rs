@@ -21,6 +21,9 @@ const OVERFLOW: ExprEvaluationError = ExprEvaluationError::NumericOverflow;
 
 const HOUR: f64 = 3_600.0;
 
+/// The nanoseconds of a day of 24 hours.
+const DAY: i64 = 86_400_000_000_000;
+
 /// The zone that the clocks of a session are set to.
 ///
 /// Its functions are those of the same names without a session, which have the clocks of UTC.
@@ -130,7 +133,7 @@ impl SessionZone {
         }
     }
 
-    /// `left op right`. Months are counted by the calendar of the session.
+    /// `left op right`. Months and whole days are counted by the calendar of the session.
     ///
     /// # Errors
     ///
@@ -142,13 +145,19 @@ impl SessionZone {
         right: Value,
     ) -> Result<Value, ExprEvaluationError> {
         let (left, right) = match (left, right) {
-            (when @ Value::ZonedDateTime(..), Value::Duration(months, nanos)) if months != 0 => {
-                let later = eval_binary_expr(self.shown(&when)?, op, Value::Duration(months, 0))?;
-                (self.moment(later)?, Value::Duration(0, nanos))
+            (when @ Value::ZonedDateTime(..), Value::Duration(months, nanos))
+                if is_of_days(months, nanos) =>
+            {
+                let (days, rest) = parted(months, nanos);
+                let later = eval_binary_expr(self.shown(&when)?, op, days)?;
+                (self.moment(later)?, rest)
             }
-            (Value::Duration(months, nanos), when @ Value::ZonedDateTime(..)) if months != 0 => {
-                let later = eval_binary_expr(Value::Duration(months, 0), op, self.shown(&when)?)?;
-                (Value::Duration(0, nanos), self.moment(later)?)
+            (Value::Duration(months, nanos), when @ Value::ZonedDateTime(..))
+                if is_of_days(months, nanos) =>
+            {
+                let (days, rest) = parted(months, nanos);
+                let later = eval_binary_expr(days, op, self.shown(&when)?)?;
+                (rest, self.moment(later)?)
             }
             (left, right) => match <[Value; 2]>::try_from(self.alike(vec![left, right])?) {
                 Ok([left, right]) => (left, right),
@@ -230,8 +239,8 @@ impl SessionZone {
                 let read = eval_postgres_function(function, &arguments)?;
                 self.moment(Moment::of(&read).ok_or(INVALID)?.local())
             }
-            (PostgresFunction::Series, [_, _, Value::Duration(months, _)])
-                if *months != 0 && arguments.iter().any(is_day) =>
+            (PostgresFunction::Series, [_, _, Value::Duration(months, nanos)])
+                if is_of_days(*months, *nanos) && arguments.iter().any(is_day) =>
             {
                 let shown = arguments.iter().map(|value| self.shown(value));
                 let made = eval_postgres_function(function, &shown.collect::<Result<Vec<_>, _>>()?);
@@ -319,6 +328,19 @@ fn has_moment(value: &Value) -> bool {
 /// Whether months are counted by a calendar from `value` on, that of the session.
 const fn is_day(value: &Value) -> bool {
     matches!(value, Value::ZonedDateTime(..) | Value::Date(_))
+}
+
+/// Whether an interval has months or whole days, which the calendar of the session counts. An
+/// interval does not tell a day from 24 hours, and `1 day` is said more than `24 hours` is.
+const fn is_of_days(months: i32, nanos: i64) -> bool {
+    months != 0 || nanos / DAY != 0
+}
+
+/// The months and the whole days of an interval, and the rest of it.
+const fn parted(months: i32, nanos: i64) -> (Value, Value) {
+    let rest = nanos % DAY;
+    let days = nanos - rest;
+    (Value::Duration(months, days), Value::Duration(0, rest))
 }
 
 /// `value` as it is kept, if it is a moment.
@@ -464,6 +486,27 @@ mod tests {
     }
 
     #[test]
+    fn whole_days_go_by_the_calendar_of_the_session() {
+        let before = at("2026-03-07 12:00");
+        for (op, days, hours, wanted) in [
+            (Add, 1, 0, "2026-03-08 12:00:00-04"),
+            (Add, 1, 2, "2026-03-08 14:00:00-04"),
+            (Add, 0, 23, "2026-03-08 12:00:00-04"),
+            (Add, -1, -2, "2026-03-06 10:00:00-05"),
+            (Sub, -1, 0, "2026-03-08 12:00:00-04"),
+            (Sub, 127, 0, "2025-10-31 12:00:00-04"),
+        ] {
+            let step = Value::Duration(0, days * DAY + hours * (DAY / 24));
+            let later = session().combine(before.clone(), op, step.clone());
+            assert_eq!(said(later.expect("a value")), wanted, "{step:?}");
+            if op == Add {
+                let later = session().combine(step, op, before.clone());
+                assert_eq!(said(later.expect("a value")), wanted);
+            }
+        }
+    }
+
+    #[test]
     fn functions_go_by_the_clocks_of_the_session() {
         let night = || at("2026-04-01 02:00Z");
         for (function, arguments, wanted) in [
@@ -578,6 +621,12 @@ mod tests {
                 date("2026-04-01"),
                 MONTH,
                 "{\"2026-03-01 00:00:00-05\",\"2026-04-01 00:00:00-04\"}",
+            ),
+            (
+                date("2026-03-08"),
+                date("2026-03-09"),
+                Value::Duration(0, DAY),
+                "{\"2026-03-08 00:00:00-05\",\"2026-03-09 00:00:00-04\"}",
             ),
             (
                 date("2026-03-01"),

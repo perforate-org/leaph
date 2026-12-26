@@ -373,6 +373,10 @@ const CALLS: &[(&str, &str)] = &[
     ),
     ("greatest(age, '5')", "greatest(p.age, CAST('5' AS INT64))"),
     ("coalesce(age, '5')", "coalesce(p.age, CAST('5' AS INT64))"),
+    (
+        "age('2026-01-02')",
+        "timestamp_age(CAST(CURRENT_DATE AS DATE), CAST('2026-01-02 00:00:00' AS TIMESTAMP WITH TIME ZONE))",
+    ),
     ("concat(name, age)", "text_concat(p.name, p.age)"),
     (
         "overlay(name placing 'x' from 2)",

@@ -263,6 +263,11 @@ impl Scope<'_> {
         if function.name == PostgresFunction::Overlaps.name() {
             return own.find(|own| *own != ValueType::Duration);
         }
+        if PostgresFunction::in_sql(&function.name) == Some(PostgresFunction::Age) {
+            // That of a day began as the clocks of the session show it.
+            let own = own.next().filter(|own| *own != ValueType::Date);
+            return own.or_else(|| Some(zoned_datetime()));
+        }
         if !gives_one(&function.name) {
             return None;
         }

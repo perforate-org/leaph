@@ -14,6 +14,7 @@ use leaph_gql::ast::{
 use leaph_gql::ast::{InsertConflict, MergeBy, MergeStatement};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
+use leaph_gql::type_check::types::is_temporal_vt;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_planner::collect_expr_variables;
 
@@ -1514,17 +1515,29 @@ impl Table {
     }
 
     /// `value` as it is written to the property `column`: a quoted literal is what PostgreSQL
-    /// reads in it for a column of that type, and a date is a moment by the clocks of the session.
+    /// reads in it for a column of that type, a date is a moment by the clocks of the session, and
+    /// a moment is the date and the time that they show.
     pub(crate) fn stored(&self, column: &str, value: Expr) -> Expr {
         let Some(declared) = self.type_of_property(column) else {
             return value;
         };
         let value = literal::said(value, declared);
-        let is_one = matches!(&value.kind, ExprKind::Literal(Value::Null))
-            || matches!(&value.kind, ExprKind::Cast { target, .. } if is_moment(target));
         let declared = nullable(declared);
-        let holds_moments = is_moment(entry(&declared).as_ref().unwrap_or(&declared));
-        if is_one || !holds_moments {
+        let held = entry(&declared).unwrap_or_else(|| declared.clone());
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "what is computed is brought to the clocks that the column goes by"
+        )]
+        let is_kept = match &value.kind {
+            ExprKind::Literal(Value::Null) => true,
+            ExprKind::Cast { target, .. } => {
+                *target == declared || (is_moment(target) && is_moment(&declared))
+            }
+            // Whoever gives it gives one of the column's type.
+            ExprKind::Literal(_) | ExprKind::Parameter(_) => !is_moment(&held),
+            _ => !is_temporal_vt(&held),
+        };
+        if is_kept {
             return value;
         }
         Expr::new(ExprKind::Cast {
