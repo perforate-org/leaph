@@ -248,6 +248,8 @@ fn is_as_defined(
         (AggregateFunc::Max, Duplicates::Keep),
         (AggregateFunc::Avg, Duplicates::Keep),
         (AggregateFunc::StddevSamp, Duplicates::Keep),
+        (AggregateFunc::BitXor, Duplicates::Keep),
+        (AggregateFunc::BitAnd, Duplicates::Drop),
         (AggregateFunc::Collect, Duplicates::Keep),
         (AggregateFunc::PercentileDisc, Duplicates::Keep),
     ] {

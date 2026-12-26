@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt;
 use std::num::NonZeroU64;
+use std::ops::{BitAnd, BitOr, BitXor};
 
 use leaph_decimal::{ArithmeticError, Decimal, Sum};
 use leaph_gql::Value;
@@ -34,6 +35,8 @@ pub enum AggregateError {
     Arithmetic(ExprEvaluationError),
     /// An operand of a numeric aggregate is not a number.
     NotNumeric,
+    /// An operand of an aggregate of bits is not an integer.
+    NotInteger,
     /// A percentile fraction is `NULL`, NaN or infinite.
     FractionNotFinite,
     /// A percentile fraction lies outside `[0, 1]`.
@@ -53,6 +56,7 @@ impl fmt::Display for AggregateError {
         match self {
             Self::Arithmetic(error) => write!(f, "aggregate: {error}"),
             Self::NotNumeric => write!(f, "aggregate: expected numeric value"),
+            Self::NotInteger => write!(f, "aggregate: expected an integer"),
             Self::FractionNotFinite => write!(f, "aggregate: percentile fraction must be finite"),
             Self::FractionOutOfRange => {
                 write!(f, "aggregate: percentile fraction must be in [0, 1]")
@@ -192,6 +196,15 @@ enum Extreme {
 }
 
 impl Extreme {
+    /// The one of two values that stays, the first where none is better.
+    fn joined<'v>(self, kept: Option<&'v Value>, other: Option<&'v Value>) -> Option<&'v Value> {
+        let is_better = match (kept, other) {
+            (Some(kept), Some(other)) => self.prefers(other, kept),
+            (kept, _) => kept.is_none(),
+        };
+        if is_better { other } else { kept }
+    }
+
     /// Whether `candidate` replaces `kept`. A value that does not compare with it never does.
     fn prefers(self, candidate: &Value, kept: &Value) -> bool {
         let wanted = match self {
@@ -204,9 +217,85 @@ impl Extreme {
 
 /// What the squared deviations are divided by.
 #[derive(Clone, Copy, Debug)]
-enum Deviation {
+enum Over {
     Sample,
     Population,
+}
+
+/// How far the values are from their mean.
+#[derive(Clone, Copy, Debug)]
+enum Spread {
+    /// The mean square.
+    Variance(Over),
+    /// Its root.
+    Deviation(Over),
+}
+
+/// Which bits of integers are kept.
+#[derive(Clone, Copy, Debug)]
+enum Bits {
+    And,
+    Or,
+    Xor,
+}
+
+/// `value`, if it is an integer that those of 128 bits have.
+fn integer(value: &Value) -> Option<i128> {
+    let unsigned = || i128::try_from(value.as_u128()?).ok();
+    value.as_i128().or_else(unsigned)
+}
+
+impl Bits {
+    /// Those of `one` and `other`, in their type if they are of one, or
+    /// `None` where one is no integer.
+    fn of(self, one: &Value, other: &Value) -> Option<Value> {
+        macro_rules! alike {
+            ($($kind:ident),*) => {
+                match (one, other) {
+                    $((Value::$kind(one), Value::$kind(other)) => {
+                        Some(Value::$kind(self.put(*one, *other)))
+                    })*
+                    _ => {
+                        let bits = self.put(integer(one)?, integer(other)?);
+                        let narrow = i64::try_from(bits).map(Value::Int64);
+                        Some(narrow.unwrap_or(Value::Int128(bits)))
+                    }
+                }
+            };
+        }
+        alike!(
+            Int8, Int16, Int32, Int64, Int128, Uint8, Uint16, Uint32, Uint64, Uint128
+        )
+    }
+
+    fn put<T>(self, one: T, other: T) -> T
+    where
+        T: BitAnd<Output = T> + BitOr<Output = T> + BitXor<Output = T>,
+    {
+        match self {
+            Self::And => one & other,
+            Self::Or => one | other,
+            Self::Xor => one ^ other,
+        }
+    }
+
+    /// Those of what is kept of some rows and of `more`.
+    fn joined(self, kept: Option<&Value>, more: Option<&Value>) -> Option<Value> {
+        match (kept, more) {
+            (Some(kept), Some(more)) => self.of(kept, more),
+            (kept, more) => kept.or(more).cloned(),
+        }
+    }
+
+    /// What `times` rows of `value` come to.
+    fn repeated(self, value: &Value, times: NonZeroU64) -> Option<Value> {
+        match self {
+            // Each second one takes back what the one before it did.
+            Self::Xor if times.get() % 2 == 0 => self.of(value, value),
+            // One that is no integer is found out here.
+            Self::And | Self::Or | Self::Xor => Self::Or.of(value, value),
+        }
+    }
 }
 
 /// Welford's running mean and sum of squared deviations.
@@ -244,10 +333,11 @@ impl Moments {
         })
     }
 
-    fn deviation(self, kind: Deviation) -> Value {
-        let divisor = match kind {
-            Deviation::Sample => self.count.as_f64() - 1.0,
-            Deviation::Population => self.count.as_f64(),
+    fn spread(self, spread: Spread) -> Value {
+        let (Spread::Variance(over) | Spread::Deviation(over)) = spread;
+        let divisor = match over {
+            Over::Sample => self.count.as_f64() - 1.0,
+            Over::Population => self.count.as_f64(),
         };
         if divisor <= 0.0 {
             return Value::Null;
@@ -256,7 +346,10 @@ impl Moments {
         if variance < 0.0 || !variance.is_finite() {
             return Value::Null;
         }
-        Value::Float64(variance.sqrt())
+        Value::Float64(match spread {
+            Spread::Variance(_) => variance,
+            Spread::Deviation(_) => variance.sqrt(),
+        })
     }
 }
 
@@ -399,10 +492,15 @@ enum State {
         order: Vec<SortKey>,
         samples: Vec<Sample<Value>>,
     },
-    Deviation {
-        kind: Deviation,
+    Spread {
+        kind: Spread,
         seen: Seen,
         moments: Moments,
+    },
+    Bits {
+        kind: Bits,
+        seen: Seen,
+        kept: Option<Value>,
     },
     Percentile {
         kind: Percentile,
@@ -438,10 +536,15 @@ impl Accumulator {
             return Err(AggregateError::OrderByNotSupported(func));
         }
         let extreme = |kind| State::Extreme { kind, kept: None };
-        let deviation = |kind, seen| State::Deviation {
+        let spread = |kind, seen| State::Spread {
             kind,
             seen,
             moments: Moments::default(),
+        };
+        let bits = |kind, seen| State::Bits {
+            kind,
+            seen,
+            kept: None,
         };
         let percentile = |kind, seen, order| State::Percentile {
             kind,
@@ -472,8 +575,13 @@ impl Accumulator {
                 order,
                 samples: Vec::new(),
             },
-            AggregateFunc::StddevSamp => deviation(Deviation::Sample, seen),
-            AggregateFunc::StddevPop => deviation(Deviation::Population, seen),
+            AggregateFunc::StddevSamp => spread(Spread::Deviation(Over::Sample), seen),
+            AggregateFunc::StddevPop => spread(Spread::Deviation(Over::Population), seen),
+            AggregateFunc::VarSamp => spread(Spread::Variance(Over::Sample), seen),
+            AggregateFunc::VarPop => spread(Spread::Variance(Over::Population), seen),
+            AggregateFunc::BitAnd => bits(Bits::And, seen),
+            AggregateFunc::BitOr => bits(Bits::Or, seen),
+            AggregateFunc::BitXor => bits(Bits::Xor, seen),
             AggregateFunc::PercentileCont => percentile(Percentile::Continuous, seen, order),
             AggregateFunc::PercentileDisc => percentile(Percentile::Discrete, seen, order),
         }))
@@ -563,7 +671,20 @@ impl Accumulator {
                     push_times(samples, &Sample { value, sort_keys }, times);
                 }
             }
-            State::Deviation { seen, moments, .. } => {
+            State::Bits { kind, seen, kept } => {
+                let value = row.value()?;
+                if value != Value::Null
+                    && let Some(times) = seen.admits(&value, times)
+                {
+                    let value = kind.repeated(&value, times);
+                    let value = value.ok_or(AggregateError::NotInteger)?;
+                    *kept = match kept {
+                        Some(kept) => kind.of(kept, &value),
+                        None => Some(value),
+                    };
+                }
+            }
+            State::Spread { seen, moments, .. } => {
                 let value = row.value()?;
                 if value != Value::Null {
                     let number = value.as_f64().ok_or(AggregateError::NotNumeric)?;
@@ -635,16 +756,10 @@ impl Accumulator {
                 seen: Seen::Untracked,
                 sum: sum.clone().joined(more)?,
             },
-            (State::Extreme { kind, kept }, State::Extreme { kept: other, .. }) => {
-                let is_better = match (kept, other) {
-                    (Some(kept), Some(other)) => kind.prefers(other, kept),
-                    (kept, _) => kept.is_none(),
-                };
-                State::Extreme {
-                    kind: *kind,
-                    kept: if is_better { other } else { kept }.clone(),
-                }
-            }
+            (State::Extreme { kind, kept }, State::Extreme { kept: other, .. }) => State::Extreme {
+                kind: *kind,
+                kept: kind.joined(kept.as_ref(), other.as_ref()).cloned(),
+            },
             (
                 State::Average {
                     seen: Seen::Untracked,
@@ -662,17 +777,33 @@ impl Accumulator {
                 count: count.joined(*others)?,
             },
             (
-                State::Deviation {
+                State::Bits {
+                    kind,
+                    seen: Seen::Untracked,
+                    kept,
+                },
+                State::Bits {
+                    seen: Seen::Untracked,
+                    kept: more,
+                    ..
+                },
+            ) => State::Bits {
+                kind: *kind,
+                seen: Seen::Untracked,
+                kept: kind.joined(kept.as_ref(), more.as_ref()),
+            },
+            (
+                State::Spread {
                     kind,
                     seen: Seen::Untracked,
                     moments,
                 },
-                State::Deviation {
+                State::Spread {
                     seen: Seen::Untracked,
                     moments: more,
                     ..
                 },
-            ) => State::Deviation {
+            ) => State::Spread {
                 kind: *kind,
                 seen: Seen::Untracked,
                 moments: moments.joined(*more)?,
@@ -684,7 +815,8 @@ impl Accumulator {
                 | State::Extreme { .. }
                 | State::Average { .. }
                 | State::Collect { .. }
-                | State::Deviation { .. }
+                | State::Spread { .. }
+                | State::Bits { .. }
                 | State::Percentile { .. },
                 _,
             ) => return Ok(None),
@@ -702,7 +834,7 @@ impl Accumulator {
         Ok(match self.0 {
             State::CountStar(count) | State::Count { count, .. } => Value::Int64(count.0),
             State::Sum { sum, .. } => sum.value()?,
-            State::Extreme { kept, .. } => kept.unwrap_or(Value::Null),
+            State::Extreme { kept, .. } | State::Bits { kept, .. } => kept.unwrap_or(Value::Null),
             State::Average { sum, count, .. } => sum.mean(count)?,
             State::Collect { order, samples, .. } => Value::List(
                 sorted(samples, &order)?
@@ -710,7 +842,7 @@ impl Accumulator {
                     .map(|sample| sample.value)
                     .collect(),
             ),
-            State::Deviation { kind, moments, .. } => moments.deviation(kind),
+            State::Spread { kind, moments, .. } => moments.spread(kind),
             State::Percentile {
                 kind,
                 order,
@@ -876,7 +1008,12 @@ mod tests {
             .collect()
     }
 
-    const EVERY: [AggregateFunc; 11] = [
+    const EVERY: [AggregateFunc; 16] = [
+        AggregateFunc::VarSamp,
+        AggregateFunc::VarPop,
+        AggregateFunc::BitAnd,
+        AggregateFunc::BitOr,
+        AggregateFunc::BitXor,
         AggregateFunc::Count,
         AggregateFunc::CountStar,
         AggregateFunc::Sum,
@@ -901,7 +1038,12 @@ mod tests {
             | AggregateFunc::StddevSamp
             | AggregateFunc::StddevPop
             | AggregateFunc::PercentileCont
-            | AggregateFunc::PercentileDisc => Value::Null,
+            | AggregateFunc::PercentileDisc
+            | AggregateFunc::VarSamp
+            | AggregateFunc::VarPop
+            | AggregateFunc::BitAnd
+            | AggregateFunc::BitOr
+            | AggregateFunc::BitXor => Value::Null,
         }
     }
 
@@ -1003,7 +1145,12 @@ mod tests {
                 | AggregateFunc::StddevSamp
                 | AggregateFunc::StddevPop
                 | AggregateFunc::PercentileCont
-                | AggregateFunc::PercentileDisc => empty_value(func),
+                | AggregateFunc::PercentileDisc
+                | AggregateFunc::VarSamp
+                | AggregateFunc::VarPop
+                | AggregateFunc::BitAnd
+                | AggregateFunc::BitOr
+                | AggregateFunc::BitXor => empty_value(func),
             };
             assert_eq!(
                 fold(func, Duplicates::Keep, Vec::new(), &ints(&[None, None])),
@@ -1190,6 +1337,81 @@ mod tests {
             deviation(AggregateFunc::StddevSamp, &[Some(1), Some(2), Some(3)]),
             Ok(Value::Float64(1.0))
         );
+    }
+
+    #[test]
+    fn a_variance_is_the_square_of_the_deviation() {
+        let of =
+            |func, values: &[Option<i64>]| fold(func, Duplicates::Keep, Vec::new(), &ints(values));
+        let values = [Some(1), Some(3), None, Some(8)];
+        assert_eq!(
+            of(AggregateFunc::VarSamp, &values),
+            Ok(Value::Float64(13.0))
+        );
+        let whole = 26.0 / 3.0;
+        assert_eq!(
+            of(AggregateFunc::VarPop, &values),
+            Ok(Value::Float64(whole))
+        );
+        assert_eq!(of(AggregateFunc::VarSamp, &values[..1]), Ok(Value::Null));
+        assert_eq!(
+            of(AggregateFunc::VarPop, &values[..1]),
+            Ok(Value::Float64(0.0))
+        );
+    }
+
+    #[test]
+    fn bits_are_of_the_type_of_the_integers() {
+        let of = |func, duplicates, values: &[Value]| {
+            let rows = values
+                .iter()
+                .map(|value| Row(Some(value.clone()), None, None));
+            fold(func, duplicates, Vec::new(), &rows.collect::<Vec<_>>())
+        };
+        let kept = |func, values: &[Value]| of(func, Duplicates::Keep, values);
+        let shorts = [6, 3, 3].map(Value::Int16);
+        assert_eq!(kept(AggregateFunc::BitAnd, &shorts), Ok(Value::Int16(2)));
+        assert_eq!(kept(AggregateFunc::BitOr, &shorts), Ok(Value::Int16(7)));
+        assert_eq!(kept(AggregateFunc::BitXor, &shorts), Ok(Value::Int16(6)));
+        let once = of(AggregateFunc::BitXor, Duplicates::Drop, &shorts);
+        assert_eq!(once, Ok(Value::Int16(5)));
+        let mixed = [Value::Int16(6), Value::Uint8(3)];
+        assert_eq!(kept(AggregateFunc::BitOr, &mixed), Ok(Value::Int64(7)));
+        let wide = [Value::Uint64(u64::MAX), Value::Int8(0)];
+        let most = Value::Int128(u64::MAX.into());
+        assert_eq!(kept(AggregateFunc::BitXor, &wide), Ok(most));
+        let not = Err(Failure::Aggregate(AggregateError::NotInteger));
+        for value in [Value::Bool(true), Value::Float64(1.0)] {
+            assert_eq!(
+                kept(AggregateFunc::BitAnd, std::slice::from_ref(&value)),
+                not
+            );
+            assert_eq!(kept(AggregateFunc::BitXor, &[Value::Int8(1), value]), not);
+        }
+    }
+
+    #[test]
+    fn bits_of_many_like_rows_are_those_of_each() {
+        for func in [
+            AggregateFunc::BitAnd,
+            AggregateFunc::BitOr,
+            AggregateFunc::BitXor,
+        ] {
+            for times in 1..4 {
+                let row = Row(Some(Value::Int32(5)), None, None);
+                let mut at_once = Accumulator::new(func, Duplicates::Keep, Vec::new()).unwrap();
+                let times = NonZeroU64::new(times).unwrap();
+                at_once.update_times(&row, times).unwrap();
+                let rows = (0..times.get()).map(|_| Row(Some(Value::Int32(5)), None, None));
+                let each = fold(
+                    func,
+                    Duplicates::Keep,
+                    Vec::new(),
+                    &rows.collect::<Vec<_>>(),
+                );
+                assert_eq!(at_once.finish().ok(), each.ok(), "{func:?} {times}");
+            }
+        }
     }
 
     #[test]

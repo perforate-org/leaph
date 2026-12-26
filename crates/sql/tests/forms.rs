@@ -579,6 +579,19 @@ fn aggregates_collect() {
         "MATCH (person:person) RETURN min(person.age > 1) AS bool_and, \
          min(person.age > 2) AS every, max(person.age > 3) AS bool_or",
     );
+    same(
+        "SELECT stddev(age), stddev_samp(age), stddev_pop(age), variance(age), var_samp(age), \
+         var_pop(DISTINCT age) FROM person",
+        "MATCH (person:person) RETURN stddev_samp(person.age) AS stddev, \
+         stddev_samp(person.age) AS stddev_samp, stddev_pop(person.age) AS stddev_pop, \
+         var_samp(person.age) AS variance, var_samp(person.age) AS var_samp, \
+         var_pop(DISTINCT person.age) AS var_pop",
+    );
+    same(
+        "SELECT bit_and(age), bit_or(age), bit_xor(age) FROM person",
+        "MATCH (person:person) RETURN bit_and(person.age) AS bit_and, \
+         bit_or(person.age) AS bit_or, bit_xor(person.age) AS bit_xor",
+    );
     unsupported(
         "SELECT array_agg(name, age) FROM person",
         Construct::Function,

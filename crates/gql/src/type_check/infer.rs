@@ -619,9 +619,11 @@ fn infer_aggregate(env: &TypeEnv<'_>, func: AggregateFunc, arg: Option<&Expr>) -
                 other => other.clone(),
             }
         }
-        AggregateFunc::Min | AggregateFunc::Max => {
-            arg.map_or(Type::Unknown, |e| infer_expr(env, e))
-        }
+        AggregateFunc::Min
+        | AggregateFunc::Max
+        | AggregateFunc::BitAnd
+        | AggregateFunc::BitOr
+        | AggregateFunc::BitXor => arg.map_or(Type::Unknown, |e| infer_expr(env, e)),
         AggregateFunc::Avg => {
             let inner = arg.map_or(Type::Unknown, |e| infer_expr(env, e));
             match scalar_type(&inner) {
@@ -646,7 +648,10 @@ fn infer_aggregate(env: &TypeEnv<'_>, func: AggregateFunc, arg: Option<&Expr>) -
             let elem = arg.map_or(Type::Unknown, |e| infer_expr(env, e));
             Type::TypedList(Box::new(elem))
         }
-        AggregateFunc::StddevSamp | AggregateFunc::StddevPop => Type::Scalar(ValueType::Float64 {
+        AggregateFunc::StddevSamp
+        | AggregateFunc::StddevPop
+        | AggregateFunc::VarSamp
+        | AggregateFunc::VarPop => Type::Scalar(ValueType::Float64 {
             keyword: Keyword::new("FLOAT64"),
         }),
     }

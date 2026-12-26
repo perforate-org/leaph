@@ -71,6 +71,25 @@ fn stddev_pop() {
 }
 
 #[test]
+fn aggregates_of_sql() {
+    for (name, wanted) in [
+        ("var_samp", AggregateFunc::VarSamp),
+        ("VAR_POP", AggregateFunc::VarPop),
+        ("Bit_And", AggregateFunc::BitAnd),
+        ("bit_or", AggregateFunc::BitOr),
+        ("bit_xor", AggregateFunc::BitXor),
+    ] {
+        let prog = p(&format!("MATCH (n) RETURN {name}(DISTINCT n.x)"));
+        let ExprKind::Aggregate { func, distinct, .. } = &ret_expr(&prog).kind else {
+            panic!("{name} is no aggregate");
+        };
+        assert_eq!((*func, *distinct), (wanted, true));
+        // Such a word is a name like any other elsewhere.
+        let _ = p(&format!("MATCH ({name}) RETURN {name}.x AS x"));
+    }
+}
+
+#[test]
 fn percentile_cont() {
     // Lines 1122, 1140-1141
     let prog = p("MATCH (n) RETURN PERCENTILE_CONT(n.x, 0.5)");
