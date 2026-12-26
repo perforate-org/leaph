@@ -31,6 +31,13 @@ pub(super) fn cast(value: &Value, digits: i64) -> Result<String, ExprEvaluationE
             let digits = u32::try_from(digits.max(0)).map_err(|_| INVALID)?;
             Ok(number.shown(digits.min(Decimal::DIGITS)).to_string())
         }
+        Value::List(entries) if digits > 0 => {
+            let entries = entries.iter().map(|entry| match entry {
+                Value::Decimal(_) => cast(entry, digits).map(Value::Text),
+                entry => Ok(entry.clone()),
+            });
+            written(&Value::List(entries.collect::<Result<_, _>>()?))
+        }
         value => written(value),
     }
 }
@@ -412,7 +419,14 @@ mod tests {
         for (given, made) in [
             (vec![Value::Bool(true)], "true"),
             (vec![price.clone()], "1.5"),
-            (vec![price, Value::Int64(2)], "1.50"),
+            (vec![price.clone(), Value::Int64(2)], "1.50"),
+            (
+                vec![
+                    Value::List(vec![price.clone(), Value::Null]),
+                    Value::Int64(2),
+                ],
+                "{1.50,NULL}",
+            ),
             (vec![Value::LocalDateTime(0, 0)], "1970-01-01 00:00:00"),
             (vec![text("a")], "a"),
         ] {

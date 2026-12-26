@@ -1,7 +1,7 @@
 //! SQL value expressions as GQL expressions.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
+use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, Keyword, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
@@ -417,9 +417,6 @@ impl<'a> Scope<'a> {
         match &sql.kind {
             sql::ExprKind::Paren(inner) => self.is_text(inner),
             sql::ExprKind::Literal(Value::Text(_)) => true,
-            sql::ExprKind::Binary(left, sql::Operator::Concat, right) => {
-                self.is_text(left) || self.is_text(right)
-            }
             _ => self.type_of(sql).is_some_and(|own| is_string_vt(&own)),
         }
     }
@@ -456,21 +453,49 @@ impl<'a> Scope<'a> {
                 owner.type_of(column).map(nullable)
             }
             sql::ExprKind::Binary(_, sql::Operator::Json(function), _) => Some(result(*function)),
-            sql::ExprKind::Binary(left, op, right) => {
-                let gives = matches!(op, sql::Operator::Arithmetic(_) | sql::Operator::Concat);
-                if gives && self.type_of(left) == Some(ValueType::Json) {
-                    return Some(ValueType::Json);
+            sql::ExprKind::Binary(left, sql::Operator::Concat, right) => {
+                let (left_type, right_type) = (self.type_of(left), self.type_of(right));
+                let is_text = |own: &Option<ValueType>| own.as_ref().is_some_and(is_string_vt);
+                let has_text = is_text(&left_type) || is_text(&right_type);
+                if !has_text
+                    && let Some(whole) = [&left_type, &right_type]
+                        .into_iter()
+                        .flatten()
+                        .find(|own| is_whole(own))
+                {
+                    return Some(whole.clone());
                 }
-                let sql::Operator::Arithmetic(op @ (BinaryOp::Add | BinaryOp::Sub)) = op else {
-                    return None;
-                };
-                let (when, by) = match self.type_of(right)? {
-                    ValueType::Duration => (self.type_of(left)?, ValueType::Duration),
-                    other if *op == BinaryOp::Add => (other, self.type_of(left)?),
+                (has_text || is_quoted(left) || is_quoted(right)).then(text)
+            }
+            sql::ExprKind::Binary(left, sql::Operator::Arithmetic(op), right) => {
+                let (left, right) = (self.type_of(left)?, self.type_of(right));
+                if left == ValueType::Json {
+                    return Some(left);
+                }
+                let (when, by) = match (right?, op) {
+                    (ValueType::Duration, BinaryOp::Add | BinaryOp::Sub) => {
+                        (left, ValueType::Duration)
+                    }
+                    (right, BinaryOp::Add) => (right, left),
                     _ => return None,
                 };
                 (by == ValueType::Duration && (is_temporal_vt(&when) || when == by))
                     .then(|| moved(when))
+            }
+            sql::ExprKind::Array(entries) => {
+                let named = entries.iter().find_map(|entry| self.type_of(entry));
+                let element_type = named.or_else(|| {
+                    let is_number = |entry: &sql::Expr| {
+                        matches!(entry.kind, sql::ExprKind::Literal(Value::Int64(_)))
+                    };
+                    let is_counted = !entries.is_empty() && entries.iter().all(is_number);
+                    is_counted.then(|| ColumnType::Int4.value_type())
+                })?;
+                Some(ValueType::List {
+                    keyword: Keyword::new("LIST"),
+                    element_type: Box::new(element_type),
+                    max_length: None,
+                })
             }
             sql::ExprKind::Element(array, _) => entry(&self.type_of(array)?),
             sql::ExprKind::Function(function) => self.type_given_by(function),

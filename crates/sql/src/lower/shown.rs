@@ -332,7 +332,8 @@ impl Scope<'_> {
         Expr::new(call(PostgresFunction::Written.name(), arguments))
     }
 
-    /// How many digits after the point `sql` is shown with, if it is a decimal that says so.
+    /// How many digits after the point `sql` is shown with, if it is a decimal, or an array of
+    /// such, that says so.
     pub(super) fn digits(self, sql: &sql::Expr) -> Option<i64> {
         #[expect(
             clippy::wildcard_enum_match_arm,
@@ -361,10 +362,14 @@ impl Scope<'_> {
                     _ => None,
                 }
             }
-            sql::ExprKind::Column { .. } | sql::ExprKind::Cast(..) => match self.type_of(sql)? {
-                ValueType::Decimal { scale, .. } => i64::try_from(scale?).ok(),
-                declared => is_integer_vt(&declared).then_some(0),
-            },
+            sql::ExprKind::Column { .. } | sql::ExprKind::Cast(..) => {
+                declared_digits(&self.type_of(sql)?)
+            }
+            sql::ExprKind::Array(entries) => {
+                let mut entries = entries.iter().map(|entry| self.digits(entry));
+                let first = entries.next()??;
+                entries.all(|entry| entry == Some(first)).then_some(first)
+            }
             _ => None,
         }
     }
@@ -385,6 +390,17 @@ impl Scope<'_> {
             (ExprKind::Literal(Value::Text(_)), Shown::Object(registry)) => object(value, registry),
             _ => value,
         }
+    }
+}
+
+/// How many digits after the point a value that is `declared` has, or each entry of an array.
+fn declared_digits(declared: &ValueType) -> Option<i64> {
+    #[expect(clippy::wildcard_enum_match_arm, reason = "nothing else has any")]
+    match declared {
+        ValueType::NotNull(inner) => declared_digits(inner),
+        ValueType::List { element_type, .. } => declared_digits(element_type),
+        ValueType::Decimal { scale, .. } => i64::try_from((*scale)?).ok(),
+        declared => is_integer_vt(declared).then_some(0),
     }
 }
 

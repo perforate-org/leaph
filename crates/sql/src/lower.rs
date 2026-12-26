@@ -1179,6 +1179,14 @@ fn value_type_name(target: &ValueType) -> &'static str {
     }
 }
 
+/// What `expr` casts, however often.
+fn cast(expr: &sql::Expr) -> &sql::Expr {
+    if let sql::ExprKind::Cast(inner, _) | sql::ExprKind::Paren(inner) = &expr.kind {
+        return cast(inner);
+    }
+    expr
+}
+
 /// The name SQL gives the column of an unaliased select item: a column keeps its name, a
 /// function call takes the function's name, a cast of what has none the name of its type, and
 /// anything else is `?column?`, as in PostgreSQL.
@@ -1188,9 +1196,16 @@ fn column_name(expr: &sql::Expr) -> String {
         sql::ExprKind::Function(function) => function.name.clone(),
         sql::ExprKind::Paren(inner) => column_name(inner),
         sql::ExprKind::Literal(Value::Duration(..)) => "interval".to_owned(),
-        sql::ExprKind::Cast(inner, target) => Some(column_name(inner))
-            .filter(|name| name != NAMELESS && name != "case")
-            .unwrap_or_else(|| type_name(target).to_owned()),
+        sql::ExprKind::Cast(inner, target) => {
+            let inner = cast(inner);
+            let is_named = !matches!(
+                inner.kind,
+                sql::ExprKind::Case { .. } | sql::ExprKind::Literal(_)
+            );
+            Some(column_name(inner))
+                .filter(|name| is_named && name != NAMELESS)
+                .unwrap_or_else(|| type_name(target).to_owned())
+        }
         sql::ExprKind::Case { .. } => String::from("case"),
         sql::ExprKind::Array(_) | sql::ExprKind::Rows(_) => String::from("array"),
         sql::ExprKind::Element(array, _) => column_name(array),

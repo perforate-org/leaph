@@ -11,13 +11,14 @@ pub(super) fn read(spelt: &str, declared: &ValueType) -> Option<String> {
         None if !trimmed.contains(':') => (Some(trimmed), None),
         _ => (None, Some(trimmed)),
     };
+    let date = date.map(padded);
     let midnight = "00:00:00";
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "the caller names the types of dates and times"
     )]
     let read = match declared {
-        ValueType::Date => date?.to_owned(),
+        ValueType::Date => date?,
         ValueType::Time | ValueType::LocalTime { .. } => Zoned::of(time?).seconds(),
         ValueType::ZonedTime { .. } => Zoned::of(time?).whole(),
         ValueType::LocalDateTime { .. } | ValueType::Timestamp => {
@@ -31,6 +32,14 @@ pub(super) fn read(spelt: &str, declared: &ValueType) -> Option<String> {
         _ => return None,
     };
     (read != spelt).then_some(read)
+}
+
+/// `date` with two digits of a month and of a day.
+fn padded(date: &str) -> String {
+    match date.rsplitn(3, '-').collect::<Vec<_>>().as_slice() {
+        [day, month, year] => format!("{year}-{month:0>2}-{day:0>2}"),
+        _ => date.to_owned(),
+    }
 }
 
 /// A time of day and the zone that follows it, which may be empty.
@@ -52,11 +61,14 @@ impl<'a> Zoned<'a> {
 
     /// The time alone, with its seconds.
     fn seconds(self) -> String {
-        let time = self.time;
+        let time = match self.time.split_once(':') {
+            Some((hour, rest)) => format!("{hour:0>2}:{rest}"),
+            None => self.time.to_owned(),
+        };
         if time.matches(':').count() == 1 {
             format!("{time}:00")
         } else {
-            time.to_owned()
+            time
         }
     }
 
@@ -80,6 +92,9 @@ mod tests {
     fn a_text_is_spelt_as_gql_has_it() {
         for (declared, spelt, whole) in [
             ("DATE", "2026-01-02 03:04:05+09", "2026-01-02"),
+            ("DATE", "2026-1-5", "2026-01-05"),
+            ("DATE", "-0044-3-15", "-0044-03-15"),
+            ("LOCAL DATETIME", "2026-1-05 3:04", "2026-01-05 03:04:00"),
             ("LOCAL TIME", "03:04", "03:04:00"),
             ("LOCAL TIME", "2026-01-02 03:04:05.5Z", "03:04:05.5"),
             ("ZONED TIME", "03:04+09", "03:04:00+09:00"),

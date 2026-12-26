@@ -1560,6 +1560,11 @@ fn what_is_put_to_a_text_is_written_as_one() {
         ("round(cost, 2)::text", "text_written(round(cost, 2), 2)"),
         ("trunc(-cost)::text", "text_written(trunc(-cost))"),
         ("abs(cost)::text", "text_written(abs(cost), 1)"),
+        (
+            "ARRAY[cost, 1.5]::text",
+            "text_written(ARRAY[cost, 1.5], 1)",
+        ),
+        ("ARRAY[cost, 1.25]::text", "text_written(ARRAY[cost, 1.25])"),
         ("concat(cost, day)", "concat(text_written(cost, 1), day)"),
         ("(at - at) || ''", "text_written((at - at)) || ''"),
         ("true || ''", "true::text || ''"),
@@ -1569,6 +1574,16 @@ fn what_is_put_to_a_text_is_written_as_one() {
         ("name::text", "CAST(name AS text)"),
         ("raw || 'x'", "raw || 'x'::bytea"),
         ("tags || '{2}'", "tags || '{2}'::int4[]"),
+        ("ARRAY[1] || '{2}'", "ARRAY[1] || '{2}'::int4[]"),
+        (
+            "ARRAY[day] || '{2026-01-02}'",
+            "ARRAY[day] || '{2026-01-02}'::date[]",
+        ),
+        (
+            "(doc || '[1]') || '[2]'",
+            "(doc || '[1]'::jsonb) || '[2]'::jsonb",
+        ),
+        ("(doc || name) || '[2]'", "(doc::text || name) || '[2]'"),
     ] {
         let plan = |expr: &str| {
             let sql = format!("SELECT {expr} AS x FROM event");
@@ -1591,7 +1606,9 @@ fn a_cast_of_what_has_no_name_is_named_after_its_type() {
         ("(1 + 1)::bigint", "int8"),
         ("'{1}'::int[]", "int4"),
         ("CASE WHEN true THEN 1 END::smallint", "int2"),
-        ("(1.5)::numeric(3, 1)::text", "numeric"),
+        ("(1.5)::numeric(3, 1)::text", "text"),
+        ("interval '1 day'::text", "text"),
+        ("ARRAY[1]::text", "array"),
         ("'a'::char(1)", "bpchar"),
         ("'a'::varchar", "varchar"),
         ("1::real", "float4"),
