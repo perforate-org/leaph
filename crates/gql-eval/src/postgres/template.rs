@@ -9,11 +9,14 @@ mod read;
 
 pub(super) use read::read;
 
-use leaph_gql::Value;
+use std::borrow::Cow;
+
 use leaph_gql::value::temporal::{days_to_ymd, ymd_to_days};
+use leaph_gql::{Value, spelling};
 
 use super::INVALID;
 use super::when::iso_day_of_week;
+use super::zone::Zone;
 use crate::scalar::ExprEvaluationError;
 use crate::temporal::Moment;
 
@@ -281,15 +284,16 @@ struct Parts {
     nanos: i64,
     /// The days since 1970 of a date.
     days: Option<i32>,
-    zone: Zone,
+    zone: Option<Placed>,
 }
 
-/// Whether there is a zone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Zone {
-    /// That of UTC.
-    Utc,
-    None,
+/// The zone of a moment.
+#[derive(Clone, Debug)]
+struct Placed {
+    /// The seconds that its clocks are ahead of UTC then.
+    ahead: i32,
+    /// What it is called then.
+    name: String,
 }
 
 const SECOND: i64 = 1_000_000_000;
@@ -305,7 +309,7 @@ impl Parts {
                 day: nanos / DAY,
                 nanos: nanos % DAY,
                 days: None,
-                zone: Zone::None,
+                zone: None,
             });
         }
         let overflow = ExprEvaluationError::NumericOverflow;
@@ -316,11 +320,11 @@ impl Parts {
         let moment = Moment::of(value).ok_or(INVALID)?;
         let (days, nanos) = moment.civil().ok_or(overflow)?;
         let (year, month, day) = days_to_ymd(days);
-        let zone = if matches!(value, Value::LocalDateTime(..)) {
-            Zone::None
-        } else {
-            Zone::Utc
-        };
+        let has_zone = !matches!(value, Value::LocalDateTime(..));
+        let zone = has_zone.then(|| Placed {
+            ahead: 0,
+            name: "UTC".to_owned(),
+        });
         Ok(Self {
             year: i64::from(year),
             month: i64::from(month),
@@ -420,7 +424,13 @@ impl Parts {
 
     /// The word that `pattern` stands for, in the letters that it has in a sentence, and how wide
     /// it may be. `None` of a pattern that is no word.
-    fn word(&self, pattern: Pattern) -> Result<Option<(&'static str, usize)>, ExprEvaluationError> {
+    fn word(
+        &self,
+        pattern: Pattern,
+    ) -> Result<Option<(Cow<'static, str>, usize)>, ExprEvaluationError> {
+        if let Some(word) = self.zone_word(pattern) {
+            return Ok(Some(word));
+        }
         let named = |names: &[&'static str], place: i64| {
             let place = usize::try_from(place - 1).ok();
             place
@@ -430,7 +440,7 @@ impl Parts {
         let is_late = self.nanos / HOUR % 24 >= 12;
         let is_before = self.year <= 0;
         let short = |name: &'static str| (name.get(..3).unwrap_or(name), 3);
-        Ok(Some(match pattern {
+        let (word, width) = match pattern {
             Pattern::MonthName | Pattern::MonthShort if self.days.is_none() => {
                 return Err(INVALID);
             }
@@ -443,18 +453,67 @@ impl Parts {
             Pattern::HalfDotted => (if is_late { "P.M." } else { "A.M." }, 4),
             Pattern::Era => (if is_before { "BC" } else { "AD" }, 2),
             Pattern::EraDotted => (if is_before { "B.C." } else { "A.D." }, 4),
-            Pattern::Zone if self.zone == Zone::Utc => ("UTC", 3),
-            Pattern::Zone => ("", 0),
-            Pattern::ZoneHour | Pattern::ZoneOffset => ("+00", 3),
-            Pattern::ZoneMinute => ("00", 2),
             _ => return Ok(None),
-        }))
+        };
+        Ok(Some((Cow::Borrowed(word), width)))
+    }
+
+    /// The same of a `pattern` that is about the zone. What has none is as in UTC, but for a name.
+    fn zone_word(&self, pattern: Pattern) -> Option<(Cow<'static, str>, usize)> {
+        let ahead = self.zone.as_ref().map_or(0, |zone| zone.ahead);
+        let name = || self.zone.as_ref().map(|zone| zone.name.clone());
+        let word = match pattern {
+            Pattern::Zone => name().unwrap_or_default(),
+            Pattern::ZoneOffset => spelling::write_offset(ahead),
+            Pattern::ZoneHour => spelling::write_offset(ahead).chars().take(3).collect(),
+            Pattern::ZoneMinute => format!("{:02}", ahead.unsigned_abs() / 60 % 60),
+            _ => return None,
+        };
+        let width = word.chars().count();
+        Some((Cow::Owned(word), width))
     }
 }
 
 /// `value`, a date and time or an interval, as `template` has it.
 pub(super) fn written(value: &Value, template: &str) -> Result<String, ExprEvaluationError> {
-    let parts = Parts::of(value)?;
+    laid_out(&Parts::of(value)?, template)
+}
+
+/// The moment `value` as `template` has it, by the clocks of `zone`.
+pub(super) fn written_in(
+    zone: &Zone,
+    value: &Value,
+    template: &str,
+) -> Result<String, ExprEvaluationError> {
+    let overflow = ExprEvaluationError::NumericOverflow;
+    let utc = Moment::of(value).and_then(Moment::utc).ok_or(INVALID)?;
+    let ahead = zone.at(utc).and_then(|ahead| i32::try_from(ahead).ok());
+    let placed = Placed {
+        ahead: ahead.ok_or(overflow)?,
+        name: zone.abbreviation(value).ok_or(overflow)?,
+    };
+    let parts = Parts {
+        zone: Some(placed),
+        ..Parts::of(&zone.converted(value)?)?
+    };
+    laid_out(&parts, template)
+}
+
+/// Whether what is read by `template` says what zone it is of.
+pub(super) fn says_zone(template: &str) -> bool {
+    let is_zone = |piece| {
+        matches!(
+            piece,
+            Piece::Of {
+                pattern: Pattern::ZoneHour,
+                ..
+            }
+        )
+    };
+    pieces(template).into_iter().any(is_zone)
+}
+
+fn laid_out(parts: &Parts, template: &str) -> Result<String, ExprEvaluationError> {
     let mut text = String::with_capacity(template.len());
     for piece in pieces(template) {
         let (pattern, width, letters, ending) = match piece {
@@ -474,7 +533,7 @@ pub(super) fn written(value: &Value, template: &str) -> Result<String, ExprEvalu
             let word = match letters {
                 Letters::Upper => word.to_uppercase(),
                 Letters::Lower => word.to_lowercase(),
-                Letters::Capital => word.to_owned(),
+                Letters::Capital => word.into_owned(),
             };
             text.push_str(&word);
             let blanks = filled.saturating_sub(word.chars().count());

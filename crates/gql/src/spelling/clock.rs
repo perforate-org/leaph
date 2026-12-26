@@ -44,6 +44,13 @@ pub(super) fn read(spelt: &str, declared: &ValueType) -> Option<String> {
     (read != spelt).then_some(read)
 }
 
+/// Whether `spelt`, a date and a time, says what zone the time is of.
+#[must_use]
+pub fn says_zone(spelt: &str) -> bool {
+    let time = spelt.trim().split_once(['T', 't', ' ']);
+    time.is_some_and(|(_, time)| !Zoned::of(time).zone.is_empty())
+}
+
 /// `date` with two digits of a month and of a day.
 fn padded(date: &str) -> String {
     match date.rsplitn(3, '-').collect::<Vec<_>>().as_slice() {
@@ -107,7 +114,7 @@ impl<'a> Zoned<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::read;
+    use super::{read, says_zone};
     use crate::parser::parse_value_type;
 
     #[test]
@@ -153,6 +160,21 @@ mod tests {
             let declared = parse_value_type(declared).unwrap();
             let read = read(spelt, &declared);
             assert_eq!(read.as_deref(), Some(whole), "{spelt}");
+        }
+    }
+
+    #[test]
+    fn a_zone_follows_a_time() {
+        for (spelt, says) in [
+            ("2026-01-02 03:04+09", true),
+            ("2026-01-02T03:04:05.5-03:30", true),
+            (" 2026-01-02 03:04 Z ", true),
+            ("2026-01-02 03:04", false),
+            ("2026-01-02", false),
+            ("-0044-01-02 03:04", false),
+            ("0044-01-02 03:04 BC", false),
+        ] {
+            assert_eq!(says_zone(spelt), says, "{spelt}");
         }
     }
 

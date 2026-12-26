@@ -12,6 +12,7 @@ mod math;
 mod number;
 mod ordered;
 mod pattern;
+mod session;
 mod template;
 mod text;
 mod when;
@@ -27,6 +28,9 @@ use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, eval_quotient_expr};
 use number::Cut;
 use pattern::Case;
+use zone::Zone;
+
+pub use session::SessionZone;
 
 /// An operand of a kind that the function does not take.
 const INVALID: ExprEvaluationError = ExprEvaluationError::InvalidValue;
@@ -214,9 +218,9 @@ fn of_one(function: PostgresFunction, arguments: &[Value]) -> Result<Value, Expr
             when::beginning(TimeField::named(field).ok_or(INVALID)?, when)
         }
         (PostgresFunction::BeginningOf, [Value::Text(field), when, zone]) => {
-            zone::beginning(TimeField::named(field).ok_or(INVALID)?, when, zone)
+            Zone::of(zone)?.beginning(TimeField::named(field).ok_or(INVALID)?, when)
         }
-        (PostgresFunction::InZone, [zone, when]) => zone::converted(zone, when),
+        (PostgresFunction::InZone, [zone, when]) => Zone::of(zone)?.converted(when),
         (PostgresFunction::PartOf, [Value::Text(field), when]) => {
             when::part(TimeField::named(field).ok_or(INVALID)?, when)
         }

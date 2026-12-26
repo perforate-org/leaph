@@ -1,5 +1,5 @@
-//! The fields of dates, times and intervals. What has a zone is told by a clock of UTC, which is
-//! the zone of every session.
+//! The fields of dates, times and intervals. What has a zone is told by a clock of UTC: a
+//! session of another zone has it shown by its own clocks before.
 
 use leaph_decimal::Decimal;
 use leaph_gql::Value;

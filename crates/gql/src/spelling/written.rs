@@ -29,7 +29,7 @@ pub fn write(value: &Value) -> Option<String> {
         }),
         Value::Date(days) => dated(*days, |date| date),
         Value::Time(nanos) | Value::LocalTime(nanos) => time(*nanos),
-        Value::ZonedTime(nanos, offset) => format!("{}{}", time(*nanos), zone(*offset)),
+        Value::ZonedTime(nanos, offset) => format!("{}{}", time(*nanos), write_offset(*offset)),
         Value::LocalDateTime(seconds, nanos) => instant(*seconds, *nanos, ""),
         Value::DateTime(seconds, nanos) | Value::ZonedDateTime(seconds, nanos, _) => {
             instant(*seconds, *nanos, "+00")
@@ -37,6 +37,16 @@ pub fn write(value: &Value) -> Option<String> {
         Value::Duration(months, nanos) => interval::write(*months, *nanos),
         value => value.to_string(),
     })
+}
+
+/// `value` as [`write()`] has it, but with a moment told by a clock that is ahead of UTC as it says.
+#[must_use]
+pub fn write_on_clock(value: &Value) -> Option<String> {
+    if let Value::ZonedDateTime(seconds, nanos, offset) = value {
+        let local = seconds.saturating_add(i64::from(*offset));
+        return Some(instant(local, *nanos, &write_offset(*offset)));
+    }
+    write(value)
 }
 
 /// `entries` in braces.
@@ -119,21 +129,23 @@ fn instant(seconds: i64, nanos: u32, zone: &str) -> String {
     dated(days, |date| format!("{date} {}{zone}", time(nanos)))
 }
 
-/// The offset of a zone, in seconds.
-fn zone(offset: i32) -> String {
+/// How far ahead of UTC a clock is, by so many seconds, with no more parts than it needs.
+#[must_use]
+pub fn write_offset(offset: i32) -> String {
     let sign = if offset < 0 { '-' } else { '+' };
-    let minutes = offset.unsigned_abs().div_euclid(60);
+    let seconds = offset.unsigned_abs();
+    let (minutes, seconds) = (seconds.div_euclid(60), seconds.rem_euclid(60));
     let (hours, minutes) = (minutes.div_euclid(60), minutes.rem_euclid(60));
-    if minutes == 0 {
-        format!("{sign}{hours:02}")
-    } else {
-        format!("{sign}{hours:02}:{minutes:02}")
+    match (minutes, seconds) {
+        (0, 0) => format!("{sign}{hours:02}"),
+        (_, 0) => format!("{sign}{hours:02}:{minutes:02}"),
+        _ => format!("{sign}{hours:02}:{minutes:02}:{seconds:02}"),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::write;
+    use super::{write, write_on_clock};
     use crate::Value;
 
     fn text(text: &str) -> Value {
@@ -181,6 +193,23 @@ mod tests {
             assert_eq!(write(&value).as_deref(), Some(spelt), "{value:?}");
         }
         assert_eq!(write(&Value::Record(Vec::new())), None);
+    }
+
+    #[test]
+    fn a_moment_is_told_by_its_own_clock() {
+        for (seconds, offset, spelt) in [
+            (1, 32_400, "1970-01-01 09:00:01+09"),
+            (1, -12_600, "1969-12-31 20:30:01-03:30"),
+            (0, 33_539, "1970-01-01 09:18:59+09:18:59"),
+            (0, 3_601, "1970-01-01 01:00:01+01:00:01"),
+            (0, 0, "1970-01-01 00:00:00+00"),
+            (-719_163 * 86_400, 60, "0001-12-31 00:01:00+00:01 BC"),
+        ] {
+            let moment = Value::ZonedDateTime(seconds, 0, offset);
+            assert_eq!(write_on_clock(&moment).as_deref(), Some(spelt));
+        }
+        let date = write_on_clock(&Value::Date(0));
+        assert_eq!(date.as_deref(), Some("1970-01-01"));
     }
 
     #[test]
