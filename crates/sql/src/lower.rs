@@ -11,6 +11,7 @@ mod expr;
 mod function;
 mod recursive;
 pub(crate) mod returning;
+mod row;
 mod shown;
 mod subquery;
 mod system;
@@ -485,6 +486,9 @@ impl<'q> From<'q> {
                         read
                     }
                 };
+                if matches!(presence, Presence::Optional) {
+                    read.may_be_missing();
+                }
                 let on = lowered.joined_by(condition, &mut read)?;
                 lowered.push(read, Joined { presence, on })?;
             }
@@ -1193,6 +1197,7 @@ fn cast(expr: &sql::Expr) -> &sql::Expr {
 fn column_name(expr: &sql::Expr) -> String {
     match &expr.kind {
         sql::ExprKind::Column { column, .. } => column.folded.clone(),
+        sql::ExprKind::Row(table) => table.table.clone(),
         sql::ExprKind::Function(function) => function.name.clone(),
         sql::ExprKind::Paren(inner) => column_name(inner),
         sql::ExprKind::Literal(Value::Duration(..)) => "interval".to_owned(),

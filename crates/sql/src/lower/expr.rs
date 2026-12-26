@@ -170,6 +170,9 @@ impl<'a> Scope<'a> {
             sql::ExprKind::Column { table, column } => {
                 return self.column(table.as_ref(), column).map(|(expr, _)| expr);
             }
+            sql::ExprKind::Row(_) => {
+                return Err(SqlError::unsupported(Construct::Expression, sql.at));
+            }
             sql::ExprKind::Literal(value) => ExprKind::Literal(value.clone()),
             sql::ExprKind::Parameter(name) => ExprKind::Parameter(name.clone()),
             sql::ExprKind::Paren(inner) => ExprKind::Paren(self.boxed(inner)?),
@@ -476,7 +479,7 @@ impl<'a> Scope<'a> {
                 let owner = self.owner(table.as_ref(), column).ok()?;
                 owner.type_of(column).map(nullable)
             }
-            sql::ExprKind::Binary(_, sql::Operator::Json(function), _) => Some(result(*function)),
+            sql::ExprKind::Binary(_, sql::Operator::Json(function), _) => result(*function),
             sql::ExprKind::Binary(left, sql::Operator::Concat, right) => {
                 let (left_type, right_type) = (self.type_of(left), self.type_of(right));
                 let is_text = |own: &Option<ValueType>| own.as_ref().is_some_and(is_string_vt);

@@ -115,7 +115,49 @@ fn of_document(
             }
             _ => return Err(INVALID),
         },
+        JsonFunction::Elements | JsonFunction::ElementTexts | JsonFunction::Records
+            if others.is_empty() =>
+        {
+            let Node::Array(items) = whole.node() else {
+                return Err(INVALID);
+            };
+            let entry = |item: JsonRef<'_>| match function {
+                JsonFunction::ElementTexts => Ok(shown(item)),
+                JsonFunction::Records if !matches!(item.node(), Node::Object(_)) => Err(INVALID),
+                _ => Ok(kept(item)),
+            };
+            Value::List(items.map(entry).collect::<Result<_, _>>()?)
+        }
+        JsonFunction::Keys | JsonFunction::Fields | JsonFunction::FieldTexts
+            if others.is_empty() =>
+        {
+            let Node::Object(fields) = whole.node() else {
+                return Err(INVALID);
+            };
+            let entry = |(key, value): (&str, JsonRef<'_>)| {
+                let key = Value::Text(key.to_owned());
+                let value = match function {
+                    JsonFunction::Keys => return key,
+                    JsonFunction::FieldTexts => shown(value),
+                    _ => kept(value),
+                };
+                Value::Record(vec![("key".to_owned(), key), ("value".to_owned(), value)])
+            };
+            Value::List(fields.map(entry).collect())
+        }
+        JsonFunction::Record if others.is_empty() => match whole.node() {
+            Node::Object(_) => Value::List(vec![kept(whole)]),
+            _ => return Err(INVALID),
+        },
+        JsonFunction::FieldEntries => part(whole, other()?)?.map_or(Value::Null, entries),
         JsonFunction::TypeOf
+        | JsonFunction::Elements
+        | JsonFunction::ElementTexts
+        | JsonFunction::Keys
+        | JsonFunction::Fields
+        | JsonFunction::FieldTexts
+        | JsonFunction::Record
+        | JsonFunction::Records
         | JsonFunction::ArrayLength
         | JsonFunction::BuildObject
         | JsonFunction::BuildArray
@@ -136,6 +178,14 @@ fn shown(part: JsonRef<'_>) -> Value {
         Node::Null => Value::Null,
         Node::Text(text) => Value::Text(text.to_owned()),
         _ => Value::Text(part.to_string()),
+    }
+}
+
+/// `part` as a text, or as a list of what [`entries`] makes of each value if it is an array.
+fn entries(part: JsonRef<'_>) -> Value {
+    match part.node() {
+        Node::Array(items) => Value::List(items.map(entries).collect()),
+        _ => shown(part),
     }
 }
 
@@ -510,5 +560,59 @@ mod tests {
         assert_eq!(length, Ok(Value::Int32(2)));
         assert_eq!(shown(F::ArrayLength, &[text("{}")]), "invalid");
         assert_eq!(shown(F::TypeOf, &[text("1"), text("1")]), "invalid");
+    }
+
+    #[test]
+    fn a_document_gives_lists() {
+        let of = |function, whole: &str| shown(function, &[text(whole)]);
+        let array = r#"[1, "a", null, {"b": [2]}]"#;
+        assert_eq!(of(F::Elements, array), r#"[1, "a", null, {"b": [2]}]"#);
+        let texts = eval_json_function(F::ElementTexts, vec![text(array)]);
+        let spelt = [text("1"), text("a"), Value::Null, text(r#"{"b": [2]}"#)];
+        assert_eq!(texts, Ok(Value::List(spelt.to_vec())));
+        let keys = eval_json_function(F::Keys, vec![text(r#"{"bb": 1, "a": 2}"#)]);
+        assert_eq!(keys, Ok(list(&["a", "bb"])));
+        let field = |value: Value| {
+            let value = ("value".to_owned(), value);
+            Value::Record(vec![("key".to_owned(), text("a")), value])
+        };
+        let null = Json::null();
+        for (function, whole, value) in [
+            (F::Fields, r#"{"a": null}"#, Value::Json(null)),
+            (F::FieldTexts, r#"{"a": null}"#, Value::Null),
+            (F::FieldTexts, r#"{"a": "x"}"#, text("x")),
+        ] {
+            let fields = eval_json_function(function, vec![text(whole)]);
+            assert_eq!(fields, Ok(Value::List(vec![field(value)])));
+        }
+        assert_eq!(of(F::Record, r#"{"a": 1}"#), r#"[{"a": 1}]"#);
+        assert_eq!(of(F::Records, r#"[{"a": 1}, {}]"#), r#"[{"a": 1}, {}]"#);
+        for (function, whole) in [
+            (F::Elements, "{}"),
+            (F::ElementTexts, "1"),
+            (F::Keys, "[]"),
+            (F::Fields, "[]"),
+            (F::FieldTexts, "1"),
+            (F::Record, "[]"),
+            (F::Records, "{}"),
+            (F::Records, "[1]"),
+            (F::Records, "[null]"),
+        ] {
+            assert_eq!(of(function, whole), "invalid", "{function:?}");
+            assert_eq!(shown(function, &[Value::Null]), "NULL");
+            let two = [text("[]"), text("[]")];
+            assert_eq!(shown(function, &two), "invalid", "{function:?}");
+        }
+    }
+
+    #[test]
+    fn a_field_of_a_record_is_a_text_or_a_list_of_such() {
+        let whole = r#"{"a": [[1, null], ["x"]], "b": "{1,2}", "c": null}"#;
+        let of = |key| eval_json_function(F::FieldEntries, vec![text(whole), text(key)]);
+        let first = Value::List(vec![text("1"), Value::Null]);
+        assert_eq!(of("a"), Ok(Value::List(vec![first, list(&["x"])])));
+        assert_eq!(of("b"), Ok(text("{1,2}")));
+        assert_eq!(of("c"), Ok(Value::Null));
+        assert_eq!(of("d"), Ok(Value::Null));
     }
 }

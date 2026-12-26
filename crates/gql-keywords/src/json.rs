@@ -52,6 +52,23 @@ pub enum JsonFunction {
     AggregatedPairs,
     /// A value, or `null` for a null: what `jsonb_agg` collects of one that may be null.
     OrNull,
+    /// `jsonb_array_elements(document)`: the values of an array.
+    Elements,
+    /// `jsonb_array_elements_text(document)`: the same as texts.
+    ElementTexts,
+    /// `jsonb_object_keys(document)`: the keys of an object.
+    Keys,
+    /// `jsonb_each(document)`: a record of the `key` and the `value` of each field of an object.
+    Fields,
+    /// `jsonb_each_text(document)`: the same, with the value as a text.
+    FieldTexts,
+    /// `jsonb_to_record(document)`: the object that a document is, by itself.
+    Record,
+    /// `jsonb_to_recordset(document)`: the objects of an array.
+    Records,
+    /// The text of a field, or a list of those of an array, and of the arrays in it: what
+    /// `jsonb_to_record` reads for a column that is an array.
+    FieldEntries,
 }
 
 /// Each function with its names, the first of which it is called by. `json` is a synonym of
@@ -105,10 +122,36 @@ const NAMES: &[(JsonFunction, &[&str])] = &[
         JsonFunction::BuildArray,
         &["jsonb_build_array", "json_build_array"],
     ),
-    (JsonFunction::ToJson, &["to_jsonb", "to_json"]),
+    (
+        JsonFunction::ToJson,
+        &["to_jsonb", "to_json", "row_to_json"],
+    ),
     (JsonFunction::Aggregated, &["jsonb_agg_finalfn"]),
     (JsonFunction::AggregatedPairs, &["jsonb_object_agg_finalfn"]),
     (JsonFunction::OrNull, &["jsonb_agg_transfn"]),
+    (
+        JsonFunction::Elements,
+        &["jsonb_array_elements", "json_array_elements"],
+    ),
+    (
+        JsonFunction::ElementTexts,
+        &["jsonb_array_elements_text", "json_array_elements_text"],
+    ),
+    (
+        JsonFunction::Keys,
+        &["jsonb_object_keys", "json_object_keys"],
+    ),
+    (JsonFunction::Fields, &["jsonb_each", "json_each"]),
+    (
+        JsonFunction::FieldTexts,
+        &["jsonb_each_text", "json_each_text"],
+    ),
+    (JsonFunction::Record, &["jsonb_to_record", "json_to_record"]),
+    (
+        JsonFunction::Records,
+        &["jsonb_to_recordset", "json_to_recordset"],
+    ),
+    (JsonFunction::FieldEntries, &["jsonb_populate_record_field"]),
 ];
 
 /// What a [`JsonFunction`] gives, but for NULL.
@@ -126,6 +169,18 @@ pub enum JsonResult {
     Truth,
     /// A count, in 32 bits.
     Count,
+    /// A list of documents.
+    Documents,
+    /// A list of texts.
+    Texts,
+    /// A list of records of the `key` and the `value` of a field, which is a document.
+    Fields,
+    /// The same, where the value is a text.
+    FieldTexts,
+    /// A list of documents, each an object whose fields are the columns of a row.
+    Records,
+    /// A text, or a list of what is one of these.
+    Entries,
 }
 
 impl JsonFunction {
@@ -170,6 +225,12 @@ impl JsonFunction {
             | Self::Aggregated
             | Self::AggregatedPairs
             | Self::OrNull => JsonResult::Document,
+            Self::Elements => JsonResult::Documents,
+            Self::ElementTexts | Self::Keys => JsonResult::Texts,
+            Self::Fields => JsonResult::Fields,
+            Self::FieldTexts => JsonResult::FieldTexts,
+            Self::Record | Self::Records => JsonResult::Records,
+            Self::FieldEntries => JsonResult::Entries,
         }
     }
 }
