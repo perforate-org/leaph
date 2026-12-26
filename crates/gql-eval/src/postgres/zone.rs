@@ -26,6 +26,9 @@ const CYCLE: i64 = 146_097 * DAY;
 /// Seconds since 1970, in the years 9000 and -7500, between which rules are looked up.
 const LATEST: i64 = 221_845_392_000;
 const EARLIEST: i64 = -300_000_000_000;
+/// Seconds since 1970, in 2040: a zone whose clocks are still changed then is one where they are
+/// changed each year.
+const SETTLED: i64 = 2_208_988_800;
 
 /// The zones of the IANA database.
 static KNOWN: OnceLock<TimeZoneDatabase> = OnceLock::new();
@@ -108,12 +111,15 @@ impl Zone {
         }
     }
 
-    /// The seconds that its clocks are always ahead.
-    const fn always(&self) -> Option<i64> {
-        match self {
-            Self::Fixed(ahead) => Some(*ahead),
-            Self::Ruled(_) | Self::Called(..) => None,
-        }
+    /// The seconds that its clocks are ahead on any day from now on, if no rule changes them.
+    fn always(&self) -> Option<i64> {
+        let rules = match self {
+            Self::Fixed(ahead) => return Some(*ahead),
+            Self::Ruled(rules) | Self::Called(rules, _) => rules,
+        };
+        let settled = Timestamp::from_second(SETTLED).ok()?;
+        let changes = rules.following(settled).next().is_some();
+        (!changes).then(|| i64::from(rules.to_offset(settled).seconds()))
     }
 }
 
@@ -145,7 +151,7 @@ fn looked_up(seconds: i64) -> Option<Timestamp> {
 pub(super) fn converted(zone: &Value, when: &Value) -> Result<Value, ExprEvaluationError> {
     let zone = Zone::of(zone)?;
     if let Value::Time(_) | Value::LocalTime(_) | Value::ZonedTime(..) = when {
-        // Of others, the day that it is asked on would tell.
+        // Where clocks are changed each year, the day that it is asked on would tell.
         let ahead = zone.always().ok_or(INVALID)?;
         let ahead = i32::try_from(ahead).map_err(|_| OVERFLOW)?;
         let clock = Clock::of(when).and_then(|clock| clock.told(ahead));
@@ -454,6 +460,21 @@ mod tests {
                 Ok(Value::ZonedTime(hour(shown), 9 * 3_600)),
                 "{when:?}"
             );
+        }
+        for (zone, shown, ahead) in [("+09", 3, -9), ("<XYZ>-9", 21, 9), ("UTC", 12, 0)] {
+            let there = converted(&text(zone), &Value::LocalTime(hour(12)));
+            assert_eq!(
+                there,
+                Ok(Value::ZonedTime(hour(shown), ahead * 3_600)),
+                "{zone}"
+            );
+        }
+        #[cfg(feature = "zones")]
+        for zone in ["Asia/Tokyo", "MSK"] {
+            let there = converted(&text(zone), &Value::LocalTime(hour(12)));
+            let ahead = if zone == "MSK" { 3 } else { 9 };
+            let shown = Value::ZonedTime(hour(12 + ahead), i32::try_from(ahead).unwrap() * 3_600);
+            assert_eq!(there, Ok(shown), "{zone}");
         }
         let rule = text("EST5EDT,M3.2.0,M11.1.0");
         assert_eq!(converted(&rule, &Value::Time(0)), Err(INVALID));
