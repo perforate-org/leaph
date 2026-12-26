@@ -96,8 +96,13 @@ fn scalar_word(scalar: &ValueType) -> &'static str {
         "bool"
     } else if matches!(scalar, ValueType::ZonedDateTime { .. }) {
         "timestamptz"
-    } else if matches!(scalar, ValueType::Timestamp) {
+    } else if matches!(
+        scalar,
+        ValueType::Timestamp | ValueType::LocalDateTime { .. }
+    ) {
         "timestamp"
+    } else if matches!(scalar, ValueType::ZonedTime { .. }) {
+        "timetz"
     } else if matches!(scalar, ValueType::Duration) {
         "interval"
     } else {
@@ -208,6 +213,15 @@ fn a_function_says_what_it_gives() {
             "date_trunc('day', born::timestamp - born::timestamp)",
             "interval",
         ),
+        ("date_trunc('month', born, 'UTC')", "timestamptz"),
+        ("date_trunc('month', born::timestamp, 'UTC')", "timestamptz"),
+        ("born AT TIME ZONE 'UTC'", "timestamp"),
+        ("born::timestamp AT TIME ZONE 'UTC'", "timestamptz"),
+        ("localtimestamp AT TIME ZONE 'UTC'", "timestamptz"),
+        ("now() AT TIME ZONE 'UTC' AT TIME ZONE 'UTC'", "timestamptz"),
+        ("'2024-07-01' AT TIME ZONE 'UTC'", "timestamp"),
+        ("'12:00'::time AT TIME ZONE 'UTC'", "timetz"),
+        ("timezone('UTC', now())", "timestamp"),
         ("date_part('year', born)", "float8"),
         ("extract(year from born)", "numeric"),
         ("to_char(age, '9')", "text"),

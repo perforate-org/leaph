@@ -38,6 +38,11 @@ const fn length(field: TimeField) -> Option<i64> {
     })
 }
 
+/// Whether `field` is a part of a day.
+pub(super) fn is_below_day(field: TimeField) -> bool {
+    length(field).is_some() && field != TimeField::Day
+}
+
 /// The months of `field`, if it is one or more of them.
 const fn months(field: TimeField) -> Option<i32> {
     Some(match field {
@@ -104,8 +109,7 @@ pub(super) fn part(field: TimeField, when: &Value) -> Result<Value, ExprEvaluati
 
 /// The `field` of `when`. A date has none of a time of day.
 pub(super) fn extract(field: TimeField, when: &Value) -> Result<Value, ExprEvaluationError> {
-    let is_of_day = length(field).is_some() && field != TimeField::Day;
-    if is_of_day && matches!(when, Value::Date(_)) {
+    if is_below_day(field) && matches!(when, Value::Date(_)) {
         return Err(INVALID);
     }
     of(field, when).map(Value::Decimal)

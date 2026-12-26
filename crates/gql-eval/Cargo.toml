@@ -11,6 +11,7 @@ rust-version.workspace = true
 [dependencies]
 base64.workspace = true
 half.workspace = true
+jiff.workspace = true
 leaph-decimal.workspace = true
 leaph-gql = { workspace = true, features = ["cmp", "join_hash", "i256", "u256", "f16", "decimal"] }
 regex-lite.workspace = true
@@ -21,6 +22,9 @@ default = ["f128", "f256"]
 # `f128` needs a nightly compiler.
 f128 = ["leaph-gql/f128"]
 f256 = ["leaph-gql/f256"]
+# The rules of the zones of the IANA database, about 200 KB: without them, `AT TIME ZONE` knows
+# only offsets and abbreviations.
+zones = ["jiff/tzdb-bundle-always"]
 # String predicates (`STARTS WITH`, `LIKE`, ...), which only the Cypher and SQL dialects write.
 cypher = ["leaph-gql/cypher", "leaph-gql-planner/cypher"]
 

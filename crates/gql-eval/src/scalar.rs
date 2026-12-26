@@ -53,6 +53,8 @@ pub enum ExprEvaluationError {
     UnsupportedNumericConversion,
     /// A query in the place of a value that gives more than one row.
     MoreThanOne,
+    /// Nothing is known of a time zone by that name.
+    UnknownTimeZone,
 }
 
 impl fmt::Display for ExprEvaluationError {
@@ -66,6 +68,7 @@ impl fmt::Display for ExprEvaluationError {
             Self::IncomparableValues => "incomparable values",
             Self::UnsupportedNumericConversion => "unsupported numeric conversion",
             Self::MoreThanOne => "more than one row returned by a subquery used as an expression",
+            Self::UnknownTimeZone => "time zone not recognized",
         })
     }
 }

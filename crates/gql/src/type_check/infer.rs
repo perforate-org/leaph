@@ -745,13 +745,40 @@ fn infer_rounded(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
 /// with a zone.
 fn infer_beginning(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     let when = args.get(1).map(|when| strip_nonnull(infer_expr(env, when)));
+    let zoned = Type::Scalar(ValueType::ZonedDateTime {
+        keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+    });
     match when {
-        Some(Type::Scalar(ValueType::Date)) => Type::Scalar(ValueType::ZonedDateTime {
-            keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
-        }),
+        // In a zone, it is a moment.
+        Some(_) if args.len() > 2 => zoned,
+        Some(Type::Scalar(ValueType::Date)) => zoned,
         Some(when) => when,
         None => Type::Unknown,
     }
+}
+
+/// The type of what the second of `args` is `AT TIME ZONE`: it has a zone if it had none.
+fn infer_converted(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
+    let when = args.get(1).map(|when| strip_nonnull(infer_expr(env, when)));
+    let Some(Type::Scalar(when)) = when else {
+        return Type::Unknown;
+    };
+    Type::Scalar(match when {
+        ValueType::Date | ValueType::DateTime | ValueType::ZonedDateTime { .. } => {
+            ValueType::LocalDateTime {
+                keyword: Keyword::new("TIMESTAMP WITHOUT TIME ZONE"),
+            }
+        }
+        ValueType::LocalDateTime { .. } | ValueType::Timestamp => ValueType::ZonedDateTime {
+            keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+        },
+        ValueType::Time | ValueType::LocalTime { .. } | ValueType::ZonedTime { .. } => {
+            ValueType::ZonedTime {
+                keyword: Keyword::new("TIME WITH TIME ZONE"),
+            }
+        }
+        _ => return Type::Unknown,
+    })
 }
 
 /// The type of each of the steps from the first of `args` to the second.
@@ -885,6 +912,7 @@ fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &[Expr]) -> 
         PostgresResult::Rounded => infer_rounded(env, args),
         PostgresResult::Common => make_union(args.iter().map(|arg| infer_expr(env, arg)).collect()),
         PostgresResult::Beginning => infer_beginning(env, args),
+        PostgresResult::Converted => infer_converted(env, args),
         PostgresResult::Field => Type::Scalar(decimal_vt(digits_of_field(env, args))),
         PostgresResult::Quotient => infer_quotient(env, args),
         PostgresResult::Object => object(),

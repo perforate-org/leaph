@@ -353,6 +353,24 @@ const CALLS: &[(&str, &str)] = &[
         "date_trunc('month', now())",
         "timestamp_trunc('month', NOW)",
     ),
+    (
+        "date_trunc('month', now(), 'UTC')",
+        "timestamp_trunc('month', NOW, 'UTC')",
+    ),
+    ("now() AT TIME ZONE 'UTC'", "timestamp_zone('UTC', NOW)"),
+    ("timezone('UTC', now())", "timestamp_zone('UTC', NOW)"),
+    (
+        "name || 'a' < 'b' AND now() AT TIME ZONE name IS NULL",
+        "p.name || 'a' < 'b' AND timestamp_zone(p.name, NOW) IS NULL",
+    ),
+    (
+        "now() at time zone 'a' at time zone name",
+        "timestamp_zone(p.name, timestamp_zone('a', NOW))",
+    ),
+    (
+        "'2024-07-01' AT TIME ZONE 'UTC'",
+        "timestamp_zone('UTC', CAST('2024-07-01 00:00:00' AS TIMESTAMP WITH TIME ZONE))",
+    ),
     ("greatest(age, '5')", "greatest(p.age, CAST('5' AS INT64))"),
     ("coalesce(age, '5')", "coalesce(p.age, CAST('5' AS INT64))"),
     ("concat(name, age)", "text_concat(p.name, p.age)"),
