@@ -59,8 +59,7 @@ fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
     if table.is_edge() {
         #[cfg(feature = "cypher")]
         if let Some(conflict) = &insert.conflict {
-            // No property of an edge is unique.
-            return Err(SqlError::unsupported(Construct::Clause, conflict.at));
+            upsert::never(&table, conflict)?;
         }
         return edge_insert(insert, table, nest, rows);
     }
@@ -131,15 +130,8 @@ fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
 
 /// The names `columns` are written by, as SQL names them.
 fn column_names(columns: &[Written]) -> Vec<String> {
-    columns
-        .iter()
-        .map(|column| match column {
-            Written::Id => String::from("_id"),
-            Written::Src => String::from("src"),
-            Written::Dst => String::from("dst"),
-            Written::Property(property) => property.clone(),
-        })
-        .collect()
+    let names = columns.iter().map(Written::name);
+    names.map(str::to_owned).collect()
 }
 
 /// The statements of `INSERT INTO edge_label [(columns)] VALUES (…), …`: without a column list,

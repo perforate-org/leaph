@@ -1867,6 +1867,26 @@ fn a_row_that_may_be_there_is_gone_by_a_unique_column() {
 
 #[cfg(feature = "cypher")]
 #[test]
+fn a_new_edge_never_conflicts() {
+    let plan = |rest: &str| {
+        let edge = "INSERT INTO lives_in (src, dst) VALUES ('Ann', 'Oslo')";
+        leaph_sql::plan(&format!("{edge} {rest}"), &Places, None)
+    };
+    let told = |rest| explain_plan(&plan(rest).unwrap());
+    assert_eq!(told("ON CONFLICT DO NOTHING"), told(""));
+    for key in ["src, dst", "since"] {
+        for action in ["NOTHING", "UPDATE SET since = 1"] {
+            let err = plan(&format!("ON CONFLICT ({key}) DO {action}")).unwrap_err();
+            let why = format!("no unique constraint on ({key}) of lives_in");
+            assert!(err.to_string().contains(&why), "{err}");
+        }
+    }
+    let err = plan("ON CONFLICT DO UPDATE SET since = 1").unwrap_err();
+    assert!(matches!(err, SqlError::Unsupported { .. }), "{err}");
+}
+
+#[cfg(feature = "cypher")]
+#[test]
 fn conflicts_that_no_column_tells_of_are_refused() {
     let refused = |sql: &str| leaph_sql::plan(sql, &People, None).unwrap_err();
     let insert = "INSERT INTO person (name, age) VALUES ('Ann', 1) ON CONFLICT";
@@ -1889,9 +1909,6 @@ fn conflicts_that_no_column_tells_of_are_refused() {
         let err = refused(sql);
         assert!(matches!(err, SqlError::Unsupported { .. }), "{sql}: {err}");
     }
-    let edge = "INSERT INTO lives_in (src, dst) VALUES ('Ann', 'Oslo') ON CONFLICT DO NOTHING";
-    let err = leaph_sql::plan(edge, &Places, None).unwrap_err();
-    assert!(matches!(err, SqlError::Unsupported { .. }), "{err}");
     for (rest, why) in [
         (
             "(age) DO NOTHING",

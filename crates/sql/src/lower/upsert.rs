@@ -87,6 +87,26 @@ pub(super) fn upsert(
     Ok(bound.into_iter().chain([insert]).collect())
 }
 
+/// Nothing, if `conflict` may be left out of an `INSERT` of rows of `table`, whose columns are
+/// never unique, so that no row is there already.
+pub(super) fn never(table: &Table, conflict: &sql::OnConflict) -> Result<(), SqlError> {
+    let Some(key) = &conflict.key else {
+        return match conflict.action {
+            sql::ConflictAction::Nothing => Ok(()),
+            sql::ConflictAction::Update { .. } => {
+                Err(SqlError::unsupported(Construct::Clause, conflict.at))
+            }
+        };
+    };
+    let columns = key
+        .iter()
+        .map(|name| Ok(table.written(name)?.name().to_owned()));
+    Err(SqlError::NotUnique {
+        table: table.name().to_owned(),
+        columns: columns.collect::<Result<_, SqlError>>()?,
+    })
+}
+
 /// The value that each of `names` has in any of `rows`, and the statement that binds the rows if
 /// they are several; a name that is left to its default has none. `None` if some of the rows leave
 /// it to that and others do not.
