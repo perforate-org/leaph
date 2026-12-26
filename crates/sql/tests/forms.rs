@@ -175,52 +175,78 @@ fn functions_give_rows() {
         "SELECT * FROM upper('a')",
         "FOR __d0 IN [upper('a')] RETURN __d0 AS upper",
     );
-    for (sql, gql) in [
-        ("length(name)", "char_length(p.name)"),
-        ("char_length(name)", "char_length(p.name)"),
-        ("octet_length(name)", "octet_length(p.name)"),
-        ("trim(name)", "btrim(p.name)"),
-        ("btrim(name)", "btrim(p.name)"),
-        ("ltrim(name)", "ltrim(p.name)"),
-        ("rtrim(name)", "rtrim(p.name)"),
-        ("trim(name, 'x')", "btrim(p.name, 'x')"),
-        ("trim(both from name)", "btrim(p.name)"),
-        ("trim(from name)", "btrim(p.name)"),
-        ("trim(both name)", "btrim(p.name)"),
-        ("trim('x' from name)", "btrim(p.name, 'x')"),
-        ("trim(leading 'x' from name)", "ltrim(p.name, 'x')"),
-        ("trim(trailing 'x' from name)", "rtrim(p.name, 'x')"),
-        ("rtrim(name, 'x')", "rtrim(p.name, 'x')"),
-        ("left(name, 2)", "text_left(p.name, 2)"),
-        ("right(name, 2)", "text_right(p.name, 2)"),
-        ("substring(name, 2)", "text_substr(p.name, 2)"),
-        ("substring(name, 2, 3)", "text_substr(p.name, 2, 3)"),
-        ("substring(name from 2)", "text_substr(p.name, 2)"),
-        ("substring(name from 2 for 3)", "text_substr(p.name, 2, 3)"),
-        ("substring(name for 3 from 2)", "text_substr(p.name, 2, 3)"),
-        ("substring(name for 3)", "text_substr(p.name, 1, 3)"),
-        ("substr(name, 2)", "text_substr(p.name, 2)"),
-        (
-            "position('a' || 'b' in name)",
-            "textpos(p.name, 'a' || 'b')",
-        ),
-        ("strpos(name, 'a')", "textpos(p.name, 'a')"),
-        ("replace(name, 'a', 'b')", "replace_text(p.name, 'a', 'b')"),
-        ("round(age)", "numeric_round(p.age)"),
-        ("round(age, 2)", "numeric_round(p.age, 2)"),
-        ("extract(year from now())", "extract_timestamp('year', NOW)"),
-        (
-            "extract('year' from now())",
-            "extract_timestamp('year', NOW)",
-        ),
-        (
-            "date_trunc('month', now())",
-            "timestamp_trunc('month', NOW)",
-        ),
-        ("greatest(age, '5')", "greatest(p.age, CAST('5' AS INT64))"),
-        ("coalesce(age, '5')", "coalesce(p.age, CAST('5' AS INT64))"),
-        ("concat(name, age)", "text_concat(p.name, p.age)"),
-    ] {
+    unsupported("SELECT * FROM max(1)", Construct::Function);
+    unsupported("SELECT * FROM nothing(1)", Construct::Function);
+}
+
+/// Calls of functions, and what they are in GQL.
+const CALLS: &[(&str, &str)] = &[
+    ("length(name)", "char_length(p.name)"),
+    ("char_length(name)", "char_length(p.name)"),
+    ("octet_length(name)", "octet_length(p.name)"),
+    ("trim(name)", "btrim(p.name)"),
+    ("btrim(name)", "btrim(p.name)"),
+    ("ltrim(name)", "ltrim(p.name)"),
+    ("rtrim(name)", "rtrim(p.name)"),
+    ("trim(name, 'x')", "btrim(p.name, 'x')"),
+    ("trim(both from name)", "btrim(p.name)"),
+    ("trim(from name)", "btrim(p.name)"),
+    ("trim(both name)", "btrim(p.name)"),
+    ("trim('x' from name)", "btrim(p.name, 'x')"),
+    ("trim(leading 'x' from name)", "ltrim(p.name, 'x')"),
+    ("trim(trailing 'x' from name)", "rtrim(p.name, 'x')"),
+    ("rtrim(name, 'x')", "rtrim(p.name, 'x')"),
+    ("left(name, 2)", "text_left(p.name, 2)"),
+    ("right(name, 2)", "text_right(p.name, 2)"),
+    ("substring(name, 2)", "text_substr(p.name, 2)"),
+    ("substring(name, 2, 3)", "text_substr(p.name, 2, 3)"),
+    ("substring(name from 2)", "text_substr(p.name, 2)"),
+    ("substring(name from 2 for 3)", "text_substr(p.name, 2, 3)"),
+    ("substring(name for 3 from 2)", "text_substr(p.name, 2, 3)"),
+    ("substring(name for 3)", "text_substr(p.name, 1, 3)"),
+    ("substr(name, 2)", "text_substr(p.name, 2)"),
+    (
+        "position('a' || 'b' in name)",
+        "textpos(p.name, 'a' || 'b')",
+    ),
+    ("strpos(name, 'a')", "textpos(p.name, 'a')"),
+    ("replace(name, 'a', 'b')", "replace_text(p.name, 'a', 'b')"),
+    ("round(age)", "numeric_round(p.age)"),
+    ("round(age, 2)", "numeric_round(p.age, 2)"),
+    ("extract(year from now())", "extract_timestamp('year', NOW)"),
+    (
+        "extract('year' from now())",
+        "extract_timestamp('year', NOW)",
+    ),
+    (
+        "date_trunc('month', now())",
+        "timestamp_trunc('month', NOW)",
+    ),
+    ("greatest(age, '5')", "greatest(p.age, CAST('5' AS INT64))"),
+    ("coalesce(age, '5')", "coalesce(p.age, CAST('5' AS INT64))"),
+    ("concat(name, age)", "text_concat(p.name, p.age)"),
+    (
+        "overlay(name placing 'x' from 2)",
+        "text_overlay(p.name, 'x', 2)",
+    ),
+    (
+        "overlay(name placing 'x' from 2 for 3)",
+        "text_overlay(p.name, 'x', 2, 3)",
+    ),
+    ("overlay(name, 'x', 2)", "text_overlay(p.name, 'x', 2)"),
+    ("age(now(), now())", "timestamp_age(NOW, NOW)"),
+    (
+        "age(now())",
+        "timestamp_age(CAST(CURRENT_DATE AS DATE), NOW)",
+    ),
+    ("to_hex(5)", "to_hex(CAST(5 AS INT32))"),
+    ("to_hex(age)", "to_hex(CAST(p.age AS INT64))"),
+    ("to_char(age, '9')", "text_shaped(p.age, '9')"),
+];
+
+#[test]
+fn functions_are_called() {
+    for (sql, gql) in CALLS {
         let gql = gql.replace("NOW", "CAST(CURRENT_TIMESTAMP AS TIMESTAMP WITH TIME ZONE)");
         same(
             &format!("SELECT {sql} AS n FROM person p"),
@@ -248,6 +274,8 @@ fn functions_give_rows() {
         "extract(year, now())",
         "extract(5 from now())",
         "position('a', name)",
+        "overlay(name from 2)",
+        "overlay(name placing 'x')",
         "substring(name from 1, 2)",
         "trim(leading 'x' name)",
     ] {
@@ -257,8 +285,6 @@ fn functions_give_rows() {
             "{called}: {error}"
         );
     }
-    unsupported("SELECT * FROM max(1)", Construct::Function);
-    unsupported("SELECT * FROM nothing(1)", Construct::Function);
 }
 
 #[test]
@@ -357,6 +383,33 @@ fn a_join_reads_a_subquery() {
     let sql = "SELECT 1 FROM person a LEFT JOIN person b \
                ON a.age = (SELECT max(age) FROM person WHERE name = b.name)";
     assert!(matches!(refused(sql), SqlError::NoTable { .. }));
+}
+
+#[test]
+fn an_array_is_put_together_with_entries_and_others() {
+    for (sql, gql) in [
+        ("tags || name", "array_append(p.tags, p.name)"),
+        ("name || tags", "array_prepend(p.name, p.tags)"),
+        ("tags || tags", "array_cat(p.tags, p.tags)"),
+        ("tags || NULL", "array_cat(p.tags, NULL)"),
+        ("NULL || (tags)", "array_cat(NULL, (p.tags))"),
+        ("ARRAY[age] || age", "array_append([p.age], p.age)"),
+        ("array_append(tags, 'x')", "array_append(p.tags, 'x')"),
+        (
+            "array_position(ARRAY[age], '5')",
+            "array_position([p.age], CAST('5' AS INT64))",
+        ),
+        (
+            "array_remove(ARRAY[age], '5')",
+            "array_remove([p.age], CAST('5' AS INT64))",
+        ),
+        ("cardinality(tags)", "array_cardinality(p.tags)"),
+    ] {
+        same(
+            &format!("SELECT {sql} AS n FROM person p"),
+            &format!("MATCH (p:person) RETURN {gql} AS n"),
+        );
+    }
 }
 
 #[test]

@@ -96,6 +96,8 @@ fn scalar_word(scalar: &ValueType) -> &'static str {
         "bool"
     } else if matches!(scalar, ValueType::ZonedDateTime { .. }) {
         "timestamptz"
+    } else if matches!(scalar, ValueType::Timestamp) {
+        "timestamp"
     } else if matches!(scalar, ValueType::Duration) {
         "interval"
     } else {
@@ -205,6 +207,25 @@ fn a_function_says_what_it_gives() {
         ("date_trunc('day', born - born)", "interval"),
         ("date_part('year', born)", "float8"),
         ("extract(year from born)", "numeric"),
+        ("to_char(age, '9')", "text"),
+        ("to_date(name, 'YYYY')", "date"),
+        ("to_timestamp(age)", "timestamptz"),
+        ("make_date(1, 2, 3)", "date"),
+        ("make_timestamp(1, 2, 3, 4, 5, 6)", "timestamp"),
+        ("age(born)", "interval"),
+        ("regexp_match(name, 'a')", "text[]"),
+        ("string_to_array(name, ',') || 'a'", "text[]"),
+        ("ARRAY[1, 2]", "int4[]"),
+        ("ARRAY[1, 2147483648]", "int8[]"),
+        ("ARRAY['a'] || 'b'", "text[]"),
+        ("ARRAY['a'] || '{b}'", "text[]"),
+        ("ARRAY[1] || 2", "int4[]"),
+        ("array_append(ARRAY[1], 2)", "int4[]"),
+        ("array_replace(tags, 'a', 'b')", "text[]"),
+        ("array_position(tags, 'a')", "int4"),
+        ("array_agg(name)", "text[]"),
+        ("array_agg(age) || 1", "int8[]"),
+        ("array_positions(tags, 'a')", "int4[]"),
     ] {
         let sql = format!("SELECT {called} AS a FROM person");
         takes(&sql, &format!("; a {expected}"));

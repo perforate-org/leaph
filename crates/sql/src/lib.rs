@@ -393,9 +393,14 @@ fn column_type(inferred: Type, said: Option<ValueType>) -> Type {
         Type::Scalar(ValueType::Int64 { .. }) if is_integer_vt(&said) => {
             Type::from_value_type(&said)
         }
+        Type::TypedList(entry) => {
+            let ValueType::List { element_type, .. } = said else {
+                return Type::TypedList(entry);
+            };
+            Type::TypedList(Box::new(column_type(*entry, Some(*element_type))))
+        }
         inferred @ (Type::Scalar(_)
         | Type::Union(_)
-        | Type::TypedList(_)
         | Type::Never
         | Type::Node(_)
         | Type::Edge(_)

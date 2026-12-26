@@ -126,7 +126,7 @@ impl Scope<'_> {
 
     /// The type of the integer that `sql` gives, if it gives one: as wide as the widest that it is
     /// made of.
-    fn width(self, sql: &sql::Expr) -> Option<ValueType> {
+    pub(super) fn width(self, sql: &sql::Expr) -> Option<ValueType> {
         #[expect(
             clippy::wildcard_enum_match_arm,
             reason = "what else is computed says what it is by its type"
@@ -169,7 +169,10 @@ impl Scope<'_> {
     }
 
     /// The widest integer that any of `all` gives, if each gives one or NULL.
-    fn widest<'a>(self, all: impl IntoIterator<Item = &'a sql::Expr>) -> Option<ValueType> {
+    pub(super) fn widest<'a>(
+        self,
+        all: impl IntoIterator<Item = &'a sql::Expr>,
+    ) -> Option<ValueType> {
         let all = all.into_iter();
         let mut all = all.filter(|one| !matches!(one.kind, sql::ExprKind::Literal(Value::Null)));
         let first = self.width(all.next()?)?;

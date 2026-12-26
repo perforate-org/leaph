@@ -94,6 +94,16 @@ impl Moment {
         Some(Value::ZonedDateTime(utc, self.nanos, self.offset))
     }
 
+    /// The moment when a clock `offset` seconds ahead of UTC shows what this one does, on a clock
+    /// of UTC.
+    pub(crate) fn told_ahead(self, offset: i64) -> Option<Self> {
+        Some(Self {
+            local: self.utc()?.checked_sub(offset)?,
+            offset: 0,
+            ..self
+        })
+    }
+
     fn utc(self) -> Option<i64> {
         self.local.checked_sub(i64::from(self.offset))
     }

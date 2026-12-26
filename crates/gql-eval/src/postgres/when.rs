@@ -4,10 +4,11 @@
 use leaph_decimal::Decimal;
 use leaph_gql::Value;
 use leaph_gql::postgres::TimeField;
-use leaph_gql::value::temporal::{days_to_ymd, ymd_to_days};
+use leaph_gql::value::temporal::{days_in_month, days_to_ymd, ymd_to_days};
 
 use super::INVALID;
-use crate::scalar::ExprEvaluationError;
+use crate::json::integer;
+use crate::scalar::{ExprEvaluationError, cast_to_decimal};
 use crate::temporal::{Clock, Moment};
 
 const OVERFLOW: ExprEvaluationError = ExprEvaluationError::NumericOverflow;
@@ -90,7 +91,7 @@ fn first_of(months: i32, days: i32) -> Option<i32> {
 }
 
 /// From 1, a Monday, to 7.
-const fn iso_day_of_week(days: i32) -> i32 {
+pub(super) const fn iso_day_of_week(days: i32) -> i32 {
     // The first day of 1970 was a Thursday.
     (days.rem_euclid(7) + 3) % 7 + 1
 }
@@ -193,6 +194,98 @@ fn of_moment(field: TimeField, (days, nanos): (i32, u64), when: &Value) -> Optio
         }
         field => return of_day(field, nanos),
     }))
+}
+
+/// The day that `parts`, a year, a month and a day, are. A year before the first is below zero.
+fn day_of(parts: [&Value; 3]) -> Result<i32, ExprEvaluationError> {
+    let [year, month, day] = parts.map(|part| integer(part).ok_or(INVALID));
+    let (year, month, day) = (year?, month?, day?);
+    let year = if year < 0 { year + 1 } else { year };
+    let day = i32::try_from(year)
+        .ok()
+        .zip(u32::try_from(month).ok().zip(u32::try_from(day).ok()))
+        .and_then(|(year, (month, day))| ymd_to_days(year, month, day));
+    // There is no year 0.
+    day.filter(|_| integer(parts[0]) != Some(0)).ok_or(INVALID)
+}
+
+pub(super) fn date(parts: [&Value; 3]) -> Result<Value, ExprEvaluationError> {
+    day_of(parts).map(Value::Date)
+}
+
+/// The moment of a day and of an hour, a minute and a second, which may have a fraction.
+pub(super) fn moment(
+    day: [&Value; 3],
+    [hour, minute]: [&Value; 2],
+    second: &Value,
+) -> Result<Value, ExprEvaluationError> {
+    let days = day_of(day)?;
+    let part = |part: &Value, most: i64| integer(part).filter(|part| (0..most).contains(part));
+    let (hour, minute) = part(hour, 24).zip(part(minute, 60)).ok_or(INVALID)?;
+    let nanos = nanos_of(second)?;
+    let nanos = u64::try_from(nanos)
+        .ok()
+        .filter(|nanos| *nanos < NANOS_PER_MINUTE);
+    let of_day = u64::try_from(hour * HOUR + minute * MINUTE).map_err(|_| INVALID)?;
+    let moment = Moment::at((days, of_day + nanos.ok_or(INVALID)?)).ok_or(OVERFLOW)?;
+    Ok(moment.local())
+}
+
+const NANOS_PER_MINUTE: u64 = 60_000_000_000;
+
+/// The nanoseconds of so many `seconds`, down to a microsecond.
+fn nanos_of(seconds: &Value) -> Result<i64, ExprEvaluationError> {
+    if !seconds.is_numeric() {
+        return Err(INVALID);
+    }
+    let micros = Decimal::new(1_000_000, 0).ok_or(OVERFLOW)?;
+    let micros = cast_to_decimal(seconds)?
+        .checked_mul(micros)
+        .map_err(|_| OVERFLOW)?;
+    let nanos = micros
+        .round(0)
+        .mantissa()
+        .checked_mul(1_000)
+        .ok_or(OVERFLOW)?;
+    i64::try_from(nanos).map_err(|_| OVERFLOW)
+}
+
+/// The moment so many `seconds` after 1970 began.
+pub(super) fn since_1970(seconds: &Value) -> Result<Value, ExprEvaluationError> {
+    let nanos = nanos_of(seconds)?;
+    let days = i32::try_from(nanos.div_euclid(DAY)).map_err(|_| OVERFLOW)?;
+    let of_day = u64::try_from(nanos.rem_euclid(DAY)).map_err(|_| OVERFLOW)?;
+    Moment::at((days, of_day))
+        .and_then(Moment::zoned)
+        .ok_or(OVERFLOW)
+}
+
+/// The time from `start` to `end`: the whole months between, and then the days and less. It is
+/// below zero where the end is the earlier.
+pub(super) fn age(end: &Value, start: &Value) -> Result<Value, ExprEvaluationError> {
+    let civil = |when: &Value| Moment::of(when).ok_or(INVALID)?.civil().ok_or(OVERFLOW);
+    let (end, start) = (civil(end)?, civil(start)?);
+    let (earlier, later) = (end.min(start), end.max(start));
+    let ((year, month, day), (to_year, to_month, to_day)) =
+        (days_to_ymd(earlier.0), days_to_ymd(later.0));
+    let mut months =
+        (i64::from(to_year) - i64::from(year)) * 12 + i64::from(to_month) - i64::from(month);
+    let mut days = i64::from(to_day) - i64::from(day);
+    let clock = |nanos: u64| i64::try_from(nanos).map_err(|_| OVERFLOW);
+    let mut nanos = clock(later.1)? - clock(earlier.1)?;
+    if nanos < 0 {
+        (nanos, days) = (nanos + DAY, days - 1);
+    }
+    if days < 0 {
+        (days, months) = (days + i64::from(days_in_month(year, month)), months - 1);
+    }
+    let months = i32::try_from(months).map_err(|_| OVERFLOW)?;
+    let nanos = days * DAY + nanos;
+    Ok(if end < start {
+        Value::Duration(-months, -nanos)
+    } else {
+        Value::Duration(months, nanos)
+    })
 }
 
 /// `count`, of which the one before 1 is -1.
@@ -306,12 +399,12 @@ mod tests {
         // 01:02:03 on the 15th of March of 44 BC, which is the year -43.
         let ides = Value::LocalDateTime(-63_517_820_277, 0);
         for (field, began) in [
-            ("hour", "-043-03-15T01:00:00"),
-            ("month", "-043-03-01T00:00:00"),
-            ("quarter", "-043-01-01T00:00:00"),
-            ("decade", "-050-01-01T00:00:00"),
-            ("century", "-099-01-01T00:00:00"),
-            ("millennium", "-999-01-01T00:00:00"),
+            ("hour", "-0043-03-15T01:00:00"),
+            ("month", "-0043-03-01T00:00:00"),
+            ("quarter", "-0043-01-01T00:00:00"),
+            ("decade", "-0050-01-01T00:00:00"),
+            ("century", "-0099-01-01T00:00:00"),
+            ("millennium", "-0999-01-01T00:00:00"),
         ] {
             let found = give(PostgresFunction::BeginningOf, field, &ides);
             let Some(Value::LocalDateTime(seconds, nanos)) = found else {
@@ -489,5 +582,60 @@ mod tests {
         );
         assert_eq!(zone(Value::LocalDateTime(0, 0)), None);
         assert_eq!(zone(Value::Int64(0)), None);
+    }
+
+    #[test]
+    fn a_date_and_a_moment_are_made_of_their_parts() {
+        let made = |function, parts: &[i64], second: Option<Value>| {
+            let mut given: Vec<_> = parts.iter().copied().map(Value::Int64).collect();
+            given.extend(second);
+            eval_postgres_function(function, &given)
+        };
+        let day = |spelt: &str| Ok(Value::Date(parse_date(spelt).expect("a date")));
+        assert_eq!(
+            made(PostgresFunction::DateOf, &[2026, 2, 28], None),
+            day("2026-02-28")
+        );
+        assert_eq!(
+            made(PostgresFunction::DateOf, &[-44, 3, 15], None),
+            day("-0043-03-15")
+        );
+        let refused = Err(ExprEvaluationError::InvalidValue);
+        for parts in [[0, 1, 1], [2026, 2, 29], [2026, 13, 1], [2026, 1, -1]] {
+            assert_eq!(
+                made(PostgresFunction::DateOf, &parts, None),
+                refused,
+                "{parts:?}"
+            );
+        }
+        let (seconds, nanos) = parse_local_datetime("2026-02-28 08:15:23.5").expect("a moment");
+        let half = Some(Value::Float64(23.5));
+        let whole = made(PostgresFunction::MomentOf, &[2026, 2, 28, 8, 15], half);
+        assert_eq!(whole, Ok(Value::LocalDateTime(seconds, nanos)));
+        for parts in [
+            [2026, 1, 1, 24, 0, 0],
+            [2026, 1, 1, 0, 60, 0],
+            [2026, 1, 1, 0, 0, 60],
+        ] {
+            assert_eq!(
+                made(PostgresFunction::MomentOf, &parts, None),
+                refused,
+                "{parts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_moment_is_so_many_seconds_after_1970() {
+        for (seconds, whole, nanos) in [
+            (Value::Float64(1_284_352_323.5), 1_284_352_323, 500_000_000),
+            (Value::Int64(0), 0, 0),
+            (Value::Float64(-1.5), -2, 500_000_000),
+        ] {
+            let found = eval_postgres_function(PostgresFunction::MomentRead, &[seconds]);
+            assert_eq!(found, Ok(Value::ZonedDateTime(whole, nanos, 0)));
+        }
+        let text = Value::Text(String::from("x"));
+        assert!(eval_postgres_function(PostgresFunction::MomentRead, &[text]).is_err());
     }
 }

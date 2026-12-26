@@ -6,12 +6,22 @@ use crate::ast::ValueType;
 /// `spelt` as GQL spells a `declared`, a type of dates and times, unless it does already.
 pub(super) fn read(spelt: &str, declared: &ValueType) -> Option<String> {
     let trimmed = spelt.trim();
+    let of_era = trimmed.split_at_checked(trimmed.len().saturating_sub(3));
+    let (trimmed, is_before) = match of_era {
+        Some((date, " BC" | " bc")) => (date, true),
+        _ => (trimmed, false),
+    };
     let (date, time) = match trimmed.split_once(['T', 't', ' ']) {
         Some((date, time)) if !date.contains(':') => (Some(date), Some(time)),
         None if !trimmed.contains(':') => (Some(trimmed), None),
         _ => (None, Some(trimmed)),
     };
     let date = date.map(padded);
+    let date = if is_before {
+        date.map(before_christ)
+    } else {
+        date
+    };
     let midnight = "00:00:00";
     #[expect(
         clippy::wildcard_enum_match_arm,
@@ -39,6 +49,18 @@ fn padded(date: &str) -> String {
     match date.rsplitn(3, '-').collect::<Vec<_>>().as_slice() {
         [day, month, year] => format!("{year}-{month:0>2}-{day:0>2}"),
         _ => date.to_owned(),
+    }
+}
+
+/// `date` of a year that is counted back from the first, which GQL counts from 0.
+fn before_christ(date: String) -> String {
+    let Some((year, day)) = date.split_once('-') else {
+        return date;
+    };
+    match year.parse::<i32>() {
+        Ok(1) => format!("0000-{day}"),
+        Ok(year) if year > 1 => format!("-{:04}-{day}", year.saturating_sub(1)),
+        _ => date,
     }
 }
 
@@ -93,6 +115,13 @@ mod tests {
         for (declared, spelt, whole) in [
             ("DATE", "2026-01-02 03:04:05+09", "2026-01-02"),
             ("DATE", "2026-1-5", "2026-01-05"),
+            ("DATE", "0044-3-15 BC", "-0043-03-15"),
+            ("DATE", "0001-12-31 BC", "0000-12-31"),
+            (
+                "LOCAL DATETIME",
+                "0044-03-15 10:00 bc",
+                "-0043-03-15 10:00:00",
+            ),
             ("DATE", "-0044-3-15", "-0044-03-15"),
             ("LOCAL DATETIME", "2026-1-05 3:04", "2026-01-05 03:04:00"),
             ("LOCAL TIME", "03:04", "03:04:00"),

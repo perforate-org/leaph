@@ -109,6 +109,50 @@ pub enum PostgresFunction {
     PartOf,
     /// `extract(field FROM when)`: a [field](TimeField) of it as an exact number.
     Extract,
+    /// `array_append(array, entry)`
+    Appended,
+    /// `array_prepend(entry, array)`
+    Prepended,
+    /// `array_cat(array, array)`
+    Catenated,
+    /// `array_remove(array, entry)`: without each that is the same.
+    Without,
+    /// `array_replace(array, entry, by)`
+    EntryReplaced,
+    /// `array_position(array, entry)`: the first place that it is at.
+    PlaceOf,
+    /// `array_positions(array, entry)`: each place that it is at.
+    PlacesOf,
+    /// `cardinality(array)`: how many entries there are in all dimensions.
+    Cardinality,
+    /// `to_char(value, template)`: a time, an interval or a number as a template has it.
+    Shaped,
+    /// `to_date(text, template)`
+    DateRead,
+    /// `to_timestamp(text, template)`, or of the seconds since 1970.
+    MomentRead,
+    /// `make_date(year, month, day)`
+    DateOf,
+    /// `make_timestamp(year, month, day, hour, minute, second)`
+    MomentOf,
+    /// `age(end, start)`: the time between in years, months, days and hours.
+    Age,
+    /// `format(template, value, …)`: `%s` is a value, `%I` a name and `%L` a literal.
+    Format,
+    /// `quote_literal(value)`: a text as a statement has it.
+    QuoteLiteral,
+    /// `quote_nullable(value)`: the same, or `NULL`.
+    QuoteNullable,
+    /// `md5(text)`
+    Digest,
+    /// `to_hex(integer)`
+    Hexadecimal,
+    /// `overlay(text, by, first [, count])`
+    Overlaid,
+    /// `regexp_match(text, pattern [, flags])`: what the parentheses of a regular expression find.
+    Match,
+    /// `regexp_split_to_array(text, pattern [, flags])`
+    SplitByMatch,
 }
 
 /// Each function with the name that it is called by. Where another dialect has a function of that
@@ -159,6 +203,28 @@ const FUNCTIONS: &[(PostgresFunction, &str)] = &[
     (PostgresFunction::BeginningOf, "timestamp_trunc"),
     (PostgresFunction::PartOf, "timestamp_part"),
     (PostgresFunction::Extract, "extract_timestamp"),
+    (PostgresFunction::Appended, "array_append"),
+    (PostgresFunction::Prepended, "array_prepend"),
+    (PostgresFunction::Catenated, "array_cat"),
+    (PostgresFunction::Without, "array_remove"),
+    (PostgresFunction::EntryReplaced, "array_replace"),
+    (PostgresFunction::PlaceOf, "array_position"),
+    (PostgresFunction::PlacesOf, "array_positions"),
+    (PostgresFunction::Cardinality, "array_cardinality"),
+    (PostgresFunction::Shaped, "text_shaped"),
+    (PostgresFunction::DateRead, "to_date"),
+    (PostgresFunction::MomentRead, "to_timestamp"),
+    (PostgresFunction::DateOf, "make_date"),
+    (PostgresFunction::MomentOf, "make_timestamp"),
+    (PostgresFunction::Age, "timestamp_age"),
+    (PostgresFunction::Format, "text_format"),
+    (PostgresFunction::QuoteLiteral, "quote_literal"),
+    (PostgresFunction::QuoteNullable, "quote_nullable"),
+    (PostgresFunction::Digest, "md5"),
+    (PostgresFunction::Hexadecimal, "to_hex"),
+    (PostgresFunction::Overlaid, "text_overlay"),
+    (PostgresFunction::Match, "regexp_match"),
+    (PostgresFunction::SplitByMatch, "regexp_split_to_array"),
 ];
 
 /// The names that a statement in SQL has for those that are called by another.
@@ -182,6 +248,11 @@ const IN_SQL: &[(&str, PostgresFunction)] = &[
     ("date_trunc", PostgresFunction::BeginningOf),
     ("date_part", PostgresFunction::PartOf),
     ("extract", PostgresFunction::Extract),
+    ("cardinality", PostgresFunction::Cardinality),
+    ("to_char", PostgresFunction::Shaped),
+    ("age", PostgresFunction::Age),
+    ("format", PostgresFunction::Format),
+    ("overlay", PostgresFunction::Overlaid),
 ];
 
 /// A function that says what the system tables have of something: only the host that keeps the
@@ -385,6 +456,18 @@ pub enum PostgresResult {
     Beginning,
     /// The [field](TimeField) that the first argument names of the second.
     Field,
+    /// Counts or places.
+    Counts,
+    /// An array, as the one that is among the arguments.
+    Array,
+    /// A date.
+    Date,
+    /// A date and time without a zone.
+    Timestamp,
+    /// A date and time with one.
+    Moment,
+    /// An interval.
+    Interval,
     /// What its arguments say and no type tells.
     Any,
 }
@@ -424,7 +507,9 @@ impl PostgresFunction {
             | Self::ArrayUpper
             | Self::ArrayLower
             | Self::Position
-            | Self::LetterNumber => PostgresResult::Count,
+            | Self::LetterNumber
+            | Self::PlaceOf
+            | Self::Cardinality => PostgresResult::Count,
             Self::Series | Self::Subscripts => PostgresResult::Integers,
             Self::Matches | Self::MatchesAnyCase | Self::StartsWith => PostgresResult::Truth,
             Self::BitAnd | Self::BitOr => PostgresResult::Integer,
@@ -449,8 +534,25 @@ impl PostgresFunction {
             | Self::PadRight
             | Self::Capitals
             | Self::Letter
-            | Self::Written => PostgresResult::Text,
-            Self::Split => PostgresResult::Texts,
+            | Self::Written
+            | Self::Shaped
+            | Self::Format
+            | Self::QuoteLiteral
+            | Self::QuoteNullable
+            | Self::Digest
+            | Self::Hexadecimal
+            | Self::Overlaid => PostgresResult::Text,
+            Self::Split | Self::Match | Self::SplitByMatch => PostgresResult::Texts,
+            Self::Appended
+            | Self::Prepended
+            | Self::Catenated
+            | Self::Without
+            | Self::EntryReplaced => PostgresResult::Array,
+            Self::PlacesOf => PostgresResult::Counts,
+            Self::DateRead | Self::DateOf => PostgresResult::Date,
+            Self::MomentRead => PostgresResult::Moment,
+            Self::MomentOf => PostgresResult::Timestamp,
+            Self::Age => PostgresResult::Interval,
             Self::BeginningOf => PostgresResult::Beginning,
             Self::PartOf => PostgresResult::Float,
             Self::Extract => PostgresResult::Field,
@@ -469,8 +571,15 @@ impl PostgresFunction {
             | Self::Reverse
             | Self::Capitals
             | Self::LetterNumber
-            | Self::Letter => count == 1,
-            Self::Round | Self::Truncate | Self::Written => matches!(count, 1 | 2),
+            | Self::Letter
+            | Self::Cardinality
+            | Self::QuoteLiteral
+            | Self::QuoteNullable
+            | Self::Digest
+            | Self::Hexadecimal => count == 1,
+            Self::Round | Self::Truncate | Self::Written | Self::MomentRead => {
+                matches!(count, 1 | 2)
+            }
             Self::Element
             | Self::ArrayLength
             | Self::ArrayUpper
@@ -489,16 +598,32 @@ impl PostgresFunction {
             | Self::Repeat
             | Self::BeginningOf
             | Self::PartOf
-            | Self::Extract => count == 2,
+            | Self::Extract
+            | Self::Appended
+            | Self::Prepended
+            | Self::Catenated
+            | Self::Without
+            | Self::PlaceOf
+            | Self::PlacesOf
+            | Self::Shaped
+            | Self::DateRead
+            | Self::Age => count == 2,
             Self::ArrayToString
             | Self::Series
             | Self::Substring
             | Self::Split
             | Self::PadLeft
-            | Self::PadRight => matches!(count, 2 | 3),
-            Self::Replace | Self::Translate | Self::SplitPart => count == 3,
-            Self::ReplaceMatch => matches!(count, 3 | 4),
-            Self::Greatest | Self::Least | Self::Concat => count > 0,
+            | Self::PadRight
+            | Self::Match
+            | Self::SplitByMatch => matches!(count, 2 | 3),
+            Self::Replace
+            | Self::Translate
+            | Self::SplitPart
+            | Self::EntryReplaced
+            | Self::DateOf => count == 3,
+            Self::MomentOf => count == 6,
+            Self::ReplaceMatch | Self::Overlaid => matches!(count, 3 | 4),
+            Self::Greatest | Self::Least | Self::Concat | Self::Format => count > 0,
             Self::ConcatBetween => count > 1,
         }
     }

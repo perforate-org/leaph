@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use super::interval;
 use crate::Value;
-use crate::value::temporal::{format_date, format_time};
+use crate::value::temporal::{days_to_ymd, format_date, format_time};
 
 /// `value` as PostgreSQL writes it: a truth value is `t`, a timestamp has a space before its time
 /// and one with a zone is told in UTC, down to a microsecond, and an array is in braces.
@@ -27,12 +27,12 @@ pub fn write(value: &Value) -> Option<String> {
             let _written = write!(hex, "{byte:02x}");
             hex
         }),
-        Value::Date(days) => format_date(*days),
+        Value::Date(days) => dated(*days, |date| date),
         Value::Time(nanos) | Value::LocalTime(nanos) => time(*nanos),
         Value::ZonedTime(nanos, offset) => format!("{}{}", time(*nanos), zone(*offset)),
-        Value::LocalDateTime(seconds, nanos) => instant(*seconds, *nanos),
+        Value::LocalDateTime(seconds, nanos) => instant(*seconds, *nanos, ""),
         Value::DateTime(seconds, nanos) | Value::ZonedDateTime(seconds, nanos, _) => {
-            format!("{}+00", instant(*seconds, *nanos))
+            instant(*seconds, *nanos, "+00")
         }
         Value::Duration(months, nanos) => interval::write(*months, *nanos),
         value => value.to_string(),
@@ -97,15 +97,26 @@ fn time(nanos: u64) -> String {
     format_time(nanos.saturating_sub(nanos.rem_euclid(1000)))
 }
 
-/// Seconds since 1970 as a date and a time.
-fn instant(seconds: i64, nanos: u32) -> String {
+/// Days since 1970 as a date with what `more` puts after it. The years before the first are counted
+/// back from it, and there is none that is 0.
+fn dated(days: i32, more: impl FnOnce(String) -> String) -> String {
+    let (year, month, day) = days_to_ymd(days);
+    if year > 0 {
+        return more(format_date(days));
+    }
+    let year = 1_i32.saturating_sub(year);
+    more(format!("{year:04}-{month:02}-{day:02}")) + " BC"
+}
+
+/// Seconds since 1970 as a date and a time, which `zone` follows.
+fn instant(seconds: i64, nanos: u32, zone: &str) -> String {
     const DAY: i64 = 86_400;
     let of_day = u64::try_from(seconds.rem_euclid(DAY)).unwrap_or(0);
     let days = i32::try_from(seconds.div_euclid(DAY)).unwrap_or(i32::MAX);
     let nanos = of_day
         .saturating_mul(1_000_000_000)
         .saturating_add(nanos.into());
-    format!("{} {}", format_date(days), time(nanos))
+    dated(days, |date| format!("{date} {}{zone}", time(nanos)))
 }
 
 /// The offset of a zone, in seconds.
@@ -152,6 +163,12 @@ mod tests {
             (Value::Float32(999_999.0), "999999"),
             (Value::Bytes(vec![1, 255]), "\\x01ff"),
             (Value::Date(0), "1970-01-01"),
+            (Value::Date(-719_162), "0001-01-01"),
+            (Value::Date(-719_163), "0001-12-31 BC"),
+            (
+                Value::DateTime(-719_163 * 86_400, 0),
+                "0001-12-31 00:00:00+00 BC",
+            ),
             (Value::LocalTime(1_500), "00:00:00.000001"),
             (Value::ZonedTime(0, 32_400), "00:00:00+09"),
             (Value::ZonedTime(0, -12_600), "00:00:00-03:30"),
