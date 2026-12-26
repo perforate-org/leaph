@@ -421,6 +421,10 @@ impl Encoder {
                 scope: encode_inline_procedure_scope(scope),
                 optional: *optional,
             },
+            PlanOp::Aside { variable, body } => PlanOpWire::Aside {
+                variable: variable.to_string(),
+                body: Box::new(physical_plan_to_wire(body)?),
+            },
             PlanOp::Fixpoint {
                 first,
                 newest,

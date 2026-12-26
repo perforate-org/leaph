@@ -424,6 +424,9 @@ impl ConstraintSet {
                 let (_, step) = super::fixpoint_step_type_env(env, fixpoint);
                 self.collect_from_composite_query(&step, &fixpoint.step);
             }
+            SimpleQueryStatement::Aside(aside) => {
+                self.collect_from_composite_query(env, &aside.body);
+            }
             SimpleQueryStatement::Window(window) => self.collect_from_window(env, window),
             SimpleQueryStatement::Focused {
                 body: Some(body), ..

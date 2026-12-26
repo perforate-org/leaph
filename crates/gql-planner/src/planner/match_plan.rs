@@ -568,6 +568,7 @@ pub(super) fn plan_simple_statement(
             plan_inline_call(inline, inputs, vars, ops)
         }
         SimpleQueryStatement::Fixpoint(fixpoint) => plan_fixpoint(fixpoint, inputs, vars, ops),
+        SimpleQueryStatement::Aside(aside) => plan_aside(aside, inputs, vars, ops),
         SimpleQueryStatement::Window(window) => {
             plan_window(window, ops);
             Ok(())
@@ -809,18 +810,7 @@ fn plan_fixpoint(
     vars: PlanVars<'_>,
     ops: &mut Vec<PlanOp>,
 ) -> Result<(), PlannerError> {
-    let in_sight = vars.bound.iter().chain(vars.optional.iter());
-    let in_sight: BTreeSet<String> = in_sight.cloned().collect();
-    let (kinds, seeded) = seeded_scope(inputs.binding_kinds, vars, &in_sight);
-    let plan = |query: &CompositeQueryExpr| {
-        super::build_composite_plan_seeded(
-            query,
-            inputs.options,
-            kinds.as_ref(),
-            inputs.schema,
-            &seeded,
-        )
-    };
+    let plan = in_sight(inputs, vars);
     ops.push(PlanOp::Fixpoint {
         first: Box::new(plan(&fixpoint.first)?),
         newest: Str::from(fixpoint.newest.as_str()),
@@ -828,6 +818,40 @@ fn plan_fixpoint(
         kept: fixpoint.kept,
     });
     Ok(())
+}
+
+/// Plans the body of `aside` the same way.
+fn plan_aside(
+    aside: &AsideStatement,
+    inputs: PlanInputs<'_>,
+    vars: PlanVars<'_>,
+    ops: &mut Vec<PlanOp>,
+) -> Result<(), PlannerError> {
+    let plan = in_sight(inputs, vars);
+    ops.push(PlanOp::Aside {
+        variable: Str::from(aside.variable.as_str()),
+        body: Box::new(plan(&aside.body)?),
+    });
+    Ok(())
+}
+
+/// What plans a query with every one of `vars` bound.
+fn in_sight<'a>(
+    inputs: PlanInputs<'a>,
+    vars: PlanVars<'_>,
+) -> impl Fn(&CompositeQueryExpr) -> Result<PhysicalPlan, PlannerError> + use<'a> {
+    let in_sight = vars.bound.iter().chain(vars.optional.iter());
+    let in_sight: BTreeSet<String> = in_sight.cloned().collect();
+    let (kinds, seeded) = seeded_scope(inputs.binding_kinds, vars, &in_sight);
+    move |query| {
+        super::build_composite_plan_seeded(
+            query,
+            inputs.options,
+            kinds.as_ref(),
+            inputs.schema,
+            &seeded,
+        )
+    }
 }
 
 /// Converts a graph reference into the plan's name representation.

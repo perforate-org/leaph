@@ -43,11 +43,10 @@ impl Returning {
         if items.is_empty() {
             return Ok(Self::Nothing(rows));
         }
-        let mut selected = Selected::lower(items, |_| Scope::new(tables))?;
+        let selected = Selected::lower(items, |_| Scope::new(tables))?;
         if selected.has_aggregate() {
             return Err(SqlError::unsupported(Construct::Function, changed.at));
         }
-        selected.show();
         Ok(Self::Columns(selected))
     }
 
@@ -93,9 +92,20 @@ impl Returning {
     /// The `RETURN` that ends the change, if it returns anything, and what SQL calls each
     /// column.
     pub(crate) fn into_result(self) -> (Option<ResultStatement>, Vec<Heading>) {
-        let Self::Columns(selected) = self else {
+        let Self::Columns(mut selected) = self else {
             return (None, Vec::new());
         };
+        selected.show();
+        (Some(returning_items(selected.items)), selected.names)
+    }
+
+    /// The `RETURN` that ends the change, if it returns anything, whose columns are called
+    /// `prefix` and their number; and what SQL calls each.
+    pub(crate) fn into_numbered(self, prefix: &str) -> (Option<ResultStatement>, Vec<Heading>) {
+        let Self::Columns(mut selected) = self else {
+            return (None, Vec::new());
+        };
+        selected.number(prefix);
         (Some(returning_items(selected.items)), selected.names)
     }
 }

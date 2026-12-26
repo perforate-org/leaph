@@ -1083,6 +1083,11 @@ fn format_op(op: &PlanOp) -> String {
             )
         }
 
+        PlanOp::Aside { variable, body } => {
+            let ops: Vec<String> = body.ops.iter().map(format_op).collect();
+            format!("Aside {variable} [{}]", ops.join(" -> "))
+        }
+
         PlanOp::Fixpoint {
             first,
             newest,

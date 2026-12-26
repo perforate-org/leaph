@@ -4,6 +4,7 @@
 //! OFFSET … LIMIT …`, with every returned column named the way SQL names it.
 
 mod aim;
+mod aside;
 mod day;
 mod ddl;
 mod derived;
@@ -38,6 +39,7 @@ use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::{for_each_immediate_child_expr, map_immediate_children_expr};
 
+use self::aside::Held;
 use self::expr::Scope;
 use self::from::From;
 use self::function::text;
@@ -68,40 +70,58 @@ fn told(headings: Vec<Heading>) -> (Vec<String>, Vec<Look>) {
     headings.map(|heading| (heading.name, heading.look)).unzip()
 }
 
-/// The GQL statement that means `statement`, which ends in `rows` when it changes a table. It is
+/// The GQL statement that means `whole`, which ends in `rows` when it changes a table. It is
 /// known to ask `source`, if it is.
 pub(crate) fn statement(
-    statement: &sql::Statement,
+    whole: &sql::Whole,
     schema: &dyn PropertySchema,
     (rows, source): (Rows, Option<Source>),
 ) -> Result<Stated, SqlError> {
     let tally = Tally::of(source);
-    if let sql::Statement::Query(query) = statement {
-        let (query, headings) = self::query(query, schema, &tally)?;
-        let (columns, looks) = told(headings);
-        let lowered = Lowered::Gql {
-            statement: Statement::Query(Box::new(query)),
-            columns,
-            source: tally.source(),
-        };
-        return Ok(Stated { lowered, looks });
+    let mut before = Vec::with_capacity(whole.asides.len());
+    let mut asides = Vec::with_capacity(whole.asides.len());
+    let nest = Nest {
+        schema,
+        tally: &tally,
+        outer: None,
+        naming: Naming::AsWritten,
+        around: &Around::Nothing,
+        asides: &[],
+    };
+    for change in &whole.asides {
+        tally.read(Source::Own)?;
+        let (statement, returned) = aside::of(
+            change,
+            Nest {
+                asides: &asides,
+                ..nest
+            },
+        )?;
+        before.push(statement);
+        asides.push(returned);
     }
-    tally.read(Source::Own)?;
-    let (parts, returning) = match statement {
-        sql::Statement::Insert(insert) => dml::insert(insert, (schema, &tally), rows)?,
-        sql::Statement::Update(update) => dml::update(update, (schema, &tally), rows)?,
-        sql::Statement::Delete(delete) => dml::delete(delete, (schema, &tally), rows)?,
-        sql::Statement::Query(_)
-        | sql::Statement::CreateTable(_)
+    let nest = Nest {
+        asides: &asides,
+        ..nest
+    };
+    let (mut query, headings) = match &whole.statement {
+        sql::Statement::Query(query) => query_in(query, nest, Called::AsWritten)?,
+        sql::Statement::Change(change) => {
+            tally.read(Source::Own)?;
+            let (parts, returning) = dml::change(change, nest, rows)?;
+            let (result, headings) = returning.into_result();
+            (linear(parts, result), headings)
+        }
+        sql::Statement::CreateTable(_)
         | sql::Statement::AlterTable(_)
         | sql::Statement::DropTable(_)
         | sql::Statement::CreateIndex(_)
         | sql::Statement::DropIndex(_) => return Err(SqlError::SchemaStatement),
     };
-    let (result, headings) = returning.into_result();
+    query.left.parts.splice(..0, before);
     let (columns, looks) = told(headings);
     let lowered = Lowered::Gql {
-        statement: Statement::Query(Box::new(linear(parts, result))),
+        statement: Statement::Query(Box::new(query)),
         columns,
         source: tally.source(),
     };
@@ -119,10 +139,7 @@ pub(crate) fn schema_change(
         sql::Statement::DropTable(drop) => ddl::drop_table(drop, schema).map(Some),
         sql::Statement::CreateIndex(create) => ddl::create_index(create, schema).map(Some),
         sql::Statement::DropIndex(drop) => Ok(Some(SchemaChange::DropIndex(drop.clone()))),
-        sql::Statement::Query(_)
-        | sql::Statement::Insert(_)
-        | sql::Statement::Update(_)
-        | sql::Statement::Delete(_) => Ok(None),
+        sql::Statement::Query(_) | sql::Statement::Change(_) => Ok(None),
     }
 }
 
@@ -154,23 +171,8 @@ struct Nest<'a> {
     naming: Naming,
     /// The recursive queries it is a part of.
     around: &'a Around<'a>,
-}
-
-/// A query: one `SELECT` with its `ORDER BY`, `LIMIT` and `OFFSET`; and what SQL calls each
-/// column.
-fn query(
-    query: &sql::Query,
-    schema: &dyn PropertySchema,
-    tally: &Tally,
-) -> Result<(CompositeQueryExpr, Vec<Heading>), SqlError> {
-    let nest = Nest {
-        schema,
-        tally,
-        outer: None,
-        naming: Naming::AsWritten,
-        around: &Around::Nothing,
-    };
-    query_in(query, nest, Called::AsWritten)
+    /// What the changes returned that `WITH` names before the statement.
+    asides: &'a [Held],
 }
 
 /// What SQL calls a column that a query returns.
@@ -685,13 +687,16 @@ impl Selected {
         match called {
             Called::AsWritten => {}
             Called::Single(name) => self.name_single(&name, at)?,
-            Called::Numbered(prefix) => {
-                for (index, item) in self.items.iter_mut().enumerate() {
-                    item.alias = Some(format!("{prefix}{index}"));
-                }
-            }
+            Called::Numbered(prefix) => self.number(&prefix),
         }
         Ok(())
+    }
+
+    /// Names each item `prefix` and its number.
+    fn number(&mut self, prefix: &str) {
+        for (index, item) in self.items.iter_mut().enumerate() {
+            item.alias = Some(format!("{prefix}{index}"));
+        }
     }
 
     /// Names the one returned item `name`, as a scalar subquery returns its value.

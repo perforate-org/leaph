@@ -3,15 +3,15 @@
 use leaph_gql::Value;
 use leaph_gql::postgres::CatalogFunction;
 
-use crate::syntax::ast::{Argument, Expr, ExprKind, Function, Query, SelectItem, Statement};
+use crate::syntax::ast::{Argument, Expr, ExprKind, Function, Query, SelectItem, Statement, Whole};
 use crate::{Construct, Location, Set, SetTo, SqlError};
 
-/// What `statement` sets, where `setters` are all calls of `set_config` in it.
+/// What `whole` sets, where `setters` are all calls of `set_config` in it.
 ///
 /// Each must be a column of its own, of a query that gives one row whatever there is: elsewhere it
 /// could be called for some rows, and those are not known here.
-pub(crate) fn of(statement: &Statement, setters: &[Location]) -> Result<Vec<Set>, SqlError> {
-    let query = if let Statement::Query(query) = statement {
+pub(crate) fn of(whole: &Whole, setters: &[Location]) -> Result<Vec<Set>, SqlError> {
+    let query = if let Statement::Query(query) = &whole.statement {
         Some(query).filter(|query| is_one_row(query))
     } else {
         None

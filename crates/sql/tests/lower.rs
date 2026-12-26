@@ -287,7 +287,7 @@ fn star_over_an_undeclared_label_is_refused() {
 fn unsupported_constructs_are_refused() {
     let cases = [
         (
-            "WITH t AS (DELETE FROM person) SELECT * FROM t",
+            "SELECT * FROM (WITH t AS (DELETE FROM person) SELECT 1) u",
             Construct::With,
         ),
         (

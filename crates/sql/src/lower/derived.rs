@@ -51,6 +51,12 @@ pub(super) fn table(
         sql::DerivedRows::Combined(first, rest) => of_query(first, rest, nest, n)?,
         sql::DerivedRows::Recursive(recursive) => recursive::rows(recursive, nest, n)?,
         sql::DerivedRows::Newest(itself) => nest.around.newest(itself, n)?,
+        sql::DerivedRows::Returned(place) => {
+            let returned = nest.asides.get(*place);
+            returned
+                .ok_or_else(|| SqlError::unsupported(Construct::With, table.at))?
+                .rows(n)
+        }
         sql::DerivedRows::Values(rows) => of_values(rows, nest, n)?,
         sql::DerivedRows::Functions(functions, ordinality) => {
             let rows = of_functions(functions, *ordinality, (nest, name.as_ref()), n)?;

@@ -71,7 +71,9 @@
 //! `unnest(…) [WITH ORDINALITY]`, `generate_series(…)` of integers or of times and `jsonb_to_recordset(…) AS t (column type, …)`; a function that
 //! makes a document takes a whole row, `to_jsonb(t)`. `WITH` may name queries, one of
 //! `WITH RECURSIVE` may read
-//! itself once in the second of two that `UNION [ALL]` puts together, and `UNION`, `INTERSECT` and
+//! itself once in the second of two that `UNION [ALL]` puts together, and before a whole statement
+//! an `INSERT`, `UPDATE` or `DELETE`, which is made once and whose `RETURNING` is read by the
+//! name; `UNION`, `INTERSECT` and
 //! `EXCEPT` put queries together. `INSERT` of `VALUES` or of a query, `UPDATE`
 //! and `DELETE` are on one
 //! vertex label, where `DELETE` takes the label off and deletes only a vertex left with none, or
@@ -162,7 +164,7 @@ pub enum Source {
 /// again by a newer catalog, keeps this rather than the text.
 #[derive(Debug)]
 pub struct Parsed {
-    statement: syntax::ast::Statement,
+    whole: syntax::ast::Whole,
     rows: lower::returning::Rows,
     /// The names of its parameters, without their `$`.
     parameters: BTreeSet<String>,
@@ -257,12 +259,12 @@ impl Parsed {
     pub fn of(sql: &str) -> Result<Self, SqlError> {
         let script = syntax::script(sql)?;
         let found = script.statements.len();
-        let Ok([statement]) = <[_; 1]>::try_from(script.statements) else {
+        let Ok([whole]) = <[_; 1]>::try_from(script.statements) else {
             return Err(SqlError::StatementCount { found });
         };
-        let sets = sets::of(&statement, &script.setters)?;
+        let sets = sets::of(&whole, &script.setters)?;
         Ok(Self {
-            statement,
+            whole,
             rows: lower::returning::Rows::Any,
             parameters: script.parameters,
             source: script.source,
@@ -284,11 +286,13 @@ impl Parsed {
     /// What it says to do.
     #[must_use]
     pub const fn verb(&self) -> Verb {
-        match &self.statement {
+        match &self.whole.statement {
             syntax::ast::Statement::Query(_) => Verb::Select,
-            syntax::ast::Statement::Insert(_) => Verb::Insert,
-            syntax::ast::Statement::Update(_) => Verb::Update,
-            syntax::ast::Statement::Delete(_) => Verb::Delete,
+            syntax::ast::Statement::Change(change) => match &**change {
+                syntax::ast::Change::Insert(_) => Verb::Insert,
+                syntax::ast::Change::Update(_) => Verb::Update,
+                syntax::ast::Change::Delete(_) => Verb::Delete,
+            },
             syntax::ast::Statement::CreateTable(_) => Verb::CreateTable,
             syntax::ast::Statement::AlterTable(_) => Verb::AlterTable,
             syntax::ast::Statement::DropTable(_) => Verb::DropTable,
@@ -308,8 +312,8 @@ impl Parsed {
     #[must_use]
     pub const fn effect(&self) -> Effect {
         match self.verb() {
-            Verb::Select => Effect::Reads,
-            Verb::Insert | Verb::Update | Verb::Delete => Effect::Writes,
+            Verb::Select if self.whole.asides.is_empty() => Effect::Reads,
+            Verb::Select | Verb::Insert | Verb::Update | Verb::Delete => Effect::Writes,
             Verb::CreateTable
             | Verb::AlterTable
             | Verb::DropTable
@@ -321,11 +325,9 @@ impl Parsed {
     /// Whether it answers with rows: a query does, and a change with `RETURNING`.
     #[must_use]
     pub const fn returns(&self) -> bool {
-        match &self.statement {
+        match &self.whole.statement {
             syntax::ast::Statement::Query(_) => true,
-            syntax::ast::Statement::Insert(insert) => !insert.returning.is_empty(),
-            syntax::ast::Statement::Update(update) => !update.returning.is_empty(),
-            syntax::ast::Statement::Delete(delete) => !delete.returning.is_empty(),
+            syntax::ast::Statement::Change(change) => !change.returning().is_empty(),
             syntax::ast::Statement::CreateTable(_)
             | syntax::ast::Statement::AlterTable(_)
             | syntax::ast::Statement::DropTable(_)
@@ -340,10 +342,10 @@ impl Parsed {
     ///
     /// The lowering errors of [`SqlError`].
     pub fn lower(&self, schema: &dyn PropertySchema) -> Result<Lowered, SqlError> {
-        if let Some(change) = lower::schema_change(&self.statement, schema)? {
+        if let Some(change) = lower::schema_change(&self.whole.statement, schema)? {
             return Ok(Lowered::Schema(change));
         }
-        let stated = lower::statement(&self.statement, schema, (self.rows, self.source))?;
+        let stated = lower::statement(&self.whole, schema, (self.rows, self.source))?;
         Ok(stated.lowered)
     }
 
@@ -356,7 +358,7 @@ impl Parsed {
         if self.effect() == Effect::Defines {
             return Ok(Shape::default());
         }
-        let stated = lower::statement(&self.statement, schema, (self.rows, self.source))?;
+        let stated = lower::statement(&self.whole, schema, (self.rows, self.source))?;
         let Lowered::Gql {
             statement,
             columns,

@@ -439,6 +439,10 @@ impl<'a> Decoder<'a> {
                 scope: decode_inline_procedure_scope(scope),
                 optional: *optional,
             },
+            PlanOpWire::Aside { variable, body } => PlanOp::Aside {
+                variable: variable.as_str().into(),
+                body: Box::new(physical_plan_from_wire(body)?),
+            },
             PlanOpWire::Fixpoint {
                 first,
                 newest,

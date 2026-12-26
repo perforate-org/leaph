@@ -23,8 +23,8 @@ use leaph_gql::{GqlError, Value};
 
 use self::query::{Common, Size};
 use super::ast::{
-    Argument, Duplicates, Expr, ExprKind, Function, LetterCase, Name, Negation, Operator, Ordering,
-    Over, Qualifier, Quantity, Registry, Spelling, Statement, Symmetry, Type,
+    Argument, Change, Duplicates, Expr, ExprKind, Function, LetterCase, Name, Negation, Operator,
+    Ordering, Over, Qualifier, Quantity, Registry, Spelling, Statement, Symmetry, Type, Whole,
 };
 use super::lexer::{self, Kind, Symbol, Token};
 use crate::Source;
@@ -177,7 +177,7 @@ pub(crate) fn split(sql: &str) -> Result<Vec<&str>, SqlError> {
 #[derive(Debug)]
 pub(crate) struct Script {
     /// Its statements, which semicolons separate.
-    pub(crate) statements: Vec<Statement>,
+    pub(crate) statements: Vec<Whole>,
     /// The names of its parameters, without their `$`.
     pub(crate) parameters: BTreeSet<String>,
     /// Whose tables a call or a type in it asks for, if one does.
@@ -201,7 +201,7 @@ pub(crate) fn script(sql: &str) -> Result<Script, SqlError> {
                 setters: parser.setters,
             });
         }
-        statements.push(parser.statement()?);
+        statements.push(parser.whole()?);
         if !matches!(parser.kind(0), Kind::End | Kind::Symbol(Symbol::Semicolon)) {
             return Err(parser.trailing());
         }
@@ -512,19 +512,41 @@ impl Parser<'_> {
 
     // ---- Statements ----
 
-    /// One statement.
+    /// One statement, with what `WITH` names before it.
+    fn whole(&mut self) -> Result<Whole, SqlError> {
+        let mut asides = Vec::new();
+        let statement = if self.is_word(0, "with") {
+            self.with(Some(&mut asides), |parser| {
+                parser.deeper(|parser| match parser.change()? {
+                    Some(change) => Ok(Statement::Change(Box::new(change))),
+                    None => Ok(Statement::Query(parser.query()?)),
+                })
+            })?
+        } else {
+            self.statement()?
+        };
+        Ok(Whole { asides, statement })
+    }
+
+    /// `INSERT …`, `UPDATE …` or `DELETE …`, if one comes next.
+    fn change(&mut self) -> Result<Option<Change>, SqlError> {
+        Ok(if self.is_word(0, "insert") {
+            Some(Change::Insert(self.insert()?))
+        } else if self.is_word(0, "update") {
+            Some(Change::Update(self.update()?))
+        } else if self.is_word(0, "delete") {
+            Some(Change::Delete(self.delete()?))
+        } else {
+            None
+        })
+    }
+
+    /// One statement that does not begin with `WITH`.
     fn statement(&mut self) -> Result<Statement, SqlError> {
-        if self.is_word(0, "with") {
-            return self.with(|parser| parser.deeper(Self::statement));
-        }
         if self.at_query() {
             Ok(Statement::Query(self.query()?))
-        } else if self.is_word(0, "insert") {
-            Ok(Statement::Insert(self.insert()?))
-        } else if self.is_word(0, "update") {
-            Ok(Statement::Update(self.update()?))
-        } else if self.is_word(0, "delete") {
-            Ok(Statement::Delete(self.delete()?))
+        } else if let Some(change) = self.change()? {
+            Ok(Statement::Change(Box::new(change)))
         } else if self.is_word(0, "create") {
             self.create()
         } else if self.is_word(0, "alter") {

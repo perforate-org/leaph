@@ -519,7 +519,9 @@ fn ops_contain_search(ops: &[PlanOp]) -> bool {
         PlanOp::OptionalMatch { sub_plan } => ops_contain_search(sub_plan),
         PlanOp::Merge { matcher, .. } => ops_contain_search(matcher),
         PlanOp::SemiApply { sub_plan, .. } => ops_contain_search(sub_plan),
-        PlanOp::InlineProcedureCall { sub_plan, .. } => ops_contain_search(&sub_plan.ops),
+        PlanOp::InlineProcedureCall { sub_plan, .. } | PlanOp::Aside { body: sub_plan, .. } => {
+            ops_contain_search(&sub_plan.ops)
+        }
         PlanOp::Fixpoint { first, step, .. } => {
             ops_contain_search(&first.ops) || ops_contain_search(&step.ops)
         }
@@ -901,6 +903,22 @@ pub enum PlanOp {
         kept: FixpointRows,
     },
 
+    /// A change that is made beside what follows: what SQL's `WITH name AS (UPDATE …)` names.
+    ///
+    /// `body` runs once for each input row, and all that it changes stays. The row goes on with
+    /// `variable` bound to a list with a record for each row that `body` came to, of its output
+    /// columns; to an empty one where it has none.
+    ///
+    /// Until they change the graph themselves, the operators after this and those in `body` read
+    /// the graph as it was before the first such operator of the plan. From the first operator that
+    /// changes it on, they read it with all that was changed.
+    Aside {
+        /// The variable of the rows.
+        variable: Str,
+        /// Plan of the change.
+        body: Box<PhysicalPlan>,
+    },
+
     /// Binds variables to values made of each row and of the rows of its part around it. All rows
     /// stay, those of a part together and in its order.
     Window {
@@ -1257,7 +1275,9 @@ fn ops_contain_dml(ops: &[PlanOp]) -> bool {
             PlanOp::SetOperation { right, .. } => ops_contain_dml(&right.ops),
             PlanOp::OptionalMatch { sub_plan } => ops_contain_dml(sub_plan),
             PlanOp::SemiApply { sub_plan, .. } => ops_contain_dml(sub_plan),
-            PlanOp::InlineProcedureCall { sub_plan, .. } => ops_contain_dml(&sub_plan.ops),
+            PlanOp::InlineProcedureCall { sub_plan, .. } | PlanOp::Aside { body: sub_plan, .. } => {
+                ops_contain_dml(&sub_plan.ops)
+            }
             PlanOp::Fixpoint { first, step, .. } => {
                 ops_contain_dml(&first.ops) || ops_contain_dml(&step.ops)
             }
@@ -1393,7 +1413,7 @@ fn collect_label_uses_in_ops(ops: &[PlanOp], uses: &mut PlanLabelUses) {
                 for_each_row_expr(op, |expr| collect_label_uses_in_expr(expr, uses));
                 collect_label_uses_in_ops(sub_plan, uses);
             }
-            PlanOp::InlineProcedureCall { sub_plan, .. } => {
+            PlanOp::InlineProcedureCall { sub_plan, .. } | PlanOp::Aside { body: sub_plan, .. } => {
                 collect_label_uses_in_ops(&sub_plan.ops, uses);
             }
             PlanOp::Fixpoint { first, step, .. } => {
@@ -1610,7 +1630,7 @@ fn collect_property_uses_in_ops(ops: &[PlanOp], uses: &mut PropertyUseCollector)
                 for_each_row_expr(op, |expr| collect_read_properties_from_expr(expr, uses));
                 collect_property_uses_in_ops(sub_plan, uses);
             }
-            PlanOp::InlineProcedureCall { sub_plan, .. } => {
+            PlanOp::InlineProcedureCall { sub_plan, .. } | PlanOp::Aside { body: sub_plan, .. } => {
                 collect_property_uses_in_ops(&sub_plan.ops, uses);
             }
             PlanOp::Fixpoint { first, step, .. } => {

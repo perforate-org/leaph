@@ -328,15 +328,32 @@ fn fixpoint_step_type_env<'a>(
     let mut first = env.fork();
     check_composite_query(&mut first, &fixpoint.first);
     let columns = infer_composite_query_return_types(&first, &fixpoint.first);
+    let mut step = env.fork();
+    step.bind(fixpoint.newest.clone(), list_of_rows(&columns));
+    step.warnings = first.warnings;
+    (columns, step)
+}
+
+/// What the body of `aside` sees at its end, checked, and the type of the rows that it returns.
+fn aside_type_env<'a>(env: &TypeEnv<'a>, aside: &AsideStatement) -> (TypeEnv<'a>, Type) {
+    let mut body = env.fork();
+    check_composite_query(&mut body, &aside.body);
+    let columns = if aside.body.left.result.is_some() {
+        infer_composite_query_return_types(&body, &aside.body)
+    } else {
+        Vec::new()
+    };
+    (body, list_of_rows(&columns))
+}
+
+/// The type of a list of records of these `columns`. Rows that come of others may have decimals
+/// of more digits.
+fn list_of_rows(columns: &[OutputColumn]) -> Type {
     let fields = columns.iter().filter_map(|(name, ty)| {
         let name = name.clone()?;
         Some((name, with_scale(ty.clone(), None)))
     });
-    let row = Type::Record(fields.collect());
-    let mut step = env.fork();
-    step.bind(fixpoint.newest.clone(), Type::TypedList(Box::new(row)));
-    step.warnings = first.warnings;
-    (columns, step)
+    Type::TypedList(Box::new(Type::Record(fields.collect())))
 }
 
 /// Makes `columns` those of rows of which some have the types of `others`: decimals of several
@@ -652,6 +669,11 @@ fn check_simple_query(env: &mut TypeEnv<'_>, sq: &SimpleQueryStatement) {
                 let Some(name) = name else { continue };
                 env.bind(name, ty);
             }
+        }
+        SimpleQueryStatement::Aside(aside) => {
+            let (body, rows) = aside_type_env(env, aside);
+            env.warnings.extend(body.warnings);
+            env.bind(aside.variable.clone(), rows);
         }
         SimpleQueryStatement::Window(window) => {
             window.for_each_expr(|expr| check_expr_constraints(env, expr));

@@ -159,6 +159,7 @@ fn walk_simple_part(part: &SimpleQueryStatement, flags: &mut ProgramModification
             walk_composite(&fixpoint.first, flags);
             walk_composite(&fixpoint.step, flags);
         }
+        SimpleQueryStatement::Aside(aside) => walk_composite(&aside.body, flags),
         SimpleQueryStatement::Focused { body, .. } => {
             if let Some(b) = body {
                 walk_simple_part(b, flags);

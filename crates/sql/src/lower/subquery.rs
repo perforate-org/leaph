@@ -30,6 +30,7 @@ use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 
+use super::aside::Held;
 use super::expr::{Scope, compare};
 use super::from::{Extra, From};
 use super::function::{call, gives_rows, is_aggregate};
@@ -58,6 +59,8 @@ pub(crate) struct Subqueries<'a> {
     rows: Cell<Option<usize>>,
     /// The recursive queries they are a part of.
     around: Around<'a>,
+    /// What the changes returned that `WITH` names.
+    asides: &'a [Held],
 }
 
 /// Whether a call's rows must exist for the enclosing row to stay.
@@ -94,6 +97,7 @@ impl<'a> Subqueries<'a> {
             schema: nest.schema,
             tally: nest.tally,
             around: Around::Past(Misrecursion::Subquery, nest.around),
+            asides: nest.asides,
             calls: RefCell::new(Vec::new()),
             arrays: None,
             numbers: RefCell::new(Vec::new()),
@@ -115,6 +119,7 @@ impl<'a> Subqueries<'a> {
             schema: self.schema,
             tally: self.tally,
             around: self.around,
+            asides: self.asides,
             calls: RefCell::new(Vec::new()),
             arrays: None,
             numbers: RefCell::new(Vec::new()),
@@ -448,6 +453,7 @@ impl<'a> Subqueries<'a> {
             outer: Some(outer),
             naming: Naming::Fresh(n),
             around: &self.around,
+            asides: self.asides,
         }
     }
 
