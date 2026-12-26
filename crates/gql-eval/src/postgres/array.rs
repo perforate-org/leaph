@@ -53,6 +53,19 @@ fn is_same(one: &Value, other: &Value) -> bool {
     one == other || compare_property_values(one, other).is_some_and(std::cmp::Ordering::is_eq)
 }
 
+/// Whether `one` is not the same as `other`, as a NULL is not as any that is none.
+pub(super) fn is_distinct(one: &Value, other: &Value) -> Result<bool, ExprEvaluationError> {
+    if one == other {
+        return Ok(false);
+    }
+    if [one, other].contains(&&Value::Null) {
+        return Ok(true);
+    }
+    let order = compare_property_values(one, other);
+    let order = order.ok_or(ExprEvaluationError::IncomparableValues)?;
+    Ok(order.is_ne())
+}
+
 /// What `function`, which looks for `sought`, makes of an array.
 pub(super) fn searched(
     function: PostgresFunction,
@@ -174,5 +187,24 @@ mod tests {
                 "{function:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_null_is_the_same_as_another_and_distinct_from_the_rest() {
+        let is_distinct =
+            |one: Value, other: Value| eval_postgres_function(F::Distinct, &[one, other]);
+        for (one, other, is) in [
+            (Value::Null, Value::Null, false),
+            (Value::Null, Value::Int64(1), true),
+            (Value::Int64(1), Value::Null, true),
+            (Value::Int64(1), Value::Int64(1), false),
+            (Value::Int64(1), Value::Int32(1), false),
+            (Value::Int64(1), Value::Int64(2), true),
+        ] {
+            let found = is_distinct(one.clone(), other.clone());
+            assert_eq!(found, Ok(Value::Bool(is)), "{one:?} {other:?}");
+        }
+        let refused = is_distinct(Value::Int64(1), Value::Text("a".to_owned()));
+        assert_eq!(refused, Err(ExprEvaluationError::IncomparableValues));
     }
 }

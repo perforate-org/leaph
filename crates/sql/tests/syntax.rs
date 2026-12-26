@@ -149,12 +149,10 @@ fn unsupported_forms_are_refused_where_they_begin() {
             25,
         ),
         (
-            "SELECT x FROM t FETCH FIRST 1 ROWS ONLY",
+            "SELECT x FROM t FETCH FIRST 1 ROWS WITH TIES",
             Construct::Clause,
-            17,
+            36,
         ),
-        ("SELECT x FROM (TABLE t) AS s", Construct::TableFactor, 15),
-        ("SELECT x < ANY (SELECT 1) FROM t", Construct::Subquery, 12),
         ("SELECT x FROM t GROUP BY ROLLUP (x)", Construct::Clause, 26),
     ];
     for (sql, construct, column) in cases {

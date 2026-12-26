@@ -11,7 +11,9 @@
 //! - `value IN (SELECT item …)` as a condition that only needs to hold (a `WHERE` conjunct)
 //!   is the same with `item = value` added to the subquery's `WHERE`, where an index can serve it.
 //! - Anywhere else, `value [NOT] IN (SELECT item …)` keeps SQL's three values: the call counts
-//!   the rows, the rows whose item equals `value` and the rows whose item is null.
+//!   the rows whose item equals `value` and those of which that is unknown.
+//! - `value op ANY (SELECT …)` is the same with another comparison, `value op ALL (SELECT …)` that
+//!   the contrary holds of none, and `(a, b) IN (SELECT c, d …)` the same of several values.
 //! - `(SELECT item …)` that returns at most one row by its form (an aggregate without
 //!   `GROUP BY`, or `LIMIT 1`) is `OPTIONAL CALL { … RETURN item AS __qN }`, null without a row.
 //!   Of any other, all rows are collected, and the only one of them is read.
@@ -34,6 +36,7 @@ use super::function::{call, gives_rows, is_aggregate};
 use super::recursive::Around;
 use super::table::{Naming, Presence};
 use super::tally::Tally;
+use super::tuple::Sought;
 use super::{Called, Nest, derived, linear, query_in, return_item, returning_items};
 use crate::error::{Construct, Location, Misrecursion, SqlError};
 use crate::syntax::ast as sql;
@@ -49,6 +52,8 @@ pub(crate) struct Subqueries<'a> {
     /// The arrays that a select list gives a row for each entry of, side by side: `None` where a
     /// function may not give rows.
     arrays: Option<RefCell<Vec<Expr>>>,
+    /// The numbers that they have taken.
+    numbers: RefCell<Vec<usize>>,
     /// The number of those rows, once there are any.
     rows: Cell<Option<usize>>,
     /// The recursive queries they are a part of.
@@ -68,10 +73,10 @@ enum Rows {
 enum Reads {
     /// Only whether rows exist (`EXISTS`).
     Rows,
-    /// Its one item, returned lowered (`IN` with three values).
-    Item,
-    /// Whether its one item equals the value (`IN` as a semi-join).
-    Member(Expr),
+    /// So many items, returned lowered (`IN` with three values).
+    Items(usize),
+    /// Whether it is what is looked for (`IN` as a semi-join).
+    Member(Sought),
 }
 
 impl<'a> Subqueries<'a> {
@@ -83,6 +88,7 @@ impl<'a> Subqueries<'a> {
             around: Around::Past(Misrecursion::Subquery, nest.around),
             calls: RefCell::new(Vec::new()),
             arrays: None,
+            numbers: RefCell::new(Vec::new()),
             rows: Cell::new(None),
         }
     }
@@ -103,6 +109,7 @@ impl<'a> Subqueries<'a> {
             around: self.around,
             calls: RefCell::new(Vec::new()),
             arrays: None,
+            numbers: RefCell::new(Vec::new()),
             rows: Cell::new(None),
         }
     }
@@ -117,6 +124,28 @@ impl<'a> Subqueries<'a> {
         calls
     }
 
+    /// The number of the next.
+    fn take(&self) -> usize {
+        let n = self.tally.take();
+        self.numbers.borrow_mut().push(n);
+        n
+    }
+
+    /// Whether one of the calls binds the variable called `name`.
+    pub(super) fn binds(&self, name: &str) -> bool {
+        let Some(number) = name.strip_prefix("__q") else {
+            return false;
+        };
+        let number = number.split('_').next().unwrap_or_default();
+        let numbers = self.numbers.borrow();
+        numbers.iter().any(|own| own.to_string() == number)
+    }
+
+    /// Whether there are none.
+    pub(super) fn is_empty(&self) -> bool {
+        self.calls.borrow().is_empty()
+    }
+
     /// Whether a function gives several rows.
     pub(crate) const fn has_rows(&self) -> bool {
         self.rows.get().is_some()
@@ -128,7 +157,7 @@ impl<'a> Subqueries<'a> {
         let Some(arrays) = &self.arrays else {
             return Err(SqlError::unsupported(Construct::Function, at));
         };
-        let n = self.rows.get().unwrap_or_else(|| self.tally.take());
+        let n = self.rows.get().unwrap_or_else(|| self.take());
         self.rows.set(Some(n));
         let mut arrays = arrays.borrow_mut();
         let place = arrays.len();
@@ -145,64 +174,46 @@ impl<'a> Subqueries<'a> {
         self.any_row(query, outer, Reads::Rows)
     }
 
-    /// `value IN (query)` as a condition that only needs to hold, inside `outer`.
+    /// Whether `query` has a row that is `sought`, as a condition that only needs to hold, inside
+    /// `outer`.
     pub(crate) fn semi_join(
         &self,
-        value: Expr,
+        sought: Sought,
         query: &sql::Query,
         outer: Scope<'_>,
     ) -> Result<ExprKind, SqlError> {
-        self.any_row(query, outer, Reads::Member(value))
+        self.any_row(query, outer, Reads::Member(sought))
     }
 
-    /// `value [NOT] IN (query)`, inside `outer`, with SQL's three values: true when a row's
-    /// item equals `value`, else false when there are no rows, else unknown when `value` or an
-    /// item is null, else false.
+    /// Whether `query` has a row that is `sought`, or not, inside `outer`, with SQL's three values:
+    /// true when there is one, else unknown when it is of any row, else false.
     pub(crate) fn in_query(
         &self,
-        value: Expr,
+        sought: &Sought,
         query: &sql::Query,
         negation: sql::Negation,
         outer: Scope<'_>,
     ) -> Result<ExprKind, SqlError> {
-        let n = self.tally.take();
-        let (parts, item) = self.filtered(query, outer, n, Reads::Item)?;
-        let item = item.ok_or_else(|| SqlError::unsupported(Construct::Subquery, query.at))?;
-        let [rows, hits, nulls] = [
-            format!("__q{n}_rows"),
-            format!("__q{n}"),
-            format!("__q{n}_nulls"),
-        ];
+        let n = self.take();
+        let (parts, items) = self.filtered(query, outer, n, Reads::Items(sought.width()))?;
+        let is_met = sought.is_met_by(items);
+        let [hits, unknown] = [format!("__q{n}"), format!("__q{n}_unknown")];
         let counted = |condition: Expr| {
             count(Some(Expr::new(ExprKind::CaseSearched {
                 when_clauses: vec![when(condition, literal(Value::Int64(1)))],
                 else_clause: None,
             })))
         };
+        let whole = Box::new(Expr::new(ExprKind::Paren(Box::new(is_met.clone()))));
         let items = vec![
-            return_item(count(None), rows.clone()),
-            return_item(
-                counted(compare(item.clone(), CmpOp::Eq, value.clone())),
-                hits.clone(),
-            ),
-            return_item(
-                counted(Expr::new(ExprKind::IsNull(Box::new(item)))),
-                nulls.clone(),
-            ),
+            return_item(counted(is_met), hits.clone()),
+            return_item(counted(Expr::new(ExprKind::IsNull(whole))), unknown.clone()),
         ];
         self.call(parts, items, Rows::One);
-        let unknown = Expr::new(ExprKind::Or(
-            Box::new(Expr::new(ExprKind::IsNull(Box::new(value)))),
-            Box::new(positive(nulls)),
-        ));
         let truth = ExprKind::CaseSearched {
             when_clauses: vec![
                 when(positive(hits), literal(Value::Bool(true))),
-                when(
-                    compare(variable(rows), CmpOp::Eq, literal(Value::Int64(0))),
-                    literal(Value::Bool(false)),
-                ),
-                when(unknown, literal(Value::Null)),
+                when(positive(unknown), literal(Value::Null)),
             ],
             else_clause: Some(Box::new(literal(Value::Bool(false)))),
         };
@@ -230,7 +241,7 @@ impl<'a> Subqueries<'a> {
             });
         let limit = query.limit.as_ref().map(|limit| &limit.kind);
         let is_limited = matches!(limit, Some(sql::ExprKind::Literal(Value::Int64(0 | 1))));
-        let n = self.tally.take();
+        let n = self.take();
         let name = format!("__q{n}");
         if is_whole || is_limited {
             let (body, _) = query_in(query, self.nest(&outer, n), Called::Single(name.clone()))?;
@@ -250,7 +261,7 @@ impl<'a> Subqueries<'a> {
 
     /// `ARRAY(query)`: the values of all its rows, in their order.
     pub(crate) fn array(&self, query: &sql::Query, outer: Scope<'_>) -> Result<ExprKind, SqlError> {
-        let n = self.tally.take();
+        let n = self.take();
         let all = self.collected(query, &outer, n)?;
         self.collect(all, n);
         let none = Expr::new(ExprKind::ListLiteral(Vec::new()));
@@ -292,7 +303,7 @@ impl<'a> Subqueries<'a> {
         outer: Scope<'_>,
         reads: Reads,
     ) -> Result<ExprKind, SqlError> {
-        let n = self.tally.take();
+        let n = self.take();
         let (mut parts, _) = self.filtered(query, outer, n, reads)?;
         parts.push(SimpleQueryStatement::Limit(LimitClause {
             span: Span::DUMMY,
@@ -308,7 +319,7 @@ impl<'a> Subqueries<'a> {
     }
 
     /// The statements that bind the rows of `query`, subquery `n` inside `outer`, that its
-    /// `WHERE` accepts, and its item lowered when `reads` asks for it.
+    /// `WHERE` accepts, and its items lowered when `reads` asks for them.
     ///
     /// What is more than `SELECT … FROM … WHERE …`, such as one with `GROUP BY`, `LIMIT` or
     /// `UNION`, is called as a whole, and its rows are filtered then.
@@ -318,29 +329,31 @@ impl<'a> Subqueries<'a> {
         outer: Scope<'_>,
         n: usize,
         reads: Reads,
-    ) -> Result<(Vec<SimpleQueryStatement>, Option<Expr>), SqlError> {
+    ) -> Result<(Vec<SimpleQueryStatement>, Vec<Expr>), SqlError> {
         if !is_plain(query) {
             return self.called(query, &outer, n, reads);
         }
         let nest = self.nest(&outer, n);
         let from = From::lower(query, nest)?;
-        let single = match query.items.as_slice() {
-            [sql::SelectItem::Expr { expr, .. }] => Some(expr),
-            _ => None,
-        };
-        let refused = || SqlError::unsupported(Construct::Subquery, query.at);
         let scope = Scope::nested(&from.tables, Some(&outer));
-        let (item, extra) = match reads {
-            Reads::Rows => (None, None),
-            Reads::Item => (Some(scope.expr(single.ok_or_else(refused)?)?), None),
-            Reads::Member(value) => {
-                let reads = single.ok_or_else(refused)?;
-                let condition = compare(scope.expr(reads)?, CmpOp::Eq, value);
-                (None, Some(Extra { reads, condition }))
+        let lowered = |width: usize| {
+            let refused = || SqlError::unsupported(Construct::Subquery, query.at);
+            let items = values_of(query).filter(|items| items.len() == width);
+            let items = items.ok_or_else(refused)?;
+            let lowered = items.iter().map(|item| scope.expr(item));
+            Ok::<_, SqlError>((lowered.collect::<Result<Vec<_>, _>>()?, items))
+        };
+        let (items, extra) = match reads {
+            Reads::Rows => (Vec::new(), None),
+            Reads::Items(width) => (lowered(width)?.0, None),
+            Reads::Member(sought) => {
+                let (items, reads) = lowered(sought.width())?;
+                let condition = sought.is_met_by(items);
+                (Vec::new(), Some(Extra { reads, condition }))
             }
         };
         let parts = from.into_parts(nest, Vec::new(), extra)?;
-        Ok((parts, item))
+        Ok((parts, items))
     }
 
     /// The same of a query that is called as a whole.
@@ -350,25 +363,28 @@ impl<'a> Subqueries<'a> {
         outer: &Scope<'_>,
         n: usize,
         reads: Reads,
-    ) -> Result<(Vec<SimpleQueryStatement>, Option<Expr>), SqlError> {
+    ) -> Result<(Vec<SimpleQueryStatement>, Vec<Expr>), SqlError> {
         let prefix = format!("__q{n}_");
         let nest = self.nest(outer, n);
         let (body, columns) = query_in(query, nest, Called::Numbered(prefix.clone()))?;
         let mut parts = vec![super::call(body, Presence::Required)];
-        let only = || match columns.as_slice() {
-            [_] => Ok(variable(format!("{prefix}0"))),
-            _ => Err(SqlError::unsupported(Construct::Subquery, query.at)),
+        let bound = |width: usize| {
+            if columns.len() != width {
+                return Err(SqlError::unsupported(Construct::Subquery, query.at));
+            }
+            let names = (0..width).map(|place| variable(format!("{prefix}{place}")));
+            Ok(names.collect::<Vec<_>>())
         };
-        let item = match reads {
-            Reads::Rows => None,
-            Reads::Item => Some(only()?),
-            Reads::Member(value) => {
-                let is_it = compare(only()?, CmpOp::Eq, value);
-                parts.push(super::filter_statement(is_it));
-                None
+        let items = match reads {
+            Reads::Rows => Vec::new(),
+            Reads::Items(width) => bound(width)?,
+            Reads::Member(sought) => {
+                let items = bound(sought.width())?;
+                parts.push(super::filter_statement(sought.is_met_by(items)));
+                Vec::new()
             }
         };
-        Ok((parts, item))
+        Ok((parts, items))
     }
 
     /// Where subquery `n` inside `outer` is lowered.
@@ -395,6 +411,15 @@ impl<'a> Subqueries<'a> {
         };
         self.calls.borrow_mut().push(super::call(body, presence));
     }
+}
+
+/// The values that `query` selects, unless one of them stands for all columns of a table.
+fn values_of(query: &sql::Query) -> Option<Vec<&sql::Expr>> {
+    let values = query.items.iter().map(|item| match item {
+        sql::SelectItem::Expr { expr, .. } => Some(expr),
+        sql::SelectItem::Star | sql::SelectItem::TableStar(_) => None,
+    });
+    values.collect()
 }
 
 /// Whether `expr` calls an aggregate.

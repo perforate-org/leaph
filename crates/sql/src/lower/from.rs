@@ -118,8 +118,8 @@ impl Condition<'_> {
 
 /// A condition a subquery adds to its own `WHERE`.
 pub(super) struct Extra<'q> {
-    /// The expression of the subquery it reads.
-    pub(super) reads: &'q sql::Expr,
+    /// The expressions of the subquery it reads.
+    pub(super) reads: Vec<&'q sql::Expr>,
     /// The condition.
     pub(super) condition: Expr,
 }
@@ -832,8 +832,12 @@ impl<'q> From<'q> {
             if over.is_empty() {
                 placed.after.push(extra.condition);
             } else {
-                let reads = Scope::nested(&self.tables, outer).expr(extra.reads)?;
-                let from = self.reads_through(extra.reads, &reads, &over, outer);
+                let scope = Scope::nested(&self.tables, outer);
+                let mut from = 0;
+                for read in extra.reads {
+                    let lowered = scope.expr(read)?;
+                    from = from.max(self.reads_through(read, &lowered, &over, outer));
+                }
                 self.put(&mut placed, extra.condition, from);
             }
         }

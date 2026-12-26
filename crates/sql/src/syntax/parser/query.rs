@@ -3,13 +3,14 @@
 
 use std::sync::Arc;
 
+use leaph_gql::Value;
 use leaph_gql::ast::{FixpointRows, NullOrder, SetOp, SetQuantifier, SortDirection};
 use leaph_gql::json::{JsonFunction, JsonResult};
 
 use super::super::ast::{
-    Argument, DerivedRows, Expr, FromItem, Function, Itself, Join, JoinCondition, JoinKind, Name,
-    OrderKey, Ordinality, Qualifier, Query, Reach, Recursive, SelectItem, TableRef, TableSource,
-    Type,
+    Argument, DerivedRows, Expr, ExprKind, FromItem, Function, Itself, Join, JoinCondition,
+    JoinKind, Name, OrderKey, Ordinality, Qualifier, Query, Reach, Recursive, SelectItem, TableRef,
+    TableSource, Type,
 };
 use super::{Kind, Parser, SYSTEM, Symbol};
 use crate::error::{Construct, Location, Misrecursion, SqlError};
@@ -18,7 +19,7 @@ use crate::error::{Construct, Location, Misrecursion, SqlError};
 const GRAPH_TABLE: &str = "graph_table";
 
 /// What begins a query.
-const QUERIES: &[&str] = &["select", "values", "with"];
+const QUERIES: &[&str] = &["select", "table", "values", "with"];
 
 /// What may come after a query in parentheses, so that it is one and not a value.
 const AFTER: &[&str] = &[
@@ -169,6 +170,11 @@ fn whole(rows: DerivedRows, at: Location) -> Box<Query> {
         },
         alias: None,
     };
+    every_row_of(first, at)
+}
+
+/// `SELECT * FROM first`
+fn every_row_of(first: TableRef, at: Location) -> Box<Query> {
     Box::new(Query {
         at,
         quantifier: SetQuantifier::None,
@@ -425,7 +431,7 @@ impl Parser<'_> {
         Ok(distinct)
     }
 
-    /// `SELECT …` up to its `ORDER BY`, `VALUES …` or a query in parentheses.
+    /// `SELECT …` up to its `ORDER BY`, `VALUES …`, `TABLE name` or a query in parentheses.
     fn operand(&mut self) -> Result<Body, SqlError> {
         if self.eat("values") {
             return Ok(Body::Rows(DerivedRows::Values(self.rows(Self::expr)?)));
@@ -433,6 +439,11 @@ impl Parser<'_> {
         if self.is_symbol(Symbol::Open) {
             self.bump();
             return self.deeper(Self::subquery).map(Body::One);
+        }
+        let at = self.at();
+        if self.eat("table") {
+            let first = self.table_ref()?;
+            return Ok(Body::One(every_row_of(first, at)));
         }
         self.select().map(Body::One)
     }
@@ -446,7 +457,7 @@ impl Parser<'_> {
         self.list(Self::order_key)
     }
 
-    /// `[LIMIT count] [OFFSET count]`, in either order.
+    /// `[LIMIT count] [OFFSET count] [FETCH FIRST …] [FOR UPDATE …]`, in any order.
     fn limits(&mut self) -> Result<(Option<Expr>, Option<Expr>), SqlError> {
         let mut limit = None;
         let mut offset = None;
@@ -462,10 +473,62 @@ impl Parser<'_> {
                 if !self.eat("rows") {
                     self.eat("row");
                 }
+            } else if limit.is_none() && self.eat("fetch") {
+                limit = Some(Some(self.fetched()?));
+            } else if self.eat("for") {
+                self.locking()?;
             } else {
                 return Ok((limit.flatten(), offset));
             }
         }
+    }
+
+    /// `{FIRST | NEXT} [count] {ROW | ROWS} ONLY` after `FETCH`: how many.
+    fn fetched(&mut self) -> Result<Expr, SqlError> {
+        if !self.eat("next") {
+            self.expect("first")?;
+        }
+        let at = self.at();
+        let count = if self.is_any(&["row", "rows"]) {
+            let kind = ExprKind::Literal(Value::Int64(1));
+            Expr { kind, at }
+        } else {
+            self.primary()?
+        };
+        if !self.eat("rows") {
+            self.expect("row")?;
+        }
+        if self.is_word(0, "with") {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        self.expect("only")?;
+        Ok(count)
+    }
+
+    /// `{UPDATE | NO KEY UPDATE | SHARE | KEY SHARE} [OF table, …] [NOWAIT | SKIP LOCKED]` after
+    /// `FOR`.
+    ///
+    /// Whoever locks what it reads wants it to stay as it is until its transaction is over. The
+    /// transactions of a host are serializable, so that it does, or that transaction fails; and
+    /// no row is locked for another to wait for or to skip.
+    fn locking(&mut self) -> Result<(), SqlError> {
+        if self.eat("no") {
+            self.expect("key")?;
+            self.expect("update")?;
+        } else if self.eat("key") {
+            self.expect("share")?;
+        } else if !self.eat("share") {
+            self.expect("update")?;
+        }
+        if self.eat("of") {
+            let _tables = self.list(Self::name)?;
+        }
+        if self.eat("skip") {
+            self.expect("locked")?;
+        } else {
+            self.eat("nowait");
+        }
+        Ok(())
     }
 
     /// `SELECT …` up to its `ORDER BY`.

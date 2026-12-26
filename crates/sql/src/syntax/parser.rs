@@ -693,7 +693,7 @@ impl Parser<'_> {
         self.is()
     }
 
-    /// `… IS [NOT] NULL | TRUE | FALSE | UNKNOWN`
+    /// `… IS [NOT] NULL | TRUE | FALSE | UNKNOWN` or `… IS [NOT] DISTINCT FROM …`
     fn is(&mut self) -> Result<Expr, SqlError> {
         let mut left = self.comparison()?;
         while self.eat("is") {
@@ -713,10 +713,11 @@ impl Parser<'_> {
                 ExprKind::IsTruth(inner, TruthValue::False, negation)
             } else if self.eat("unknown") {
                 ExprKind::IsTruth(inner, TruthValue::Unknown, negation)
-            } else if self.is_word(0, "distinct") {
-                return Err(self.unsupported(Construct::Expression));
+            } else if self.eat("distinct") {
+                self.expect("from")?;
+                ExprKind::IsDistinct(inner, Box::new(self.comparison()?), negation)
             } else {
-                return Err(self.error("NULL, TRUE, FALSE or UNKNOWN"));
+                return Err(self.error("NULL, TRUE, FALSE, UNKNOWN or DISTINCT FROM"));
             };
             left = Expr { kind, at };
         }
@@ -779,7 +780,12 @@ impl Parser<'_> {
     fn is_in(&mut self, left: Box<Expr>, negation: Negation) -> Result<ExprKind, SqlError> {
         self.expect_symbol(Symbol::Open, "(")?;
         if self.at_query() {
-            return Ok(ExprKind::InQuery(left, self.subquery()?, negation));
+            return Ok(ExprKind::InQuery(
+                left,
+                CmpOp::Eq,
+                self.subquery()?,
+                negation,
+            ));
         }
         let list = self.list(Self::expr)?;
         self.expect_symbol(Symbol::Close, ")")?;
@@ -1013,19 +1019,28 @@ impl Parser<'_> {
         })
     }
 
-    /// `( expression )` or `( query )`
+    /// `( expression )`, `( expression, … )` or `( query )`
     fn parenthesised(&mut self) -> Result<ExprKind, SqlError> {
-        let at = self.at();
         self.bump();
         if self.at_query() {
             return self.subquery().map(ExprKind::Subquery);
         }
-        let inner = Box::new(self.expr()?);
-        if self.is_symbol(Symbol::Comma) {
-            return Err(SqlError::unsupported(Construct::Expression, at));
+        let inner = self.expr()?;
+        if self.eat_symbol(Symbol::Comma) {
+            let mut entries = vec![inner];
+            entries.extend(self.list(Self::expr)?);
+            return self.tuple(entries);
         }
         self.expect_symbol(Symbol::Close, ")")?;
-        Ok(ExprKind::Paren(inner))
+        Ok(ExprKind::Paren(Box::new(inner)))
+    }
+
+    /// The rest of `( … )` after its `entries`.
+    fn tuple(&mut self, entries: Vec<Expr>) -> Result<ExprKind, SqlError> {
+        self.expect_symbol(Symbol::Close, ")")?;
+        // What is less goes by the later ones only where those before are the same.
+        self.grow(entries.len().saturating_mul(2))?;
+        Ok(ExprKind::Tuple(entries))
     }
 
     /// `EXISTS ( query )` or `CAST ( expression AS type )`
@@ -1043,7 +1058,7 @@ impl Parser<'_> {
         Ok(cast(inner, target))
     }
 
-    /// `ARRAY [ … ]` or `ARRAY ( query )`; a `ROW` is not supported.
+    /// `ARRAY [ … ]`, `ARRAY ( query )` or `ROW ( … )`.
     fn array_or_row(&mut self) -> Result<ExprKind, SqlError> {
         if self.is_word(0, "array") {
             if matches!(self.kind(1), Kind::Symbol(Symbol::OpenArray)) {
@@ -1055,6 +1070,11 @@ impl Parser<'_> {
                 self.bump();
                 return self.subquery().map(ExprKind::Rows);
             }
+        } else if matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
+            self.bump();
+            self.bump();
+            let entries = self.list(Self::expr)?;
+            return self.tuple(entries);
         }
         Err(self.unsupported(Construct::Expression))
     }
@@ -1121,13 +1141,12 @@ impl Parser<'_> {
         let place = left.at;
         let left = Box::new(left);
         let kind = if self.at_query() {
-            // The others are not an `IN`.
-            let negation = match (quantity, op) {
-                (Quantity::Any, CmpOp::Eq) => Negation::Plain,
-                (Quantity::All, CmpOp::Ne) => Negation::Negated,
-                _ => return Err(SqlError::unsupported(Construct::Subquery, at)),
+            // It is so of all where the contrary is of none.
+            let (op, negation) = match quantity {
+                Quantity::Any => (op, Negation::Plain),
+                Quantity::All => (contrary(op), Negation::Negated),
             };
-            ExprKind::InQuery(left, self.subquery()?, negation)
+            ExprKind::InQuery(left, op, self.subquery()?, negation)
         } else {
             let array = Box::new(self.expr()?);
             self.expect_symbol(Symbol::Close, ")")?;
@@ -1468,6 +1487,18 @@ impl Parser<'_> {
             order_by,
             filter,
         })
+    }
+}
+
+/// What holds of two values that are not NULL where `op` does not.
+const fn contrary(op: CmpOp) -> CmpOp {
+    match op {
+        CmpOp::Eq => CmpOp::Ne,
+        CmpOp::Ne => CmpOp::Eq,
+        CmpOp::Lt => CmpOp::Ge,
+        CmpOp::Le => CmpOp::Gt,
+        CmpOp::Gt => CmpOp::Le,
+        CmpOp::Ge => CmpOp::Lt,
     }
 }
 

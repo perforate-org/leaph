@@ -43,7 +43,7 @@ impl Returning {
         if items.is_empty() {
             return Ok(Self::Nothing(rows));
         }
-        let mut selected = Selected::lower(items, Scope::new(std::slice::from_ref(table)))?;
+        let mut selected = Selected::lower(items, |_| Scope::new(std::slice::from_ref(table)))?;
         if selected.has_aggregate() {
             return Err(SqlError::unsupported(Construct::Function, changed.at));
         }

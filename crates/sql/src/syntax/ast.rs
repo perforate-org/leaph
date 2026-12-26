@@ -447,10 +447,12 @@ impl Expr {
             | ExprKind::IsTruth(inner, ..)
             | ExprKind::Cast(inner, _)
             | ExprKind::InQuery(inner, ..) => vec![&**inner],
-            ExprKind::Binary(left, _, right) | ExprKind::Element(left, right) => {
+            ExprKind::Binary(left, _, right)
+            | ExprKind::Element(left, right)
+            | ExprKind::IsDistinct(left, right, _) => {
                 vec![&**left, &**right]
             }
-            ExprKind::Array(entries) => entries.iter().collect(),
+            ExprKind::Array(entries) | ExprKind::Tuple(entries) => entries.iter().collect(),
             ExprKind::InList(inner, list, _) => std::iter::once(&**inner).chain(list).collect(),
             ExprKind::Between {
                 expr, low, high, ..
@@ -572,6 +574,8 @@ pub(crate) enum ExprKind {
     IsNull(Box<Expr>, Negation),
     /// `expr IS [NOT] TRUE | FALSE | UNKNOWN`
     IsTruth(Box<Expr>, TruthValue, Negation),
+    /// `left IS [NOT] DISTINCT FROM right`
+    IsDistinct(Box<Expr>, Box<Expr>, Negation),
     /// `expr [NOT] IN (list)`
     InList(Box<Expr>, Vec<Expr>, Negation),
     /// `expr [NOT] BETWEEN low AND high`
@@ -600,14 +604,16 @@ pub(crate) enum ExprKind {
     },
     /// `ARRAY[…]`
     Array(Vec<Expr>),
+    /// `(a, b, …)` or `ROW(…)`: values that are compared as one.
+    Tuple(Vec<Expr>),
     /// `array[place]`
     Element(Box<Expr>, Box<Expr>),
     /// `CAST(expr AS type)` or `expr::type`
     Cast(Box<Expr>, Type),
     /// `EXISTS (SELECT …)`
     Exists(Box<Query>),
-    /// `expr [NOT] IN (SELECT …)`
-    InQuery(Box<Expr>, Box<Query>, Negation),
+    /// `expr op ANY (SELECT …)`, which `expr IN (SELECT …)` is with `=`, or not.
+    InQuery(Box<Expr>, CmpOp, Box<Query>, Negation),
     /// `(SELECT …)` read as one value.
     Subquery(Box<Query>),
     /// `ARRAY(SELECT …)`: the values of all its rows.
