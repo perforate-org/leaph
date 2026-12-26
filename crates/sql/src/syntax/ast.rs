@@ -586,6 +586,8 @@ pub(crate) enum ExprKind {
         low: Box<Expr>,
         /// The upper bound.
         high: Box<Expr>,
+        /// Whether the bounds may be the other way round.
+        symmetry: Symmetry,
         /// `NOT BETWEEN` or not.
         negation: Negation,
     },
@@ -647,6 +649,15 @@ pub(crate) enum ExprKind {
     },
 }
 
+/// Whether the bounds of a `BETWEEN` may be the other way round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Symmetry {
+    /// `BETWEEN`
+    Ordered,
+    /// `BETWEEN SYMMETRIC`
+    Symmetric,
+}
+
 /// How many elements of an array a comparison must hold for.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Quantity {
@@ -684,10 +695,6 @@ pub(crate) enum Operator {
     Json(JsonFunction),
     /// `~` and `~*`, which find a regular expression in a text
     Matches(LetterCase),
-    /// `&`
-    BitAnd,
-    /// `|`
-    BitOr,
 }
 
 /// Whether a predicate is negated.
@@ -702,6 +709,8 @@ pub(crate) enum Negation {
 /// `name([DISTINCT] args [ORDER BY …]) [FILTER (WHERE …)]`.
 #[derive(Debug)]
 pub(crate) struct Function {
+    /// How it is written.
+    pub(crate) spelling: Spelling,
     /// Where it stands.
     pub(crate) at: Location,
     /// The function's name.
@@ -716,7 +725,31 @@ pub(crate) struct Function {
     pub(crate) filter: Option<Box<Expr>>,
 }
 
+/// How a function is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Spelling {
+    /// By its name.
+    Call,
+    /// By an operator.
+    Operator,
+    /// `array[first:last]`
+    Slice,
+}
+
 impl Function {
+    /// The function called `name` of `args` and no more.
+    pub(crate) fn plain(at: Location, spelling: Spelling, name: &str, args: Vec<Expr>) -> Self {
+        Self {
+            spelling,
+            at,
+            name: name.to_owned(),
+            duplicates: Duplicates::All,
+            args: args.into_iter().map(Argument::Value).collect(),
+            order_by: Vec::new(),
+            filter: None,
+        }
+    }
+
     /// The expressions that it is given.
     fn exprs(&self) -> impl Iterator<Item = &Expr> {
         let args = self.args.iter().filter_map(|arg| match arg {

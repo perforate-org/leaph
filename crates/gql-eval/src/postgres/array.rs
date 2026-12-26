@@ -4,6 +4,7 @@ use leaph_gql::Value;
 use leaph_gql::postgres::PostgresFunction;
 
 use super::INVALID;
+use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, compare_property_values};
 
 /// The entries of an array, of which a NULL has none.
@@ -89,6 +90,75 @@ pub(super) fn searched(
         }
         _ => Err(INVALID),
     }
+}
+
+/// What `function` makes of two arrays or of a part of one, if it is one of theirs.
+pub(super) fn made(
+    function: PostgresFunction,
+    arguments: &[Value],
+) -> Option<Result<Value, ExprEvaluationError>> {
+    let both = |of: fn(&[Value], &[Value]) -> bool| match arguments {
+        [Value::List(one), Value::List(other)] => Ok(Value::Bool(of(one, other))),
+        _ => Err(INVALID),
+    };
+    Some(match function {
+        PostgresFunction::Overlap => both(|one, other| flat(one).any(|entry| has(other, entry))),
+        PostgresFunction::Contains => both(contains),
+        PostgresFunction::Contained => both(|one, other| contains(other, one)),
+        PostgresFunction::Slice => match arguments {
+            [Value::List(all), first, last] => slice(all, first, last),
+            _ => Err(INVALID),
+        },
+        _ => return None,
+    })
+}
+
+/// The entries that are no array: those of `all`, or of the arrays that are its entries.
+fn flat(all: &[Value]) -> Box<dyn Iterator<Item = &Value> + '_> {
+    Box::new(all.iter().flat_map(|entry| match entry {
+        Value::List(inner) => flat(inner),
+        entry => Box::new(std::iter::once(entry)),
+    }))
+}
+
+/// Whether `entry`, which is not if it is a NULL, is one of `all`.
+fn has(all: &[Value], entry: &Value) -> bool {
+    *entry != Value::Null && flat(all).any(|own| is_same(own, entry))
+}
+
+/// Whether each entry of `other` is one of `one`.
+fn contains(one: &[Value], other: &[Value]) -> bool {
+    flat(other).all(|entry| has(one, entry))
+}
+
+/// The entries of `all` from the place `first` to the place `last`.
+fn slice(all: &[Value], first: &Value, last: &Value) -> Result<Value, ExprEvaluationError> {
+    let place = |place: &Value| {
+        let place = integer(place).ok_or(INVALID)?.max(0);
+        Ok(usize::try_from(place).unwrap_or(usize::MAX))
+    };
+    let (first, last) = (place(first)?.saturating_sub(1), place(last)?);
+    let part = all.get(first..last.min(all.len())).unwrap_or_default();
+    Ok(Value::List(part.to_vec()))
+}
+
+/// How many of `values` are NULL.
+pub(super) fn null_count(values: &[Value]) -> Result<Value, ExprEvaluationError> {
+    counted(values, |value| *value == Value::Null)
+}
+
+/// How many of `values` are not NULL.
+pub(super) fn value_count(values: &[Value]) -> Result<Value, ExprEvaluationError> {
+    counted(values, |value| *value != Value::Null)
+}
+
+fn counted(
+    values: &[Value],
+    is_one: impl Fn(&Value) -> bool,
+) -> Result<Value, ExprEvaluationError> {
+    let count = values.iter().filter(|value| is_one(value)).count();
+    let count = i32::try_from(count).map_err(|_| ExprEvaluationError::NumericOverflow)?;
+    Ok(Value::Int32(count))
 }
 
 /// `array` with `by` in the place of each `sought`.
@@ -206,5 +276,61 @@ mod tests {
         }
         let refused = is_distinct(Value::Int64(1), Value::Text("a".to_owned()));
         assert_eq!(refused, Err(ExprEvaluationError::IncomparableValues));
+    }
+
+    #[test]
+    fn arrays_are_held_against_others() {
+        let nested = Value::List(vec![list(&[1, 2]), list(&[3, 4])]);
+        let nulls = Value::List(vec![Value::Int64(1), Value::Null]);
+        for (one, other, [overlap, contains, contained]) in [
+            (list(&[1, 2]), list(&[2, 3]), [true, false, false]),
+            (list(&[1, 2]), list(&[1]), [true, true, false]),
+            (list(&[1]), list(&[1, 2]), [true, false, true]),
+            (list(&[1]), list(&[2]), [false, false, false]),
+            (list(&[1]), list(&[]), [false, true, false]),
+            (
+                nulls.clone(),
+                Value::List(vec![Value::Null]),
+                [false, false, false],
+            ),
+            (nulls, list(&[1]), [true, true, false]),
+            (nested, list(&[4, 1]), [true, true, false]),
+        ] {
+            let both = [one, other];
+            let found = [F::Overlap, F::Contains, F::Contained]
+                .map(|function| eval_postgres_function(function, &both));
+            let made = [overlap, contains, contained].map(|is| Ok(Value::Bool(is)));
+            assert_eq!(found, made, "{both:?}");
+        }
+        let refused = eval_postgres_function(F::Overlap, &[list(&[1]), Value::Int64(1)]);
+        assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
+    }
+
+    #[test]
+    fn a_part_of_an_array_is_from_a_place_to_another() {
+        let all = list(&[1, 2, 3, 4]);
+        for (first, last, made) in [
+            (2, 3, list(&[2, 3])),
+            (1, 2, list(&[1, 2])),
+            (3, i64::MAX, list(&[3, 4])),
+            (-1, 1, list(&[1])),
+            (3, 2, list(&[])),
+            (6, 9, list(&[])),
+            (1, -1, list(&[])),
+        ] {
+            let given = [all.clone(), Value::Int64(first), Value::Int64(last)];
+            let found = eval_postgres_function(F::Slice, &given);
+            assert_eq!(found, Ok(made), "{first} {last}");
+        }
+        let given = [all, Value::Null, Value::Int64(1)];
+        assert_eq!(eval_postgres_function(F::Slice, &given), Ok(Value::Null));
+    }
+
+    #[test]
+    fn values_and_nulls_are_counted() {
+        let given = [Value::Int64(1), Value::Null, list(&[]), Value::Bool(true)];
+        let count = |function| eval_postgres_function(function, &given);
+        assert_eq!(count(F::NullCount), Ok(Value::Int32(1)));
+        assert_eq!(count(F::ValueCount), Ok(Value::Int32(3)));
     }
 }

@@ -204,7 +204,10 @@ fn a_function_says_what_it_gives() {
         ("strpos(name, 'a')", "int4"),
         ("starts_with(name, 'a')", "bool"),
         ("date_trunc('month', born)", "timestamptz"),
-        ("date_trunc('day', born - born)", "interval"),
+        (
+            "date_trunc('day', born::timestamp - born::timestamp)",
+            "interval",
+        ),
         ("date_part('year', born)", "float8"),
         ("extract(year from born)", "numeric"),
         ("to_char(age, '9')", "text"),

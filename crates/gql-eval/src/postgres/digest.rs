@@ -10,8 +10,8 @@ const TURNS: [[u32; 4]; 4] = [
 
 const BLOCK: usize = 64;
 
-/// The digest of `bytes` in hexadecimal digits.
-pub(super) fn md5(bytes: &[u8]) -> String {
+/// The digest of `bytes`.
+pub(super) fn md5(bytes: &[u8]) -> Vec<u8> {
     let mut state = [0x6745_2301_u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
     let (blocks, rest) = bytes.as_chunks::<BLOCK>();
     for block in blocks {
@@ -30,14 +30,7 @@ pub(super) fn md5(bytes: &[u8]) -> String {
     for block in end.as_chunks::<BLOCK>().0 {
         state = mixed(state, block);
     }
-    let digest = state.map(u32::to_le_bytes);
-    let halves = digest
-        .as_flattened()
-        .iter()
-        .flat_map(|byte| [byte >> 4, byte & 15]);
-    halves
-        .filter_map(|half| char::from_digit(u32::from(half), 16))
-        .collect()
+    state.map(u32::to_le_bytes).concat()
 }
 
 /// `state` after a `block`.
@@ -141,6 +134,7 @@ const SINES: [u32; BLOCK] = [
 #[cfg(test)]
 mod tests {
     use super::md5;
+    use crate::postgres::bytes::hexadecimal;
 
     #[test]
     fn digests_are_those_of_the_standard() {
@@ -154,7 +148,7 @@ mod tests {
                 "57edf4a22be3c955ac49da2e2107b67a",
             ),
         ] {
-            assert_eq!(md5(text.as_bytes()), digest, "{text}");
+            assert_eq!(hexadecimal(&md5(text.as_bytes())), digest, "{text}");
         }
         // Texts whose end is in the same block as their length, and in the one before.
         for (length, digest) in [
@@ -162,7 +156,7 @@ mod tests {
             (56, "668a72d5ba17f08e62dabcafad6db14b"),
             (64, "c1bb4f81d892b2d57947682aeb252456"),
         ] {
-            assert_eq!(md5(&vec![b'x'; length]), digest, "{length}");
+            assert_eq!(hexadecimal(&md5(&vec![b'x'; length])), digest, "{length}");
         }
     }
 }

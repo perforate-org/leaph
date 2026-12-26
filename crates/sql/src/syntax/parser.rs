@@ -16,14 +16,14 @@ use std::collections::BTreeSet;
 use leaph_decimal::Decimal;
 use leaph_gql::ast::{BinaryOp, CmpOp, Keyword, TruthValue, UnaryOp, ValueType};
 use leaph_gql::chain::{MAX_HEIGHT, balanced, height_of};
-use leaph_gql::postgres::CatalogFunction;
+use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
 use leaph_gql::{GqlError, Value};
 
 use self::query::{Common, Size};
 use super::ast::{
     Argument, Delete, Duplicates, Expr, ExprKind, Function, Insert, InsertRows, LetterCase, Name,
-    Negation, Operator, Over, Qualifier, Quantity, Registry, SelectItem, Statement, TableRef,
-    TableSource, Type, Update,
+    Negation, Operator, Over, Qualifier, Quantity, Registry, SelectItem, Spelling, Statement,
+    Symmetry, TableRef, TableSource, Type, Update,
 };
 #[cfg(feature = "cypher")]
 use super::ast::{ConflictAction, OnConflict};
@@ -272,6 +272,17 @@ enum Level {
     Sum,
     /// `*`, `/` and `%`
     Product,
+    /// `^`
+    Power,
+}
+
+/// What an operator between two values is.
+#[derive(Clone, Copy)]
+enum Infix {
+    /// One that has a meaning of its own.
+    Operator(Operator),
+    /// The function of this name.
+    Called(&'static str),
 }
 
 impl Parser<'_> {
@@ -738,7 +749,7 @@ impl Parser<'_> {
     /// `… = … ` and the other comparisons, which do not chain.
     fn comparison(&mut self) -> Result<Expr, SqlError> {
         let left = self.predicate()?;
-        let Some((Operator::Compare(op), _)) = self.symbol_operator() else {
+        let Some((Infix::Operator(Operator::Compare(op)), _)) = self.symbol_operator() else {
             return Ok(left);
         };
         self.bump();
@@ -754,6 +765,9 @@ impl Parser<'_> {
         let mut left = self.operation(Level::Other)?;
         while let Some(negation) = self.at_predicate() {
             left = self.predicated(left, negation)?;
+        }
+        if self.is_word(0, "overlaps") && matches!(left.kind, ExprKind::Tuple(_)) {
+            return self.overlapping(left);
         }
         Ok(left)
     }
@@ -776,6 +790,12 @@ impl Parser<'_> {
         }
         let at = left.at;
         let kind = if self.eat("between") {
+            let symmetry = if self.eat("symmetric") {
+                Symmetry::Symmetric
+            } else {
+                self.eat("asymmetric");
+                Symmetry::Ordered
+            };
             let low = self.operation(Level::Other)?;
             self.expect("and")?;
             let high = self.operation(Level::Other)?;
@@ -783,12 +803,13 @@ impl Parser<'_> {
                 expr: Box::new(left),
                 low: Box::new(low),
                 high: Box::new(high),
+                symmetry,
                 negation,
             }
         } else if self.eat("in") {
             self.is_in(Box::new(left), negation)?
-        } else if self.is_word(0, "similar") {
-            return Err(self.unsupported(Construct::Expression));
+        } else if self.eat("similar") {
+            self.similar(left, negation)?
         } else {
             self.like(left, negation)?
         };
@@ -827,7 +848,7 @@ impl Parser<'_> {
     fn operated(
         &mut self,
         left: Expr,
-        (level, op): (Level, Operator),
+        (level, op): (Level, Infix),
         negation: Negation,
     ) -> Result<Expr, SqlError> {
         let at = left.at;
@@ -835,9 +856,13 @@ impl Parser<'_> {
         let right = match level {
             Level::Other => self.operation(Level::Sum)?,
             Level::Sum => self.operation(Level::Product)?,
-            Level::Product => self.unary()?,
+            Level::Product => self.operation(Level::Power)?,
+            Level::Power => self.unary()?,
         };
-        let made = binary(left, op, right);
+        let made = match op {
+            Infix::Operator(op) => binary(left, op, right),
+            Infix::Called(name) => operated(at, name, vec![left, right]),
+        };
         if negation == Negation::Plain {
             return Ok(made);
         }
@@ -849,8 +874,9 @@ impl Parser<'_> {
     }
 
     /// The operator that comes next, if it binds as `least` does or tighter.
-    fn infix(&mut self, least: Level) -> Result<Option<(Level, Operator, Negation)>, SqlError> {
+    fn infix(&mut self, least: Level) -> Result<Option<(Level, Infix, Negation)>, SqlError> {
         let level = match self.kind(0) {
+            Kind::Symbol(Symbol::Power) => Level::Power,
             Kind::Symbol(Symbol::Star | Symbol::Slash | Symbol::Percent) => Level::Product,
             Kind::Symbol(Symbol::Plus | Symbol::Minus) => Level::Sum,
             Kind::Other(_) if least == Level::Other => {
@@ -880,7 +906,7 @@ impl Parser<'_> {
 
     /// The operator that comes next if it is one that PostgreSQL gives no place of its own among
     /// the others, or if it is written `OPERATOR(pg_catalog.…)`, which has the place of those.
-    fn operator(&mut self) -> Result<Option<(Operator, Negation)>, SqlError> {
+    fn operator(&mut self) -> Result<Option<(Infix, Negation)>, SqlError> {
         if self.is_word(0, "operator") && matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
             self.bump();
             self.bump();
@@ -899,7 +925,7 @@ impl Parser<'_> {
         let op = self.symbol_operator().filter(|(op, _)| {
             !matches!(
                 op,
-                Operator::Compare(_) | Operator::Arithmetic(_) | Operator::Modulo
+                Infix::Operator(Operator::Compare(_) | Operator::Arithmetic(_) | Operator::Modulo)
             )
         });
         if op.is_some() {
@@ -909,16 +935,18 @@ impl Parser<'_> {
     }
 
     /// The operator that the next symbol is, if it is one.
-    fn symbol_operator(&self) -> Option<(Operator, Negation)> {
+    fn symbol_operator(&self) -> Option<(Infix, Negation)> {
         let Kind::Symbol(symbol) = self.kind(0) else {
             return None;
         };
         let op = match *symbol {
-            Symbol::Matches(case, negation) => return Some((Operator::Matches(case), negation)),
+            Symbol::Matches(case, negation) => {
+                return Some((Infix::Operator(Operator::Matches(case)), negation));
+            }
+            Symbol::Infix(name) => return Some((Infix::Called(name), Negation::Plain)),
+            Symbol::Power => return Some((Infix::Called("power"), Negation::Plain)),
             Symbol::Json(function) => Operator::Json(function),
             Symbol::Concat => Operator::Concat,
-            Symbol::BitAnd => Operator::BitAnd,
-            Symbol::BitOr => Operator::BitOr,
             Symbol::Plus => Operator::Arithmetic(BinaryOp::Add),
             Symbol::Minus => Operator::Arithmetic(BinaryOp::Sub),
             Symbol::Star => Operator::Arithmetic(BinaryOp::Mul),
@@ -937,9 +965,12 @@ impl Parser<'_> {
             | Symbol::Comma
             | Symbol::Dot
             | Symbol::Semicolon
+            | Symbol::Prefix(_)
+            | Symbol::Colon
+            | Symbol::Arrow
             | Symbol::Cast => return None,
         };
-        Some((op, Negation::Plain))
+        Some((Infix::Operator(op), Negation::Plain))
     }
 
     /// `-…`, `+…`
@@ -949,6 +980,8 @@ impl Parser<'_> {
             UnaryOp::Neg
         } else if self.eat_symbol(Symbol::Plus) {
             UnaryOp::Pos
+        } else if let Some(name) = self.prefix() {
+            return self.prefixed(name);
         } else {
             let primary = self.primary()?;
             return self.postfixed(primary);
@@ -960,7 +993,28 @@ impl Parser<'_> {
         })
     }
 
-    /// `primary` and what comes right after it: `::type`, `[place]`, `COLLATE …`.
+    /// The name of the function that the operator which comes next is before a number, if it is one.
+    fn prefix(&self) -> Option<&'static str> {
+        let Kind::Symbol(symbol) = self.kind(0) else {
+            return None;
+        };
+        if let Symbol::Prefix(name) = symbol {
+            return Some(name);
+        }
+        let is_not = *symbol == Symbol::Matches(LetterCase::Sensitive, Negation::Plain);
+        is_not.then_some("int8not")
+    }
+
+    /// The function called `name` of what is after the operator that it is, which binds as tight as
+    /// one of [`Level::Other`].
+    fn prefixed(&mut self, name: &'static str) -> Result<Expr, SqlError> {
+        let at = self.at();
+        self.bump();
+        let inner = self.deeper(|parser| parser.operation(Level::Sum))?;
+        Ok(operated(at, name, vec![inner]))
+    }
+
+    /// `primary` and what comes right after it: `::type`, `[place]`, `[first:last]`, `COLLATE …`.
     fn postfixed(&mut self, mut primary: Expr) -> Result<Expr, SqlError> {
         let at = primary.at;
         loop {
@@ -968,9 +1022,7 @@ impl Parser<'_> {
                 let target = self.postfix_type()?;
                 cast(primary, target)
             } else if self.eat_symbol(Symbol::OpenArray) {
-                let place = self.expr()?;
-                self.expect_symbol(Symbol::CloseArray, "]")?;
-                ExprKind::Element(Box::new(primary), Box::new(place))
+                self.at_place(primary)?
             } else if self.eat("collate") {
                 self.collation()?;
                 continue;
@@ -980,6 +1032,37 @@ impl Parser<'_> {
             self.grow(1)?;
             primary = Expr { kind, at };
         }
+    }
+
+    /// `place]` or `first:last]` after `array[`.
+    fn at_place(&mut self, array: Expr) -> Result<ExprKind, SqlError> {
+        let at = array.at;
+        let end = |place: i64| {
+            let kind = ExprKind::Literal(Value::Int64(place));
+            Expr { kind, at }
+        };
+        let first = if self.is_symbol(Symbol::Colon) {
+            end(1)
+        } else {
+            self.expr()?
+        };
+        if !self.eat_symbol(Symbol::Colon) {
+            self.expect_symbol(Symbol::CloseArray, "]")?;
+            return Ok(ExprKind::Element(Box::new(array), Box::new(first)));
+        }
+        let last = if self.is_symbol(Symbol::CloseArray) {
+            end(i64::from(i32::MAX))
+        } else {
+            self.expr()?
+        };
+        self.expect_symbol(Symbol::CloseArray, "]")?;
+        if self.is_symbol(Symbol::OpenArray) {
+            // It is of the arrays within.
+            return Err(self.unsupported(Construct::Expression));
+        }
+        let name = PostgresFunction::Slice.name();
+        let function = Function::plain(at, Spelling::Slice, name, vec![array, first, last]);
+        Ok(ExprKind::Function(function))
     }
 
     /// The collation after `COLLATE`, which must be the one there is: texts are in the order of
@@ -1398,6 +1481,7 @@ impl Parser<'_> {
         let is_called = !is_quoted && CALLED.contains(&first.folded.as_str());
         if is_called && !self.is_symbol(Symbol::Dot) {
             let function = Function {
+                spelling: Spelling::Call,
                 at,
                 name: first.folded,
                 duplicates: Duplicates::All,
@@ -1468,14 +1552,7 @@ impl Parser<'_> {
             }
         }
         if let Some((name, args)) = self.spoken(&name)? {
-            return Ok(Function {
-                at,
-                name: name.to_owned(),
-                duplicates: Duplicates::All,
-                args,
-                order_by: Vec::new(),
-                filter: None,
-            });
+            return Ok(Function::plain(at, Spelling::Call, name, args));
         }
         let duplicates = if self.eat("distinct") {
             Duplicates::Distinct
@@ -1513,6 +1590,7 @@ impl Parser<'_> {
             None
         };
         Ok(Function {
+            spelling: Spelling::Call,
             at,
             name,
             duplicates,
@@ -1540,6 +1618,15 @@ fn binary(left: Expr, op: Operator, right: Expr) -> Expr {
     let at = left.at;
     Expr {
         kind: ExprKind::Binary(Box::new(left), op, Box::new(right)),
+        at,
+    }
+}
+
+/// What an operator at `at` makes of `args`: the function called `name` does.
+fn operated(at: Location, name: &str, args: Vec<Expr>) -> Expr {
+    let function = Function::plain(at, Spelling::Operator, name, args);
+    Expr {
+        kind: ExprKind::Function(function),
         at,
     }
 }
@@ -1732,8 +1819,10 @@ fn describe(kind: &Kind) -> String {
             Symbol::Matches(LetterCase::Insensitive, Negation::Plain) => "~*",
             Symbol::Matches(LetterCase::Sensitive, Negation::Negated) => "!~",
             Symbol::Matches(LetterCase::Insensitive, Negation::Negated) => "!~*",
-            Symbol::BitAnd => "&",
-            Symbol::BitOr => "|",
+            Symbol::Infix(name) | Symbol::Prefix(name) => lexer::called(name),
+            Symbol::Power => "^",
+            Symbol::Colon => ":",
+            Symbol::Arrow => "=>",
             Symbol::OpenArray => "[",
             Symbol::CloseArray => "]",
         }),

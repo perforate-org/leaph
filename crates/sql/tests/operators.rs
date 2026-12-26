@@ -1,0 +1,275 @@
+//! What SQL writes with signs or with words between is what it is by the name of a function.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "the helpers fail the test that calls them by panicking"
+)]
+
+use leaph_gql::type_check::NoSchema;
+use leaph_sql::{Construct, Parsed, SqlError};
+
+/// What `SELECT items` means in GQL.
+fn gql(items: &str) -> String {
+    let lowered = leaph_sql::to_gql(&format!("SELECT {items}"), &NoSchema);
+    format!(
+        "{:?}",
+        lowered.unwrap_or_else(|error| panic!("{items}: {error}"))
+    )
+}
+
+/// `written AS x` means what `called AS x` does.
+fn same(written: &str, called: &str) {
+    let [is, wanted] = [written, called].map(|one| gql(&format!("{one} AS x")));
+    assert_eq!(is, wanted, "{written} is {called}");
+}
+
+/// The columns of `sql`, by the name and the type of each.
+fn columns(sql: &str) -> String {
+    let shape = Parsed::of(sql).unwrap().shape(&NoSchema).unwrap();
+    let shown = shape.columns.iter().map(|column| {
+        let one = format!("{:?}", column.value_type);
+        let one = one.replace("Scalar(", "");
+        let end = one.find([' ', ')']).unwrap_or(one.len());
+        format!("{}: {}", column.name, &one[..end])
+    });
+    shown.collect::<Vec<_>>().join(", ")
+}
+
+/// `SELECT items` is refused for `construct`.
+fn unsupported(items: &str, construct: Construct) {
+    let error = leaph_sql::to_gql(&format!("SELECT {items}"), &NoSchema).unwrap_err();
+    let is_it =
+        matches!(error, SqlError::Unsupported { construct: found, .. } if found == construct);
+    assert!(is_it, "{items}: {error}");
+}
+
+/// `SELECT items` cannot be read.
+fn unread(items: &str) {
+    let error = leaph_sql::to_gql(&format!("SELECT {items}"), &NoSchema).unwrap_err();
+    assert!(matches!(error, SqlError::Syntax { .. }), "{items}: {error}");
+}
+
+#[test]
+fn signs_are_functions() {
+    for (written, called) in [
+        ("5 & 3", "int8and(5, 3)"),
+        ("5 | 3", "int8or(5, 3)"),
+        ("5 # 3", "int8xor(5, 3)"),
+        ("5#3", "int8xor(5, 3)"),
+        ("1 << 4", "int8shl(1, 4)"),
+        ("16 >> 2", "int8shr(16, 2)"),
+        ("~ 5", "int8not(5)"),
+        ("@ -5", "abs(-5)"),
+        ("|/ 4", "sqrt(4)"),
+        ("||/ 8", "cbrt(8)"),
+        ("2 ^ 3", "power(2, 3)"),
+        ("ARRAY[1] && ARRAY[2]", "arrayoverlap(ARRAY[1], ARRAY[2])"),
+        ("ARRAY[1] @> ARRAY[2]", "arraycontains(ARRAY[1], ARRAY[2])"),
+        ("ARRAY[1] <@ ARRAY[2]", "arraycontained(ARRAY[1], ARRAY[2])"),
+        ("(ARRAY[1, 2])[1:2]", "array_slice((ARRAY[1, 2]), 1, 2)"),
+        ("(ARRAY[1, 2])[:2]", "array_slice((ARRAY[1, 2]), 1, 2)"),
+        (
+            "(ARRAY[1, 2])[2:]",
+            "array_slice((ARRAY[1, 2]), 2, 2147483647)",
+        ),
+        (
+            "(ARRAY[1, 2])[:]",
+            "array_slice((ARRAY[1, 2]), 1, 2147483647)",
+        ),
+    ] {
+        same(written, called);
+    }
+}
+
+#[test]
+fn signs_bind_as_tight_as_in_postgresql() {
+    for (written, called) in [
+        ("2 ^ 3 ^ 2", "power(power(2, 3), 2)"),
+        ("-2 ^ 2", "power(-2, 2)"),
+        ("2 * 3 ^ 2", "2 * power(3, 2)"),
+        ("3 ^ 2 * 2", "power(3, 2) * 2"),
+        ("~ 1 + 2", "int8not(1 + 2)"),
+        ("2 * ~ 1 + 3", "2 * int8not(1 + 3)"),
+        ("@ 2 * 3 = 6", "abs(2 * 3) = 6"),
+        ("1 << 2 + 1", "int8shl(1, 2 + 1)"),
+        ("5 & 3 # 1", "int8xor(int8and(5, 3), 1)"),
+        ("1 << 2 = 4", "int8shl(1, 2) = 4"),
+    ] {
+        same(written, called);
+    }
+}
+
+#[test]
+fn words_between_are_functions() {
+    for (written, called) in [
+        ("'a' SIMILAR TO 'b'", "similar_to('a', 'b')"),
+        ("'a' SIMILAR TO 'b' ESCAPE '!'", "similar_to('a', 'b', '!')"),
+        ("'a' NOT SIMILAR TO 'b'", "NOT similar_to('a', 'b')"),
+        (
+            "NOT 'a' SIMILAR TO 'b' AND true",
+            "NOT similar_to('a', 'b') AND true",
+        ),
+        (
+            "(now(), now()) OVERLAPS (now(), now())",
+            "overlaps(now(), now(), now(), now())",
+        ),
+        (
+            "(DATE '2026-01-01', '2026-01-02') OVERLAPS ('2026-01-01', INTERVAL '1 day')",
+            "overlaps(DATE '2026-01-01', '2026-01-02'::date, '2026-01-01'::date, \
+             INTERVAL '1 day')",
+        ),
+        (
+            "make_interval(days => 1 + 1)",
+            "make_interval(0, 0, 0, 1 + 1, 0, 0, 0)",
+        ),
+        (
+            "make_interval(secs => 1.5, years => 2)",
+            "make_interval(2, 0, 0, 0, 0, 0, 1.5)",
+        ),
+        ("2 BETWEEN ASYMMETRIC 1 AND 3", "2 BETWEEN 1 AND 3"),
+        (
+            "2 BETWEEN SYMMETRIC 3 AND 1",
+            "2 >= 3 AND 2 <= 1 OR 2 >= 1 AND 2 <= 3",
+        ),
+    ] {
+        same(written, called);
+    }
+    unread("make_interval(weeks => 1, eras => 2)");
+    unsupported("(1, 2) OVERLAPS 3", Construct::Expression);
+}
+
+#[test]
+fn what_would_be_written_twice_is_not_within_itself() {
+    for items in [
+        "true BETWEEN SYMMETRIC false AND (2 BETWEEN 1 AND 3)",
+        "true BETWEEN SYMMETRIC (2 BETWEEN 1 AND 3) AND false",
+        "true BETWEEN SYMMETRIC ((1, 2) < (3, 4)) AND false",
+    ] {
+        unsupported(items, Construct::Expression);
+    }
+    let _once = gql("true BETWEEN (2 BETWEEN SYMMETRIC 1 AND 3) AND true");
+}
+
+#[test]
+fn a_slice_is_of_the_whole_array() {
+    unsupported("(ARRAY[1, 2])[1:2][1]", Construct::Expression);
+    unread("(ARRAY[1, 2])[1:2");
+}
+
+#[test]
+fn dollars_quote() {
+    for (written, plain) in [
+        ("$$it's$$", "'it''s'"),
+        ("$$$$", "''"),
+        ("$a$x$$y$b$z$a$", "'x$$y$b$z'"),
+        ("$a_1$x$a_1$", "'x'"),
+    ] {
+        same(written, plain);
+    }
+    unread("$$x");
+    unread("$a$x$b$");
+    assert_eq!(gql("$1 AS x"), gql("$1  AS x"));
+    assert!(gql("$1 AS x").contains("Parameter"));
+}
+
+#[test]
+fn a_date_moves_by_days() {
+    for (written, called) in [
+        (
+            "DATE '2026-01-05' - DATE '2026-01-01'",
+            "date_mi(DATE '2026-01-05', DATE '2026-01-01')",
+        ),
+        (
+            "DATE '2026-01-05' - '2026-01-01'",
+            "date_mi(DATE '2026-01-05', '2026-01-01'::date)",
+        ),
+        (
+            "'2026-01-05' - DATE '2026-01-01'",
+            "date_mi('2026-01-05'::date, DATE '2026-01-01')",
+        ),
+    ] {
+        same(written, called);
+    }
+    let types = "SELECT DATE '2026-01-05' - DATE '2026-01-01' AS a, \
+                 DATE '2026-01-05' + 1 AS b, 1 + 1 + DATE '2026-01-05' AS c, \
+                 DATE '2026-01-05' - (2 - 1) AS d, \
+                 DATE '2026-01-05' + INTERVAL '1 day' AS e, \
+                 DATE '2026-01-05' + 1 - DATE '2026-01-01' + 1 AS f, \
+                 INTERVAL '1 day' + DATE '2026-01-05' AS g";
+    assert_eq!(
+        columns(types),
+        "a: Int32, b: Date, c: Date, d: Date, e: Timestamp, f: Int32, g: Timestamp"
+    );
+    // Of many, each is looked at once.
+    let many = format!("DATE '2026-01-05'{}", " + 1 - 1".repeat(50));
+    assert_eq!(columns(&format!("SELECT {many} AS a")), "a: Date");
+    let many = format!("1{}", " + DATE '2026-01-05' - DATE '2026-01-05'".repeat(40));
+    assert_eq!(columns(&format!("SELECT {many} AS a")), "a: Int32");
+}
+
+#[test]
+fn what_is_there_of_an_operator_has_no_name() {
+    assert_eq!(
+        columns("SELECT 5 # 3, ~ 5, 1::bigint << 2, 1::smallint >> 2, 5 & 3::bigint"),
+        "?column?: Int32, ?column?: Int32, ?column?: Int64, ?column?: Int16, ?column?: Int64"
+    );
+    assert_eq!(
+        columns("SELECT int8xor(5, 3), gcd(4, 6), 'a' SIMILAR TO 'a', (ARRAY[1, 2])[1:1]"),
+        "int8xor: Int32, gcd: Int32, ?column?: Bool, array: TypedList(Int32"
+    );
+    assert_eq!(
+        columns("SELECT tags[1:1] FROM (SELECT ARRAY['a'] AS tags) t"),
+        "tags: TypedList(String"
+    );
+}
+
+#[test]
+fn steps_are_of_what_they_begin_with() {
+    let types = "SELECT a, b, c, d + 1 AS d FROM \
+                 generate_series(DATE '2026-01-01', '2026-01-03', '1 day') a, \
+                 generate_series(TIMESTAMP '2026-01-01', '2026-01-03', '1 day') b, \
+                 generate_series(1, 3) c, \
+                 generate_series(1, 3::bigint, 2) d";
+    assert_eq!(
+        columns(types),
+        "a: ZonedDateTime, b: Timestamp, c: Int32, d: Int64"
+    );
+    let from = |ends: &str| gql(&format!("x FROM generate_series({ends}) x"));
+    let steps = from("DATE '2026-01-01', '2026-01-03', '1 day'");
+    assert!(
+        steps.contains("Literal(Duration(0, 86400000000000))"),
+        "{steps}"
+    );
+    assert_eq!(steps.matches("target: Date").count(), 2, "{steps}");
+    assert_eq!(
+        columns("SELECT m, m[1] AS one FROM regexp_matches('ab', '(a)(b)') AS m"),
+        "m: TypedList(String, one: String"
+    );
+    unsupported("generate_series(1)", Construct::Function);
+}
+
+#[test]
+fn quoted_literals_are_of_what_a_function_takes() {
+    for (written, called) in [
+        ("encode('abc', 'hex')", "encode('abc'::bytea, 'hex')"),
+        ("sha256('a')", "sha256('a'::bytea)"),
+        ("ARRAY[1] && '{2}'", "ARRAY[1] && '{2}'::int[]"),
+        ("'{2}' <@ ARRAY[1]", "'{2}'::int[] <@ ARRAY[1]"),
+        ("gcd('4', 6::bigint)", "gcd('4'::bigint, 6::bigint)"),
+        ("log(100)", "log10(100)"),
+    ] {
+        same(written, called);
+    }
+    for (items, days) in [
+        ("justify_days('35 days')", 35),
+        ("justify_hours('35 days')", 35),
+        ("justify_interval('35 days')", 35),
+        ("date_bin('2 days', '2026-01-01', '2026-01-01') AS x", 2),
+    ] {
+        let nanos = 86_400_000_000_000_i64 * days;
+        let read = gql(items);
+        assert!(read.contains(&format!("Duration(0, {nanos})")), "{read}");
+        let times = read.matches("target: ZonedDateTime").count();
+        assert_eq!(times, if days == 2 { 2 } else { 0 }, "{read}");
+    }
+}

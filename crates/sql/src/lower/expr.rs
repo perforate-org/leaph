@@ -7,10 +7,11 @@ use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
-use leaph_gql::type_check::types::{is_string_vt, is_temporal_vt};
+use leaph_gql::type_check::types::is_string_vt;
 
 use super::function::{
     array_of, call, gives_array, gives_one, json, makes_array, result, text, texts, type_given,
+    zoned_datetime,
 };
 use super::has_aggregate;
 use super::shown::is_written;
@@ -374,15 +375,28 @@ impl<'a> Scope<'a> {
                 expr,
                 low,
                 high,
+                symmetry,
                 negation,
             } => {
+                let is_twice = |sql: &sql::Expr| {
+                    matches!(
+                        sql.kind,
+                        sql::ExprKind::Between { .. } | sql::ExprKind::Tuple(_)
+                    )
+                };
+                // Each end is written twice too where they may be the other way round.
+                if *symmetry == sql::Symmetry::Symmetric
+                    && [low, high].iter().any(|end| end.any(&is_twice))
+                {
+                    return Err(SqlError::unsupported(Construct::Expression, sql.at));
+                }
                 let ends = (self.beside(low, expr)?, self.beside(high, expr)?);
                 // Without a list to hold it, what is computed is written twice.
                 #[cfg(not(feature = "cypher"))]
                 if expr.any(&|sql| matches!(sql.kind, sql::ExprKind::Between { .. })) {
                     return Err(SqlError::unsupported(Construct::Expression, sql.at));
                 }
-                let within = between(self.expr(expr)?, ends);
+                let within = between(self.expr(expr)?, ends, *symmetry);
                 match negation {
                     sql::Negation::Plain => within,
                     sql::Negation::Negated => ExprKind::Not(Box::new(Expr::new(ExprKind::Paren(
@@ -396,10 +410,6 @@ impl<'a> Scope<'a> {
 
     /// `sql`, which is a call, a cast, a query or the like. What is none of these is no value.
     fn made(self, sql: &sql::Expr) -> Result<ExprKind, SqlError> {
-        #[expect(
-            clippy::wildcard_enum_match_arm,
-            reason = "the others are lowered elsewhere, or are no value"
-        )]
         Ok(match &sql.kind {
             sql::ExprKind::Function(function) => self.function(function, sql)?,
             sql::ExprKind::Over(over) => self.over(over, sql)?,
@@ -472,10 +482,20 @@ impl<'a> Scope<'a> {
                 };
                 self.postgres(function, left, right)
             }
-            sql::Operator::BitAnd => self.postgres(PostgresFunction::BitAnd, left, right),
-            sql::Operator::BitOr => self.postgres(PostgresFunction::BitOr, left, right),
             sql::Operator::Concat => self.together(left, right),
             sql::Operator::Json(function) => {
+                let of_arrays = [
+                    (JsonFunction::Contains, PostgresFunction::Contains),
+                    (JsonFunction::Contained, PostgresFunction::Contained),
+                ];
+                let mut of_arrays = of_arrays.into_iter();
+                let of_arrays = of_arrays.find(|(of_documents, _)| *of_documents == function);
+                if let Some((_, function)) = of_arrays
+                    && (self.is_array(left) || self.is_array(right))
+                {
+                    let values = vec![self.beside(left, right)?, self.beside(right, left)?];
+                    return Ok(call(function.name(), values));
+                }
                 let mut right = self.expr(right)?;
                 if matches!(function, JsonFunction::Extract | JsonFunction::ExtractText) {
                     right = literal::said(right, &texts());
@@ -494,34 +514,6 @@ impl<'a> Scope<'a> {
     ) -> Result<ExprKind, SqlError> {
         let both = vec![self.expr(left)?, self.expr(right)?];
         Ok(call(function.name(), both))
-    }
-
-    /// `left op right`, where a date that an interval is added to or taken from is the timestamp
-    /// of its midnight, as PostgreSQL has it: GQL keeps it a date.
-    fn arithmetic(
-        self,
-        left: &sql::Expr,
-        op: BinaryOp,
-        right: &sql::Expr,
-    ) -> Result<ExprKind, SqlError> {
-        let (mut from, mut to) = (self.expr(left)?, self.expr(right)?);
-        if self.is_moved(left, op, right) {
-            from = midnight(from);
-        } else if op == BinaryOp::Add && self.is_moved(right, op, left) {
-            to = midnight(to);
-        }
-        Ok(ExprKind::BinaryOp {
-            left: Box::new(from),
-            op,
-            right: Box::new(to),
-        })
-    }
-
-    /// Whether `when op by` is a date and an interval that is added to it or taken from it.
-    fn is_moved(self, when: &sql::Expr, op: BinaryOp, by: &sql::Expr) -> bool {
-        matches!(op, BinaryOp::Add | BinaryOp::Sub)
-            && self.type_of(by) == Some(ValueType::Duration)
-            && self.type_of(when) == Some(ValueType::Date)
     }
 
     /// `CASE [operand] WHEN … THEN … [ELSE …] END`.
@@ -678,21 +670,7 @@ impl<'a> Scope<'a> {
                 }
                 (has_text || is_quoted(left) || is_quoted(right)).then(text)
             }
-            sql::ExprKind::Binary(left, sql::Operator::Arithmetic(op), right) => {
-                let (left, right) = (self.type_of(left)?, self.type_of(right));
-                if left == ValueType::Json {
-                    return Some(left);
-                }
-                let (when, by) = match (right?, op) {
-                    (ValueType::Duration, BinaryOp::Add | BinaryOp::Sub) => {
-                        (left, ValueType::Duration)
-                    }
-                    (right, BinaryOp::Add) => (right, left),
-                    _ => return None,
-                };
-                (by == ValueType::Duration && (is_temporal_vt(&when) || when == by))
-                    .then(|| moved(when))
-            }
+            sql::ExprKind::Binary(_, sql::Operator::Arithmetic(_), _) => self.known(sql).declared,
             sql::ExprKind::Array(entries) => {
                 let named = entries.iter().find_map(|entry| self.type_of(entry));
                 let element_type = named.or_else(|| self.widest(entries)).or_else(|| {
@@ -734,6 +712,12 @@ impl<'a> Scope<'a> {
             }),
             "unnest" => entry(&first()?),
             "generate_subscripts" => Some(ColumnType::Int4.value_type()),
+            "generate_series" => first().map(|of| {
+                if of == ValueType::Date {
+                    return zoned_datetime();
+                }
+                of
+            }),
             name => type_given(name),
         }
     }
@@ -802,17 +786,26 @@ pub(super) fn is_read(value: &Expr) -> bool {
     )
 }
 
-/// Whether `value` is from `low` to `high`.
+/// Whether `value` is from `low` to `high`, or the other way round where the ends may be so.
 ///
 /// A column, which an index may be read by, is compared with each. What is computed is computed
 /// once where the `cypher` dialect has predicates on lists, as the one element of one: were it
 /// written twice, one inside another would be written four times, and so on.
-fn between(value: Expr, (low, high): (Expr, Expr)) -> ExprKind {
-    let within = |value: Expr| {
+fn between(value: Expr, (low, high): (Expr, Expr), symmetry: sql::Symmetry) -> ExprKind {
+    let ordered = |value: Expr, low: Expr, high: Expr| {
         ExprKind::And(
             Box::new(compare(value.clone(), CmpOp::Ge, low)),
             Box::new(compare(value, CmpOp::Le, high)),
         )
+    };
+    let within = |value: Expr| match symmetry {
+        sql::Symmetry::Ordered => ordered(value, low, high),
+        sql::Symmetry::Symmetric => {
+            let turned = ordered(value.clone(), high.clone(), low.clone());
+            let either = [ordered(value, low, high), turned];
+            let [one, other] = either.map(|side| Box::new(Expr::new(side)));
+            ExprKind::Or(one, other)
+        }
     };
     #[cfg(feature = "cypher")]
     if !is_read(&value) {
@@ -873,25 +866,9 @@ fn says_array(sql: &sql::Expr) -> bool {
 }
 
 /// Whether `sql` is a quoted literal, whose type is that of what it is used with.
-fn is_quoted(sql: &sql::Expr) -> bool {
+pub(super) fn is_quoted(sql: &sql::Expr) -> bool {
     if let sql::ExprKind::Paren(inner) = &sql.kind {
         return is_quoted(inner);
     }
     matches!(sql.kind, sql::ExprKind::Literal(Value::Text(_)))
-}
-
-/// What a `when` is that an interval is added to.
-fn moved(when: ValueType) -> ValueType {
-    if when == ValueType::Date {
-        return ValueType::Timestamp;
-    }
-    when
-}
-
-/// The midnight that `date` starts with.
-pub(super) fn midnight(date: Expr) -> Expr {
-    Expr::new(ExprKind::Cast {
-        expr: Box::new(date),
-        target: ValueType::Timestamp,
-    })
 }

@@ -10,7 +10,7 @@ use leaph_gql::token::Span;
 use super::expr::Scope;
 use super::function::{call, named_columns};
 use super::recursive::Around;
-use super::shown::Look;
+use super::shown::{Look, Shown};
 use super::table::{Column, Naming, Presence, Row, Table};
 use super::{Called, Heading, Nest, query_in, recursive, returning, row, variable};
 use crate::error::{Construct, Misrecursion, SqlError};
@@ -221,17 +221,10 @@ fn of_functions(
     let mut columns = Vec::with_capacity(functions.len().saturating_add(1));
     for function in functions {
         let (array, look) = if let Some(array) = scope.several(function, function.at)? {
-            let look = Look {
-                value_type: scope.type_given_by(function),
-                ..Look::PLAIN
-            };
-            (array, look)
+            (array, scope.look_of(function, Shown::Plain))
         } else {
             let (value, shown) = scope.alone(function)?;
-            let look = Look {
-                shown,
-                value_type: scope.type_given_by(function),
-            };
+            let look = scope.look_of(function, shown);
             (Expr::new(ExprKind::ListLiteral(vec![value])), look)
         };
         arrays.push(array);

@@ -873,6 +873,7 @@ impl Parser<'_> {
             return Ok(DerivedRows::Functions(vec![function], ordinality));
         }
         let Function {
+            spelling,
             at,
             name,
             duplicates,
@@ -884,6 +885,7 @@ impl Parser<'_> {
             return Err(SqlError::unsupported(Construct::Function, at));
         }
         let each = |argument: Argument| Function {
+            spelling,
             at,
             name: name.clone(),
             duplicates,

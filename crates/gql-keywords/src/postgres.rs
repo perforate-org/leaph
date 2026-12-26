@@ -5,6 +5,8 @@
 
 mod field;
 
+use std::ops::RangeInclusive;
+
 pub use field::TimeField;
 
 /// A function of values alone: of arrays, texts or the bits of an integer.
@@ -155,79 +157,190 @@ pub enum PostgresFunction {
     SplitByMatch,
     /// `left IS DISTINCT FROM right`: whether two are not the same, as a NULL and another are.
     Distinct,
+    /// `cbrt(number)`
+    CubeRoot,
+    /// `atan2(y, x)`: the angle of a point, in radians.
+    Angle,
+    /// `div(left, right)`: how many times one goes into another, towards zero.
+    WholeQuotient,
+    /// `gcd(integer, integer)`: the greatest that both are made of.
+    CommonDivisor,
+    /// `lcm(integer, integer)`: the least that is made of both.
+    CommonMultiple,
+    /// `factorial(integer)`
+    Factorial,
+    /// `width_bucket(number, low, high, count)`: which of so many parts between two a number is in,
+    /// or `width_bucket(value, array)`: how many of the array are no greater.
+    Bucket,
+    /// `num_nulls(value, …)`
+    NullCount,
+    /// `num_nonnulls(value, …)`
+    ValueCount,
+    /// `encode(bytes, format)`: as `hex`, `base64` or `escape`.
+    Encoded,
+    /// `decode(text, format)`
+    Decoded,
+    /// `sha224(bytes)`
+    Sha224,
+    /// `sha256(bytes)`
+    Sha256,
+    /// `sha384(bytes)`
+    Sha384,
+    /// `sha512(bytes)`
+    Sha512,
+    /// `integer # integer`
+    BitXor,
+    /// `~ integer`
+    BitNot,
+    /// `integer << count`, which drops the bits that the integer has no place for.
+    ShiftedLeft,
+    /// `integer >> count`, which keeps its sign.
+    ShiftedRight,
+    /// `regexp_count(text, pattern [, first [, flags]])`
+    MatchCount,
+    /// `regexp_like(text, pattern [, flags])`
+    IsMatch,
+    /// `regexp_matches(text, pattern [, flags])`: what [`Match`](Self::Match) gives of the first that
+    /// a regular expression finds, or of each, as an array.
+    EveryMatch,
+    /// `text SIMILAR TO pattern [ESCAPE letter]`: whether a pattern of SQL is all of a text.
+    Similar,
+    /// `date_bin(stride, when, origin)`: when the stride that it is in began.
+    BinOf,
+    /// `justify_days(interval)`: thirty days are a month.
+    JustifiedDays,
+    /// `justify_hours(interval)`: a day is as many hours as it is here, so that it is the same.
+    JustifiedHours,
+    /// `justify_interval(interval)`: both, and all of one sign.
+    Justified,
+    /// `make_interval(years, months, weeks, days, hours, minutes, seconds)`
+    IntervalOf,
+    /// `date - date`
+    DaysBetween,
+    /// `(start, end) OVERLAPS (start, end)`: whether two times have a moment in common.
+    Overlaps,
+    /// `array[first:last]`
+    Slice,
+    /// `array && array`: whether two have an entry in common.
+    Overlap,
+    /// `array @> array`: whether each entry of the other is in it.
+    Contains,
+    /// `array <@ array`
+    Contained,
 }
 
-/// Each function with the name that it is called by. Where another dialect has a function of that
+/// As many arguments as there are.
+const ANY: usize = usize::MAX;
+
+/// Each function with the name that it is called by and how many arguments it takes. Where another dialect has a function of that
 /// name with rules of its own, it is the name of the one behind it in PostgreSQL.
-const FUNCTIONS: &[(PostgresFunction, &str)] = &[
-    (PostgresFunction::Element, "array_subscript"),
-    (PostgresFunction::ArrayLength, "array_length"),
-    (PostgresFunction::ArrayUpper, "array_upper"),
-    (PostgresFunction::ArrayLower, "array_lower"),
-    (PostgresFunction::ArrayToString, "array_to_string"),
-    (PostgresFunction::Series, "generate_series"),
-    (PostgresFunction::Subscripts, "generate_subscripts"),
-    (PostgresFunction::Only, "array_only"),
-    (PostgresFunction::Gathered, "array_agg_finalfn"),
-    (PostgresFunction::Zipped, "array_zipped"),
-    (PostgresFunction::Joined, "string_agg_finalfn"),
-    (PostgresFunction::Matches, "textregexeq"),
-    (PostgresFunction::MatchesAnyCase, "texticregexeq"),
-    (PostgresFunction::QuoteIdent, "quote_ident"),
-    (PostgresFunction::BitAnd, "int8and"),
-    (PostgresFunction::BitOr, "int8or"),
-    (PostgresFunction::Quotient, "int8div"),
-    (PostgresFunction::Round, "numeric_round"),
-    (PostgresFunction::Truncate, "numeric_trunc"),
-    (PostgresFunction::Sign, "numeric_sign"),
-    (PostgresFunction::Greatest, "greatest"),
-    (PostgresFunction::Least, "least"),
-    (PostgresFunction::Concat, "text_concat"),
-    (PostgresFunction::ConcatBetween, "text_concat_ws"),
-    (PostgresFunction::Left, "text_left"),
-    (PostgresFunction::Right, "text_right"),
-    (PostgresFunction::Substring, "text_substr"),
-    (PostgresFunction::Replace, "replace_text"),
-    (PostgresFunction::Translate, "translate"),
-    (PostgresFunction::ReplaceMatch, "textregexreplace"),
-    (PostgresFunction::Position, "textpos"),
-    (PostgresFunction::StartsWith, "text_starts_with"),
-    (PostgresFunction::SplitPart, "split_part"),
-    (PostgresFunction::Split, "text_to_array"),
-    (PostgresFunction::Repeat, "repeat"),
-    (PostgresFunction::Reverse, "text_reverse"),
-    (PostgresFunction::PadLeft, "lpad"),
-    (PostgresFunction::PadRight, "rpad"),
-    (PostgresFunction::Capitals, "initcap"),
-    (PostgresFunction::LetterNumber, "ascii"),
-    (PostgresFunction::Letter, "chr"),
-    (PostgresFunction::Written, "text_written"),
-    (PostgresFunction::BeginningOf, "timestamp_trunc"),
-    (PostgresFunction::PartOf, "timestamp_part"),
-    (PostgresFunction::Extract, "extract_timestamp"),
-    (PostgresFunction::Appended, "array_append"),
-    (PostgresFunction::Prepended, "array_prepend"),
-    (PostgresFunction::Catenated, "array_cat"),
-    (PostgresFunction::Without, "array_remove"),
-    (PostgresFunction::EntryReplaced, "array_replace"),
-    (PostgresFunction::PlaceOf, "array_position"),
-    (PostgresFunction::PlacesOf, "array_positions"),
-    (PostgresFunction::Cardinality, "array_cardinality"),
-    (PostgresFunction::Shaped, "text_shaped"),
-    (PostgresFunction::DateRead, "to_date"),
-    (PostgresFunction::MomentRead, "to_timestamp"),
-    (PostgresFunction::DateOf, "make_date"),
-    (PostgresFunction::MomentOf, "make_timestamp"),
-    (PostgresFunction::Age, "timestamp_age"),
-    (PostgresFunction::Format, "text_format"),
-    (PostgresFunction::QuoteLiteral, "quote_literal"),
-    (PostgresFunction::QuoteNullable, "quote_nullable"),
-    (PostgresFunction::Digest, "md5"),
-    (PostgresFunction::Hexadecimal, "to_hex"),
-    (PostgresFunction::Overlaid, "text_overlay"),
-    (PostgresFunction::Match, "regexp_match"),
-    (PostgresFunction::SplitByMatch, "regexp_split_to_array"),
-    (PostgresFunction::Distinct, "is_distinct"),
+const FUNCTIONS: &[(PostgresFunction, &str, RangeInclusive<usize>)] = &[
+    (PostgresFunction::Element, "array_subscript", 2..=2),
+    (PostgresFunction::ArrayLength, "array_length", 2..=2),
+    (PostgresFunction::ArrayUpper, "array_upper", 2..=2),
+    (PostgresFunction::ArrayLower, "array_lower", 2..=2),
+    (PostgresFunction::ArrayToString, "array_to_string", 2..=3),
+    (PostgresFunction::Series, "generate_series", 2..=3),
+    (PostgresFunction::Subscripts, "generate_subscripts", 2..=2),
+    (PostgresFunction::Only, "array_only", 1..=1),
+    (PostgresFunction::Gathered, "array_agg_finalfn", 1..=1),
+    (PostgresFunction::Zipped, "array_zipped", 0..=ANY),
+    (PostgresFunction::Joined, "string_agg_finalfn", 2..=2),
+    (PostgresFunction::Matches, "textregexeq", 2..=2),
+    (PostgresFunction::MatchesAnyCase, "texticregexeq", 2..=2),
+    (PostgresFunction::QuoteIdent, "quote_ident", 1..=1),
+    (PostgresFunction::BitAnd, "int8and", 2..=2),
+    (PostgresFunction::BitOr, "int8or", 2..=2),
+    (PostgresFunction::Quotient, "int8div", 2..=2),
+    (PostgresFunction::Round, "numeric_round", 1..=2),
+    (PostgresFunction::Truncate, "numeric_trunc", 1..=2),
+    (PostgresFunction::Sign, "numeric_sign", 1..=1),
+    (PostgresFunction::Greatest, "greatest", 1..=ANY),
+    (PostgresFunction::Least, "least", 1..=ANY),
+    (PostgresFunction::Concat, "text_concat", 1..=ANY),
+    (PostgresFunction::ConcatBetween, "text_concat_ws", 2..=ANY),
+    (PostgresFunction::Left, "text_left", 2..=2),
+    (PostgresFunction::Right, "text_right", 2..=2),
+    (PostgresFunction::Substring, "text_substr", 2..=3),
+    (PostgresFunction::Replace, "replace_text", 3..=3),
+    (PostgresFunction::Translate, "translate", 3..=3),
+    (PostgresFunction::ReplaceMatch, "textregexreplace", 3..=4),
+    (PostgresFunction::Position, "textpos", 2..=2),
+    (PostgresFunction::StartsWith, "text_starts_with", 2..=2),
+    (PostgresFunction::SplitPart, "split_part", 3..=3),
+    (PostgresFunction::Split, "text_to_array", 2..=3),
+    (PostgresFunction::Repeat, "repeat", 2..=2),
+    (PostgresFunction::Reverse, "text_reverse", 1..=1),
+    (PostgresFunction::PadLeft, "lpad", 2..=3),
+    (PostgresFunction::PadRight, "rpad", 2..=3),
+    (PostgresFunction::Capitals, "initcap", 1..=1),
+    (PostgresFunction::LetterNumber, "ascii", 1..=1),
+    (PostgresFunction::Letter, "chr", 1..=1),
+    (PostgresFunction::Written, "text_written", 1..=2),
+    (PostgresFunction::BeginningOf, "timestamp_trunc", 2..=2),
+    (PostgresFunction::PartOf, "timestamp_part", 2..=2),
+    (PostgresFunction::Extract, "extract_timestamp", 2..=2),
+    (PostgresFunction::Appended, "array_append", 2..=2),
+    (PostgresFunction::Prepended, "array_prepend", 2..=2),
+    (PostgresFunction::Catenated, "array_cat", 2..=2),
+    (PostgresFunction::Without, "array_remove", 2..=2),
+    (PostgresFunction::EntryReplaced, "array_replace", 3..=3),
+    (PostgresFunction::PlaceOf, "array_position", 2..=2),
+    (PostgresFunction::PlacesOf, "array_positions", 2..=2),
+    (PostgresFunction::Cardinality, "array_cardinality", 1..=1),
+    (PostgresFunction::Shaped, "text_shaped", 2..=2),
+    (PostgresFunction::DateRead, "to_date", 2..=2),
+    (PostgresFunction::MomentRead, "to_timestamp", 1..=2),
+    (PostgresFunction::DateOf, "make_date", 3..=3),
+    (PostgresFunction::MomentOf, "make_timestamp", 6..=6),
+    (PostgresFunction::Age, "timestamp_age", 2..=2),
+    (PostgresFunction::Format, "text_format", 1..=ANY),
+    (PostgresFunction::QuoteLiteral, "quote_literal", 1..=1),
+    (PostgresFunction::QuoteNullable, "quote_nullable", 1..=1),
+    (PostgresFunction::Digest, "md5", 1..=1),
+    (PostgresFunction::Hexadecimal, "to_hex", 1..=1),
+    (PostgresFunction::Overlaid, "text_overlay", 3..=4),
+    (PostgresFunction::Match, "regexp_match", 2..=3),
+    (
+        PostgresFunction::SplitByMatch,
+        "regexp_split_to_array",
+        2..=3,
+    ),
+    (PostgresFunction::Distinct, "is_distinct", 2..=2),
+    (PostgresFunction::CubeRoot, "cbrt", 1..=1),
+    (PostgresFunction::Angle, "atan2_float", 2..=2),
+    (PostgresFunction::WholeQuotient, "numeric_div_trunc", 2..=2),
+    (PostgresFunction::CommonDivisor, "gcd", 2..=2),
+    (PostgresFunction::CommonMultiple, "lcm", 2..=2),
+    (PostgresFunction::Factorial, "factorial", 1..=1),
+    (PostgresFunction::Bucket, "width_bucket", 2..=4),
+    (PostgresFunction::NullCount, "num_nulls", 1..=ANY),
+    (PostgresFunction::ValueCount, "num_nonnulls", 1..=ANY),
+    (PostgresFunction::Encoded, "binary_encode", 2..=2),
+    (PostgresFunction::Decoded, "binary_decode", 2..=2),
+    (PostgresFunction::Sha224, "sha224", 1..=1),
+    (PostgresFunction::Sha256, "sha256", 1..=1),
+    (PostgresFunction::Sha384, "sha384", 1..=1),
+    (PostgresFunction::Sha512, "sha512", 1..=1),
+    (PostgresFunction::BitXor, "int8xor", 2..=2),
+    (PostgresFunction::BitNot, "int8not", 1..=1),
+    (PostgresFunction::ShiftedLeft, "int8shl", 2..=2),
+    (PostgresFunction::ShiftedRight, "int8shr", 2..=2),
+    (PostgresFunction::MatchCount, "regexp_count", 2..=4),
+    (PostgresFunction::IsMatch, "regexp_like", 2..=3),
+    (PostgresFunction::EveryMatch, "regexp_matches", 2..=3),
+    (PostgresFunction::Similar, "similar_to", 2..=3),
+    (PostgresFunction::BinOf, "date_bin", 3..=3),
+    (PostgresFunction::JustifiedDays, "justify_days", 1..=1),
+    (PostgresFunction::JustifiedHours, "justify_hours", 1..=1),
+    (PostgresFunction::Justified, "justify_interval", 1..=1),
+    (PostgresFunction::IntervalOf, "make_interval", 0..=7),
+    (PostgresFunction::DaysBetween, "date_mi", 2..=2),
+    (PostgresFunction::Overlaps, "overlaps", 4..=4),
+    (PostgresFunction::Slice, "array_slice", 3..=3),
+    (PostgresFunction::Overlap, "arrayoverlap", 2..=2),
+    (PostgresFunction::Contains, "arraycontains", 2..=2),
+    (PostgresFunction::Contained, "arraycontained", 2..=2),
 ];
 
 /// The names that a statement in SQL has for those that are called by another.
@@ -256,6 +369,10 @@ const IN_SQL: &[(&str, PostgresFunction)] = &[
     ("age", PostgresFunction::Age),
     ("format", PostgresFunction::Format),
     ("overlay", PostgresFunction::Overlaid),
+    ("atan2", PostgresFunction::Angle),
+    ("div", PostgresFunction::WholeQuotient),
+    ("encode", PostgresFunction::Encoded),
+    ("decode", PostgresFunction::Decoded),
 ];
 
 /// A function that says what the system tables have of something: only the host that keeps the
@@ -439,6 +556,9 @@ pub enum PostgresResult {
     Integer,
     /// Integers of 64 bits.
     Integers,
+    /// Times or integers of 64 bits, as the first argument is. Of a date, they are times with a
+    /// zone.
+    Steps,
     /// The `oid` of an object.
     Object,
     /// Those of several.
@@ -447,6 +567,12 @@ pub enum PostgresResult {
     Element,
     /// Several texts.
     Texts,
+    /// Arrays of texts.
+    TextLists,
+    /// Bytes.
+    Bytes,
+    /// A decimal without a fraction.
+    Whole,
     /// A float of 64 bits.
     Float,
     /// The first argument divided by the second.
@@ -480,8 +606,8 @@ impl PostgresFunction {
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         let mut all = FUNCTIONS.iter();
-        let found = all.find(|(_, known)| known.eq_ignore_ascii_case(name));
-        found.map(|(function, _)| *function)
+        let found = all.find(|(_, known, _)| known.eq_ignore_ascii_case(name));
+        found.map(|(function, ..)| *function)
     }
 
     /// The function that a statement in SQL calls `name`, in letters of either case.
@@ -496,8 +622,8 @@ impl PostgresFunction {
     #[must_use]
     pub fn name(self) -> &'static str {
         let mut all = FUNCTIONS.iter();
-        let found = all.find(|(function, _)| *function == self);
-        found.map(|(_, name)| *name).unwrap_or_default()
+        let found = all.find(|(function, ..)| *function == self);
+        found.map(|(_, name, _)| *name).unwrap_or_default()
     }
 
     /// What it gives.
@@ -512,15 +638,40 @@ impl PostgresFunction {
             | Self::Position
             | Self::LetterNumber
             | Self::PlaceOf
-            | Self::Cardinality => PostgresResult::Count,
-            Self::Series | Self::Subscripts => PostgresResult::Integers,
-            Self::Matches | Self::MatchesAnyCase | Self::StartsWith | Self::Distinct => {
-                PostgresResult::Truth
+            | Self::Cardinality
+            | Self::Bucket
+            | Self::NullCount
+            | Self::ValueCount
+            | Self::MatchCount
+            | Self::DaysBetween => PostgresResult::Count,
+            Self::Series => PostgresResult::Steps,
+            Self::Subscripts => PostgresResult::Integers,
+            Self::Matches
+            | Self::MatchesAnyCase
+            | Self::StartsWith
+            | Self::Distinct
+            | Self::IsMatch
+            | Self::Similar
+            | Self::Overlaps
+            | Self::Overlap
+            | Self::Contains
+            | Self::Contained => PostgresResult::Truth,
+            Self::BitAnd
+            | Self::BitOr
+            | Self::BitXor
+            | Self::BitNot
+            | Self::ShiftedLeft
+            | Self::ShiftedRight => PostgresResult::Integer,
+            Self::WholeQuotient | Self::Factorial => PostgresResult::Whole,
+            Self::Decoded | Self::Sha224 | Self::Sha256 | Self::Sha384 | Self::Sha512 => {
+                PostgresResult::Bytes
             }
-            Self::BitAnd | Self::BitOr => PostgresResult::Integer,
+            Self::EveryMatch => PostgresResult::TextLists,
             Self::Quotient => PostgresResult::Quotient,
             Self::Round | Self::Truncate | Self::Sign => PostgresResult::Rounded,
-            Self::Greatest | Self::Least => PostgresResult::Common,
+            Self::Greatest | Self::Least | Self::CommonDivisor | Self::CommonMultiple => {
+                PostgresResult::Common
+            }
             Self::ArrayToString
             | Self::Joined
             | Self::QuoteIdent
@@ -546,92 +697,38 @@ impl PostgresFunction {
             | Self::QuoteNullable
             | Self::Digest
             | Self::Hexadecimal
-            | Self::Overlaid => PostgresResult::Text,
+            | Self::Overlaid
+            | Self::Encoded => PostgresResult::Text,
             Self::Split | Self::Match | Self::SplitByMatch => PostgresResult::Texts,
             Self::Appended
             | Self::Prepended
             | Self::Catenated
             | Self::Without
-            | Self::EntryReplaced => PostgresResult::Array,
+            | Self::EntryReplaced
+            | Self::Slice => PostgresResult::Array,
             Self::PlacesOf => PostgresResult::Counts,
             Self::DateRead | Self::DateOf => PostgresResult::Date,
             Self::MomentRead => PostgresResult::Moment,
             Self::MomentOf => PostgresResult::Timestamp,
-            Self::Age => PostgresResult::Interval,
-            Self::BeginningOf => PostgresResult::Beginning,
-            Self::PartOf => PostgresResult::Float,
+            Self::Age
+            | Self::JustifiedDays
+            | Self::JustifiedHours
+            | Self::Justified
+            | Self::IntervalOf => PostgresResult::Interval,
+            Self::BeginningOf | Self::BinOf => PostgresResult::Beginning,
+            Self::PartOf | Self::CubeRoot | Self::Angle => PostgresResult::Float,
             Self::Extract => PostgresResult::Field,
         }
     }
 
     /// Whether it may have so many arguments.
     #[must_use]
-    pub const fn takes(self, count: usize) -> bool {
-        match self {
-            Self::Zipped => true,
-            Self::Only
-            | Self::Gathered
-            | Self::QuoteIdent
-            | Self::Sign
-            | Self::Reverse
-            | Self::Capitals
-            | Self::LetterNumber
-            | Self::Letter
-            | Self::Cardinality
-            | Self::QuoteLiteral
-            | Self::QuoteNullable
-            | Self::Digest
-            | Self::Hexadecimal => count == 1,
-            Self::Round | Self::Truncate | Self::Written | Self::MomentRead => {
-                matches!(count, 1 | 2)
-            }
-            Self::Element
-            | Self::ArrayLength
-            | Self::ArrayUpper
-            | Self::ArrayLower
-            | Self::Subscripts
-            | Self::Joined
-            | Self::Matches
-            | Self::MatchesAnyCase
-            | Self::BitAnd
-            | Self::BitOr
-            | Self::Quotient
-            | Self::Left
-            | Self::Right
-            | Self::Position
-            | Self::StartsWith
-            | Self::Repeat
-            | Self::BeginningOf
-            | Self::PartOf
-            | Self::Extract
-            | Self::Appended
-            | Self::Prepended
-            | Self::Catenated
-            | Self::Without
-            | Self::PlaceOf
-            | Self::PlacesOf
-            | Self::Shaped
-            | Self::DateRead
-            | Self::Distinct
-            | Self::Age => count == 2,
-            Self::ArrayToString
-            | Self::Series
-            | Self::Substring
-            | Self::Split
-            | Self::PadLeft
-            | Self::PadRight
-            | Self::Match
-            | Self::SplitByMatch => matches!(count, 2 | 3),
-            Self::Replace
-            | Self::Translate
-            | Self::SplitPart
-            | Self::EntryReplaced
-            | Self::DateOf => count == 3,
-            Self::MomentOf => count == 6,
-            Self::ReplaceMatch | Self::Overlaid => matches!(count, 3 | 4),
-            Self::Greatest | Self::Least | Self::Concat | Self::Format => count > 0,
-            Self::ConcatBetween => count > 1,
-        }
+    pub fn takes(self, count: usize) -> bool {
+        // No bucket is of three.
+        let is_none = self == Self::Bucket && count == 3;
+        let mut all = FUNCTIONS.iter();
+        let found = all.find(|(function, ..)| *function == self);
+        found.is_some_and(|(_, _, counts)| counts.contains(&count)) && !is_none
     }
 }
 
@@ -701,7 +798,7 @@ mod tests {
 
     #[test]
     fn each_function_is_found_by_its_names_and_by_no_others() {
-        for (function, name) in FUNCTIONS {
+        for (function, name, _) in FUNCTIONS {
             assert_eq!(function.name(), *name, "{function:?}");
             let upper = name.to_ascii_uppercase();
             assert_eq!(PostgresFunction::named(&upper), Some(*function), "{name}");

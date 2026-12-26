@@ -754,6 +754,28 @@ fn infer_beginning(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     }
 }
 
+/// The type of each of the steps from the first of `args` to the second.
+fn infer_steps(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
+    let integer = Type::Scalar(ValueType::Int64 {
+        keyword: Keyword::new("INT64"),
+    });
+    if args.len() < 3 {
+        // From one time to another there are none without how long each is.
+        return integer;
+    }
+    match args
+        .first()
+        .map(|from| strip_nonnull(infer_expr(env, from)))
+    {
+        Some(Type::Scalar(ValueType::Date)) => Type::Scalar(ValueType::ZonedDateTime {
+            keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+        }),
+        Some(Type::Scalar(from)) if is_temporal_vt(&from) => Type::Scalar(from),
+        Some(Type::Unknown) | None => Type::Unknown,
+        Some(_) => integer,
+    }
+}
+
 /// The type of an array that is made of one among `args`. One of nothing has no type of its own.
 fn infer_array(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     let arrays = args.iter().map(|arg| strip_nonnull(infer_expr(env, arg)));
@@ -835,6 +857,7 @@ fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &[Expr]) -> 
         }),
         PostgresResult::Integer => integer(),
         PostgresResult::Integers => Type::TypedList(Box::new(integer())),
+        PostgresResult::Steps => Type::TypedList(Box::new(infer_steps(env, args))),
         PostgresResult::Any => Type::Unknown,
         PostgresResult::Counts => Type::TypedList(Box::new(Type::Scalar(ValueType::Int32 {
             keyword: Keyword::new("INT32"),
@@ -850,6 +873,12 @@ fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &[Expr]) -> 
             min_length: None,
             max_length: None,
         }))),
+        PostgresResult::TextLists => {
+            let text = postgres_result(PostgresResult::Texts, env, args);
+            Type::TypedList(Box::new(text))
+        }
+        PostgresResult::Bytes => Type::Scalar(ValueType::Bytes { max_length: None }),
+        PostgresResult::Whole => Type::Scalar(decimal_vt(Some(0))),
         PostgresResult::Float => Type::Scalar(ValueType::Float64 {
             keyword: Keyword::new("FLOAT64"),
         }),

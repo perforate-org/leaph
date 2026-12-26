@@ -90,10 +90,16 @@ pub(crate) enum Symbol {
     Json(JsonFunction),
     /// `~`, `~*`, `!~` or `!~*`
     Matches(LetterCase, Negation),
-    /// `&`
-    BitAnd,
-    /// `|`
-    BitOr,
+    /// One of the [`INFIX`] operators, by the name of the function that it is
+    Infix(&'static str),
+    /// One of the [`PREFIX`] operators, by the name of the function that it is
+    Prefix(&'static str),
+    /// `^`
+    Power,
+    /// `:`
+    Colon,
+    /// `=>`
+    Arrow,
     /// `[`
     OpenArray,
     /// `]`
@@ -115,10 +121,36 @@ const JSON: &[(&str, JsonFunction)] = &[
     ("?", JsonFunction::Exists),
 ];
 
+/// The operators of arrays and of the bits of integers and the functions that they are, none after
+/// one that it begins with.
+const INFIX: &[(&str, &str)] = &[
+    ("&&", "arrayoverlap"),
+    ("&", "int8and"),
+    ("|", "int8or"),
+    ("#", "int8xor"),
+    ("<<", "int8shl"),
+    (">>", "int8shr"),
+];
+
+/// The operators before a number and the functions that they are.
+const PREFIX: &[(&str, &str)] = &[("|/", "sqrt"), ("||/", "cbrt"), ("@", "abs")];
+
 /// How the operator that `function` is is written.
 pub(crate) fn operator(function: JsonFunction) -> &'static str {
-    let mut all = JSON.iter();
-    let found = all.find(|(_, known)| *known == function);
+    spelling(JSON, &function)
+}
+
+/// How the operator that the function called `name` is is written.
+pub(crate) fn called(name: &'static str) -> &'static str {
+    match spelling(INFIX, &name) {
+        "" => spelling(PREFIX, &name),
+        spelt => spelt,
+    }
+}
+
+/// How the operator that stands for `sought` in `all` is written.
+fn spelling<T: PartialEq>(all: &[(&'static str, T)], sought: &T) -> &'static str {
+    let found = all.iter().find(|(_, known)| known == sought);
     found.map_or("", |(spelt, _)| spelt)
 }
 
@@ -248,7 +280,10 @@ impl Lexer<'_> {
                 Kind::Text(self.string(at, Escapes::Backslash)?)
             }
             '"' => Kind::Quoted(self.quoted(at)?),
-            '$' => Kind::Parameter(self.parameter(at)?),
+            '$' => match self.tag() {
+                Some(tag) => Kind::Text(self.between(at, &tag)?),
+                None => Kind::Parameter(self.parameter(at)?),
+            },
             '0'..='9' => Kind::Number(self.number(c)),
             '.' if self.peek().is_some_and(|c| c.is_ascii_digit()) => Kind::Number(self.number(c)),
             c if c.is_alphabetic() || c == '_' => Kind::Word(self.word(c)),
@@ -351,6 +386,40 @@ impl Lexer<'_> {
         }
     }
 
+    /// The rest of the `$…$` that a string begins with, whose first `$` has been read, if that is
+    /// what comes next.
+    fn tag(&mut self) -> Option<String> {
+        let ahead = self.chars.clone().map(|(_, c)| c);
+        let tag: String = ahead
+            .take_while(|&c| c.is_alphanumeric() || c == '_')
+            .collect();
+        let end = self.chars.clone().nth(tag.chars().count());
+        let is_tag =
+            matches!(end, Some((_, '$'))) && !tag.starts_with(|c: char| c.is_ascii_digit());
+        if !is_tag {
+            return None;
+        }
+        for _ in 0..=tag.chars().count() {
+            self.bump();
+        }
+        Some(tag)
+    }
+
+    /// The text of a string that ends with the `tag` that it began with, at `at`.
+    fn between(&mut self, at: Location, tag: &str) -> Result<String, SqlError> {
+        let end = format!("${tag}$");
+        let mut text = String::new();
+        while let Some(c) = self.bump() {
+            text.push(c);
+            if c == '$'
+                && let Some(whole) = text.strip_suffix(&end)
+            {
+                return Ok(whole.to_owned());
+            }
+        }
+        Err(Self::error(at, "the end of the string", "the end"))
+    }
+
     /// The name of a parameter whose `$`, at `at`, has been read.
     fn parameter(&mut self, at: Location) -> Result<String, SqlError> {
         let mut name = String::new();
@@ -364,9 +433,9 @@ impl Lexer<'_> {
         Ok(name)
     }
 
-    /// The operator of JSON documents that begins with `c`, moving past it.
-    fn json(&mut self, c: char) -> Option<JsonFunction> {
-        let (spelt, function) = JSON.iter().find(|(spelt, _)| {
+    /// What the operator among `all` that begins with `c` stands for, moving past it.
+    fn among<T: Copy>(&mut self, c: char, all: &[(&str, T)]) -> Option<T> {
+        let (spelt, function) = all.iter().find(|(spelt, _)| {
             let ahead = self.chars.clone().map(|(_, c)| c);
             let mut ahead = std::iter::once(c).chain(ahead);
             spelt.chars().all(|c| ahead.next() == Some(c))
@@ -388,8 +457,15 @@ impl Lexer<'_> {
 
     /// The symbol that begins with `c`.
     fn symbol(&mut self, c: char) -> Kind {
-        if let Some(function) = self.json(c) {
+        if let Some(function) = self.among(c, JSON) {
             return Kind::Symbol(Symbol::Json(function));
+        }
+        if let Some(name) = self.among(c, PREFIX) {
+            return Kind::Symbol(Symbol::Prefix(name));
+        }
+        let is_concat = c == '|' && self.peek() == Some('|');
+        if !is_concat && let Some(name) = self.among(c, INFIX) {
+            return Kind::Symbol(Symbol::Infix(name));
         }
         let symbol = match c {
             '(' => Symbol::Open,
@@ -402,6 +478,8 @@ impl Lexer<'_> {
             '-' => Symbol::Minus,
             '/' => Symbol::Slash,
             '%' => Symbol::Percent,
+            '^' => Symbol::Power,
+            '=' if self.eat('>') => Symbol::Arrow,
             '=' => Symbol::Eq,
             '<' if self.eat('>') => Symbol::NotEq,
             '<' if self.eat('=') => Symbol::LtEq,
@@ -412,11 +490,10 @@ impl Lexer<'_> {
             '!' if self.eat('~') => Symbol::Matches(self.letter_case(), Negation::Negated),
             '~' => Symbol::Matches(self.letter_case(), Negation::Plain),
             '|' if self.eat('|') => Symbol::Concat,
-            '|' => Symbol::BitOr,
-            '&' => Symbol::BitAnd,
             '[' => Symbol::OpenArray,
             ']' => Symbol::CloseArray,
             ':' if self.eat(':') => Symbol::Cast,
+            ':' => Symbol::Colon,
             other => return Kind::Other(other),
         };
         Kind::Symbol(symbol)
