@@ -318,5 +318,6 @@ mod distinct_edges;
 mod late;
 mod lower;
 mod term;
+mod turned;
 
 use lower::plan_path_pattern;

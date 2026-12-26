@@ -88,7 +88,8 @@
 //! Everything else is refused with
 //! [`SqlError::Unsupported`] rather than planned with a meaning SQL does not give it.
 //!
-//! Joined tables bind in order, one `MATCH` each (`OPTIONAL MATCH` for a `LEFT JOIN`, an
+//! Joined tables bind one after another, in the order that seems to read the fewest rows and not
+//! always the one written, by one `MATCH` each (`OPTIONAL MATCH` for a `LEFT JOIN`, an
 //! `OPTIONAL CALL` where it adds several tables, and a `CALL` for a `FULL JOIN`), and each
 //! condition of `ON` and `WHERE` is checked by the first `MATCH` that has bound every table it
 //! reads, since the planner plans each `MATCH` on its own.

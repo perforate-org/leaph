@@ -1,10 +1,13 @@
 //! The `FROM` list.
 //!
-//! Its tables are bound in the order they are written, each by a `MATCH` of its own, `OPTIONAL`
-//! where a `LEFT JOIN` adds it. `a RIGHT JOIN b` is `b LEFT JOIN a`. Where several tables are missing
+//! Its tables are bound each by a `MATCH` of its own, `OPTIONAL` where a `LEFT JOIN` adds it, and
+//! those that must match in the order that reads the fewest rows ([`order`]). `a RIGHT JOIN b` is `b LEFT JOIN a`. Where several tables are missing
 //! together, as in `a LEFT JOIN (b JOIN c)`, an optional call binds them; and `a FULL JOIN b` is a
 //! call of `a LEFT JOIN b` and, put to it, of what is in `b` alone.
 
+mod order;
+
+use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -19,7 +22,6 @@ use super::expr::{Scope, compare};
 use super::recursive::Around;
 use super::subquery::{Subqueries, count, literal};
 use super::table::{Same, Table, Unnamed, Vertex};
-use super::window::reads;
 use super::{
     Nest, Presence, all, call, derived, filter_statement, linear, return_item, returning_items,
     variable,
@@ -32,6 +34,9 @@ use crate::syntax::ast as sql;
 pub(super) struct From<'q> {
     /// The tables, in the order they bind their rows.
     pub(super) tables: Vec<Table>,
+    /// Where each of them was when the conditions were read, once [`From::arrange`] has moved
+    /// them.
+    moved: Option<Vec<usize>>,
     /// How each table joins the ones before it, by index.
     joins: Vec<Joined<'q>>,
     /// The conditions that are of no one table: those of `WHERE`, and those that join several.
@@ -80,7 +85,7 @@ enum Readers {
 struct Condition<'q> {
     /// It.
     stated: Stated<'q>,
-    /// The tables whose columns it may read, by index.
+    /// The tables whose columns it may read, by index, as [`From::over`] gives them.
     over: Range<usize>,
 }
 
@@ -143,8 +148,6 @@ struct Reader<'n, 'q> {
     without: Around<'n>,
     /// Those that are read.
     from: From<'q>,
-    /// The place of the one that is the newest rows of a recursive query.
-    newest: Option<usize>,
     /// Where a graph table is.
     graph: Option<Location>,
     /// The first of the tables that those within parentheses may read.
@@ -225,7 +228,6 @@ impl<'q> Reader<'_, 'q> {
                 let read = derived::table(table, (rows, *reach, columns), nest, before)?;
                 if let sql::DerivedRows::Newest(itself) = rows {
                     self.from.itself = Some(itself);
-                    self.newest = Some(self.from.tables.len());
                 }
                 if matches!(reach, sql::Reach::Lateral) {
                     bound = Bound::Beside;
@@ -256,9 +258,7 @@ impl<'q> From<'q> {
     }
 
     /// `table`, which a statement changes, joined with those of `others` where `filter` accepts it.
-    ///
-    /// The others cannot read it, and are bound first, for it to be looked for by what they have;
-    /// unless `filter` tells which vertex it is.
+    /// The others cannot read it.
     pub(super) fn changed(
         table: Table,
         others: &'q [sql::FromItem],
@@ -279,11 +279,9 @@ impl<'q> From<'q> {
             nest,
             without: Around::Past(Misrecursion::OuterJoin, nest.around),
             from: Self::of(Vec::new(), Vec::new()),
-            newest: None,
             graph: None,
             seen: 0,
         };
-        let aim = changed.is_some().then_some(0);
         if let Some(table) = changed {
             reader.from.push(table, Bound::Own)?;
             reader.seen = 1;
@@ -292,33 +290,19 @@ impl<'q> From<'q> {
             reader.item(item, Presence::Required)?;
         }
         let Reader {
-            mut from,
-            newest,
-            graph,
-            ..
+            mut from, graph, ..
         } = reader;
         if let Some(at) = graph
             && from.tables.len() > 1
         {
             return Err(SqlError::unsupported(Construct::Join, at));
         }
-        let newest = from
-            .tables
-            .iter()
-            .position(|table| Some(table.place()) == newest);
-        if let Some(newest) = newest {
-            from.bring_first(newest);
-        }
         let over = 0..from.tables.len();
         if let Some(filter) = filter {
             from.filters.extend(written(filter, &over));
         }
-        if let Some(aim) = aim
-            && !from.tells(aim)
-        {
-            from.bring_last();
-        }
         from.join_ends(nest.outer);
+        from.arrange(nest);
         Ok(from)
     }
 
@@ -326,74 +310,11 @@ impl<'q> From<'q> {
     const fn of(tables: Vec<Table>, joins: Vec<Joined<'q>>) -> Self {
         Self {
             tables,
+            moved: None,
             joins,
             filters: Vec::new(),
             itself: None,
             readers: Readers::Own,
-        }
-    }
-
-    /// Whether a condition tells which vertex the row of the table at `index` is, by nothing of the
-    /// others.
-    fn tells(&self, index: usize) -> bool {
-        let Some(table) = self.tables.get(index) else {
-            return false;
-        };
-        let scope = Scope::new(&self.tables);
-        let is_told = |read: &Expr, by: &Expr| {
-            read_of(read).is_some_and(|(variable, column)| {
-                let vertex = table.vertex_named(variable);
-                vertex.is_some_and(|vertex| vertex.is_named_by(column))
-            }) && !reads(by, &|_| true)
-        };
-        self.filters.iter().any(|filter| {
-            let lowered = scope.expr(filter.expr());
-            lowered.is_ok_and(|lowered| {
-                matches!(
-                    &lowered.kind,
-                    ExprKind::Compare { left, op: CmpOp::Eq, right }
-                        if is_told(left, right) || is_told(right, left)
-                )
-            })
-        })
-    }
-
-    /// Binds the first of the tables, which no join is of, after the others.
-    fn bring_last(&mut self) {
-        self.tables.rotate_left(1);
-        self.joins.rotate_left(1);
-        let joining = self.joins.iter_mut().flat_map(|joined| &mut joined.on);
-        for condition in joining.chain(&mut self.filters) {
-            let over = &mut condition.over;
-            if over.start > 0 {
-                *over = over.start.saturating_sub(1)..over.end.saturating_sub(1);
-            }
-        }
-    }
-
-    /// Binds the table at `index`, which reads nothing of the others, before them, so that they are
-    /// looked for by what it has. What joins it is asked of the table that then stands there.
-    fn bring_first(&mut self, index: usize) {
-        let last = index.checked_sub(1).and_then(|last| self.joins.get(last));
-        if !matches!(last.map(|last| last.presence), Some(Presence::Required)) {
-            return;
-        }
-        let table = self.tables.remove(index);
-        self.tables.insert(0, table);
-        let mut own = self.joins.remove(index);
-        let on = std::mem::take(&mut own.on);
-        self.joins.insert(0, own);
-        if let Some(there) = self.joins.get_mut(index) {
-            there.on.extend(on);
-        }
-        let joining = self.joins.iter_mut().flat_map(|joined| &mut joined.on);
-        for condition in joining.chain(&mut self.filters) {
-            let over = &mut condition.over;
-            if over.contains(&index) {
-                over.start = 0;
-            } else if over.end <= index {
-                *over = over.start.saturating_add(1)..over.end.saturating_add(1);
-            }
         }
     }
 
@@ -409,6 +330,17 @@ impl<'q> From<'q> {
             on: Vec::new(),
         });
         Ok(())
+    }
+
+    /// The tables among the first `through` that were those of `over` when the conditions were
+    /// read.
+    fn over(&self, over: &Range<usize>, through: usize) -> Cow<'_, [Table]> {
+        let Some(moved) = &self.moved else {
+            return Cow::Borrowed(self.within(over.start..over.end.min(through)));
+        };
+        let tables = self.tables.iter().zip(moved).take(through);
+        let tables = tables.filter(|(_, was)| over.contains(was));
+        Cow::Owned(tables.map(|(table, _)| table.clone()).collect())
     }
 
     /// The tables of `range`.
@@ -883,7 +815,8 @@ impl<'q> From<'q> {
                         self.put_required(&mut placed, condition, outer, filtering)?;
                     }
                     Presence::Optional => {
-                        let scope = Scope::nested(self.within(condition.over.clone()), outer);
+                        let over = self.over(&condition.over, self.tables.len());
+                        let scope = Scope::nested(&over, outer);
                         let scope = scope.joining(self.place_of(index)).lowering(&asking);
                         let lowered = scope.expr(condition.expr())?;
                         if !self.is_identity(&lowered)
@@ -924,7 +857,8 @@ impl<'q> From<'q> {
         outer: Option<&Scope<'_>>,
         filtering: &Subqueries<'_>,
     ) -> Result<(), SqlError> {
-        let scope = Scope::nested(self.within(condition.over.clone()), outer);
+        let over = self.over(&condition.over, self.tables.len());
+        let scope = Scope::nested(&over, outer);
         let stated = condition.expr();
         if condition.over.is_empty() || stated.has_subquery() {
             let scope = scope.lowering(filtering);
@@ -948,10 +882,15 @@ impl<'q> From<'q> {
         over: &Range<usize>,
         outer: Option<&Scope<'_>>,
     ) -> usize {
-        let last = over.end.saturating_sub(1);
-        let mut earlier = over.start..last;
+        let is_over = |index: &usize| {
+            let was = self.moved.as_ref().and_then(|moved| moved.get(*index));
+            over.contains(was.unwrap_or(index))
+        };
+        let last = (0..self.tables.len()).rfind(is_over).unwrap_or_default();
+        let mut earlier = (0..last).filter(is_over);
         let is_enough = |earlier: &usize| {
-            let scope = Scope::nested(self.within(over.start..earlier.saturating_add(1)), outer);
+            let tables = self.over(over, earlier.saturating_add(1));
+            let scope = Scope::nested(&tables, outer);
             scope.expr(condition).is_ok_and(|expr| expr == *lowered)
         };
         earlier.find(is_enough).unwrap_or(last)

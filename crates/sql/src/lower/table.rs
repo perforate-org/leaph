@@ -369,6 +369,16 @@ impl Vertex {
     }
 }
 
+/// The variables that the rows of a table are bound to.
+pub(crate) enum Binds {
+    /// A vertex.
+    Vertex(String),
+    /// An edge, and the vertices that it leads from and to.
+    Edge(String, [String; 2]),
+    /// What a statement makes.
+    Made(Vec<String>),
+}
+
 /// What a column of an `INSERT` writes.
 pub(crate) enum Written {
     /// A vertex's element id: the row adds the label to that existing vertex.
@@ -536,7 +546,6 @@ impl Table {
     }
 
     /// The label of this table if its rows are vertices.
-    #[cfg(feature = "cypher")]
     pub(crate) fn vertex_label(&self) -> Option<&String> {
         match &self.source {
             Source::Label { label, .. } => Some(label),
@@ -1305,6 +1314,38 @@ impl Table {
                 read.chain([(found, self.variable.clone())]).collect()
             }
         }
+    }
+
+    /// The variables that its rows are bound to.
+    pub(crate) fn bound_as(&self) -> Binds {
+        match &self.source {
+            Source::Label { .. } => Binds::Vertex(self.variable.clone()),
+            Source::Edge { src, dst, .. } => {
+                let ends = [(Implicit::Src, src), (Implicit::Dst, dst)];
+                let ends = ends.map(|(end, bound)| end_variable(&self.variable, end, bound));
+                Binds::Edge(self.variable.clone(), ends)
+            }
+            Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
+                Binds::Made(read_by(columns))
+            }
+        }
+    }
+
+    /// Whether `column`, or its element id when that is none, is of one vertex alone that this
+    /// table binds to `variable`.
+    pub(crate) fn is_named_by(
+        &self,
+        variable: &str,
+        column: Option<&str>,
+        schema: &dyn PropertySchema,
+    ) -> bool {
+        let vertex = self.vertex_named(variable);
+        let is_key = vertex.is_some_and(|vertex| vertex.is_named_by(column));
+        let is_unique = |label: &String| {
+            let mut keys = schema.node_unique_keys(label).into_iter();
+            self.variable == variable && keys.any(|key| key.iter().map(String::as_str).eq(column))
+        };
+        is_key || self.vertex_label().is_some_and(is_unique)
     }
 
     /// The statement that makes its rows, if one does.

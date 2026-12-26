@@ -61,22 +61,27 @@ pub(super) fn plan_path_pattern(
         options.path_extensions.plan_shortest_path_cost(&ctx)?
     };
 
+    let walks = super::turned::from_known(path, &|name| {
+        bound_node_vars.contains(name) || optional_node_vars.contains(name)
+    });
     // Walk the path expression to emit scan/expand ops.
-    plan_path_expr(
-        &path.expr,
-        shortest_mode,
-        shortest_path_cost,
-        path.variable.as_deref(),
-        inputs,
-        PathBuild {
-            where_conjuncts,
-            vars: PlanVars {
-                bound: bound_node_vars,
-                optional: optional_node_vars,
+    for walk in walks {
+        plan_path_expr(
+            &walk.expr,
+            shortest_mode,
+            shortest_path_cost.clone(),
+            path.variable.as_deref(),
+            inputs,
+            PathBuild {
+                where_conjuncts,
+                vars: PlanVars {
+                    bound: bound_node_vars,
+                    optional: optional_node_vars,
+                },
+                output: PlanOutput { ops, annotations },
             },
-            output: PlanOutput { ops, annotations },
-        },
-    )?;
+        )?;
+    }
     Ok(())
 }
 
