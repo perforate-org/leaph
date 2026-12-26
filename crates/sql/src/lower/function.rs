@@ -448,7 +448,7 @@ fn wanted(function: &sql::Function, place: usize) -> Option<ValueType> {
             | PostgresFunction::BinOf,
             0,
         ) => Some(ValueType::Duration),
-        (PostgresFunction::BinOf, 1 | 2) => Some(zoned_datetime()),
+        (PostgresFunction::BinOf, 1 | 2) | (PostgresFunction::InZone, 1) => Some(zoned_datetime()),
         (
             PostgresFunction::Encoded
             | PostgresFunction::Sha224
@@ -929,6 +929,7 @@ pub(super) fn given(result: PostgresResult) -> Option<ValueType> {
         | PostgresResult::Rounded
         | PostgresResult::Common
         | PostgresResult::Beginning
+        | PostgresResult::Converted
         | PostgresResult::Field
         | PostgresResult::Any => return None,
     };

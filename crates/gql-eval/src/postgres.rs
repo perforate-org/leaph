@@ -15,6 +15,7 @@ mod pattern;
 mod template;
 mod text;
 mod when;
+mod zone;
 
 use std::cmp::Ordering;
 
@@ -212,6 +213,10 @@ fn of_one(function: PostgresFunction, arguments: &[Value]) -> Result<Value, Expr
         (PostgresFunction::BeginningOf, [Value::Text(field), when]) => {
             when::beginning(TimeField::named(field).ok_or(INVALID)?, when)
         }
+        (PostgresFunction::BeginningOf, [Value::Text(field), when, zone]) => {
+            zone::beginning(TimeField::named(field).ok_or(INVALID)?, when, zone)
+        }
+        (PostgresFunction::InZone, [zone, when]) => zone::converted(zone, when),
         (PostgresFunction::PartOf, [Value::Text(field), when]) => {
             when::part(TimeField::named(field).ok_or(INVALID)?, when)
         }

@@ -105,8 +105,11 @@ pub enum PostgresFunction {
     /// `value::text`: the text that PostgreSQL writes, of a decimal with so many digits after the
     /// point as a second argument says.
     Written,
-    /// `date_trunc(field, when)`: when the [field](TimeField) of it began.
+    /// `date_trunc(field, when [, zone])`: when the [field](TimeField) of it began.
     BeginningOf,
+    /// `when AT TIME ZONE zone`, which is `timezone(zone, when)`: what clocks there show at a
+    /// moment with a zone, and the moment when they show one without.
+    InZone,
     /// `date_part(field, when)`: a [field](TimeField) of it as a float.
     PartOf,
     /// `extract(field FROM when)`: a [field](TimeField) of it as an exact number.
@@ -298,7 +301,8 @@ const FUNCTIONS: &[(PostgresFunction, &str, RangeInclusive<usize>)] = &[
     (PostgresFunction::LetterNumber, "ascii", 1..=1),
     (PostgresFunction::Letter, "chr", 1..=1),
     (PostgresFunction::Written, "text_written", 1..=2),
-    (PostgresFunction::BeginningOf, "timestamp_trunc", 2..=2),
+    (PostgresFunction::BeginningOf, "timestamp_trunc", 2..=3),
+    (PostgresFunction::InZone, "timestamp_zone", 2..=2),
     (PostgresFunction::PartOf, "timestamp_part", 2..=2),
     (PostgresFunction::Extract, "extract_timestamp", 2..=2),
     (PostgresFunction::Appended, "array_append", 2..=2),
@@ -383,6 +387,7 @@ const IN_SQL: &[(&str, PostgresFunction)] = &[
     ("string_to_array", PostgresFunction::Split),
     ("reverse", PostgresFunction::Reverse),
     ("date_trunc", PostgresFunction::BeginningOf),
+    ("timezone", PostgresFunction::InZone),
     ("date_part", PostgresFunction::PartOf),
     ("extract", PostgresFunction::Extract),
     ("cardinality", PostgresFunction::Cardinality),
@@ -604,6 +609,8 @@ pub enum PostgresResult {
     Common,
     /// The second argument, when that has a date, or the start of the day that it is.
     Beginning,
+    /// The second argument with a zone if it has none, and without one if it has.
+    Converted,
     /// The [field](TimeField) that the first argument names of the second.
     Field,
     /// Counts or places.
@@ -741,6 +748,7 @@ impl PostgresFunction {
             | Self::Justified
             | Self::IntervalOf => PostgresResult::Interval,
             Self::BeginningOf | Self::BinOf => PostgresResult::Beginning,
+            Self::InZone => PostgresResult::Converted,
             Self::PartOf | Self::CubeRoot | Self::Angle => PostgresResult::Float,
             Self::Extract => PostgresResult::Field,
         }
@@ -870,6 +878,8 @@ mod tests {
             (PostgresFunction::Substring, 2, 3),
             (PostgresFunction::Replace, 3, 3),
             (PostgresFunction::ReplaceMatch, 3, 4),
+            (PostgresFunction::BeginningOf, 2, 3),
+            (PostgresFunction::InZone, 2, 2),
         ] {
             for count in 0..=9 {
                 let may = (least..=most).contains(&count);

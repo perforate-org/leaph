@@ -273,6 +273,8 @@ enum Level {
     Product,
     /// `^`
     Power,
+    /// `AT TIME ZONE`
+    Zone,
 }
 
 /// What an operator between two values is.
@@ -282,6 +284,8 @@ enum Infix {
     Operator(Operator),
     /// The function of this name.
     Called(&'static str),
+    /// `AT TIME ZONE`
+    InZone,
 }
 
 impl Parser<'_> {
@@ -749,11 +753,13 @@ impl Parser<'_> {
             Level::Other => self.operation(Level::Sum)?,
             Level::Sum => self.operation(Level::Product)?,
             Level::Product => self.operation(Level::Power)?,
-            Level::Power => self.unary()?,
+            Level::Power => self.operation(Level::Zone)?,
+            Level::Zone => self.unary()?,
         };
         let made = match op {
             Infix::Operator(op) => binary(left, op, right),
             Infix::Called(name) => operated(at, name, vec![left, right]),
+            Infix::InZone => operated(at, "timezone", vec![right, left]),
         };
         if negation == Negation::Plain {
             return Ok(made);
@@ -767,6 +773,13 @@ impl Parser<'_> {
 
     /// The operator that comes next, if it binds as `least` does or tighter.
     fn infix(&mut self, least: Level) -> Result<Option<(Level, Infix, Negation)>, SqlError> {
+        let mut zone = ["at", "time", "zone"].iter().enumerate();
+        if zone.all(|(ahead, word)| self.is_word(ahead, word)) {
+            for _ in 0..3 {
+                self.bump();
+            }
+            return Ok(Some((Level::Zone, Infix::InZone, Negation::Plain)));
+        }
         let level = match self.kind(0) {
             Kind::Symbol(Symbol::Power) => Level::Power,
             Kind::Symbol(Symbol::Star | Symbol::Slash | Symbol::Percent) => Level::Product,

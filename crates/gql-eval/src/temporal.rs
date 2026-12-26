@@ -104,7 +104,8 @@ impl Moment {
         })
     }
 
-    fn utc(self) -> Option<i64> {
+    /// The seconds since 1970 in UTC.
+    pub(crate) fn utc(self) -> Option<i64> {
         self.local.checked_sub(i64::from(self.offset))
     }
 
@@ -192,6 +193,17 @@ impl Clock {
     /// It with the zone of its clock.
     pub(crate) const fn zoned(self) -> Value {
         Value::ZonedTime(self.nanos, self.offset)
+    }
+
+    /// The same time on a clock that is `ahead` seconds ahead of UTC.
+    pub(crate) fn told(self, ahead: i32) -> Option<Self> {
+        let day = i128::from(NANOS_PER_DAY);
+        let ahead_of_utc = i128::from(ahead).checked_mul(i128::from(NANOS_PER_SECOND))?;
+        let nanos = self.elapsed()?.checked_add(ahead_of_utc)?;
+        Some(Self {
+            nanos: u64::try_from(nanos.rem_euclid(day)).ok()?,
+            offset: ahead,
+        })
     }
 
     /// The nanoseconds since midnight in UTC.
