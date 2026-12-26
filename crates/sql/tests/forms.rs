@@ -155,7 +155,7 @@ fn a_lateral_query_reads_the_tables_before_it() {
     same(
         "SELECT (SELECT max(x.n) FROM (SELECT p.age AS n) x) FROM person p",
         "MATCH (p:person) OPTIONAL CALL { CALL { RETURN p.age AS __d1_0 } \
-         RETURN max(__d1_0) AS __q0 } RETURN __q0 AS max",
+         RETURN max(__d1_0) AS __q0_0 } RETURN __q0_0 AS max",
     );
 }
 
@@ -499,8 +499,8 @@ fn a_join_reads_a_subquery() {
     same(
         "SELECT a.name FROM person a JOIN person b ON b.age = (SELECT max(age) FROM person)",
         "MATCH (a:person) MATCH (b:person) \
-         OPTIONAL CALL { MATCH (__t0_person:person) RETURN max(__t0_person.age) AS __q0 } \
-         FILTER WHERE b.age = __q0 RETURN a.name AS name",
+         OPTIONAL CALL { MATCH (__t0_person:person) RETURN max(__t0_person.age) AS __q0_0 } \
+         FILTER WHERE b.age = __q0_0 RETURN a.name AS name",
     );
     // Which rows a left join adds is known only by its value.
     same(
@@ -508,8 +508,8 @@ fn a_join_reads_a_subquery() {
          ON b.age = (SELECT max(c.age) FROM person c WHERE c.name = a.name)",
         "MATCH (a:person) \
          OPTIONAL CALL { MATCH (__t0_c:person) WHERE __t0_c.name = a.name \
-         RETURN max(__t0_c.age) AS __q0 } \
-         OPTIONAL MATCH (b:person) WHERE b.age = __q0 RETURN a.name AS name",
+         RETURN max(__t0_c.age) AS __q0_0 } \
+         OPTIONAL MATCH (b:person) WHERE b.age = __q0_0 RETURN a.name AS name",
     );
     // One that reads the row to be added is asked of each that may be.
     same(
@@ -517,7 +517,7 @@ fn a_join_reads_a_subquery() {
          ON a.age = (SELECT max(c.age) FROM person c WHERE c.name = b.name)",
         "MATCH (a:person) OPTIONAL CALL { MATCH (b:person) \
          OPTIONAL CALL { MATCH (__t0_c:person) WHERE __t0_c.name = b.name \
-         RETURN max(__t0_c.age) AS __q0 } FILTER WHERE a.age = __q0 RETURN b AS b } \
+         RETURN max(__t0_c.age) AS __q0_0 } FILTER WHERE a.age = __q0_0 RETURN b AS b } \
          RETURN a.name AS name, b.age AS age",
     );
     same(

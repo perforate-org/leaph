@@ -266,8 +266,8 @@ fn what_is_asked_of_groups_is_asked_after_they_are_made() {
     same(
         "SELECT name FROM person p GROUP BY name HAVING max(age) > (SELECT max(size) FROM city)",
         "CALL { MATCH (p:person) RETURN max(p.age) AS __g1_0, p.name AS __g1_1 GROUP BY p.name } \
-         OPTIONAL CALL { MATCH (__t0_city:city) RETURN max(__t0_city.size) AS __q0 } \
-         FILTER __g1_0 > __q0 RETURN __g1_1 AS name",
+         OPTIONAL CALL { MATCH (__t0_city:city) RETURN max(__t0_city.size) AS __q0_0 } \
+         FILTER __g1_0 > __q0_0 RETURN __g1_1 AS name",
     );
     // What is asked only of those that are left comes after, and reads what they are grouped by.
     same(
@@ -275,15 +275,15 @@ fn what_is_asked_of_groups_is_asked_after_they_are_made() {
          GROUP BY name HAVING count(*) > 1",
         "CALL { MATCH (p:person) RETURN p.name AS __g1_0 GROUP BY p.name HAVING count(*) > 1 } \
          OPTIONAL CALL { MATCH (__t0_c:city) WHERE __t0_c.name = __g1_0 \
-                         RETURN max(__t0_c.size) AS __q0 } \
-         RETURN __q0 AS most",
+                         RETURN max(__t0_c.size) AS __q0_0 } \
+         RETURN __q0_0 AS most",
     );
     // What is asked of each row comes before.
     same(
         "SELECT max((SELECT max(c.size) FROM city c WHERE c.name = p.name)) AS most FROM person p",
         "MATCH (p:person) OPTIONAL CALL { MATCH (__t0_c:city) WHERE __t0_c.name = p.name \
-                         RETURN max(__t0_c.size) AS __q0 } \
-         RETURN max(__q0) AS most",
+                         RETURN max(__t0_c.size) AS __q0_0 } \
+         RETURN max(__q0_0) AS most",
     );
     for key in ["1", "most"] {
         same(
@@ -292,8 +292,8 @@ fn what_is_asked_of_groups_is_asked_after_they_are_made() {
                  FROM person p GROUP BY {key}"
             ),
             "MATCH (p:person) OPTIONAL CALL { MATCH (__t0_c:city) WHERE __t0_c.name = p.name \
-                             RETURN max(__t0_c.size) AS __q0 } \
-             RETURN __q0 AS most GROUP BY __q0",
+                             RETURN max(__t0_c.size) AS __q0_0 } \
+             RETURN __q0_0 AS most GROUP BY __q0_0",
         );
     }
     for sql in [
@@ -313,8 +313,8 @@ fn rows_are_sorted_by_what_is_asked_of_each() {
     same(
         "SELECT p.age FROM person p ORDER BY (SELECT max(c.size) FROM city c WHERE c.name = p.name)",
         "MATCH (p:person) OPTIONAL CALL { MATCH (__t0_c:city) WHERE __t0_c.name = p.name \
-                         RETURN max(__t0_c.size) AS __q0 } \
-         RETURN p.age AS age ORDER BY __q0",
+                         RETURN max(__t0_c.size) AS __q0_0 } \
+         RETURN p.age AS age ORDER BY __q0_0",
     );
 }
 

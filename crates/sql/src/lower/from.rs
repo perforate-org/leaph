@@ -19,6 +19,7 @@ use super::expr::{Scope, compare};
 use super::recursive::Around;
 use super::subquery::{Subqueries, count, literal};
 use super::table::{Same, Table, Unnamed, Vertex};
+use super::window::reads;
 use super::{
     Nest, Presence, all, call, derived, filter_statement, linear, return_item, returning_items,
     variable,
@@ -251,6 +252,29 @@ impl<'q> From<'q> {
     /// endpoints of its edge tables bound to the vertices its join conditions equate them with
     /// ([`From::join_ends`]).
     pub(super) fn lower(query: &'q sql::Query, nest: Nest<'_>) -> Result<Self, SqlError> {
+        Self::read(&query.from, None, query.filter.as_ref(), nest)
+    }
+
+    /// `table`, which a statement changes, joined with those of `others` where `filter` accepts it.
+    ///
+    /// The others cannot read it, and are bound first, for it to be looked for by what they have;
+    /// unless `filter` tells which vertex it is.
+    pub(super) fn changed(
+        table: Table,
+        others: &'q [sql::FromItem],
+        filter: Option<&'q sql::Expr>,
+        nest: Nest<'_>,
+    ) -> Result<Self, SqlError> {
+        Self::read(others, Some(table), filter, nest)
+    }
+
+    /// `changed`, and the tables of `items`, which do not see it.
+    fn read(
+        items: &'q [sql::FromItem],
+        changed: Option<Table>,
+        filter: Option<&'q sql::Expr>,
+        nest: Nest<'_>,
+    ) -> Result<Self, SqlError> {
         let mut reader = Reader {
             nest,
             without: Around::Past(Misrecursion::OuterJoin, nest.around),
@@ -259,7 +283,12 @@ impl<'q> From<'q> {
             graph: None,
             seen: 0,
         };
-        for item in &query.from {
+        let aim = changed.is_some().then_some(0);
+        if let Some(table) = changed {
+            reader.from.push(table, Bound::Own)?;
+            reader.seen = 1;
+        }
+        for item in items {
             reader.item(item, Presence::Required)?;
         }
         let Reader {
@@ -281,8 +310,13 @@ impl<'q> From<'q> {
             from.bring_first(newest);
         }
         let over = 0..from.tables.len();
-        if let Some(filter) = &query.filter {
+        if let Some(filter) = filter {
             from.filters.extend(written(filter, &over));
+        }
+        if let Some(aim) = aim
+            && !from.tells(aim)
+        {
+            from.bring_last();
         }
         from.join_ends(nest.outer);
         Ok(from)
@@ -296,6 +330,44 @@ impl<'q> From<'q> {
             filters: Vec::new(),
             itself: None,
             readers: Readers::Own,
+        }
+    }
+
+    /// Whether a condition tells which vertex the row of the table at `index` is, by nothing of the
+    /// others.
+    fn tells(&self, index: usize) -> bool {
+        let Some(table) = self.tables.get(index) else {
+            return false;
+        };
+        let scope = Scope::new(&self.tables);
+        let is_told = |read: &Expr, by: &Expr| {
+            read_of(read).is_some_and(|(variable, column)| {
+                let vertex = table.vertex_named(variable);
+                vertex.is_some_and(|vertex| vertex.is_named_by(column))
+            }) && !reads(by, &|_| true)
+        };
+        self.filters.iter().any(|filter| {
+            let lowered = scope.expr(filter.expr());
+            lowered.is_ok_and(|lowered| {
+                matches!(
+                    &lowered.kind,
+                    ExprKind::Compare { left, op: CmpOp::Eq, right }
+                        if is_told(left, right) || is_told(right, left)
+                )
+            })
+        })
+    }
+
+    /// Binds the first of the tables, which no join is of, after the others.
+    fn bring_last(&mut self) {
+        self.tables.rotate_left(1);
+        self.joins.rotate_left(1);
+        let joining = self.joins.iter_mut().flat_map(|joined| &mut joined.on);
+        for condition in joining.chain(&mut self.filters) {
+            let over = &mut condition.over;
+            if over.start > 0 {
+                *over = over.start.saturating_sub(1)..over.end.saturating_sub(1);
+            }
         }
     }
 

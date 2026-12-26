@@ -608,13 +608,6 @@ fn malformed_changes_are_refused() {
     assert!(matches!(err, SqlError::NotLabel(_)), "{err}");
     let err = refused("DELETE FROM GRAPH_TABLE (MATCH (n) COLUMNS (n.x AS x))");
     assert!(matches!(err, SqlError::NotLabel(_)), "{err}");
-    for sql in [
-        "DELETE FROM person USING person q WHERE person.age = q.age",
-        "UPDATE person SET age = q.age FROM person q",
-    ] {
-        let err = refused(sql);
-        assert!(matches!(err, SqlError::Unsupported { .. }), "{sql}: {err}");
-    }
 }
 
 #[test]
@@ -693,8 +686,8 @@ fn scalar_subqueries_are_optional_calls() {
          FROM person AS p",
         "MATCH (p:person) \
          OPTIONAL CALL { MATCH (__t0_f:person) WHERE __t0_f.age > p.age \
-                         RETURN __t0_f.name AS __q0 ORDER BY __t0_f.age LIMIT 1 } \
-         RETURN p.name AS name, __q0 AS next",
+                         RETURN __t0_f.name AS __q0_0 ORDER BY __t0_f.age LIMIT 1 } \
+         RETURN p.name AS name, __q0_0 AS next",
     );
 }
 
@@ -702,8 +695,8 @@ fn scalar_subqueries_are_optional_calls() {
 fn subqueries_this_front_end_does_not_lower_are_refused() {
     for sql in [
         "SELECT (SELECT city, count(*) FROM person GROUP BY city) FROM person",
-        // Outside a query.
-        "UPDATE person SET age = 1 WHERE EXISTS (SELECT 1 FROM city)",
+        // Of a row that is changed.
+        "UPDATE person SET age = 1 RETURNING (SELECT max(size) FROM city)",
         // A graph table inside a subquery.
         "SELECT name FROM person WHERE EXISTS (SELECT 1 FROM GRAPH_TABLE (MATCH (n) COLUMNS (n.x)))",
         "SELECT name FROM person WHERE age IN (SELECT * FROM person)",

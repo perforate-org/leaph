@@ -63,7 +63,7 @@ pub(super) fn upsert(
             }
             let scope = Scope::new(&tables);
             let [table, _] = &tables;
-            let set = dml::assigned(table, assignments, &scope)?;
+            let set = dml::assigned(table, assignments, scope, schema)?;
             let filter = filter.as_ref().map(|filter| scope.expr(filter));
             let filter = filter.transpose()?;
             (ConflictAction::Update { filter }, set)

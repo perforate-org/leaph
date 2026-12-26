@@ -3,6 +3,7 @@
 //! A `SELECT` over a label becomes `MATCH (t:label) WHERE … RETURN … GROUP BY … ORDER BY …
 //! OFFSET … LIMIT …`, with every returned column named the way SQL names it.
 
+mod aim;
 mod day;
 mod ddl;
 mod derived;
@@ -88,8 +89,8 @@ pub(crate) fn statement(
     tally.read(Source::Own)?;
     let (parts, returning) = match statement {
         sql::Statement::Insert(insert) => dml::insert(insert, (schema, &tally), rows)?,
-        sql::Statement::Update(update) => dml::update(update, schema, rows)?,
-        sql::Statement::Delete(delete) => dml::delete(delete, schema, rows)?,
+        sql::Statement::Update(update) => dml::update(update, (schema, &tally), rows)?,
+        sql::Statement::Delete(delete) => dml::delete(delete, (schema, &tally), rows)?,
         sql::Statement::Query(_)
         | sql::Statement::CreateTable(_)
         | sql::Statement::AlterTable(_)

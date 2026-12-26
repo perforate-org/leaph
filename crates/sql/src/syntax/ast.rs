@@ -389,24 +389,37 @@ pub(crate) struct Insert {
     pub(crate) returning: Vec<SelectItem>,
 }
 
-/// `UPDATE table SET column = value, … [WHERE …] [RETURNING …]`.
+/// What `SET` gives to columns.
+#[derive(Debug)]
+pub(crate) enum Assignment {
+    /// A value to each: that of a row by default when it is `None`.
+    Values(Vec<(Name, Option<Expr>)>),
+    /// Those of the only row of a query, NULL when there is none.
+    Row(Vec<Name>, Box<Query>),
+}
+
+/// `UPDATE table SET column = value, … [FROM …] [WHERE …] [RETURNING …]`.
 #[derive(Debug)]
 pub(crate) struct Update {
     /// The table.
     pub(crate) table: TableRef,
-    /// Each column and the value it is set to.
-    pub(crate) assignments: Vec<(Name, Expr)>,
+    /// What is set.
+    pub(crate) assignments: Vec<Assignment>,
+    /// `FROM`: what its rows are joined with.
+    pub(crate) from: Vec<FromItem>,
     /// `WHERE`.
     pub(crate) filter: Option<Expr>,
     /// `RETURNING`: nothing without one.
     pub(crate) returning: Vec<SelectItem>,
 }
 
-/// `DELETE FROM table [WHERE …] [RETURNING …]`.
+/// `DELETE FROM table [USING …] [WHERE …] [RETURNING …]`.
 #[derive(Debug)]
 pub(crate) struct Delete {
     /// The table.
     pub(crate) table: TableRef,
+    /// `USING`: what its rows are joined with.
+    pub(crate) using: Vec<FromItem>,
     /// `WHERE`.
     pub(crate) filter: Option<Expr>,
     /// `RETURNING`: nothing without one.
@@ -923,7 +936,7 @@ pub(crate) enum ConflictAction {
     /// `DO UPDATE SET column = value, … [WHERE …]`
     Update {
         /// Each column and the value it is set to.
-        assignments: Vec<(Name, Expr)>,
+        assignments: Vec<Assignment>,
         /// `WHERE`.
         filter: Option<Expr>,
     },
