@@ -34,7 +34,7 @@ const SETTLED: i64 = 2_208_988_800;
 static KNOWN: OnceLock<TimeZoneDatabase> = OnceLock::new();
 
 /// How clocks are set somewhere.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Zone {
     /// So many seconds ahead of UTC at all times.
     Fixed(i64),
@@ -69,18 +69,47 @@ impl Zone {
             let rules = known.get(zone).ok()?;
             return Some(Self::Called(rules, called));
         }
+        Self::ruled(name)
+    }
+
+    /// The one that `name` is in the IANA database, or the rule that it is.
+    pub(super) fn ruled(name: &str) -> Option<Self> {
+        let known = KNOWN.get_or_init(TimeZoneDatabase::bundled);
         let ruled = known.get(name).ok().or_else(|| {
             let is_bare =
                 name.starts_with(|first: char| first.is_ascii_digit() || "+-".contains(first));
             // PostgreSQL does not ask for the abbreviation that it starts with.
             let rule = if is_bare {
                 format!("<UTC>{name}")
+            } else if let Some((called, rest)) = name.split_once('>') {
+                // PostgreSQL calls a zone by its minutes too, which POSIX has no word for.
+                format!("{}>{rest}", called.replace(':', ""))
             } else {
                 name.to_owned()
             };
             TimeZone::posix(&rule).ok()
         });
         ruled.map(Self::Ruled)
+    }
+
+    /// Its name in the IANA database, if it is there.
+    pub(super) fn iana_name(&self) -> Option<&str> {
+        match self {
+            Self::Ruled(rules) => rules.iana_name(),
+            Self::Fixed(_) | Self::Called(..) => None,
+        }
+    }
+
+    /// Whether its clocks have always been those of UTC.
+    pub(super) fn is_utc(&self) -> bool {
+        match self {
+            Self::Fixed(ahead) => *ahead == 0,
+            Self::Ruled(rules) => {
+                let is_changed = rules.following(Timestamp::MIN).next().is_some();
+                !is_changed && rules.to_offset(Timestamp::MIN) == Offset::UTC
+            }
+            Self::Called(..) => false,
+        }
     }
 
     /// The seconds that its clocks are ahead at `utc`.

@@ -589,6 +589,16 @@ impl<'a> Scope<'a> {
     pub(super) fn beside(self, sql: &sql::Expr, other: &sql::Expr) -> Result<Expr, SqlError> {
         let value = Self::beside_shown(self.expr(sql)?, self.shown(other));
         Ok(match self.type_of(other) {
+            Some(declared)
+                if self
+                    .type_of(sql)
+                    .is_some_and(|own| is_wider(&declared, &own)) =>
+            {
+                Expr::new(ExprKind::Cast {
+                    expr: Box::new(value),
+                    target: declared,
+                })
+            }
             Some(declared) => literal::beside(value, &declared),
             None => value,
         })
@@ -887,6 +897,26 @@ pub(super) fn nullable(declared: &ValueType) -> ValueType {
         return nullable(inner);
     }
     declared.clone()
+}
+
+/// Whether a value of the type `declared` is a moment, which clocks show by their zones.
+pub(super) const fn is_moment(declared: &ValueType) -> bool {
+    matches!(
+        declared,
+        ValueType::DateTime | ValueType::ZonedDateTime { .. }
+    )
+}
+
+/// Whether a date or a time of the type `other` is one of the type `declared` beside one of that: a
+/// date is the timestamp of its midnight, and a timestamp the moment when the clocks show it.
+fn is_wider(declared: &ValueType, other: &ValueType) -> bool {
+    let is_local =
+        |of: &ValueType| matches!(of, ValueType::Timestamp | ValueType::LocalDateTime { .. });
+    let is_moment = is_moment(declared);
+    if *other == ValueType::Date {
+        return is_moment || is_local(declared);
+    }
+    is_moment && is_local(other)
 }
 
 /// The type of the entries of an array that is `declared`.

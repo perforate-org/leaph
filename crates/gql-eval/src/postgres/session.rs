@@ -3,7 +3,9 @@
 //! A moment is the same everywhere, so only what goes from it to a date, a time of day or a text,
 //! and from one of those to it, depends on the zone. Values stay in UTC between functions.
 
-use leaph_gql::ast::{BinaryOp, CmpOp, ValueType};
+use std::time::Duration;
+
+use leaph_gql::ast::{BinaryOp, ValueType};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::{PostgresFunction, TimeField};
 use leaph_gql::{Value, spelling};
@@ -12,22 +14,49 @@ use super::zone::Zone;
 use super::{INVALID, eval_postgres_function, template};
 use crate::cast::eval_cast_expr;
 use crate::json::eval_json_function;
-use crate::scalar::{ExprEvaluationError, eval_binary_expr, eval_compare_expr};
+use crate::scalar::{ExprEvaluationError, eval_binary_expr};
 use crate::temporal::Moment;
 
 const OVERFLOW: ExprEvaluationError = ExprEvaluationError::NumericOverflow;
 
+const HOUR: f64 = 3_600.0;
+
 /// The zone that the clocks of a session are set to.
 ///
 /// Its functions are those of the same names without a session, which have the clocks of UTC.
-#[derive(Debug)]
-pub struct SessionZone(Zone);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionZone {
+    zone: Zone,
+    name: String,
+}
 
 impl SessionZone {
-    /// The one called `name`, as in `AT TIME ZONE`; `None` when nothing is.
+    /// The one that `SET TimeZone` makes of `spelt`; `None` when that is none.
+    ///
+    /// It is a name of the IANA database, a rule as POSIX writes it, or how many hours the clocks
+    /// are ahead of UTC. An abbreviation is no name of a session's zone, as it is not one of a
+    /// place.
     #[must_use]
-    pub fn named(name: &str) -> Option<Self> {
-        Zone::named(name).map(Self)
+    pub fn named(spelt: &str) -> Option<Self> {
+        let name = match spelt.parse() {
+            Ok(hours) => ahead_by(hours)?,
+            Err(_) => spelt.to_owned(),
+        };
+        let zone = Zone::ruled(&name)?;
+        let name = zone.iana_name().map_or(name, str::to_owned);
+        Some(Self { zone, name })
+    }
+
+    /// Its name, as `SHOW TimeZone` has it. The zone [`named`](Self::named) so is this one.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether its clocks have always been those of UTC, so that a session is as one without.
+    #[must_use]
+    pub fn is_utc(&self) -> bool {
+        self.zone.is_utc()
     }
 
     /// `value` with the moments in it told by the clocks of the session.
@@ -38,7 +67,7 @@ impl SessionZone {
     pub fn told(&self, value: Value) -> Result<Value, ExprEvaluationError> {
         each(value, &|value| match value {
             Value::ZonedDateTime(seconds, nanos, _) => {
-                let ahead = i32::try_from(self.0.at(seconds).ok_or(OVERFLOW)?);
+                let ahead = i32::try_from(self.zone.at(seconds).ok_or(OVERFLOW)?);
                 let ahead = ahead.map_err(|_| OVERFLOW)?;
                 Ok(Value::ZonedDateTime(seconds, nanos, ahead))
             }
@@ -49,7 +78,7 @@ impl SessionZone {
     /// `value`, a moment or a date, as the clocks of the session show it.
     fn shown(&self, value: &Value) -> Result<Value, ExprEvaluationError> {
         match value {
-            Value::ZonedDateTime(..) => self.0.converted(value),
+            Value::ZonedDateTime(..) => self.zone.converted(value),
             Value::Date(_) => Ok(Moment::of(value).ok_or(INVALID)?.local()),
             value => Ok(value.clone()),
         }
@@ -59,7 +88,7 @@ impl SessionZone {
     /// a time.
     fn moment(&self, value: Value) -> Result<Value, ExprEvaluationError> {
         match value {
-            Value::Date(_) | Value::LocalDateTime(..) => self.0.converted(&self.shown(&value)?),
+            Value::Date(_) | Value::LocalDateTime(..) => self.zone.converted(&self.shown(&value)?),
             value => Ok(value),
         }
     }
@@ -98,23 +127,6 @@ impl SessionZone {
                 eval_cast_expr(self.moment(value)?, target).map(in_utc)
             }
             (value, target) => eval_cast_expr(self.told(value)?, target),
-        }
-    }
-
-    /// `left op right`.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`eval_compare_expr`].
-    pub fn compare(
-        &self,
-        left: Value,
-        op: CmpOp,
-        right: Value,
-    ) -> Result<Value, ExprEvaluationError> {
-        match <[Value; 2]>::try_from(self.alike(vec![left, right])?) {
-            Ok([left, right]) => eval_compare_expr(left, op, right),
-            Err(_) => Err(INVALID),
         }
     }
 
@@ -179,7 +191,7 @@ impl SessionZone {
                 ],
             ) => {
                 let field = TimeField::named(field).ok_or(INVALID)?;
-                self.0.beginning(field, &self.moment(when.clone())?)
+                self.zone.beginning(field, &self.moment(when.clone())?)
             }
             (
                 PostgresFunction::PartOf | PostgresFunction::Extract,
@@ -210,7 +222,7 @@ impl SessionZone {
                 ],
             ) => {
                 let when = self.moment(when.clone())?;
-                template::written_in(&self.0, &when, said).map(Value::Text)
+                template::written_in(&self.zone, &when, said).map(Value::Text)
             }
             (PostgresFunction::MomentRead, [Value::Text(_), Value::Text(said)])
                 if !template::says_zone(said) =>
@@ -258,6 +270,19 @@ impl SessionZone {
             _ => eval_postgres_function(function, &self.alike(arguments)?),
         }
     }
+}
+
+/// The rule of the zone that is always `hours` ahead of UTC, which says how far UTC is.
+fn ahead_by(hours: f64) -> Option<String> {
+    let seconds = Duration::try_from_secs_f64(hours.abs() * HOUR).ok()?;
+    let seconds = i32::try_from(seconds.as_secs()).ok()?;
+    let ends = [seconds, seconds.checked_neg()?].map(spelling::write_offset);
+    let [ahead, behind] = &ends;
+    Some(if hours < 0.0 {
+        format!("<{behind}>{ahead}")
+    } else {
+        format!("<{ahead}>{behind}")
+    })
 }
 
 /// `value` with `make` done to it, or to each that is in it if it is a list or a record.
@@ -310,7 +335,7 @@ mod tests {
     //! The answers are those of PostgreSQL 16 where `TimeZone` is `America/New_York`.
 
     use leaph_gql::ast::BinaryOp::{Add, Sub};
-    use leaph_gql::ast::{BinaryOp, CmpOp, ValueType};
+    use leaph_gql::ast::{BinaryOp, ValueType};
     use leaph_gql::json::JsonFunction;
     use leaph_gql::parser::parse_value_type;
     use leaph_gql::postgres::PostgresFunction as F;
@@ -405,18 +430,6 @@ mod tests {
 
     #[test]
     fn a_date_beside_a_moment_is_one_of_the_session() {
-        let evening = at("2026-01-01 03:00Z");
-        for (other, op, is) in [
-            (local("2025-12-31 22:00"), CmpOp::Eq, true),
-            (date("2025-12-31"), CmpOp::Gt, true),
-            (date("2026-01-01"), CmpOp::Lt, true),
-            (evening.clone(), CmpOp::Ne, false),
-        ] {
-            let found = session().compare(evening.clone(), op, other);
-            assert_eq!(found, Ok(Value::Bool(is)));
-        }
-        let dates = session().compare(date("2026-01-01"), CmpOp::Eq, date("2026-01-01"));
-        assert_eq!(dates, Ok(Value::Bool(true)));
         let greatest = [at("2026-04-01 02:00Z"), local("2026-03-31 23:00")];
         assert_eq!(made(F::Greatest, &greatest), "2026-03-31 23:00:00-04");
     }
@@ -584,8 +597,45 @@ mod tests {
     }
 
     #[test]
-    fn a_zone_that_nobody_knows_is_none() {
-        assert!(SessionZone::named("Nowhere/Land").is_none());
+    fn a_zone_is_set_as_in_postgresql() {
+        for (spelt, name, moment) in [
+            ("asia/tokyo", "Asia/Tokyo", "2026-01-01 09:00:00+09"),
+            ("5", "<+05>-05", "2026-01-01 05:00:00+05"),
+            ("+9", "<+09>-09", "2026-01-01 09:00:00+09"),
+            ("-5.5", "<-05:30>+05:30", "2025-12-31 18:30:00-05:30"),
+            ("<+09>-09", "<+09>-09", "2026-01-01 09:00:00+09"),
+            ("+09:00", "+09:00", "2025-12-31 15:00:00-09"),
+            ("UTC+3", "UTC+3", "2025-12-31 21:00:00-03"),
+            ("JST-9", "JST-9", "2026-01-01 09:00:00+09"),
+            ("EST5EDT", "EST5EDT", "2025-12-31 19:00:00-05"),
+            ("est", "EST", "2025-12-31 19:00:00-05"),
+            ("utc", "UTC", "2026-01-01 00:00:00+00"),
+        ] {
+            let zone = SessionZone::named(spelt).unwrap_or_else(|| panic!("{spelt}"));
+            assert_eq!(zone.name(), name);
+            assert_eq!(SessionZone::named(name).as_ref(), Some(&zone), "{spelt}");
+            let new_year = Value::ZonedDateTime(1_767_225_600, 0, 0);
+            let written = zone.function(F::Written, vec![new_year]);
+            assert_eq!(written, Ok(text(moment)), "{spelt}");
+        }
+        for spelt in ["Mars/One", "jst", "PST", "200", "nan", "z", ""] {
+            assert_eq!(SessionZone::named(spelt), None, "{spelt}");
+        }
+    }
+
+    #[test]
+    fn a_zone_that_has_always_been_utc_is() {
+        let is_utc = |name| SessionZone::named(name).map(|zone| zone.is_utc());
+        for name in ["UTC", "Etc/UTC", "GMT", "Zulu", "0", "UTC0"] {
+            assert_eq!(is_utc(name), Some(true), "{name}");
+        }
+        for name in ["Europe/London", "Africa/Abidjan", "Asia/Tokyo", "1", "EST"] {
+            assert_eq!(is_utc(name), Some(false), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_is_told_is_ahead_by_the_zone() {
         let tokyo = SessionZone::named("Asia/Tokyo").expect("a zone");
         let told = tokyo.told(Value::ZonedDateTime(0, 0, 0));
         assert_eq!(told, Ok(Value::ZonedDateTime(0, 0, 32_400)));
