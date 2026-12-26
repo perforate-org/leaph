@@ -44,6 +44,14 @@ impl SortKey {
         }
     }
 
+    /// Whether the greatest comes first.
+    pub(crate) const fn is_descending(self) -> bool {
+        matches!(
+            self.direction,
+            Some(SortDirection::Desc | SortDirection::Descending)
+        )
+    }
+
     /// The order of two values of this key: `NULL` sorts last ascending and first descending
     /// unless the query says otherwise.
     ///
@@ -51,10 +59,7 @@ impl SortKey {
     ///
     /// Returns [`Incomparable`] for two non-null values of kinds that do not compare.
     pub fn compare(self, left: &Value, right: &Value) -> Result<Ordering, Incomparable> {
-        let descending = matches!(
-            self.direction,
-            Some(SortDirection::Desc | SortDirection::Descending)
-        );
+        let descending = self.is_descending();
         let nulls_first = match self.null_order {
             Some(NullOrder::First) => true,
             Some(NullOrder::Last) => false,

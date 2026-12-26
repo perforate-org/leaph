@@ -14,3 +14,4 @@ pub mod scalar;
 pub mod sort_order;
 pub mod store;
 mod temporal;
+pub mod window;

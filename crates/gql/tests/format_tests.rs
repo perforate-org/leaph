@@ -7,7 +7,10 @@
 )]
 #![cfg(feature = "format")]
 
-use leaph_gql::ast::{FixpointRows, FixpointStatement, SimpleQueryStatement, Statement};
+use leaph_gql::ast::{
+    FixpointRows, FixpointStatement, SimpleQueryStatement, Statement, WindowFrame, WindowFunction,
+    WindowItem, WindowStatement,
+};
 use leaph_gql::parser::parse;
 use leaph_gql::token::Span;
 use leaph_gql::{
@@ -34,6 +37,28 @@ fn unsupported_ast_shapes_return_explicit_errors() {
     // Byte-string values are a documented formatter deferral; the point of this test is that a
     // deferred shape reports `Unsupported` instead of inventing text.
     let error = format_query("RETURN X'00FF'", &FormatOptions::default()).unwrap_err();
+    assert!(matches!(error, FormatError::Unsupported(_)));
+}
+
+#[test]
+fn a_window_has_no_words() {
+    let mut program = parse("RETURN 1 AS n").unwrap();
+    let body = program.transaction_activity.as_mut().unwrap().body.as_mut();
+    let Statement::Query(whole) = &mut body.unwrap().first else {
+        panic!("a query");
+    };
+    let window = WindowStatement {
+        span: Span::DUMMY,
+        partition_by: Vec::new(),
+        order_by: None,
+        items: vec![WindowItem {
+            variable: "n".to_owned(),
+            function: WindowFunction::RowNumber,
+            frame: WindowFrame::standard(),
+        }],
+    };
+    whole.left.parts.push(SimpleQueryStatement::Window(window));
+    let error = format_program(&program, &FormatOptions::default()).unwrap_err();
     assert!(matches!(error, FormatError::Unsupported(_)));
 }
 

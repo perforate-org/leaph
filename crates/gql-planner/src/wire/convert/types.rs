@@ -166,6 +166,9 @@ pub enum PlanOpWire {
         step: Box<PhysicalPlanWire>,
         kept: FixpointRows,
     },
+    Window {
+        window: Vec<u8>,
+    },
     UseGraph {
         graph_name: Vec<String>,
         #[rkyv(omit_bounds)]

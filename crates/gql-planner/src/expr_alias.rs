@@ -9,10 +9,8 @@ use leaph_gql::ast::{Expr, ExprKind, LetBinding, OrderByClause, SortItem, WhenCl
 
 /// Maps each immediate child [`Expr`] and rebuilds `expr`. Leaf nodes (no child expressions)
 /// are returned unchanged.
-pub(crate) fn map_immediate_children_expr(
-    expr: &Expr,
-    mut map_child: impl FnMut(&Expr) -> Expr,
-) -> Expr {
+#[must_use]
+pub fn map_immediate_children_expr(expr: &Expr, mut map_child: impl FnMut(&Expr) -> Expr) -> Expr {
     let span = expr.span;
     let kind = match &expr.kind {
         ExprKind::Paren(e) => ExprKind::Paren(Box::new(map_child(e))),

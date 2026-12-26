@@ -14,7 +14,9 @@ use super::helpers::{
     vec_edge_labels, vec_node_labels, vec_str,
 };
 use super::physical_plan_to_wire;
-use super::pools::{rkyv_encode_expr, rkyv_encode_label_expr, rkyv_encode_order_by};
+use super::pools::{
+    rkyv_encode_expr, rkyv_encode_label_expr, rkyv_encode_order_by, rkyv_encode_window,
+};
 use super::types::*;
 
 #[derive(Default)]
@@ -475,6 +477,9 @@ impl Encoder {
                     .map(|c| self.encode_project_column(c))
                     .collect::<Result<_, _>>()?,
                 distinct: *distinct,
+            },
+            PlanOp::Window { window } => PlanOpWire::Window {
+                window: rkyv_encode_window(window)?,
             },
             PlanOp::Sort { order_by } => PlanOpWire::Sort {
                 order_by: self.intern_order_by(order_by)?,

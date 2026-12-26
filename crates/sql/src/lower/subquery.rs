@@ -416,7 +416,8 @@ pub(super) fn is_aggregated(expr: &sql::Expr) -> bool {
 fn is_plain(query: &sql::Query) -> bool {
     let is_of_a_row = |item: &sql::SelectItem| match item {
         sql::SelectItem::Expr { expr, .. } => {
-            !expr.any(&|expr| is_aggregated(expr) || gives_rows(expr))
+            let is_window = |expr: &sql::Expr| matches!(expr.kind, sql::ExprKind::Over(_));
+            !expr.any(&|expr| is_aggregated(expr) || gives_rows(expr) || is_window(expr))
         }
         sql::SelectItem::Star | sql::SelectItem::TableStar(_) => false,
     };

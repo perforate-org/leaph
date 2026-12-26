@@ -14,6 +14,7 @@ mod merge;
 mod pattern;
 mod program;
 mod query;
+mod window;
 
 pub use catalog::*;
 pub use expr::*;
@@ -26,6 +27,7 @@ pub use merge::*;
 pub use pattern::*;
 pub use program::*;
 pub use query::*;
+pub use window::*;
 
 #[cfg(test)]
 mod tests;

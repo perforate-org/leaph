@@ -765,6 +765,19 @@ fn format_op(op: &PlanOp) -> String {
             )
         }
 
+        PlanOp::Window { window } => {
+            let items = window.items.iter();
+            let items: Vec<_> = items.map(|item| item.variable.as_str()).collect();
+            let list = |exprs: Vec<&leaph_gql::ast::Expr>| {
+                let exprs: Vec<_> = exprs.into_iter().map(format_expr).collect();
+                exprs.join(", ")
+            };
+            let by = list(window.partition_by.iter().collect());
+            let order = window.order_by.iter().flat_map(|order| &order.items);
+            let order = list(order.map(|key| &key.expr).collect());
+            format!("Window({} BY [{by}] ORDER [{order}])", items.join(", "))
+        }
+
         PlanOp::Limit { count, offset } => {
             let c = count.as_ref().map(format_expr).unwrap_or_default();
             let o = offset

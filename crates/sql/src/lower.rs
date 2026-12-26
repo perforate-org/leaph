@@ -19,6 +19,7 @@ mod table;
 mod tally;
 #[cfg(feature = "cypher")]
 mod upsert;
+mod window;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
@@ -40,6 +41,7 @@ use self::shown::{Look, Shown};
 use self::subquery::Subqueries;
 use self::table::{Naming, Presence, Table, Vertex};
 use self::tally::Tally;
+use self::window::{Carried, Windows};
 use crate::error::{Construct, Location, Misrecursion, SqlError};
 use crate::schema::SchemaChange;
 use crate::syntax::ast as sql;
@@ -194,7 +196,9 @@ fn query_in(
     let from = From::lower(query, nest)?;
     let scope = Scope::nested(&from.tables, nest.outer);
     let selecting = Subqueries::selecting(nest);
-    let mut selected = Selected::lower(&query.items, scope.lowering(&selecting))?;
+    let mut windows = Windows::of(query, scope, nest.tally)?;
+    let computed = scope.windowed(&windows);
+    let mut selected = Selected::lower(&query.items, computed.lowering(&selecting))?;
     let is_shown = matches!(called, Called::AsWritten);
     match called {
         Called::AsWritten => {}
@@ -208,52 +212,56 @@ fn query_in(
     let mut order_by = if query.order_by.is_empty() {
         None
     } else {
-        Some(selected.order_by(&query.order_by, scope)?)
+        Some(selected.order_by(&query.order_by, computed)?)
     };
     let (limit, offset) = part_of(query)?;
     let mut group_by = selected.group_by(&query.group_by, scope)?;
-    let having = query
+    let mut having = query
         .having
         .as_ref()
         .map(|having| scope.expr(having))
         .transpose()?;
-    if having.is_some() && !selected.has_aggregate() {
+    let has_aggregate = selected.has_aggregate() || windows.has_aggregate();
+    if having.is_some() && !has_aggregate {
         // All rows are one group, though nothing may be reckoned of it.
         let _whole = group_by.get_or_insert(GroupByClause {
             span: Span::DUMMY,
             items: Vec::new(),
         });
     }
-    let grouped = Grouped {
-        keys: group_by.as_ref().map_or(&[], |keys| keys.items.as_slice()),
-        scope,
-    };
     if let Some(itself) = &from.itself
-        && (having.is_some() || selected.has_aggregate())
+        && (having.is_some() || has_aggregate)
     {
         return Err(itself.refused(Misrecursion::Aggregate));
     }
-    if group_by.is_some() || having.is_some() || selected.has_aggregate() {
-        if selecting.has_rows() || !query.distinct_on.is_empty() {
-            return Err(SqlError::unsupported(Construct::Function, query.at));
-        }
-        let returned = selected.items.iter().map(|item| &item.expr);
-        let sorted = order_by.iter().flat_map(|order| &order.items);
-        let sorted = sorted.map(|key| &key.expr).filter(|key| {
-            let ExprKind::Variable(name) = &key.kind else {
-                return true;
-            };
-            let mut items = selected.items.iter();
-            !items.any(|item| item.alias.as_ref() == Some(name))
-        });
-        returned
-            .chain(&having)
-            .chain(sorted)
-            .try_for_each(|expr| grouped.check(expr))?;
+    let is_grouped = group_by.is_some() || having.is_some() || has_aggregate;
+    let has_windows = !windows.is_empty();
+    if selecting.has_rows() && (is_grouped || has_windows)
+        || is_grouped && !query.distinct_on.is_empty()
+    {
+        return Err(SqlError::unsupported(Construct::Function, query.at));
     }
-    let keys = query.distinct_on.iter().map(|key| selected.key(key, scope));
+    let keys = query
+        .distinct_on
+        .iter()
+        .map(|key| selected.key(key, computed));
     let keys = keys.collect::<Result<Vec<_>, _>>()?;
+    let groups = if is_grouped {
+        let grouped = Grouped {
+            keys: group_by.as_ref().map_or(&[], |keys| keys.items.as_slice()),
+            scope,
+        };
+        having.iter().try_for_each(|expr| grouped.check(expr))?;
+        let read = (&mut selected, order_by.as_mut(), &mut windows);
+        grouped.read(read, nest.tally)?
+    } else {
+        None
+    };
     let mut parts = from.into_parts(query, nest, selecting.into_calls(), None)?;
+    if let Some(items) = groups {
+        parts = vec![groups_of(parts, items, (group_by.take(), having.take()))];
+    }
+    parts.extend(windows.into_statements());
     if !keys.is_empty() {
         let read = (selected.items.as_mut_slice(), order_by.as_mut());
         parts = vec![distinct::first_of_each(
@@ -315,6 +323,27 @@ fn call(body: CompositeQueryExpr, presence: Presence) -> SimpleQueryStatement {
     })
 }
 
+/// `CALL { parts RETURN items GROUP BY … HAVING … }`
+fn groups_of(
+    parts: Vec<SimpleQueryStatement>,
+    items: Vec<ReturnItem>,
+    (group_by, having): (Option<GroupByClause>, Option<Expr>),
+) -> SimpleQueryStatement {
+    let groups = ResultStatement::Return(Box::new(ReturnStatement {
+        span: Span::DUMMY,
+        set_quantifier: SetQuantifier::None,
+        body: ReturnBody::Items {
+            items,
+            group_by,
+            having,
+            order_by: None,
+            limit: None,
+            offset: None,
+        },
+    }));
+    call(linear(parts, Some(groups)), Presence::Required)
+}
+
 /// `RETURN items`.
 fn returning_items(items: Vec<ReturnItem>) -> ResultStatement {
     ResultStatement::Return(Box::new(ReturnStatement {
@@ -340,9 +369,55 @@ struct Grouped<'a> {
 }
 
 impl Grouped<'_> {
+    /// Refuses what is `selected` of the rows, or what they are sorted by, when it reads what may
+    /// differ from row to row of a group.
+    ///
+    /// Where there are `windows`, which are of the groups, these are to be made before: gives what
+    /// the call that makes them returns, and reads that from then on.
+    fn read(
+        &self,
+        (selected, order_by, windows): (
+            &mut Selected,
+            Option<&mut OrderByClause>,
+            &mut Windows<'_>,
+        ),
+        tally: &Tally,
+    ) -> Result<Option<Vec<ReturnItem>>, SqlError> {
+        if !windows.is_empty() {
+            let mut carried = Carried::of(self, tally.take());
+            carried.returned(&mut selected.items, order_by)?;
+            carried.windowed(windows)?;
+            return Ok(Some(carried.into_items()));
+        }
+        let returned = selected.items.iter().map(|item| &item.expr);
+        let sorted = order_by.iter().flat_map(|order| &order.items);
+        let sorted = sorted.map(|key| &key.expr);
+        let sorted = sorted.filter(|key| !names_one(&selected.items, key));
+        returned
+            .chain(sorted)
+            .try_for_each(|expr| self.check(expr))?;
+        Ok(None)
+    }
+
+    /// Whether `expr` is one of those that the rows are grouped by.
+    fn is_key(&self, expr: &Expr) -> bool {
+        self.keys.contains(expr)
+    }
+
+    /// Whether `expr` reads anything, or is made of the rows of a group.
+    fn is_of_group(&self, expr: &Expr) -> bool {
+        let mut is_so = self.is_key(expr)
+            || matches!(
+                expr.kind,
+                ExprKind::Variable(_) | ExprKind::Aggregate { .. }
+            );
+        for_each_immediate_child_expr(expr, |child| is_so = is_so || self.is_of_group(child));
+        is_so
+    }
+
     /// Refuses `expr` when it reads what may differ from row to row of a group.
     fn check(&self, expr: &Expr) -> Result<(), SqlError> {
-        if self.keys.contains(expr) || matches!(expr.kind, ExprKind::Aggregate { .. }) {
+        if self.is_key(expr) || matches!(expr.kind, ExprKind::Aggregate { .. }) {
             return Ok(());
         }
         let (of, column) = if let ExprKind::PropertyAccess { expr: of, property } = &expr.kind {
@@ -1125,12 +1200,24 @@ impl Selected {
         if keys.is_empty() {
             return Ok(None);
         }
-        let items = keys.iter().map(|key| self.key(key, scope));
+        let items = keys.iter().map(|key| {
+            let read = self.key(key, scope)?;
+            window::refuse(&read, key.at)?;
+            Ok::<_, SqlError>(read)
+        });
         Ok(Some(GroupByClause {
             span: Span::DUMMY,
             items: items.collect::<Result<_, _>>()?,
         }))
     }
+}
+
+/// Whether `key` is the name of one of `items`.
+fn names_one(items: &[ReturnItem], key: &Expr) -> bool {
+    let ExprKind::Variable(name) = &key.kind else {
+        return false;
+    };
+    items.iter().any(|item| item.alias.as_ref() == Some(name))
 }
 
 /// Whether `expr` is made of a group of rows.
@@ -1199,6 +1286,7 @@ fn column_name(expr: &sql::Expr) -> String {
         sql::ExprKind::Column { column, .. } => column.folded.clone(),
         sql::ExprKind::Row(table) => table.table.clone(),
         sql::ExprKind::Function(function) => function.name.clone(),
+        sql::ExprKind::Over(over) => over.function.name.clone(),
         sql::ExprKind::Paren(inner) => column_name(inner),
         sql::ExprKind::Literal(Value::Duration(..)) => "interval".to_owned(),
         sql::ExprKind::Cast(inner, target) => {

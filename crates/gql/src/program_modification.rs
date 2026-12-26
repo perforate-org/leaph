@@ -169,6 +169,7 @@ fn walk_simple_part(part: &SimpleQueryStatement, flags: &mut ProgramModification
         | SimpleQueryStatement::Let(_)
         | SimpleQueryStatement::For(_)
         | SimpleQueryStatement::OrderBy(_)
+        | SimpleQueryStatement::Window(_)
         | SimpleQueryStatement::Limit(_)
         | SimpleQueryStatement::Offset(_) => {}
         #[cfg(feature = "gleaph")]

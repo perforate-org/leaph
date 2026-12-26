@@ -47,7 +47,7 @@ pub use types::{EdgeTypeInfo, NodeTypeInfo, PathTypeInfo, Type};
 use env::TypeEnv;
 use infer::{
     check_arithmetic, check_boolean_context, check_comparison, check_function_args,
-    check_null_test, check_string_predicate, check_unary_op, infer_expr, with_scale,
+    check_null_test, check_string_predicate, check_unary_op, infer_expr, infer_window, with_scale,
 };
 use narrowing::{apply_narrowing, extract_narrowing_facts};
 use pattern::{
@@ -649,6 +649,16 @@ fn check_simple_query(env: &mut TypeEnv<'_>, sq: &SimpleQueryStatement) {
             for (name, ty) in check_fixpoint(env, fixpoint) {
                 let Some(name) = name else { continue };
                 env.bind(name, ty);
+            }
+        }
+        SimpleQueryStatement::Window(window) => {
+            window.for_each_expr(|expr| check_expr_constraints(env, expr));
+            let items = window.items.iter();
+            let types: Vec<_> = items
+                .map(|item| (&item.variable, infer_window(env, &item.function)))
+                .collect();
+            for (variable, ty) in types {
+                env.bind(variable.clone(), ty);
             }
         }
         SimpleQueryStatement::Focused { body, .. } => {

@@ -357,3 +357,19 @@ fn a_parameter_that_something_is_held_against_each_of_is_a_list() {
         "1 int4, 2 ?; a bool, b ?",
     );
 }
+
+#[test]
+fn a_window_function_gives_what_it_is_of() {
+    takes(
+        "SELECT row_number() OVER w, ntile($1) OVER w, cume_dist() OVER w, \
+         lag(name, 1, $2) OVER w, lead(1) OVER w, lead(1, 1, 5000000000) OVER w, \
+         nth_value(1, 5000000000) OVER w, array_agg(name) OVER w \
+         FROM person WINDOW w AS (ORDER BY name)",
+        "1 int8, 2 text; row_number int8, ntile int4, cume_dist float8, \
+         lag text, lead int4, lead int8, nth_value int4, array_agg text[]",
+    );
+    takes(
+        "SELECT count(*) OVER (ROWS $1 PRECEDING) FROM person",
+        "1 int8; count int8",
+    );
+}

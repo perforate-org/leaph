@@ -57,7 +57,8 @@
 //! the matches by a vector index, or a vector and a text index fused, as it does in GQL; with
 //! `WHERE`, `DISTINCT [ON]`, `GROUP BY` over any expressions, `HAVING`, `ORDER BY`, `LIMIT` and
 //! `OFFSET`, the aggregates `count`, `sum`, `avg`, `min`, `max`, `bool_and`, `bool_or`,
-//! `array_agg`, `string_agg` and those of JSON; `CASE`, `CAST`, `LIKE` and comparisons with `ANY`
+//! `array_agg`, `string_agg` and those of JSON; any of these and the window functions `OVER` a
+//! window, which `WINDOW` may name, with frames of `ROWS`, `RANGE` and `GROUPS`; `CASE`, `CAST`, `LIKE` and comparisons with `ANY`
 //! or `ALL` of an array (both with the `cypher` feature), and `EXISTS`, `IN`, `ARRAY` and scalar
 //! subqueries. In `FROM` there may be `[LATERAL]` queries, `(VALUES …)` and functions such as
 //! `unnest(…) [WITH ORDINALITY]` and `jsonb_to_recordset(…) AS t (column type, …)`; a function that
@@ -97,7 +98,7 @@ mod session;
 mod sets;
 mod syntax;
 
-pub use error::{Construct, Location, Misrecursion, SqlError};
+pub use error::{Construct, Location, Misrecursion, Miswindow, SqlError};
 pub use session::{Access, Session, Setting, split};
 
 use std::collections::{BTreeMap, BTreeSet};
