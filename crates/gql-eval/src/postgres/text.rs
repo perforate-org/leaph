@@ -1,9 +1,10 @@
 //! Parts of a text, and texts made of others. Letters are Unicode code points.
 
+use leaph_decimal::Decimal;
 use leaph_gql::Value;
+use leaph_gql::spelling;
 
-use super::{INVALID, TEXT};
-use crate::cast::eval_cast_expr;
+use super::INVALID;
 use crate::json::integer;
 use crate::scalar::ExprEvaluationError;
 
@@ -16,15 +17,21 @@ fn within(length: Option<usize>) -> Result<usize, ExprEvaluationError> {
     length.ok_or(ExprEvaluationError::NumericOverflow)
 }
 
-/// What PostgreSQL writes of `value` in a text, which is one letter of a truth value.
+/// `value` as PostgreSQL writes it.
 pub(super) fn written(value: &Value) -> Result<String, ExprEvaluationError> {
+    spelling::write(value).ok_or(INVALID)
+}
+
+/// `value` as a cast to a text has it: a truth value is a word, and a decimal has as many
+/// `digits` after the point as its type says.
+pub(super) fn cast(value: &Value, digits: i64) -> Result<String, ExprEvaluationError> {
     match value {
-        Value::Bool(is) => Ok(String::from(if *is { "t" } else { "f" })),
-        Value::Text(text) => Ok(text.clone()),
-        value => match eval_cast_expr(value.clone(), &TEXT)? {
-            Value::Text(text) => Ok(text),
-            _ => Err(INVALID),
-        },
+        Value::Bool(is) => Ok(is.to_string()),
+        Value::Decimal(number) => {
+            let digits = u32::try_from(digits.max(0)).map_err(|_| INVALID)?;
+            Ok(number.shown(digits.min(Decimal::DIGITS)).to_string())
+        }
+        value => written(value),
     }
 }
 
@@ -397,6 +404,25 @@ mod tests {
         assert_eq!(found, Ok(text("")));
         let found = eval_postgres_function(F::ConcatBetween, &[Value::Null, text("a")]);
         assert_eq!(found, Ok(Value::Null));
+    }
+
+    #[test]
+    fn a_value_is_cast_to_what_postgresql_writes() {
+        let price = Value::Decimal("1.5".parse().expect("a decimal"));
+        for (given, made) in [
+            (vec![Value::Bool(true)], "true"),
+            (vec![price.clone()], "1.5"),
+            (vec![price, Value::Int64(2)], "1.50"),
+            (vec![Value::LocalDateTime(0, 0)], "1970-01-01 00:00:00"),
+            (vec![text("a")], "a"),
+        ] {
+            let found = eval_postgres_function(F::Written, &given);
+            assert_eq!(found, Ok(text(made)), "{given:?}");
+        }
+        let null = eval_postgres_function(F::Written, &[Value::Null]);
+        assert_eq!(null, Ok(Value::Null));
+        let record = eval_postgres_function(F::Written, &[Value::Record(Vec::new())]);
+        assert_eq!(record, Err(ExprEvaluationError::InvalidValue));
     }
 
     #[test]

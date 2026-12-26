@@ -1,9 +1,9 @@
 //! What SQL shows by another value than the one it is: an object of the system tables by its name.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{Expr, ExprKind, ValueType};
+use leaph_gql::ast::{BinaryOp, Expr, ExprKind, ValueType};
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
-use leaph_gql::type_check::types::is_integer_vt;
+use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
 
 use super::expr::Scope;
 use super::function::{call, gives_one, texts};
@@ -267,6 +267,14 @@ impl Scope<'_> {
                 if shown.is_changed() && matches!(target, ValueType::String { .. }) {
                     return Ok(shown.of(value).kind);
                 }
+                let value = if is_string_vt(target) {
+                    self.written(inner, value)
+                } else {
+                    value
+                };
+                if matches!(target, ValueType::String { .. }) && is_written(&value) {
+                    return Ok(value.kind);
+                }
                 Ok(ExprKind::Cast {
                     expr: Box::new(value),
                     target: target.clone(),
@@ -296,6 +304,71 @@ impl Scope<'_> {
         }
     }
 
+    /// `value`, which is `sql`, as the text that SQL has of it. GQL's `CAST` gives the same of an
+    /// integer and of what is a text already.
+    pub(super) fn written(self, sql: &sql::Expr, value: Expr) -> Expr {
+        let declared = self.type_of(sql);
+        let is_same = matches!(
+            value.kind,
+            ExprKind::Literal(Value::Text(_) | Value::Null) | ExprKind::Parameter(_)
+        ) || self.is_text(sql)
+            || declared.is_some_and(|declared| {
+                is_integer_vt(&declared)
+                    || matches!(
+                        declared,
+                        ValueType::Bool { .. }
+                            | ValueType::Date
+                            | ValueType::Uuid
+                            | ValueType::Json
+                    )
+            });
+        if is_same {
+            return value;
+        }
+        let digits = self.digits(sql).filter(|digits| *digits > 0);
+        let digits = digits.map(|digits| Expr::new(ExprKind::Literal(Value::Int64(digits))));
+        let mut arguments = vec![value];
+        arguments.extend(digits);
+        Expr::new(call(PostgresFunction::Written.name(), arguments))
+    }
+
+    /// How many digits after the point `sql` is shown with, if it is a decimal that says so.
+    pub(super) fn digits(self, sql: &sql::Expr) -> Option<i64> {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "what else is computed has as many as it takes"
+        )]
+        match &sql.kind {
+            sql::ExprKind::Paren(inner) | sql::ExprKind::Unary(_, inner) => self.digits(inner),
+            sql::ExprKind::Literal(Value::Int64(_)) => Some(0),
+            sql::ExprKind::Literal(Value::Decimal(number)) => Some(i64::from(number.scale())),
+            sql::ExprKind::Binary(left, sql::Operator::Arithmetic(op), right) => {
+                let (left, right) = self.digits(left).zip(self.digits(right))?;
+                match op {
+                    BinaryOp::Add | BinaryOp::Sub => Some(left.max(right)),
+                    BinaryOp::Mul => left.checked_add(right),
+                    BinaryOp::Div => None,
+                }
+            }
+            sql::ExprKind::Function(function) => {
+                let mut arguments = function.args.iter().filter_map(value);
+                match function.name.as_str() {
+                    "round" | "trunc" => match arguments.nth(1).map(|places| &places.kind) {
+                        Some(sql::ExprKind::Literal(Value::Int64(places))) => Some(*places),
+                        _ => None,
+                    },
+                    "sum" | "min" | "max" | "abs" | "coalesce" => self.digits(arguments.next()?),
+                    _ => None,
+                }
+            }
+            sql::ExprKind::Column { .. } | sql::ExprKind::Cast(..) => match self.type_of(sql)? {
+                ValueType::Decimal { scale, .. } => i64::try_from(scale?).ok(),
+                declared => is_integer_vt(&declared).then_some(0),
+            },
+            _ => None,
+        }
+    }
+
     /// The type of what a cast to `target` gives.
     pub(super) fn cast_type(target: &sql::Type) -> ValueType {
         match target {
@@ -313,6 +386,15 @@ impl Scope<'_> {
             _ => value,
         }
     }
+}
+
+/// Whether `value` is a text that [`Scope::written`] made.
+pub(super) fn is_written(value: &Expr) -> bool {
+    matches!(
+        &value.kind,
+        ExprKind::FunctionCall { name, .. }
+            if matches!(name.parts.as_slice(), [name] if name == PostgresFunction::Written.name())
+    )
 }
 
 /// The `oid` of the object of the kind of `registry` that `name` names.

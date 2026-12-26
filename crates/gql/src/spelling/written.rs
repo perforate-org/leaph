@@ -1,0 +1,190 @@
+//! Values as the texts that PostgreSQL writes for them.
+
+use std::fmt::Write as _;
+
+use super::interval;
+use crate::Value;
+use crate::value::temporal::{format_date, format_time};
+
+/// `value` as PostgreSQL writes it: a truth value is `t`, a timestamp has a space before its time
+/// and one with a zone is told in UTC, down to a microsecond, and an array is in braces.
+///
+/// There is no text for a record, a path or what an extension has.
+#[must_use]
+pub fn write(value: &Value) -> Option<String> {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the rest are numbers and texts, which are written as they are shown"
+    )]
+    Some(match value {
+        Value::Record(_) | Value::Path(_) | Value::Extension(_) => return None,
+        Value::List(entries) => array(entries)?,
+        Value::Bool(is) => String::from(if *is { "t" } else { "f" }),
+        Value::Float32(number) => float(f64::from(*number), 1e6, &number.to_string()),
+        Value::Float64(number) => float(*number, 1e15, &number.to_string()),
+        Value::Bytes(bytes) => bytes.iter().fold(String::from("\\x"), |mut hex, byte| {
+            // Writing to a text does not fail.
+            let _written = write!(hex, "{byte:02x}");
+            hex
+        }),
+        Value::Date(days) => format_date(*days),
+        Value::Time(nanos) | Value::LocalTime(nanos) => time(*nanos),
+        Value::ZonedTime(nanos, offset) => format!("{}{}", time(*nanos), zone(*offset)),
+        Value::LocalDateTime(seconds, nanos) => instant(*seconds, *nanos),
+        Value::DateTime(seconds, nanos) | Value::ZonedDateTime(seconds, nanos, _) => {
+            format!("{}+00", instant(*seconds, *nanos))
+        }
+        Value::Duration(months, nanos) => interval::write(*months, *nanos),
+        value => value.to_string(),
+    })
+}
+
+/// `entries` in braces.
+fn array(entries: &[Value]) -> Option<String> {
+    let entries = entries.iter().map(|entry| match entry {
+        Value::Null => Some(String::from("NULL")),
+        Value::List(inner) => array(inner),
+        entry => write(entry).map(|entry| quoted(&entry)),
+    });
+    let entries = entries.collect::<Option<Vec<_>>>()?;
+    Some(format!("{{{}}}", entries.join(",")))
+}
+
+/// An entry of an array in quotes, if it wants any.
+fn quoted(entry: &str) -> String {
+    let is_plain = |letter: char| {
+        !letter.is_whitespace() && !matches!(letter, '{' | '}' | ',' | '"' | '\\' | '\u{b}')
+    };
+    let is_bare = !entry.is_empty() && entry.chars().all(is_plain);
+    if is_bare && !entry.eq_ignore_ascii_case("null") {
+        return entry.to_owned();
+    }
+    let mut quoted = String::from("\"");
+    for letter in entry.chars() {
+        if matches!(letter, '"' | '\\') {
+            quoted.push('\\');
+        }
+        quoted.push(letter);
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// `number`, which is `shown` in full, with an exponent where it is small or `large`.
+fn float(number: f64, large: f64, shown: &str) -> String {
+    let size = number.abs();
+    if number.is_nan() {
+        return String::from("NaN");
+    }
+    if number.is_infinite() {
+        let sign = if number < 0.0 { "-" } else { "" };
+        return format!("{sign}Infinity");
+    }
+    if size == 0.0 || (1e-4..large).contains(&size) {
+        return shown.to_owned();
+    }
+    let shortest = shown.parse::<f64>().unwrap_or(number);
+    let short = format!("{shortest:e}");
+    let (digits, exponent) = short.split_once('e').unwrap_or((&short, "0"));
+    let (sign, exponent) = exponent
+        .strip_prefix('-')
+        .map_or(('+', exponent), |exponent| ('-', exponent));
+    format!("{digits}e{sign}{exponent:0>2}")
+}
+
+/// A time of the day, down to a microsecond.
+fn time(nanos: u64) -> String {
+    format_time(nanos.saturating_sub(nanos.rem_euclid(1000)))
+}
+
+/// Seconds since 1970 as a date and a time.
+fn instant(seconds: i64, nanos: u32) -> String {
+    const DAY: i64 = 86_400;
+    let of_day = u64::try_from(seconds.rem_euclid(DAY)).unwrap_or(0);
+    let days = i32::try_from(seconds.div_euclid(DAY)).unwrap_or(i32::MAX);
+    let nanos = of_day
+        .saturating_mul(1_000_000_000)
+        .saturating_add(nanos.into());
+    format!("{} {}", format_date(days), time(nanos))
+}
+
+/// The offset of a zone, in seconds.
+fn zone(offset: i32) -> String {
+    let sign = if offset < 0 { '-' } else { '+' };
+    let minutes = offset.unsigned_abs().div_euclid(60);
+    let (hours, minutes) = (minutes.div_euclid(60), minutes.rem_euclid(60));
+    if minutes == 0 {
+        format!("{sign}{hours:02}")
+    } else {
+        format!("{sign}{hours:02}:{minutes:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write;
+    use crate::Value;
+
+    fn text(text: &str) -> Value {
+        Value::Text(text.to_owned())
+    }
+
+    #[test]
+    fn a_value_is_written_as_postgresql_has_it() {
+        for (value, spelt) in [
+            (Value::Bool(true), "t"),
+            (Value::Bool(false), "f"),
+            (Value::Int64(-5), "-5"),
+            (Value::Float64(1.5), "1.5"),
+            (Value::Float64(0.0), "0"),
+            (Value::Float64(1e20), "1e+20"),
+            (Value::Float64(1e15), "1e+15"),
+            (Value::Float64(123_456_789_012_345.0), "123456789012345"),
+            (Value::Float64(-1.25e-7), "-1.25e-07"),
+            (Value::Float64(0.0001), "0.0001"),
+            (Value::Float64(0.000_01), "1e-05"),
+            (Value::Float64(f64::NAN), "NaN"),
+            (Value::Float64(f64::INFINITY), "Infinity"),
+            (Value::Float64(f64::NEG_INFINITY), "-Infinity"),
+            (Value::Float32(0.1), "0.1"),
+            (Value::Float32(1e20), "1e+20"),
+            (Value::Float32(1_234_567.0), "1.234567e+06"),
+            (Value::Float32(999_999.0), "999999"),
+            (Value::Bytes(vec![1, 255]), "\\x01ff"),
+            (Value::Date(0), "1970-01-01"),
+            (Value::LocalTime(1_500), "00:00:00.000001"),
+            (Value::ZonedTime(0, 32_400), "00:00:00+09"),
+            (Value::ZonedTime(0, -12_600), "00:00:00-03:30"),
+            (Value::LocalDateTime(-1, 0), "1969-12-31 23:59:59"),
+            (Value::ZonedDateTime(1, 0, 3_600), "1970-01-01 00:00:01+00"),
+            (Value::DateTime(1, 0), "1970-01-01 00:00:01+00"),
+            (Value::Duration(14, 1_000_000_000), "1 year 2 mons 00:00:01"),
+            (text("a"), "a"),
+        ] {
+            assert_eq!(write(&value).as_deref(), Some(spelt), "{value:?}");
+        }
+        assert_eq!(write(&Value::Record(Vec::new())), None);
+    }
+
+    #[test]
+    fn an_array_quotes_the_entries_that_want_it() {
+        let all = [
+            text("a"),
+            text("b c"),
+            text(""),
+            text("NULL"),
+            text("x@y.z"),
+            text("\"\\{"),
+        ];
+        let mut all = all.to_vec();
+        all.push(Value::Null);
+        let spelt = "{a,\"b c\",\"\",\"NULL\",x@y.z,\"\\\"\\\\{\",NULL}";
+        assert_eq!(write(&Value::List(all)).as_deref(), Some(spelt));
+        let one = |number| Value::List(vec![Value::Int64(number)]);
+        let nested = Value::List(vec![one(1), one(2)]);
+        assert_eq!(write(&nested).as_deref(), Some("{{1},{2}}"));
+        assert_eq!(write(&Value::List(Vec::new())).as_deref(), Some("{}"));
+        let of_records = Value::List(vec![Value::Record(Vec::new())]);
+        assert_eq!(write(&of_records), None);
+    }
+}

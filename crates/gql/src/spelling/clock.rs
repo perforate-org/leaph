@@ -1,7 +1,7 @@
 //! Dates and times as PostgreSQL reads them: the seconds may be missing, a zone may be of hours
 //! alone, a date alone is its midnight, and a type without a zone or a time passes over one.
 
-use leaph_gql::ast::ValueType;
+use crate::ast::ValueType;
 
 /// `spelt` as GQL spells a `declared`, a type of dates and times, unless it does already.
 pub(super) fn read(spelt: &str, declared: &ValueType) -> Option<String> {
@@ -74,7 +74,7 @@ impl<'a> Zoned<'a> {
 #[cfg(test)]
 mod tests {
     use super::read;
-    use leaph_gql::parser::parse_value_type;
+    use crate::parser::parse_value_type;
 
     #[test]
     fn a_text_is_spelt_as_gql_has_it() {

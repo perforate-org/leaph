@@ -1551,11 +1551,69 @@ fn what_is_put_to_a_text_is_written_as_one() {
         };
         assert_eq!(plan(sql), plan(cast), "{sql}");
     }
+    for (sql, written) in [
+        ("at::text", "text_written(at)"),
+        ("cost::varchar(9)", "text_written(cost, 1)::varchar(9)"),
+        ("(cost * 1.25)::text", "text_written((cost * 1.25), 3)"),
+        ("(cost - 1)::text", "text_written((cost - 1), 1)"),
+        ("(cost / 2)::text", "text_written((cost / 2))"),
+        ("round(cost, 2)::text", "text_written(round(cost, 2), 2)"),
+        ("trunc(-cost)::text", "text_written(trunc(-cost))"),
+        ("abs(cost)::text", "text_written(abs(cost), 1)"),
+        ("concat(cost, day)", "concat(text_written(cost, 1), day)"),
+        ("(at - at) || ''", "text_written((at - at)) || ''"),
+        ("true || ''", "true::text || ''"),
+        ("raw || (name || 'x')", "text_written(raw) || (name || 'x')"),
+        ("doc || name", "doc::text || name"),
+        // What is a text, or cast to one alike, is not.
+        ("name::text", "CAST(name AS text)"),
+        ("raw || 'x'", "raw || 'x'::bytea"),
+        ("tags || '{2}'", "tags || '{2}'::int4[]"),
+    ] {
+        let plan = |expr: &str| {
+            let sql = format!("SELECT {expr} AS x FROM event");
+            format!("{:?}", leaph_sql::to_gql(&sql, &Events).unwrap())
+        };
+        assert_eq!(plan(sql), plan(written), "{sql}");
+    }
     // An array takes another, and a document its like.
     for expr in ["tags || tags", "name || name", "doc || doc"] {
         let sql = format!("SELECT {expr} AS x FROM event");
         let gql = leaph_sql::to_gql(&sql, &Events).unwrap();
         assert!(!format!("{gql:?}").contains("Cast"), "{expr}");
+    }
+}
+
+#[test]
+fn a_cast_of_what_has_no_name_is_named_after_its_type() {
+    for (value, name) in [
+        ("1::int", "int4"),
+        ("(1 + 1)::bigint", "int8"),
+        ("'{1}'::int[]", "int4"),
+        ("CASE WHEN true THEN 1 END::smallint", "int2"),
+        ("(1.5)::numeric(3, 1)::text", "numeric"),
+        ("'a'::char(1)", "bpchar"),
+        ("'a'::varchar", "varchar"),
+        ("1::real", "float4"),
+        ("1::float8", "float8"),
+        ("true::text", "text"),
+        ("1::bool", "bool"),
+        ("'x'::bytea", "bytea"),
+        ("'2026-01-02'::date", "date"),
+        ("'10:00'::time", "time"),
+        ("'2026-01-02'::timestamp", "timestamp"),
+        ("'2026-01-02'::timestamptz", "timestamptz"),
+        ("'1 day'::interval", "interval"),
+        ("'{}'::jsonb", "jsonb"),
+        ("name::text", "name"),
+        ("lower(name)::text", "lower"),
+        ("(name)", "name"),
+        ("1 + 1", "?column?"),
+    ] {
+        let sql = format!("SELECT {value} FROM event");
+        let gql = format!("{:?}", leaph_sql::to_gql(&sql, &Events).unwrap());
+        let alias = format!("alias: Some({name:?})");
+        assert!(gql.contains(&alias), "{value} is {name}: {gql}");
     }
 }
 

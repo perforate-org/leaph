@@ -29,7 +29,6 @@ use super::ast::{ConflictAction, OnConflict};
 use super::lexer::{self, Kind, Symbol, Token};
 use crate::Source;
 use crate::error::{Construct, Location, SqlError};
-use crate::literal;
 use crate::session::Session;
 
 /// Functions that are called by their name alone, without `( )`.
@@ -1572,7 +1571,7 @@ fn cast(inner: Expr, target: Type) -> ExprKind {
     if let ExprKind::Literal(literal) = &inner.kind
         && let Type::Value(value_type) = &target
         && let Value::Text(spelt) = literal
-        && let Some(said) = literal::read(spelt, value_type)
+        && let Some(said) = leaph_gql::spelling::read(spelt, value_type)
     {
         let is_whole = matches!(said, Value::Duration(..));
         let kind = ExprKind::Literal(said);

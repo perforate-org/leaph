@@ -100,6 +100,9 @@ pub enum PostgresFunction {
     LetterNumber,
     /// `chr(number)`: the letter of a number.
     Letter,
+    /// `value::text`: the text that PostgreSQL writes, of a decimal with so many digits after the
+    /// point as a second argument says.
+    Written,
     /// `date_trunc(field, when)`: when the [field](TimeField) of it began.
     BeginningOf,
     /// `date_part(field, when)`: a [field](TimeField) of it as a float.
@@ -152,6 +155,7 @@ const FUNCTIONS: &[(PostgresFunction, &str)] = &[
     (PostgresFunction::Capitals, "initcap"),
     (PostgresFunction::LetterNumber, "ascii"),
     (PostgresFunction::Letter, "chr"),
+    (PostgresFunction::Written, "text_written"),
     (PostgresFunction::BeginningOf, "timestamp_trunc"),
     (PostgresFunction::PartOf, "timestamp_part"),
     (PostgresFunction::Extract, "extract_timestamp"),
@@ -444,7 +448,8 @@ impl PostgresFunction {
             | Self::PadLeft
             | Self::PadRight
             | Self::Capitals
-            | Self::Letter => PostgresResult::Text,
+            | Self::Letter
+            | Self::Written => PostgresResult::Text,
             Self::Split => PostgresResult::Texts,
             Self::BeginningOf => PostgresResult::Beginning,
             Self::PartOf => PostgresResult::Float,
@@ -465,7 +470,7 @@ impl PostgresFunction {
             | Self::Capitals
             | Self::LetterNumber
             | Self::Letter => count == 1,
-            Self::Round | Self::Truncate => matches!(count, 1 | 2),
+            Self::Round | Self::Truncate | Self::Written => matches!(count, 1 | 2),
             Self::Element
             | Self::ArrayLength
             | Self::ArrayUpper

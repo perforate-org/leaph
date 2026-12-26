@@ -115,6 +115,7 @@ pub mod numeric_ops;
 pub mod parser;
 /// Static classification of programs for authorization (data vs catalog modification).
 pub mod program_modification;
+pub mod spelling;
 pub mod token;
 pub mod type_check;
 pub mod validate;

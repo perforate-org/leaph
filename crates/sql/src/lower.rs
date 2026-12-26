@@ -24,7 +24,7 @@ use leaph_gql::ast::{
     CmpOp, CompositeQueryExpr, Expr, ExprKind, FilterStatement, GroupByClause, InlineProcedureCall,
     InlineProcedureScope, LimitClause, LinearQueryStatement, OffsetClause, OrderByClause,
     ResultStatement, ReturnBody, ReturnItem, ReturnStatement, SetQuantifier, SimpleQueryStatement,
-    SortItem, Statement,
+    SortItem, Statement, ValueType,
 };
 use leaph_gql::chain::balanced;
 use leaph_gql::token::Span;
@@ -1136,13 +1136,61 @@ fn has_aggregate(expr: &Expr) -> bool {
     has
 }
 
+/// The name of a column that nothing names.
+const NAMELESS: &str = "?column?";
+
+/// The name that `target` has in the system tables; that of its entries, if it is an array.
+fn type_name(target: &sql::Type) -> &'static str {
+    match target {
+        sql::Type::Value(target) => value_type_name(target),
+        sql::Type::Object(registry) | sql::Type::Objects(registry) => match registry {
+            sql::Registry::Class => "regclass",
+            sql::Registry::Type => "regtype",
+            sql::Registry::Namespace => "regnamespace",
+            sql::Registry::Function => "regproc",
+        },
+    }
+}
+
+fn value_type_name(target: &ValueType) -> &'static str {
+    #[expect(clippy::wildcard_enum_match_arm, reason = "SQL has no other types")]
+    match target {
+        ValueType::NotNull(inner) => value_type_name(inner),
+        ValueType::List { element_type, .. } => value_type_name(element_type),
+        ValueType::Bool { .. } => "bool",
+        ValueType::Int16 { .. } => "int2",
+        ValueType::Int32 { .. } => "int4",
+        ValueType::Int64 { .. } => "int8",
+        ValueType::Float32 { .. } => "float4",
+        ValueType::Float64 { .. } => "float8",
+        ValueType::Decimal { .. } => "numeric",
+        ValueType::Varchar { .. } => "varchar",
+        ValueType::Char { .. } => "bpchar",
+        ValueType::Bytes { .. } | ValueType::Binary { .. } | ValueType::Varbinary { .. } => "bytea",
+        ValueType::Date => "date",
+        ValueType::Time | ValueType::LocalTime { .. } => "time",
+        ValueType::ZonedTime { .. } => "timetz",
+        ValueType::Timestamp | ValueType::LocalDateTime { .. } => "timestamp",
+        ValueType::DateTime | ValueType::ZonedDateTime { .. } => "timestamptz",
+        ValueType::Duration => "interval",
+        ValueType::Json => "jsonb",
+        ValueType::Uuid => "uuid",
+        _ => "text",
+    }
+}
+
 /// The name SQL gives the column of an unaliased select item: a column keeps its name, a
-/// function call takes the function's name, and anything else is `?column?`, as in PostgreSQL.
+/// function call takes the function's name, a cast of what has none the name of its type, and
+/// anything else is `?column?`, as in PostgreSQL.
 fn column_name(expr: &sql::Expr) -> String {
     match &expr.kind {
         sql::ExprKind::Column { column, .. } => column.folded.clone(),
         sql::ExprKind::Function(function) => function.name.clone(),
-        sql::ExprKind::Paren(inner) | sql::ExprKind::Cast(inner, _) => column_name(inner),
+        sql::ExprKind::Paren(inner) => column_name(inner),
+        sql::ExprKind::Literal(Value::Duration(..)) => "interval".to_owned(),
+        sql::ExprKind::Cast(inner, target) => Some(column_name(inner))
+            .filter(|name| name != NAMELESS && name != "case")
+            .unwrap_or_else(|| type_name(target).to_owned()),
         sql::ExprKind::Case { .. } => String::from("case"),
         sql::ExprKind::Array(_) | sql::ExprKind::Rows(_) => String::from("array"),
         sql::ExprKind::Element(array, _) => column_name(array),
@@ -1154,7 +1202,7 @@ fn column_name(expr: &sql::Expr) -> String {
                 },
             ] => alias.clone(),
             [sql::SelectItem::Expr { expr, alias: None }] => column_name(expr),
-            _ => String::from("?column?"),
+            _ => String::from(NAMELESS),
         },
         sql::ExprKind::Literal(_)
         | sql::ExprKind::Parameter(_)
@@ -1165,9 +1213,9 @@ fn column_name(expr: &sql::Expr) -> String {
         | sql::ExprKind::IsTruth(..)
         | sql::ExprKind::InList(..)
         | sql::ExprKind::InQuery(..)
-        | sql::ExprKind::Between { .. } => String::from("?column?"),
+        | sql::ExprKind::Between { .. } => String::from(NAMELESS),
         #[cfg(feature = "cypher")]
-        sql::ExprKind::Like { .. } | sql::ExprKind::Quantified { .. } => String::from("?column?"),
+        sql::ExprKind::Like { .. } | sql::ExprKind::Quantified { .. } => String::from(NAMELESS),
     }
 }
 

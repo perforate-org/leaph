@@ -88,8 +88,7 @@
 
 pub mod catalog;
 mod error;
-pub mod interval;
-pub mod literal;
+mod literal;
 mod lower;
 pub mod schema;
 mod session;

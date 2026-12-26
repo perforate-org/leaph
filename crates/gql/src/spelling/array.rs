@@ -3,8 +3,8 @@
 use std::iter::Peekable;
 use std::str::Chars;
 
-use leaph_gql::Value;
-use leaph_gql::ast::ValueType;
+use crate::Value;
+use crate::ast::ValueType;
 
 /// The letters of an array that are not read yet.
 type Letters<'a> = Peekable<Chars<'a>>;
@@ -90,9 +90,9 @@ fn unquoted(letters: &mut Letters<'_>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::read;
-    use leaph_gql::Value;
-    use leaph_gql::ast::ValueType;
-    use leaph_gql::parser::parse_value_type;
+    use crate::Value;
+    use crate::ast::ValueType;
+    use crate::parser::parse_value_type;
 
     fn text(text: &str) -> Value {
         Value::Text(text.to_owned())
