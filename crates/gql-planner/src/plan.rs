@@ -911,13 +911,17 @@ pub enum PlanOp {
     ///
     /// Until they change the graph themselves, the operators after this and those in `body` read
     /// the graph as it was before the first such operator of the plan. From the first operator that
-    /// changes it on, they read it with all that was changed.
+    /// changes it on, or a [`Current`](Self::Current), they read it with all that was changed.
     Aside {
         /// The variable of the rows.
         variable: Str,
         /// Plan of the change.
         body: Box<PhysicalPlan>,
     },
+
+    /// The same rows, after which the graph is read with all that an [`Aside`](Self::Aside)
+    /// changed, though the operators around this have changed nothing yet.
+    Current,
 
     /// Binds variables to values made of each row and of the rows of its part around it. All rows
     /// stay, those of a part together and in its order.
@@ -1315,7 +1319,7 @@ fn collect_label_uses_in_label_expr(expr: &LabelExpr, uses: &mut PlanLabelUses) 
 fn collect_label_uses_in_ops(ops: &[PlanOp], uses: &mut PlanLabelUses) {
     for op in ops {
         match op {
-            PlanOp::KeepBindings { .. } | PlanOp::DistinctEdges { .. } => {}
+            PlanOp::KeepBindings { .. } | PlanOp::DistinctEdges { .. } | PlanOp::Current => {}
             PlanOp::NodeScan { label, .. } => {
                 if let Some(label) = label {
                     uses.add_node(label, LabelUseIntent::ReadExisting);

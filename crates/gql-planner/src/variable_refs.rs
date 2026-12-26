@@ -148,6 +148,7 @@ fn simple_statement_vars(stmt: &SimpleQueryStatement, out: &mut BTreeSet<String>
             add_composite_vars(&fixpoint.first, out);
             add_composite_vars(&fixpoint.step, out);
         }
+        SimpleQueryStatement::Current(_) => {}
         SimpleQueryStatement::Aside(aside) => add_composite_vars(&aside.body, out),
         SimpleQueryStatement::Focused { body, .. } => {
             if let Some(b) = body {

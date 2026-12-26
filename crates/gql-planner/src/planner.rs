@@ -1094,6 +1094,7 @@ fn remote_use_graph_op_name(op: &PlanOp) -> &'static str {
         PlanOp::InlineProcedureCall { .. } => "INLINE CALL",
         PlanOp::Fixpoint { .. } => "FIXPOINT",
         PlanOp::Aside { .. } => "ASIDE",
+        PlanOp::Current => "CURRENT",
         PlanOp::UseGraph { .. } => "USE GRAPH",
         PlanOp::HashJoin { .. } => "HASH JOIN",
         PlanOp::CartesianProduct { .. } => "CARTESIAN PRODUCT",

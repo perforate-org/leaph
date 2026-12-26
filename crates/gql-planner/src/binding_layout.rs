@@ -310,6 +310,7 @@ fn register_op_bindings(op: &PlanOp, layout: &mut BindingLayout) {
         }
         PlanOp::Filter { .. }
         | PlanOp::DistinctEdges { .. }
+        | PlanOp::Current
         | PlanOp::PropertyFilter { .. }
         | PlanOp::Sort { .. }
         | PlanOp::Limit { .. }

@@ -35,6 +35,24 @@ fn asides(text: &str) -> GqlProgram {
     program
 }
 
+#[test]
+fn the_graph_is_current_from_where_it_is_said() {
+    let mut program = asides(CUT);
+    let activity = program.transaction_activity.as_mut().unwrap();
+    let Statement::Query(query) = &mut activity.body.as_mut().unwrap().first else {
+        panic!("a query");
+    };
+    query
+        .left
+        .parts
+        .insert(3, SimpleQueryStatement::Current(Span::DUMMY));
+    validate::validate(&program).unwrap();
+    let said = explain_plan(&plan(program));
+    let current = said.find("Current").unwrap();
+    assert!(said.find("Aside rows1").unwrap() < current, "{said}");
+    assert!(current < said.find("For(two)").unwrap(), "{said}");
+}
+
 const CUT: &str = "MATCH (p:Person) \
      CALL { MATCH (p)-[k:KNOWS]->(q:Friend) DELETE k RETURN q.name AS name } \
      CALL { FOR one IN rows0 INSERT (:Other {title: one.name}) } \
@@ -54,9 +72,11 @@ fn the_change_is_a_part_of_the_plan() {
     let bodies: Vec<_> = plan
         .ops()
         .iter()
-        .filter_map(|op| match op {
-            PlanOp::Aside { variable, body } => Some((variable.to_string(), body)),
-            _ => None,
+        .filter_map(|op| {
+            let PlanOp::Aside { variable, body } = op else {
+                return None;
+            };
+            Some((variable.to_string(), body))
         })
         .collect();
     let [(rows0, first), (rows1, second)] = bodies.as_slice() else {

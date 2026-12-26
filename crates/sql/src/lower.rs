@@ -175,6 +175,14 @@ struct Nest<'a> {
     asides: &'a [Held],
 }
 
+impl Nest<'_> {
+    /// What has the rest of an `INSERT` find what those that `WITH` names beside it added, if any
+    /// are: rows may name it, as those of an edge table name its ends.
+    fn catching_up(&self) -> Option<SimpleQueryStatement> {
+        (!self.asides.is_empty()).then_some(SimpleQueryStatement::Current(Span::DUMMY))
+    }
+}
+
 /// What SQL calls a column that a query returns.
 pub(crate) struct Heading {
     /// The name, which may be that of another.

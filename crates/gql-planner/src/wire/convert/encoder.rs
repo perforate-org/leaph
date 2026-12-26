@@ -425,6 +425,7 @@ impl Encoder {
                 variable: variable.to_string(),
                 body: Box::new(physical_plan_to_wire(body)?),
             },
+            PlanOp::Current => PlanOpWire::Current,
             PlanOp::Fixpoint {
                 first,
                 newest,

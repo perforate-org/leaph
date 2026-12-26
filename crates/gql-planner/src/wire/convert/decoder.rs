@@ -443,6 +443,7 @@ impl<'a> Decoder<'a> {
                 variable: variable.as_str().into(),
                 body: Box::new(physical_plan_from_wire(body)?),
             },
+            PlanOpWire::Current => PlanOp::Current,
             PlanOpWire::Fixpoint {
                 first,
                 newest,

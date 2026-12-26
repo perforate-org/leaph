@@ -670,6 +670,7 @@ fn check_simple_query(env: &mut TypeEnv<'_>, sq: &SimpleQueryStatement) {
                 env.bind(name, ty);
             }
         }
+        SimpleQueryStatement::Current(_) => {}
         SimpleQueryStatement::Aside(aside) => {
             let (body, rows) = aside_type_env(env, aside);
             env.warnings.extend(body.warnings);

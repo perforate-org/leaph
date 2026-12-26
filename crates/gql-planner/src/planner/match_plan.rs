@@ -568,6 +568,10 @@ pub(super) fn plan_simple_statement(
             plan_inline_call(inline, inputs, vars, ops)
         }
         SimpleQueryStatement::Fixpoint(fixpoint) => plan_fixpoint(fixpoint, inputs, vars, ops),
+        SimpleQueryStatement::Current(_) => {
+            ops.push(PlanOp::Current);
+            Ok(())
+        }
         SimpleQueryStatement::Aside(aside) => plan_aside(aside, inputs, vars, ops),
         SimpleQueryStatement::Window(window) => {
             plan_window(window, ops);

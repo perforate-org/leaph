@@ -353,6 +353,7 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
             stats::COST_PROCEDURE_CALL,
             stats::COST_PROCEDURE_DEFAULT_ROWS,
         ),
+        PlanOp::Current => (0.0, input_rows),
         PlanOp::Aside { body, .. } => {
             let body = estimate(&body.ops, stats);
             (

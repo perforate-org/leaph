@@ -118,6 +118,9 @@ fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
             None => vertices.push(properties),
         }
     }
+    if labelling {
+        parts.extend(nest.catching_up());
+    }
     parts.extend(if labelling {
         table.into_label_insert(labelled, returning.rows())?
     } else {
@@ -197,6 +200,7 @@ fn edge_insert(
             })
         })
         .collect::<Result<_, SqlError>>()?;
+    parts.extend(nest.catching_up());
     parts.extend(table.into_edge_insert(rows, nest.schema, returning.rows())?);
     Ok((parts, returning))
 }

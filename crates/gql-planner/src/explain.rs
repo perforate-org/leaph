@@ -1088,6 +1088,8 @@ fn format_op(op: &PlanOp) -> String {
             format!("Aside {variable} [{}]", ops.join(" -> "))
         }
 
+        PlanOp::Current => "Current".to_owned(),
+
         PlanOp::Fixpoint {
             first,
             newest,

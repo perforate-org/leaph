@@ -11,7 +11,7 @@ use leaph_gql::type_check::{PropertySchema, Type};
 use leaph_gql_planner::explain_plan;
 use leaph_sql::{Construct, Effect, Misrecursion, Parsed, SqlError, Verb};
 
-/// `person(name, pay)`.
+/// `person(name, pay)`, and the edges `knows` from one to another.
 struct Firm;
 
 impl PropertySchema for Firm {
@@ -33,6 +33,14 @@ impl PropertySchema for Firm {
 
     fn node_labels(&self) -> Vec<String> {
         vec!["person".to_owned()]
+    }
+
+    fn edge_labels(&self) -> Vec<String> {
+        vec!["knows".to_owned()]
+    }
+
+    fn edge_endpoint_types(&self, _label: &str) -> Vec<(Vec<String>, Vec<String>)> {
+        vec![(vec!["person".to_owned()], vec!["person".to_owned()])]
     }
 
     fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
@@ -79,6 +87,18 @@ fn changes_are_made_in_order_and_read_those_before_them() {
         second.contains("For(") && !second.contains("NodeScan"),
         "{done}"
     );
+}
+
+#[test]
+fn rows_name_what_was_added_beside_them() {
+    let added = "INSERT INTO person (name) VALUES ('a') RETURNING _id";
+    let insert = "INSERT INTO knows (src, dst) SELECT _id, _id FROM a";
+    let done = does(&format!("WITH a AS ({added}) {insert}"));
+    let caught_up = done.find("Current").unwrap();
+    assert!(done.find("For(").unwrap() < caught_up, "{done}");
+    assert!(caught_up < done.find("NodeScan").unwrap(), "{done}");
+    let alone = does("INSERT INTO knows (src, dst) VALUES (1, 2)");
+    assert!(!alone.contains("Current"), "{alone}");
 }
 
 #[test]

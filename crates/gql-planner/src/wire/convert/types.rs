@@ -171,6 +171,7 @@ pub enum PlanOpWire {
         #[rkyv(omit_bounds)]
         body: Box<PhysicalPlanWire>,
     },
+    Current,
     Window {
         window: Vec<u8>,
     },
