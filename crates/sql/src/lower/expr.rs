@@ -8,7 +8,7 @@ use leaph_gql::token::Span;
 use leaph_gql::type_check::types::{is_string_vt, is_temporal_vt};
 
 use super::function::{
-    array_of, call, gives_array, gives_one, json, result, text, texts, type_given,
+    array_of, call, gives_array, gives_one, json, makes_array, result, text, texts, type_given,
 };
 use super::shown::is_written;
 use super::subquery::Subqueries;
@@ -401,7 +401,8 @@ impl<'a> Scope<'a> {
         if let sql::ExprKind::Paren(inner) = &sql.kind {
             return self.is_array(inner);
         }
-        matches!(sql.kind, sql::ExprKind::Array(_))
+        matches!(&sql.kind, sql::ExprKind::Array(_))
+            || matches!(&sql.kind, sql::ExprKind::Function(made) if makes_array(&made.name))
             || matches!(self.type_of(sql), Some(ValueType::List { .. }))
     }
 
@@ -531,6 +532,7 @@ impl<'a> Scope<'a> {
         };
         match function.name.as_str() {
             "min" | "max" => first(),
+            "array_agg" => first().map(array_of),
             name if gives_array(name) => self.array_among(function),
             name if gives_one(name) => function.args.iter().find_map(|argument| match argument {
                 sql::Argument::Value(value) => self.type_of(value),

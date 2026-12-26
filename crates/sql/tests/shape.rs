@@ -223,6 +223,8 @@ fn a_function_says_what_it_gives() {
         ("array_append(ARRAY[1], 2)", "int4[]"),
         ("array_replace(tags, 'a', 'b')", "text[]"),
         ("array_position(tags, 'a')", "int4"),
+        ("array_agg(name)", "text[]"),
+        ("array_agg(age) || 1", "int8[]"),
         ("array_positions(tags, 'a')", "int4[]"),
     ] {
         let sql = format!("SELECT {called} AS a FROM person");

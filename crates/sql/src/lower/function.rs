@@ -335,6 +335,15 @@ pub(super) fn gives_array(name: &str) -> bool {
     )
 }
 
+/// Whether the function called `name` gives an array, whatever that is of.
+pub(super) fn makes_array(name: &str) -> bool {
+    gives_array(name)
+        || matches!(
+            Called::named(name),
+            Some(Called::Gathering(Gathering::Array))
+        )
+}
+
 /// The place before `place`.
 fn before(place: ExprKind) -> ExprKind {
     ExprKind::BinaryOp {
