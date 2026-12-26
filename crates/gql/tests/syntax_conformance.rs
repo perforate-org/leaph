@@ -1674,6 +1674,30 @@ const CASES: &[Case] = &[
         format: Format::Ok,
         feature: Feature::Gleaph,
     },
+    Case {
+        id: "x-gleaph-grant-all-edge-labels",
+        section: "12.8",
+        input: "GRANT TRAVERSE ON GRAPH g EDGES * TO PUBLIC",
+        parse: Parse::Ok,
+        format: Format::Ok,
+        feature: Feature::Gleaph,
+    },
+    Case {
+        id: "x-gleaph-grant-read-properties",
+        section: "12.8",
+        input: "GRANT READ ON GRAPH g NODES Person {name, \"full name\"} TO PUBLIC",
+        parse: Parse::Ok,
+        format: Format::Ok,
+        feature: Feature::Gleaph,
+    },
+    Case {
+        id: "x-gleaph-grant-read-edge-properties",
+        section: "12.8",
+        input: "GRANT READ ON GRAPH g EDGES KNOWS {since} TO PUBLIC",
+        parse: Parse::Ok,
+        format: Format::Ok,
+        feature: Feature::Gleaph,
+    },
 ];
 
 /// Grammar sections the ledger must cover, so a missing family is a visible failure rather than an

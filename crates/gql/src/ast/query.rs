@@ -1104,7 +1104,8 @@ pub enum GrantDirection {
 /// (the canonical codebase term is vertex); the source keyword is not preserved.
 /// `NODES *` parses into [`GrantResourceSelector::AllVertexLabels`] ([ADR 0089]) and
 /// must be paired with a privilege that operates on vertex labels (MATCH, READ,
-/// CREATE, UPDATE, DELETE, TRAVERSE without direction).
+/// CREATE, UPDATE, DELETE, TRAVERSE without direction). `EDGES *` parses into
+/// [`GrantResourceSelector::AllEdgeLabels`].
 #[cfg(feature = "gleaph")]
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
@@ -1135,6 +1136,8 @@ pub enum GrantResourceSelector {
     /// Wildcard: `NODES *` ([ADR 0089]). The integration layer lowers this to a
     /// single grant row covering every vertex label in the target graph.
     AllVertexLabels,
+    /// Wildcard: `EDGES *`, every edge label in the target graph.
+    AllEdgeLabels,
 }
 
 /// Subject literal of a `GRANT ... TO` / `REVOKE ... FROM` clause ([ADR 0074]).
