@@ -933,6 +933,20 @@ impl<'q> From<'q> {
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
         let filtering = Subqueries::new(nest);
         let placed = self.place(nest.outer, &filtering, extra)?;
+        Ok(self.laid(placed, filtering.into_calls(), selecting))
+    }
+
+    /// The statements of [`Self::into_parts`], with every condition where `placed` has it and
+    /// `filtering` before those that are checked last.
+    ///
+    /// It stands apart from what lowers the conditions, which waits on the stack for the queries
+    /// within them.
+    fn laid(
+        self,
+        placed: Placed,
+        filtering: Vec<SimpleQueryStatement>,
+        selecting: Vec<SimpleQueryStatement>,
+    ) -> Vec<SimpleQueryStatement> {
         let is_bound = |(index, table): (usize, &Table)| table.is_bound_by(self.within(0..index));
         let is_bound: Vec<_> = self.tables.iter().enumerate().map(is_bound).collect();
         let ends = self.read_ends();
@@ -956,10 +970,10 @@ impl<'q> From<'q> {
                 Bound::Before => parts.extend(condition.map(filter_statement)),
             }
         }
-        parts.extend(filtering.into_calls());
+        parts.extend(filtering);
         parts.extend(all(placed.after).map(filter_statement));
         parts.extend(selecting);
-        Ok(parts)
+        parts
     }
 }
 

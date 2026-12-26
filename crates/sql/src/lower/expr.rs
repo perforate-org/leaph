@@ -296,14 +296,29 @@ impl<'a> Scope<'a> {
     }
 
     /// `sql` as a GQL expression.
+    ///
+    /// Each kind is lowered by one of three functions, so that what is in another takes little of
+    /// the stack.
     pub(crate) fn expr(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
-        let kind = match &sql.kind {
-            sql::ExprKind::Column { table, column } => {
-                return self.column(table.as_ref(), column).map(|(expr, _)| expr);
-            }
-            sql::ExprKind::Row(_) | sql::ExprKind::Tuple(_) => {
-                return Err(SqlError::unsupported(Construct::Expression, sql.at));
-            }
+        if let sql::ExprKind::Column { table, column } = &sql.kind {
+            return self.column(table.as_ref(), column).map(|(expr, _)| expr);
+        }
+        if let Some(kind) = self.operated(sql)? {
+            return Ok(Expr::new(kind));
+        }
+        if let Some(kind) = self.listed(sql)? {
+            return Ok(Expr::new(kind));
+        }
+        self.made(sql).map(Expr::new)
+    }
+
+    /// `sql` if it is a value that is given, or what an operator makes of one or two.
+    fn operated(self, sql: &sql::Expr) -> Result<Option<ExprKind>, SqlError> {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "the others are lowered elsewhere"
+        )]
+        Ok(Some(match &sql.kind {
             sql::ExprKind::Literal(value) => ExprKind::Literal(value.clone()),
             sql::ExprKind::Parameter(name) => ExprKind::Parameter(name.clone()),
             sql::ExprKind::Paren(inner) => ExprKind::Paren(self.boxed(inner)?),
@@ -327,6 +342,17 @@ impl<'a> Scope<'a> {
             sql::ExprKind::IsDistinct(left, right, negation) => {
                 self.is_distinct(left, right, *negation)?
             }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// `sql` if it is a list, or tells whether a value is among some.
+    fn listed(self, sql: &sql::Expr) -> Result<Option<ExprKind>, SqlError> {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "the others are lowered elsewhere"
+        )]
+        Ok(Some(match &sql.kind {
             sql::ExprKind::Array(entries) => {
                 let entries = entries.iter().map(|entry| self.expr(entry));
                 ExprKind::ListLiteral(entries.collect::<Result<_, _>>()?)
@@ -364,6 +390,17 @@ impl<'a> Scope<'a> {
                     )))),
                 }
             }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// `sql`, which is a call, a cast, a query or the like. What is none of these is no value.
+    fn made(self, sql: &sql::Expr) -> Result<ExprKind, SqlError> {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "the others are lowered elsewhere, or are no value"
+        )]
+        Ok(match &sql.kind {
             sql::ExprKind::Function(function) => self.function(function, sql)?,
             sql::ExprKind::Over(over) => self.over(over, sql)?,
             sql::ExprKind::Case {
@@ -396,8 +433,8 @@ impl<'a> Scope<'a> {
                 case,
                 negation,
             } => self.like(expr, pattern, escape.as_deref(), *case, *negation)?,
-        };
-        Ok(Expr::new(kind))
+            _ => return Err(SqlError::unsupported(Construct::Expression, sql.at)),
+        })
     }
 
     /// `left op right`.

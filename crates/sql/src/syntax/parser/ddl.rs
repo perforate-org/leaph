@@ -8,7 +8,7 @@ use super::super::ast::{
     TableShape, Type,
 };
 use super::super::lexer::{Kind, Symbol};
-use super::Parser;
+use super::{Level, Parser};
 use crate::catalog::OWN_SCHEMA;
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{
@@ -507,7 +507,7 @@ impl Parser<'_> {
             self.bump();
             return Ok(DefaultDef::Generated(generated));
         }
-        Ok(DefaultDef::Value(self.concat()?))
+        Ok(DefaultDef::Value(self.operation(Level::Other)?))
     }
 
     /// A column's type: every token up to its first constraint or the `,` or `)` after it; a

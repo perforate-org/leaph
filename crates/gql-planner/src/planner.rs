@@ -847,6 +847,17 @@ fn build_plan_core(
         )?;
     }
 
+    Ok(optimized(ops, annotations, stats))
+}
+
+/// The plan that runs `ops`, once they are made the best of.
+///
+/// It stands apart from what plans a query's parts, which waits on the stack for the queries within.
+fn optimized(
+    mut ops: Vec<PlanOp>,
+    mut annotations: PlanAnnotations,
+    stats: Option<&dyn GraphStats>,
+) -> PhysicalPlan {
     // Phase 2: Optimizations.
     pushdown::apply_filter_pushdown(&mut ops, &mut annotations);
     pushdown::apply_predicate_reordering(&mut ops, &mut annotations, stats);
@@ -882,13 +893,13 @@ fn build_plan_core(
     let output = crate::output_schema::derive_output_schema(&ops);
     let binding_layout = crate::binding_layout::derive_binding_layout(&ops);
 
-    Ok(PhysicalPlan {
+    PhysicalPlan {
         ops,
         diagnostics: PlanDiagnostics::default(),
         annotations,
         output,
         binding_layout,
-    })
+    }
 }
 
 /// Whether `part` is an insert, in a graph of its own or not.

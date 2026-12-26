@@ -478,6 +478,10 @@ pub(crate) struct PlanOutput<'a> {
     pub(crate) annotations: &'a mut PlanAnnotations,
 }
 
+/// Plans `stmt` after `output`.
+///
+/// A statement may have others within, and those others in turn. So that each takes little of the
+/// stack, no operator is made here: what makes one is a function of its own.
 pub(super) fn plan_simple_statement(
     stmt: &SimpleQueryStatement,
     stage: usize,
@@ -495,24 +499,15 @@ pub(super) fn plan_simple_statement(
             Ok(())
         }
         SimpleQueryStatement::Filter(f) => {
-            ops.push(PlanOp::Filter {
-                condition: f.condition.clone(),
-            });
+            plan_filter(f, ops);
             Ok(())
         }
         SimpleQueryStatement::Let(l) => {
-            ops.push(PlanOp::Let {
-                bindings: l.bindings.clone(),
-            });
+            plan_let(l, ops);
             Ok(())
         }
         SimpleQueryStatement::For(f) => {
-            ops.push(PlanOp::For {
-                variable: f.variable.clone().into(),
-                list: f.list.clone(),
-                ordinality: f.ordinality.as_ref().map(|o| o.variable.clone().into()),
-                offset_keyword: f.ordinality.as_ref().is_some_and(|o| o.offset_keyword),
-            });
+            plan_for(f, ops);
             Ok(())
         }
         SimpleQueryStatement::OrderBy(o) => {
@@ -523,28 +518,14 @@ pub(super) fn plan_simple_statement(
             Ok(())
         }
         SimpleQueryStatement::Limit(l) => {
-            ops.push(PlanOp::Limit {
-                count: Some(l.count.clone()),
-                offset: None,
-            });
+            plan_limit(l, ops);
             Ok(())
         }
         SimpleQueryStatement::Offset(o) => {
-            // Merge with preceding Limit if possible, otherwise standalone.
-            if let Some(PlanOp::Limit { offset, .. }) = ops.last_mut() {
-                *offset = Some(o.count.clone());
-            } else {
-                ops.push(PlanOp::Limit {
-                    count: None,
-                    offset: Some(o.count.clone()),
-                });
-            }
+            plan_offset(o, ops);
             Ok(())
         }
-        SimpleQueryStatement::Search(s) => {
-            ops.push(plan_search(s, binding_kinds)?);
-            Ok(())
-        }
+        SimpleQueryStatement::Search(s) => plan_search(s, binding_kinds, ops),
         SimpleQueryStatement::Insert(insert_stmt) => {
             super::dml::plan_insert(insert_stmt, binding_kinds, inputs.schema, ops, annotations)?;
             let elements = insert_stmt.patterns.iter().flat_map(|path| &path.elements);
@@ -580,40 +561,15 @@ pub(super) fn plan_simple_statement(
             ),
         ),
         SimpleQueryStatement::CallProcedure(call) => {
-            let yield_columns = call.yield_items.as_ref().map(|items| {
-                items
-                    .iter()
-                    .map(|yi| YieldColumn {
-                        name: yi.name.clone().into(),
-                        alias: yi.alias.as_ref().map(|a| Str::from(a.as_str())),
-                    })
-                    .collect()
-            });
-            ops.push(PlanOp::CallProcedure {
-                name: call
-                    .name
-                    .parts
-                    .iter()
-                    .map(|s| Str::from(s.as_str()))
-                    .collect(),
-                args: call.args.clone(),
-                yield_columns,
-                optional: call.optional,
-            });
+            plan_procedure(call, ops);
             Ok(())
         }
         SimpleQueryStatement::InlineProcedureCall(inline) => {
-            ops.push(plan_inline_call(inline, inputs, vars)?);
-            Ok(())
+            plan_inline_call(inline, inputs, vars, ops)
         }
-        SimpleQueryStatement::Fixpoint(fixpoint) => {
-            ops.push(plan_fixpoint(fixpoint, inputs, vars)?);
-            Ok(())
-        }
+        SimpleQueryStatement::Fixpoint(fixpoint) => plan_fixpoint(fixpoint, inputs, vars, ops),
         SimpleQueryStatement::Window(window) => {
-            ops.push(PlanOp::Window {
-                window: Box::new(window.clone()),
-            });
+            plan_window(window, ops);
             Ok(())
         }
         SimpleQueryStatement::Focused { graph, body } => plan_in_graph_scope(
@@ -662,12 +618,83 @@ fn seeded_scope(
     ((!kinds.is_empty()).then_some(kinds), seeded)
 }
 
+fn plan_filter(filter: &FilterStatement, ops: &mut Vec<PlanOp>) {
+    ops.push(PlanOp::Filter {
+        condition: filter.condition.clone(),
+    });
+}
+
+fn plan_let(bound: &LetStatement, ops: &mut Vec<PlanOp>) {
+    ops.push(PlanOp::Let {
+        bindings: bound.bindings.clone(),
+    });
+}
+
+fn plan_for(each: &ForStatement, ops: &mut Vec<PlanOp>) {
+    let ordinality = each.ordinality.as_ref();
+    ops.push(PlanOp::For {
+        variable: each.variable.clone().into(),
+        list: each.list.clone(),
+        ordinality: ordinality.map(|o| o.variable.clone().into()),
+        offset_keyword: ordinality.is_some_and(|o| o.offset_keyword),
+    });
+}
+
+fn plan_limit(limit: &LimitClause, ops: &mut Vec<PlanOp>) {
+    ops.push(PlanOp::Limit {
+        count: Some(limit.count.clone()),
+        offset: None,
+    });
+}
+
+/// Puts `offset` in the limit before it if there is one, or else stands it alone.
+fn plan_offset(offset: &OffsetClause, ops: &mut Vec<PlanOp>) {
+    if let Some(PlanOp::Limit { offset: own, .. }) = ops.last_mut() {
+        *own = Some(offset.count.clone());
+    } else {
+        ops.push(PlanOp::Limit {
+            count: None,
+            offset: Some(offset.count.clone()),
+        });
+    }
+}
+
+fn plan_window(window: &WindowStatement, ops: &mut Vec<PlanOp>) {
+    ops.push(PlanOp::Window {
+        window: Box::new(window.clone()),
+    });
+}
+
+fn plan_procedure(call: &CallProcedureStatement, ops: &mut Vec<PlanOp>) {
+    let yield_columns = call.yield_items.as_ref().map(|items| {
+        items
+            .iter()
+            .map(|yi| YieldColumn {
+                name: yi.name.clone().into(),
+                alias: yi.alias.as_ref().map(|a| Str::from(a.as_str())),
+            })
+            .collect()
+    });
+    ops.push(PlanOp::CallProcedure {
+        name: call
+            .name
+            .parts
+            .iter()
+            .map(|s| Str::from(s.as_str()))
+            .collect(),
+        args: call.args.clone(),
+        yield_columns,
+        optional: call.optional,
+    });
+}
+
 /// Plans the call of `inline`, whose body starts from the variables that its scope names.
 fn plan_inline_call(
     inline: &InlineProcedureCall,
     inputs: PlanInputs<'_>,
     vars: PlanVars<'_>,
-) -> Result<PlanOp, PlannerError> {
+    ops: &mut Vec<PlanOp>,
+) -> Result<(), PlannerError> {
     let scope = match &inline.scope {
         InlineProcedureScope::ImplicitAll => crate::plan::InlineProcedureScope::ImplicitAll,
         InlineProcedureScope::Explicit(vars) => crate::plan::InlineProcedureScope::Explicit(
@@ -701,14 +728,16 @@ fn plan_inline_call(
             sub_plan: Some(wrapped_ops),
         }];
     }
-    Ok(scoped_subquery_op(sub_plan, scope, inline.optional))
+    ops.push(scoped_subquery_op(sub_plan, scope, inline.optional));
+    Ok(())
 }
 
 /// Plans the search of `s`.
 fn plan_search(
     s: &SearchStatement,
     binding_kinds: &BTreeMap<String, BindingKind>,
-) -> Result<PlanOp, PlannerError> {
+    ops: &mut Vec<PlanOp>,
+) -> Result<(), PlannerError> {
     // Search indexes hold vertices only; the executor would fail on any other binding.
     if binding_kinds.get(&s.binding).copied() != Some(BindingKind::Node) {
         return Err(PlannerError::UnsupportedPattern(format!(
@@ -762,14 +791,15 @@ fn plan_search(
         SearchOutputKind::Score => crate::plan::SearchOutputKind::Score,
         SearchOutputKind::Distance => crate::plan::SearchOutputKind::Distance,
     };
-    Ok(PlanOp::Search {
+    ops.push(PlanOp::Search {
         binding: Str::from(s.binding.as_str()),
         provider,
         output: SearchOutputPlan {
             kind: output_kind,
             alias: Str::from(s.output.alias.as_str()),
         },
-    })
+    });
+    Ok(())
 }
 
 /// Plans both queries of `fixpoint` with every variable in sight bound, as a call's body is.
@@ -777,7 +807,8 @@ fn plan_fixpoint(
     fixpoint: &FixpointStatement,
     inputs: PlanInputs<'_>,
     vars: PlanVars<'_>,
-) -> Result<PlanOp, PlannerError> {
+    ops: &mut Vec<PlanOp>,
+) -> Result<(), PlannerError> {
     let in_sight = vars.bound.iter().chain(vars.optional.iter());
     let in_sight: BTreeSet<String> = in_sight.cloned().collect();
     let (kinds, seeded) = seeded_scope(inputs.binding_kinds, vars, &in_sight);
@@ -790,12 +821,13 @@ fn plan_fixpoint(
             &seeded,
         )
     };
-    Ok(PlanOp::Fixpoint {
+    ops.push(PlanOp::Fixpoint {
         first: Box::new(plan(&fixpoint.first)?),
         newest: Str::from(fixpoint.newest.as_str()),
         step: Box::new(plan(&fixpoint.step)?),
         kept: fixpoint.kept,
-    })
+    });
+    Ok(())
 }
 
 /// Converts a graph reference into the plan's name representation.
