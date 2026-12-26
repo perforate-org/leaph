@@ -11,8 +11,9 @@ use leaph_gql::token::Span;
 
 use super::expr::{Scope, entry};
 use super::shown::Shown;
+use super::window::Ranked;
 use crate::catalog::ColumnType;
-use crate::error::{Construct, Location, SqlError};
+use crate::error::{Construct, Location, Miswindow, SqlError};
 use crate::literal;
 use crate::session::Setting;
 use crate::syntax::ast as sql;
@@ -25,23 +26,32 @@ impl Scope<'_> {
         call: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
         let refused = || SqlError::unsupported(Construct::Function, call.at);
-        let called = Called::named(&function.name).ok_or_else(refused)?;
+        let called = match Called::named(&function.name) {
+            Some(called) => called,
+            None if Ranked::named(&function.name).is_some() => {
+                let why = Miswindow::NoOver(function.name.clone());
+                return Err(SqlError::Window { at: call.at, why });
+            }
+            None => return Err(refused()),
+        };
         match called {
             Called::Aggregate(AggregateFunc::Count)
                 if matches!(function.args.as_slice(), [sql::Argument::Star]) =>
             {
-                self.aggregate(function, AggregateFunc::CountStar, None)
+                self.inside()
+                    .aggregate(function, AggregateFunc::CountStar, None)
             }
             Called::Aggregate(func) => {
-                let value = if let Some(row) = self.counted(func, function)? {
+                let inside = self.inside();
+                let value = if let Some(row) = inside.counted(func, function)? {
                     row
                 } else {
-                    let [value] = self.arguments(function, call)?;
+                    let [value] = inside.arguments(function, call)?;
                     value
                 };
-                self.aggregate(function, func, Some(value))
+                inside.aggregate(function, func, Some(value))
             }
-            Called::Gathering(gathering) => self.gathered(gathering, function, call),
+            Called::Gathering(gathering) => self.inside().gathered(gathering, function, call),
             Called::Scalar(_) | Called::Several(_) if !is_simple(function) => Err(refused()),
             Called::Scalar(Scalar::Postgres(
                 place @ (PostgresFunction::ArrayUpper | PostgresFunction::ArrayLower),

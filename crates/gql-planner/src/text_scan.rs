@@ -368,6 +368,11 @@ pub fn op_mentions_text_score(op: &PlanOp) -> bool {
             .iter()
             .any(|col| expr_mentions_text_score(&col.expr)),
         PlanOp::Sort { order_by } => order_mentions_text_score(order_by),
+        PlanOp::Window { window } => {
+            let mut mentions = false;
+            window.for_each_expr(|expr| mentions |= expr_mentions_text_score(expr));
+            mentions
+        }
         PlanOp::TopK {
             order_by,
             k,

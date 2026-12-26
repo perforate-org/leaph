@@ -8,6 +8,7 @@ use super::graph_type::ValueType;
 #[cfg(feature = "cypher")]
 use super::merge::MergeStatement;
 use super::pattern::GraphPattern;
+use super::window::WindowStatement;
 #[cfg(feature = "gleaph")]
 use crate::Value;
 
@@ -418,6 +419,8 @@ pub enum SimpleQueryStatement {
     CallProcedure(CallProcedureStatement),
     InlineProcedureCall(InlineProcedureCall),
     Fixpoint(FixpointStatement),
+    /// Values made of each row and of the rows around it; no GQL text is read as one.
+    Window(WindowStatement),
     /// A focused statement: `USE GRAPH <name>` scoping a subsequent statement.
     ///
     /// Models the GQL rules `focusedLinearQueryStatementPart`,

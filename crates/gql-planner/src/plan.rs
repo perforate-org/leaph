@@ -20,7 +20,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use leaph_gql::ast::{AggregateFunc, Expr, ExprKind, LetBinding, OrderByClause, PropertyMapWrite};
-pub use leaph_gql::ast::{CmpOp, FixpointRows};
+pub use leaph_gql::ast::{CmpOp, FixpointRows, WindowStatement};
 pub use leaph_gql::type_check::DmlDiagnostic as PlannerDiagnostic;
 pub use leaph_gql::type_check::TypeDiagnostic;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
@@ -901,6 +901,13 @@ pub enum PlanOp {
         kept: FixpointRows,
     },
 
+    /// Binds variables to values made of each row and of the rows of its part around it. All rows
+    /// stay, those of a part together and in its order.
+    Window {
+        /// The parts, their order and what is made of them.
+        window: Box<WindowStatement>,
+    },
+
     /// USE GRAPH: switch graph context for a sub-plan or scope the result.
     UseGraph {
         /// Qualified graph name, one part per dotted segment.
@@ -1221,6 +1228,7 @@ fn op_reads_existing_graph(op: &PlanOp) -> bool {
             | PlanOp::Sort { .. }
             | PlanOp::Limit { .. }
             | PlanOp::TopK { .. }
+            | PlanOp::Window { .. }
             | PlanOp::Materialize { .. }
             | PlanOp::InsertVertex { .. }
             | PlanOp::InsertEdge { .. }
@@ -1404,6 +1412,7 @@ fn collect_label_uses_in_ops(ops: &[PlanOp], uses: &mut PlanLabelUses) {
             | PlanOp::Project { .. }
             | PlanOp::Sort { .. }
             | PlanOp::TopK { .. }
+            | PlanOp::Window { .. }
             | PlanOp::Materialize { .. } => {
                 for_each_row_expr(op, |expr| collect_label_uses_in_expr(expr, uses));
             }
@@ -1682,6 +1691,7 @@ fn for_each_row_expr(op: &PlanOp, mut visit: impl FnMut(&Expr)) {
                 }
             }
         }
+        PlanOp::Window { window } => window.for_each_expr(visit),
         PlanOp::For { list, .. } => visit(list),
         PlanOp::Let { bindings } => {
             for binding in bindings {

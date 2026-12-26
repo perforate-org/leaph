@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use leaph_gql::ast::{
     BinaryOp, CmpOp, FixpointRows, GraphTable, NullOrder, SetOp, SetQuantifier, SortDirection,
-    TruthValue, UnaryOp, ValueType,
+    TruthValue, UnaryOp, ValueType, WindowFrame,
 };
 use leaph_gql::json::JsonFunction;
 
@@ -234,6 +234,8 @@ pub(crate) struct Query {
     pub(crate) group_by: Vec<Expr>,
     /// `HAVING`.
     pub(crate) having: Option<Expr>,
+    /// `WINDOW name AS ( … ), …`
+    pub(crate) windows: Vec<(String, WindowSpec)>,
     /// The `ORDER BY` keys.
     pub(crate) order_by: Vec<OrderKey>,
     /// `LIMIT`.
@@ -445,16 +447,16 @@ impl Expr {
             ExprKind::Between {
                 expr, low, high, ..
             } => vec![&**expr, &**low, &**high],
-            ExprKind::Function(function) => function
-                .args
-                .iter()
-                .filter_map(|arg| match arg {
-                    Argument::Star => None,
-                    Argument::Value(value) => Some(value),
-                })
-                .chain(function.order_by.iter().map(|key| &key.expr))
-                .chain(function.filter.as_deref())
-                .collect(),
+            ExprKind::Function(function) => function.exprs().collect(),
+            ExprKind::Over(over) => {
+                let Over { function, window } = &**over;
+                let mut exprs: Vec<_> = function.exprs().collect();
+                if let Window::Written(spec) = window {
+                    exprs.extend(&spec.partition_by);
+                    exprs.extend(spec.order_by.iter().map(|key| &key.expr));
+                }
+                exprs
+            }
             ExprKind::Case {
                 operand,
                 whens,
@@ -577,6 +579,8 @@ pub(crate) enum ExprKind {
     },
     /// A function call.
     Function(Function),
+    /// A function of the rows around each row.
+    Over(Box<Over>),
     /// `CASE [operand] WHEN … THEN … [ELSE …] END`
     Case {
         /// The operand of a simple `CASE`; `None` for a searched one.
@@ -696,6 +700,51 @@ pub(crate) struct Function {
     pub(crate) order_by: Vec<OrderKey>,
     /// `FILTER (WHERE …)`.
     pub(crate) filter: Option<Box<Expr>>,
+}
+
+impl Function {
+    /// The expressions that it is given.
+    fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        let args = self.args.iter().filter_map(|arg| match arg {
+            Argument::Star => None,
+            Argument::Value(value) => Some(value),
+        });
+        args.chain(self.order_by.iter().map(|key| &key.expr))
+            .chain(self.filter.as_deref())
+    }
+}
+
+/// `function(…) OVER window`: what the function makes of the rows around each row.
+#[derive(Debug)]
+pub(crate) struct Over {
+    /// The function.
+    pub(crate) function: Function,
+    /// The rows.
+    pub(crate) window: Window,
+}
+
+/// What stands after `OVER`.
+#[derive(Debug)]
+pub(crate) enum Window {
+    /// A window that the `WINDOW` clause names.
+    Named(String),
+    /// `( … )`
+    Written(Box<WindowSpec>),
+}
+
+/// `( [name] [PARTITION BY …] [ORDER BY …] [frame] )`
+#[derive(Debug)]
+pub(crate) struct WindowSpec {
+    /// Where it begins.
+    pub(crate) at: Location,
+    /// The window of which it is one like, but for what follows.
+    pub(crate) like: Option<String>,
+    /// `PARTITION BY`.
+    pub(crate) partition_by: Vec<Expr>,
+    /// `ORDER BY`.
+    pub(crate) order_by: Vec<OrderKey>,
+    /// The rows of a part that go into the value of one, when it says so.
+    pub(crate) frame: Option<WindowFrame<Expr>>,
 }
 
 /// Whether an aggregate reads every value or each distinct value once.

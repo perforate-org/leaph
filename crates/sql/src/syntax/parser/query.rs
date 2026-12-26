@@ -181,6 +181,7 @@ fn whole(rows: DerivedRows, at: Location) -> Box<Query> {
         filter: None,
         group_by: Vec::new(),
         having: None,
+        windows: Vec::new(),
         order_by: Vec::new(),
         limit: None,
         offset: None,
@@ -509,6 +510,11 @@ impl Parser<'_> {
             Vec::new()
         };
         let having = self.eat("having").then(|| self.expr()).transpose()?;
+        let windows = if self.eat("window") {
+            self.list(Self::named_window)?
+        } else {
+            Vec::new()
+        };
         Ok(Box::new(Query {
             at,
             quantifier,
@@ -518,6 +524,7 @@ impl Parser<'_> {
             filter,
             group_by,
             having,
+            windows,
             order_by: Vec::new(),
             limit: None,
             offset: None,

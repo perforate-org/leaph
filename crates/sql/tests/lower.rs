@@ -294,7 +294,10 @@ fn unsupported_constructs_are_refused() {
             "WITH t AS (DELETE FROM person) SELECT * FROM t",
             Construct::With,
         ),
-        ("SELECT row_number() OVER () FROM person", Construct::Window),
+        (
+            "SELECT count(DISTINCT id) OVER () FROM person",
+            Construct::Window,
+        ),
         ("SELECT soundex(name) FROM person", Construct::Function),
         ("CREATE VIEW v AS SELECT 1", Construct::Statement),
     ];

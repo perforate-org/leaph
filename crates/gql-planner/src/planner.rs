@@ -1088,6 +1088,7 @@ fn remote_use_graph_op_name(op: &PlanOp) -> &'static str {
         PlanOp::Aggregate { .. } => "AGGREGATE",
         PlanOp::Project { .. } => "PROJECT",
         PlanOp::Sort { .. } => "SORT",
+        PlanOp::Window { .. } => "WINDOW",
         PlanOp::Limit { .. } => "LIMIT",
         PlanOp::SetOperation { .. } => "SET OPERATION",
         PlanOp::OptionalMatch { .. } => "OPTIONAL MATCH",

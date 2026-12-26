@@ -7,6 +7,7 @@ use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
 
 use super::expr::Scope;
 use super::function::{call, gives_one, texts};
+use super::window::Ranked;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, SqlError};
 use crate::literal;
@@ -160,9 +161,17 @@ impl Scope<'_> {
                 });
                 self.widest(values.collect::<Option<Vec<_>>>()?)
             }
+            sql::ExprKind::Over(over)
+                if Ranked::named(&over.function.name)
+                    .is_some_and(|ranked| ranked.given().is_none()) =>
+            {
+                let ranked = Ranked::named(&over.function.name)?;
+                self.widest(ranked.among(&over.function.args))
+            }
             sql::ExprKind::Column { .. }
             | sql::ExprKind::Cast(..)
             | sql::ExprKind::Element(..)
+            | sql::ExprKind::Over(_)
             | sql::ExprKind::Function(_) => self.type_of(sql).filter(is_integer_vt),
             _ => None,
         }
@@ -209,6 +218,10 @@ impl Scope<'_> {
             }
             sql::ExprKind::Element(array, _) if self.shown(array) == NAMES => NAME,
             sql::ExprKind::Function(function) => self.shown_of(function),
+            sql::ExprKind::Over(over) => match Ranked::named(&over.function.name) {
+                Some(ranked) => self.shown_of_any(ranked.among(&over.function.args)),
+                None => self.shown_of(&over.function),
+            },
             _ => Shown::Plain,
         }
     }
@@ -358,17 +371,11 @@ impl Scope<'_> {
                     BinaryOp::Div => None,
                 }
             }
-            sql::ExprKind::Function(function) => {
-                let mut arguments = function.args.iter().filter_map(value);
-                match function.name.as_str() {
-                    "round" | "trunc" => match arguments.nth(1).map(|places| &places.kind) {
-                        Some(sql::ExprKind::Literal(Value::Int64(places))) => Some(*places),
-                        _ => None,
-                    },
-                    "sum" | "min" | "max" | "abs" | "coalesce" => self.digits(arguments.next()?),
-                    _ => None,
-                }
-            }
+            sql::ExprKind::Function(function) => self.digits_of(function),
+            sql::ExprKind::Over(over) => match Ranked::named(&over.function.name) {
+                Some(ranked) => self.digits(ranked.among(&over.function.args).next()?),
+                None => self.digits_of(&over.function),
+            },
             sql::ExprKind::Column { .. } | sql::ExprKind::Cast(..) => {
                 declared_digits(&self.type_of(sql)?)
             }
@@ -377,6 +384,19 @@ impl Scope<'_> {
                 let first = entries.next()??;
                 entries.all(|entry| entry == Some(first)).then_some(first)
             }
+            _ => None,
+        }
+    }
+
+    /// The same of what `function` gives.
+    fn digits_of(self, function: &sql::Function) -> Option<i64> {
+        let mut arguments = function.args.iter().filter_map(value);
+        match function.name.as_str() {
+            "round" | "trunc" => match arguments.nth(1).map(|places| &places.kind) {
+                Some(sql::ExprKind::Literal(Value::Int64(places))) => Some(*places),
+                _ => None,
+            },
+            "sum" | "min" | "max" | "abs" | "coalesce" => self.digits(arguments.next()?),
             _ => None,
         }
     }

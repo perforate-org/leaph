@@ -80,6 +80,7 @@ mod variable_refs;
 // Re-export key types and functions.
 pub use binding_layout::{BindingLayout, SharedBindingLayout, derive_binding_layout};
 pub use explain::explain_plan;
+pub use expr_alias::map_immediate_children_expr;
 pub use expr_children::for_each_immediate_child_expr;
 pub use output_schema::{OutputBindingKind, OutputColumn, OutputSchema, derive_output_schema};
 pub use path_extensions::{

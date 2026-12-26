@@ -794,6 +794,7 @@ fn collect_exprs_from_op_deep<'a>(op: &'a PlanOp, out: &mut Vec<&'a Expr>) {
                 out.push(&item.expr);
             }
         }
+        PlanOp::Window { window } => window.for_each_expr(|expr| out.push(expr)),
         PlanOp::Limit { count, offset } => {
             if let Some(e) = count {
                 out.push(e);

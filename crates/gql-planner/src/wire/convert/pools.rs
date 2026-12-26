@@ -1,4 +1,4 @@
-use leaph_gql::ast::{Expr, OrderByClause};
+use leaph_gql::ast::{Expr, OrderByClause, WindowStatement};
 use leaph_gql::rkyv_from_wire_bytes;
 use leaph_gql::types::LabelExpr;
 use rkyv::rancor;
@@ -30,5 +30,15 @@ pub(super) fn rkyv_encode_order_by(value: &OrderByClause) -> Result<Vec<u8>, Str
 }
 
 pub(super) fn rkyv_decode_order_by(bytes: &[u8]) -> Result<OrderByClause, String> {
+    rkyv_from_wire_bytes(bytes)
+}
+
+pub(super) fn rkyv_encode_window(value: &WindowStatement) -> Result<Vec<u8>, String> {
+    rkyv::to_bytes::<rancor::Error>(value)
+        .map(rkyv::util::AlignedVec::into_vec)
+        .map_err(|e| e.to_string())
+}
+
+pub(super) fn rkyv_decode_window(bytes: &[u8]) -> Result<WindowStatement, String> {
     rkyv_from_wire_bytes(bytes)
 }

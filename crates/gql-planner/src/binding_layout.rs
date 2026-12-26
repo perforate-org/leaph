@@ -241,6 +241,11 @@ fn register_op_bindings(op: &PlanOp, layout: &mut BindingLayout) {
                 }
             }
         }
+        PlanOp::Window { window } => {
+            for item in &window.items {
+                layout.insert_name(item.variable.as_str().into());
+            }
+        }
         PlanOp::Fixpoint {
             first,
             newest,

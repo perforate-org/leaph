@@ -647,6 +647,32 @@ fn infer_aggregate(env: &TypeEnv<'_>, func: AggregateFunc, arg: Option<&Expr>) -
     }
 }
 
+// ── Window inference ──
+
+/// The type of what `function` makes of the rows around one.
+pub(super) fn infer_window(env: &TypeEnv<'_>, function: &WindowFunction) -> Type {
+    match function {
+        WindowFunction::RowNumber
+        | WindowFunction::Rank
+        | WindowFunction::DenseRank
+        | WindowFunction::Ntile(_) => Type::Scalar(ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        }),
+        WindowFunction::PercentRank | WindowFunction::CumeDist => {
+            Type::Scalar(ValueType::Float64 {
+                keyword: Keyword::new("FLOAT64"),
+            })
+        }
+        // There may be no such row.
+        WindowFunction::FirstValue(value)
+        | WindowFunction::LastValue(value)
+        | WindowFunction::NthValue { value, .. }
+        | WindowFunction::Lag { value, .. }
+        | WindowFunction::Lead { value, .. } => strip_nonnull(infer_expr(env, value)),
+        WindowFunction::Aggregate(aggregate) => infer_expr(env, aggregate),
+    }
+}
+
 // ── Function call inference ──
 
 fn infer_function_call(name: &str, env: &TypeEnv<'_>, args: &[Expr]) -> Type {

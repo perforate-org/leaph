@@ -13,6 +13,7 @@ use super::function::{
 use super::shown::is_written;
 use super::subquery::Subqueries;
 use super::table::{Column, Table};
+use super::window::{Ranked, Windowing, Windows};
 use crate::catalog::ColumnType;
 use crate::error::{Construct, SqlError};
 use crate::literal;
@@ -20,8 +21,7 @@ use crate::syntax::ast as sql;
 
 /// The name of an element of a list in the predicate on it. It is never free in an expression that
 /// is lowered: one inside it is out of its scope there.
-#[cfg(feature = "cypher")]
-const EACH: &str = "__each";
+pub(super) const EACH: &str = "__each";
 
 /// The tables an expression may read columns from.
 #[derive(Clone, Copy)]
@@ -34,6 +34,8 @@ pub(crate) struct Scope<'a> {
     /// Where the subqueries of an expression here are lowered; `None` where SQL may have one
     /// but this front end does not lower it.
     subqueries: Option<&'a Subqueries<'a>>,
+    /// Where window functions may be.
+    windowing: Windowing<'a>,
 }
 
 impl<'a> Scope<'a> {
@@ -48,6 +50,7 @@ impl<'a> Scope<'a> {
             tables,
             outer,
             subqueries: None,
+            windowing: Windowing::Nowhere,
         }
     }
 
@@ -57,6 +60,27 @@ impl<'a> Scope<'a> {
             subqueries: Some(subqueries),
             ..self
         }
+    }
+
+    /// This scope, where the functions of its expressions may be of `windows`.
+    pub(super) fn windowed(self, windows: &'a Windows<'a>) -> Self {
+        Self {
+            windowing: Windowing::Here(windows),
+            ..self
+        }
+    }
+
+    /// This scope, within the arguments of a function of several rows.
+    pub(super) const fn inside(self) -> Self {
+        Self {
+            windowing: self.windowing.inside(),
+            ..self
+        }
+    }
+
+    /// Where window functions may be.
+    pub(super) const fn windowing(self) -> Windowing<'a> {
+        self.windowing
     }
 
     /// The tables in scope, in order.
@@ -226,6 +250,7 @@ impl<'a> Scope<'a> {
                 }
             }
             sql::ExprKind::Function(function) => self.function(function, sql)?,
+            sql::ExprKind::Over(over) => self.over(over, sql)?,
             sql::ExprKind::Case {
                 operand,
                 whens,
@@ -375,7 +400,7 @@ impl<'a> Scope<'a> {
     }
 
     /// `sql`, which is compared with `other`: a quoted literal is of the type of that.
-    fn beside(self, sql: &sql::Expr, other: &sql::Expr) -> Result<Expr, SqlError> {
+    pub(super) fn beside(self, sql: &sql::Expr, other: &sql::Expr) -> Result<Expr, SqlError> {
         let value = Self::beside_shown(self.expr(sql)?, self.shown(other));
         Ok(match self.type_of(other) {
             Some(declared) => literal::beside(value, &declared),
@@ -519,6 +544,13 @@ impl<'a> Scope<'a> {
             }
             sql::ExprKind::Element(array, _) => entry(&self.type_of(array)?),
             sql::ExprKind::Function(function) => self.type_given_by(function),
+            sql::ExprKind::Over(over) => match Ranked::named(&over.function.name) {
+                Some(ranked) => ranked.given().or_else(|| {
+                    let mut among = ranked.among(&over.function.args);
+                    among.find_map(|value| self.type_of(value))
+                }),
+                None => self.type_given_by(&over.function),
+            },
             sql::ExprKind::Case { whens, .. } => {
                 whens.iter().find_map(|(_, result)| self.type_of(result))
             }
@@ -699,7 +731,7 @@ fn moved(when: ValueType) -> ValueType {
 }
 
 /// The midnight that `date` starts with.
-fn midnight(date: Expr) -> Expr {
+pub(super) fn midnight(date: Expr) -> Expr {
     Expr::new(ExprKind::Cast {
         expr: Box::new(date),
         target: ValueType::Timestamp,

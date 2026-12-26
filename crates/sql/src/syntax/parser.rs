@@ -9,6 +9,7 @@ mod ddl;
 mod query;
 mod session;
 mod spoken;
+mod window;
 
 use std::collections::BTreeSet;
 
@@ -21,7 +22,7 @@ use leaph_gql::{GqlError, Value};
 use self::query::{Common, Size};
 use super::ast::{
     Argument, Delete, Duplicates, Expr, ExprKind, Function, Insert, InsertRows, LetterCase, Name,
-    Negation, Operator, Qualifier, Quantity, Registry, SelectItem, Statement, TableRef,
+    Negation, Operator, Over, Qualifier, Quantity, Registry, SelectItem, Statement, TableRef,
     TableSource, Type, Update,
 };
 #[cfg(feature = "cypher")]
@@ -1396,10 +1397,12 @@ impl Parser<'_> {
     /// The call of `name`, whose `(` comes next.
     fn call(&mut self, name: String, at: Location) -> Result<Expr, SqlError> {
         let function = self.function(name, at)?;
-        if self.is_word(0, "over") {
-            return Err(SqlError::unsupported(Construct::Window, at));
-        }
-        let kind = ExprKind::Function(function);
+        let kind = if self.eat("over") {
+            let window = self.window()?;
+            ExprKind::Over(Box::new(Over { function, window }))
+        } else {
+            ExprKind::Function(function)
+        };
         Ok(Expr { kind, at })
     }
 

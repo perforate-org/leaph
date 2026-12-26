@@ -48,6 +48,17 @@ pub enum SqlError {
         /// What is wrong with that.
         why: Misrecursion,
     },
+    /// A window function, or a window, where or as it cannot be.
+    #[error("{why} (at {at})")]
+    Window {
+        /// Where it begins.
+        at: Location,
+        /// What is wrong with it.
+        why: Miswindow,
+    },
+    /// A window that `OVER` or another window names and no `WINDOW` clause does.
+    #[error("window \"{0}\" does not exist")]
+    NoWindow(String),
     /// A column the table's label does not declare.
     #[error("table {table} has no column {column}")]
     UnknownColumn {
@@ -211,6 +222,75 @@ impl fmt::Display for Misrecursion {
             Self::SetOperation => "must not read itself within INTERSECT or EXCEPT",
             Self::Aggregate => "must not have an aggregate function in its recursive term",
         })
+    }
+}
+
+/// What is wrong with a window, or with where a window function is called.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Miswindow {
+    /// The function is called without `OVER`, and is no other.
+    NoOver(String),
+    /// The function with `OVER` is neither a window function nor an aggregate.
+    NoFunction(String),
+    /// It is called where the rows are not all there yet: in `WHERE`, `GROUP BY` or `HAVING`, or
+    /// in the condition of a join.
+    Place,
+    /// It is called within another.
+    Nested,
+    /// Another window has the name.
+    Twice(String),
+    /// It says anew how the rows are parted, which the window that it names does.
+    Partition(String),
+    /// It says anew in which order the rows are, which the window that it names does.
+    Order(String),
+    /// The window that it names has a frame.
+    Framed(String),
+    /// Its frame begins after the last row of the part, or ends before the first.
+    Unbounded,
+    /// Its frame begins after it ends.
+    Backwards,
+    /// Its frame counts groups of peers, and there is no order.
+    Groups,
+    /// Its frame is so far from the value of a column, and it is ordered by none or by several.
+    Range,
+}
+
+impl fmt::Display for Miswindow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoOver(name) => write!(f, "window function {name} requires an OVER clause"),
+            Self::NoFunction(name) => write!(
+                f,
+                "OVER specified, but {name} is not a window function nor an aggregate function"
+            ),
+            Self::Place => f.write_str("window functions are not allowed here"),
+            Self::Nested => f.write_str("window function calls cannot be nested"),
+            Self::Twice(name) => write!(f, "window \"{name}\" is already defined"),
+            Self::Partition(name) => {
+                write!(
+                    f,
+                    "cannot override PARTITION BY clause of window \"{name}\""
+                )
+            }
+            Self::Order(name) => {
+                write!(f, "cannot override ORDER BY clause of window \"{name}\"")
+            }
+            Self::Framed(name) => {
+                write!(
+                    f,
+                    "cannot copy window \"{name}\" because it has a frame clause"
+                )
+            }
+            Self::Unbounded => f.write_str(
+                "a frame cannot start at UNBOUNDED FOLLOWING or end at UNBOUNDED PRECEDING",
+            ),
+            Self::Backwards => f.write_str("a frame cannot start after the row that it ends at"),
+            Self::Groups => f.write_str("GROUPS mode requires an ORDER BY clause"),
+            Self::Range => f.write_str(
+                "RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY column",
+            ),
+        }
     }
 }
 

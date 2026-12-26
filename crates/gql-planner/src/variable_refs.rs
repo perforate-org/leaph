@@ -130,6 +130,9 @@ fn simple_statement_vars(stmt: &SimpleQueryStatement, out: &mut BTreeSet<String>
                 add_expr_vars(&it.expr, out);
             }
         }
+        SimpleQueryStatement::Window(window) => {
+            window.for_each_expr(|expr| add_expr_vars(expr, out));
+        }
         SimpleQueryStatement::Limit(l) => add_expr_vars(&l.count, out),
         SimpleQueryStatement::Offset(o) => add_expr_vars(&o.count, out),
         SimpleQueryStatement::CallProcedure(c) => {

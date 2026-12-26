@@ -17,7 +17,9 @@ use super::helpers::{
     shortest_mode_from_wire, var_len_from_wire, vec_rc_str,
 };
 use super::physical_plan_from_wire;
-use super::pools::{rkyv_decode_expr, rkyv_decode_label_expr, rkyv_decode_order_by};
+use super::pools::{
+    rkyv_decode_expr, rkyv_decode_label_expr, rkyv_decode_order_by, rkyv_decode_window,
+};
 use super::types::*;
 use crate::plan::ShortestPathCost;
 
@@ -496,6 +498,9 @@ impl<'a> Decoder<'a> {
                     .map(|c| self.decode_project_column(c))
                     .collect::<Result<_, _>>()?,
                 distinct: *distinct,
+            },
+            PlanOpWire::Window { window } => PlanOp::Window {
+                window: Box::new(rkyv_decode_window(window)?),
             },
             PlanOpWire::Sort { order_by } => PlanOp::Sort {
                 order_by: self.order_by(*order_by)?,

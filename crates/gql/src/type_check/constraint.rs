@@ -156,6 +156,48 @@ impl ConstraintSet {
         }
     }
 
+    /// What counts rows in `window` is a whole number, and what stands for a value that is not
+    /// there is one like it.
+    fn collect_from_window(&mut self, env: &TypeEnv<'_>, window: &WindowStatement) {
+        window.for_each_expr(|expr| self.collect_from_expr_constraints(env, expr));
+        for item in &window.items {
+            match &item.function {
+                WindowFunction::Ntile(count) | WindowFunction::NthValue { nth: count, .. } => {
+                    self.collect_from_count(env, count);
+                }
+                WindowFunction::Lag {
+                    value,
+                    offset,
+                    default,
+                }
+                | WindowFunction::Lead {
+                    value,
+                    offset,
+                    default,
+                } => {
+                    if let Some(offset) = offset {
+                        self.collect_from_count(env, offset);
+                    }
+                    if let Some(default) = default {
+                        self.record_parameter_constraint(env, default, value);
+                    }
+                }
+                WindowFunction::RowNumber
+                | WindowFunction::Rank
+                | WindowFunction::DenseRank
+                | WindowFunction::PercentRank
+                | WindowFunction::CumeDist
+                | WindowFunction::FirstValue(_)
+                | WindowFunction::LastValue(_)
+                | WindowFunction::Aggregate(_) => {}
+            }
+            if item.frame.unit != FrameUnit::Range {
+                item.frame
+                    .for_each_expr(|count| self.collect_from_count(env, count));
+            }
+        }
+    }
+
     /// A parameter that is the `value` of `property` has the type that `declared` gives that.
     fn collect_from_value(
         &mut self,
@@ -382,6 +424,7 @@ impl ConstraintSet {
                 let (_, step) = super::fixpoint_step_type_env(env, fixpoint);
                 self.collect_from_composite_query(&step, &fixpoint.step);
             }
+            SimpleQueryStatement::Window(window) => self.collect_from_window(env, window),
             SimpleQueryStatement::Focused {
                 body: Some(body), ..
             } => self.collect_from_simple_query(env, body),

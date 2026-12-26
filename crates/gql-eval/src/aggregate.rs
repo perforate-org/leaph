@@ -166,6 +166,14 @@ impl Count {
         Ok(())
     }
 
+    /// Of the rows of both.
+    fn joined(mut self, more: Self) -> Result<Self, AggregateError> {
+        if let Some(more) = NonZeroU64::new(more.0.unsigned_abs()) {
+            self.add(more)?;
+        }
+        Ok(self)
+    }
+
     #[expect(
         clippy::as_conversions,
         clippy::cast_precision_loss,
@@ -219,6 +227,21 @@ impl Moments {
         self.mean += before * added / self.count.as_f64();
         self.squares += before * (x - self.mean) * added;
         Ok(())
+    }
+
+    /// Those of the values of both.
+    fn joined(self, more: Self) -> Result<Self, AggregateError> {
+        if self.count.0 == 0 {
+            return Ok(more);
+        }
+        let count = self.count.joined(more.count)?;
+        let apart = more.mean - self.mean;
+        let share = more.count.as_f64() / count.as_f64();
+        Ok(Self {
+            count,
+            mean: self.mean + apart * share,
+            squares: self.squares + more.squares + apart * apart * share * self.count.as_f64(),
+        })
     }
 
     fn deviation(self, kind: Deviation) -> Value {
@@ -278,6 +301,24 @@ impl Total {
             }
         };
         Ok(())
+    }
+
+    /// What both have added up.
+    fn joined(mut self, more: &Self) -> Result<Self, AggregateError> {
+        match (&mut self, more) {
+            (Self::Exact(sum), Self::Exact(more)) => sum.merge(*more),
+            (Self::Rounded(before), Self::Exact(more)) if before.is_any_int() => {
+                let mut sum = Sum::from_iter([exact(before)?]);
+                sum.merge(*more);
+                return Ok(Self::Exact(sum));
+            }
+            (Self::Empty, more) => return Ok(more.clone()),
+            (Self::Rounded(_) | Self::Exact(_), Self::Empty) => {}
+            (Self::Rounded(_) | Self::Exact(_), more @ (Self::Rounded(_) | Self::Exact(_))) => {
+                self.add(more.clone().value()?, NonZeroU64::MIN)?;
+            }
+        }
+        Ok(self)
     }
 
     fn value(self) -> Result<Value, AggregateError> {
@@ -555,6 +596,100 @@ impl Accumulator {
             }
         }
         Ok(())
+    }
+
+    /// What it is of its rows and, after them, those of `later`, which folds as it does; `None`
+    /// where that takes the rows themselves: they come in an order, or each value once.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`AggregateError`] when what the two have come to cannot be added.
+    pub(crate) fn joined(&self, later: &Self) -> Result<Option<Self>, AggregateError> {
+        let state = match (&self.0, &later.0) {
+            (State::CountStar(count), State::CountStar(more)) => {
+                State::CountStar(count.joined(*more)?)
+            }
+            (
+                State::Count {
+                    seen: Seen::Untracked,
+                    count,
+                },
+                State::Count {
+                    seen: Seen::Untracked,
+                    count: more,
+                },
+            ) => State::Count {
+                seen: Seen::Untracked,
+                count: count.joined(*more)?,
+            },
+            (
+                State::Sum {
+                    seen: Seen::Untracked,
+                    sum,
+                },
+                State::Sum {
+                    seen: Seen::Untracked,
+                    sum: more,
+                },
+            ) => State::Sum {
+                seen: Seen::Untracked,
+                sum: sum.clone().joined(more)?,
+            },
+            (State::Extreme { kind, kept }, State::Extreme { kept: other, .. }) => {
+                let is_better = match (kept, other) {
+                    (Some(kept), Some(other)) => kind.prefers(other, kept),
+                    (kept, _) => kept.is_none(),
+                };
+                State::Extreme {
+                    kind: *kind,
+                    kept: if is_better { other } else { kept }.clone(),
+                }
+            }
+            (
+                State::Average {
+                    seen: Seen::Untracked,
+                    sum,
+                    count,
+                },
+                State::Average {
+                    seen: Seen::Untracked,
+                    sum: more,
+                    count: others,
+                },
+            ) => State::Average {
+                seen: Seen::Untracked,
+                sum: sum.clone().joined(more)?,
+                count: count.joined(*others)?,
+            },
+            (
+                State::Deviation {
+                    kind,
+                    seen: Seen::Untracked,
+                    moments,
+                },
+                State::Deviation {
+                    seen: Seen::Untracked,
+                    moments: more,
+                    ..
+                },
+            ) => State::Deviation {
+                kind: *kind,
+                seen: Seen::Untracked,
+                moments: moments.joined(*more)?,
+            },
+            (
+                State::CountStar(_)
+                | State::Count { .. }
+                | State::Sum { .. }
+                | State::Extreme { .. }
+                | State::Average { .. }
+                | State::Collect { .. }
+                | State::Deviation { .. }
+                | State::Percentile { .. },
+                _,
+            ) => return Ok(None),
+        };
+        Ok(Some(Self(state)))
     }
 
     /// The group's value.

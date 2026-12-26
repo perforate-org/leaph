@@ -214,6 +214,11 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
             (cost, input_rows)
         }
 
+        // What it makes of a row costs about as much as the sort.
+        PlanOp::Window { .. } => {
+            let work = input_rows * input_rows.max(2.0).log2();
+            (2.0 * work, input_rows)
+        }
         PlanOp::Limit { count, .. } => {
             let limit_rows = count
                 .as_ref()

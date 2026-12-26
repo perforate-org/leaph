@@ -5,7 +5,7 @@ use crate::plan::{PlanAnnotations, PlanOp};
 use super::vars::collect_variables_ref;
 
 /// Moves each `PropertyFilter` to just after the op that binds the last variable it reads,
-/// but never above a `Materialize` boundary, and records the target stages in
+/// but never above a `Materialize` boundary or a `Window`, and records the target stages in
 /// `annotations.optimizer.filter_pushdown_stages`.
 pub fn apply_filter_pushdown(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnotations) {
     // Build variable availability by position: which variables are produced
@@ -31,12 +31,13 @@ pub fn apply_filter_pushdown(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnota
             // +1 because we want to place after the op that produces the last var.
             let mut target = earliest + 1;
 
-            // Don't push past a Materialize barrier.
-            let last_materialize = ops[..idx]
+            // Don't push past a Materialize barrier, nor past a Window, whose values are made of
+            // the rows that the filter leaves out too.
+            let last_barrier = ops[..idx]
                 .iter()
-                .rposition(|op| matches!(op, PlanOp::Materialize { .. }));
-            if let Some(mat_idx) = last_materialize {
-                target = target.max(mat_idx + 1);
+                .rposition(|op| matches!(op, PlanOp::Materialize { .. } | PlanOp::Window { .. }));
+            if let Some(barrier) = last_barrier {
+                target = target.max(barrier + 1);
             }
 
             if target < idx {
@@ -188,6 +189,9 @@ pub(crate) fn add_produced_vars(op: &PlanOp, current: &mut RapidHashSet<String>)
                     current.insert(v.to_string());
                 }
             }
+        }
+        PlanOp::Window { window } => {
+            current.extend(window.items.iter().map(|item| item.variable.clone()));
         }
         PlanOp::Fixpoint { first, .. } => {
             let columns = first.output.columns.iter();

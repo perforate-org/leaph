@@ -610,6 +610,12 @@ pub(super) fn plan_simple_statement(
             ops.push(plan_fixpoint(fixpoint, inputs, vars)?);
             Ok(())
         }
+        SimpleQueryStatement::Window(window) => {
+            ops.push(PlanOp::Window {
+                window: Box::new(window.clone()),
+            });
+            Ok(())
+        }
         SimpleQueryStatement::Focused { graph, body } => plan_in_graph_scope(
             graph,
             body.as_deref(),
