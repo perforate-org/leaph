@@ -94,6 +94,10 @@ fn scalar_word(scalar: &ValueType) -> &'static str {
         "numeric"
     } else if matches!(scalar, ValueType::Bool { .. }) {
         "bool"
+    } else if matches!(scalar, ValueType::ZonedDateTime { .. }) {
+        "timestamptz"
+    } else if matches!(scalar, ValueType::Duration) {
+        "interval"
     } else {
         assert_eq!(*scalar, ValueType::Date);
         "date"
@@ -178,6 +182,33 @@ fn a_parameter_is_likely_what_it_is_reckoned_with_or_cast_to() {
     takes("SELECT 1.5 * $1 AS a", "1 numeric; a numeric");
     takes("SELECT 1e40 * $1 AS a", "1 float8; a float8");
     takes("SELECT age / $1 AS a FROM person", "1 int8; a int8");
+}
+
+#[test]
+fn a_function_says_what_it_gives() {
+    for (called, expected) in [
+        ("round(1.55, 1)", "numeric"),
+        ("round(1.55)", "numeric"),
+        ("round(age)", "float8"),
+        ("round(age, 1)", "numeric"),
+        ("trunc(1e40)", "float8"),
+        ("sign(1.5)", "numeric"),
+        ("sqrt(age)", "float8"),
+        ("greatest(1, 2)", "int4"),
+        ("greatest(age, 2)", "int8"),
+        ("least(NULL, born)", "date"),
+        ("concat(name, age)", "text"),
+        ("left(name, 1)", "text"),
+        ("strpos(name, 'a')", "int4"),
+        ("starts_with(name, 'a')", "bool"),
+        ("date_trunc('month', born)", "timestamptz"),
+        ("date_trunc('day', born - born)", "interval"),
+        ("date_part('year', born)", "float8"),
+        ("extract(year from born)", "numeric"),
+    ] {
+        let sql = format!("SELECT {called} AS a FROM person");
+        takes(&sql, &format!("; a {expected}"));
+    }
 }
 
 #[test]

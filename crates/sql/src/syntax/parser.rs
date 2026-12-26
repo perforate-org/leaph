@@ -8,6 +8,7 @@
 mod ddl;
 mod query;
 mod session;
+mod spoken;
 
 use std::collections::BTreeSet;
 
@@ -980,6 +981,11 @@ impl Parser<'_> {
                     self.case()
                 }
                 "array" | "row" => self.array_or_row(),
+                // The words of a join.
+                "left" | "right" if matches!(self.kind(1), Kind::Symbol(Symbol::Open)) => {
+                    let name = self.label()?;
+                    return self.call(name, at);
+                }
                 word if TYPED.contains(&word) && self.is_typed_text() => self.typed_text(),
                 _ => return self.named(at),
             },
@@ -1399,6 +1405,16 @@ impl Parser<'_> {
             if function == CatalogFunction::SetSetting {
                 self.setters.push(at);
             }
+        }
+        if let Some((name, args)) = self.spoken(&name)? {
+            return Ok(Function {
+                at,
+                name: name.to_owned(),
+                duplicates: Duplicates::All,
+                args,
+                order_by: Vec::new(),
+                filter: None,
+            });
         }
         let duplicates = if self.eat("distinct") {
             Duplicates::Distinct

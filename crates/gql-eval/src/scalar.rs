@@ -433,6 +433,27 @@ fn numeric_unary_f16(
     finite_f16_from_f64(f(v))
 }
 
+/// `out` as `FLOAT64`.
+fn finite_f64(out: f64) -> Result<Value, ExprEvaluationError> {
+    let finite = Some(out).filter(|out| out.is_finite());
+    finite
+        .map(Value::Float64)
+        .ok_or(ExprEvaluationError::NonFiniteNumeric)
+}
+
+fn numeric_unary_f64(
+    value: Value,
+    f: impl FnOnce(f64) -> f64,
+) -> Result<Value, ExprEvaluationError> {
+    if value == Value::Null {
+        return Ok(Value::Null);
+    }
+    let Some(v) = value.as_f64() else {
+        return invalid_expr_value();
+    };
+    finite_f64(f(v))
+}
+
 fn numeric_unary_f32(
     value: Value,
     f: impl FnOnce(f64) -> f64,
@@ -464,148 +485,148 @@ pub fn eval_ceil_expr(value: Value) -> Result<Value, ExprEvaluationError> {
     eval_ceil_numeric(value).map_err(map_numeric_op_err)
 }
 
-/// `SQRT(value)` as `FLOAT32`.
+/// `SQRT(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_sqrt_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::sqrt)
+    numeric_unary_f64(value, f64::sqrt)
 }
 
-/// `EXP(value)` as `FLOAT32`.
+/// `EXP(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_exp_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::exp)
+    numeric_unary_f64(value, f64::exp)
 }
 
-/// `LN(value)` as `FLOAT32`.
+/// `LN(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_ln_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::ln)
+    numeric_unary_f64(value, f64::ln)
 }
 
-/// `LOG10(value)` as `FLOAT32`.
+/// `LOG10(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_log10_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::log10)
+    numeric_unary_f64(value, f64::log10)
 }
 
-/// `SIN(value)` as `FLOAT32`.
+/// `SIN(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_sin_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::sin)
+    numeric_unary_f64(value, f64::sin)
 }
 
-/// `COS(value)` as `FLOAT32`.
+/// `COS(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_cos_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::cos)
+    numeric_unary_f64(value, f64::cos)
 }
 
-/// `TAN(value)` as `FLOAT32`.
+/// `TAN(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_tan_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::tan)
+    numeric_unary_f64(value, f64::tan)
 }
 
-/// `ASIN(value)` as `FLOAT32`.
+/// `ASIN(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_asin_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::asin)
+    numeric_unary_f64(value, f64::asin)
 }
 
-/// `ACOS(value)` as `FLOAT32`.
+/// `ACOS(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_acos_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::acos)
+    numeric_unary_f64(value, f64::acos)
 }
 
-/// `ATAN(value)` as `FLOAT32`.
+/// `ATAN(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_atan_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::atan)
+    numeric_unary_f64(value, f64::atan)
 }
 
-/// `DEGREES(value)` as `FLOAT32`.
+/// `DEGREES(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_degrees_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::to_degrees)
+    numeric_unary_f64(value, f64::to_degrees)
 }
 
-/// `RADIANS(value)` as `FLOAT32`.
+/// `RADIANS(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_radians_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::to_radians)
+    numeric_unary_f64(value, f64::to_radians)
 }
 
-/// `COT(value)` as `FLOAT32`.
+/// `COT(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_cot_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, |v| 1.0 / v.tan())
+    numeric_unary_f64(value, |v| 1.0 / v.tan())
 }
 
-/// `SINH(value)` as `FLOAT32`.
+/// `SINH(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_sinh_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::sinh)
+    numeric_unary_f64(value, f64::sinh)
 }
 
-/// `COSH(value)` as `FLOAT32`.
+/// `COSH(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_cosh_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::cosh)
+    numeric_unary_f64(value, f64::cosh)
 }
 
-/// `TANH(value)` as `FLOAT32`.
+/// `TANH(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_tanh_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f32(value, f64::tanh)
+    numeric_unary_f64(value, f64::tanh)
 }
 
 /// What a searched `CASE` does after one `WHEN` condition.
@@ -1056,7 +1077,7 @@ pub fn eval_case_searched_expr(
 /// # Errors
 ///
 /// Returns [`ExprEvaluationError::InvalidValue`] for a base or argument that is not positive and
-/// finite, and [`ExprEvaluationError::NonFiniteNumeric`] for a result outside `FLOAT32`.
+/// finite, and [`ExprEvaluationError::NonFiniteNumeric`] for a result outside `FLOAT64`.
 pub fn eval_log_expr(left: Value, right: Value) -> Result<Value, ExprEvaluationError> {
     if left == Value::Null || right == Value::Null {
         return Ok(Value::Null);
@@ -1068,7 +1089,7 @@ pub fn eval_log_expr(left: Value, right: Value) -> Result<Value, ExprEvaluationE
         return Err(ExprEvaluationError::InvalidValue);
     }
     let out = x.log(base);
-    finite_f32_from_f64(out)
+    finite_f64(out)
 }
 
 /// `MOD(left, right)`, exact for integers and decimals and with the sign of `left`.
@@ -1097,7 +1118,7 @@ pub fn eval_quotient_expr(left: &Value, right: &Value) -> Result<Value, ExprEval
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NonFiniteNumeric`] for a result outside `FLOAT32`.
+/// Returns [`ExprEvaluationError::NonFiniteNumeric`] for a result outside `FLOAT64`.
 pub fn eval_power_expr(left: Value, right: Value) -> Result<Value, ExprEvaluationError> {
     if left == Value::Null || right == Value::Null {
         return Ok(Value::Null);
@@ -1106,7 +1127,7 @@ pub fn eval_power_expr(left: Value, right: Value) -> Result<Value, ExprEvaluatio
         return invalid_expr_value();
     };
     let out = l.powf(r);
-    finite_f32_from_f64(out)
+    finite_f64(out)
 }
 
 /// Arithmetic `left op right`; `+` also joins two texts.
@@ -1896,9 +1917,24 @@ mod tests {
     }
 
     #[test]
-    fn power_large_float32_errors() {
+    fn a_root_has_all_the_digits_of_a_float() {
+        let root = eval_sqrt_expr(Value::Int64(2)).expect("a root");
+        assert_eq!(root, Value::Float64(std::f64::consts::SQRT_2));
+        let power = eval_power_expr(Value::Int64(10), Value::Int64(100)).expect("a power");
+        assert_eq!(power, Value::Float64(1e100));
+        let log = eval_log_expr(Value::Int64(2), Value::Int64(1 << 40)).expect("a logarithm");
+        assert_eq!(log, Value::Float64(40.0));
+        assert_eq!(eval_sqrt_expr(Value::Null), Ok(Value::Null));
+        let refused = eval_sqrt_expr(Value::Bool(true));
+        assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
+        let refused = eval_ln_expr(Value::Int64(0));
+        assert_eq!(refused, Err(ExprEvaluationError::NonFiniteNumeric));
+    }
+
+    #[test]
+    fn a_power_beyond_every_float_errors() {
         let err =
-            eval_power_expr(Value::Float64(1e20), Value::Float64(2.0)).expect_err("large power");
+            eval_power_expr(Value::Float64(1e200), Value::Float64(2.0)).expect_err("large power");
         assert_eq!(err, ExprEvaluationError::NonFiniteNumeric);
     }
 

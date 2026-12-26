@@ -2,7 +2,7 @@
 
 use crate::ast::*;
 use crate::json::{JsonFunction, JsonResult};
-use crate::postgres::{CatalogFunction, PostgresFunction, PostgresResult};
+use crate::postgres::{CatalogFunction, PostgresFunction, PostgresResult, TimeField};
 use crate::token::Span;
 
 use super::env::{TypeEnv, WarningKind};
@@ -663,6 +663,54 @@ fn infer_quotient(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     infer_binary_op(env, BinaryOp::Div, left, right)
 }
 
+/// The type of the first of `args` with as many digits after the point as the second says: one
+/// that is no decimal is a float where there is no second.
+fn infer_rounded(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
+    let number = args.first().map(|number| infer_expr(env, number));
+    let float = || {
+        Type::Scalar(ValueType::Float64 {
+            keyword: Keyword::new("FLOAT64"),
+        })
+    };
+    match (args.get(1).map(|places| &places.kind), number) {
+        (Some(ExprKind::Literal(crate::Value::Int64(places))), _) => {
+            Type::Scalar(decimal_vt(Some(u64::try_from(*places).unwrap_or(0))))
+        }
+        (Some(_), _) => Type::Scalar(decimal_vt(None)),
+        (None, Some(number)) => match strip_nonnull(number) {
+            Type::Scalar(number) if is_decimal_vt(&number) => Type::Scalar(decimal_vt(Some(0))),
+            Type::Scalar(number) if is_numeric_vt(&number) => float(),
+            _ => Type::Unknown,
+        },
+        (None, None) => Type::Unknown,
+    }
+}
+
+/// The type of when a field of the second of `args` began: its own, but that a date is a moment
+/// with a zone.
+fn infer_beginning(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
+    let when = args.get(1).map(|when| strip_nonnull(infer_expr(env, when)));
+    match when {
+        Some(Type::Scalar(ValueType::Date)) => Type::Scalar(ValueType::ZonedDateTime {
+            keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+        }),
+        Some(when) => when,
+        None => Type::Unknown,
+    }
+}
+
+/// How many digits after the point the field has that the first of `args` names, of the second.
+fn digits_of_field(env: &TypeEnv<'_>, args: &[Expr]) -> Option<u64> {
+    let ExprKind::Literal(crate::Value::Text(field)) = &args.first()?.kind else {
+        return None;
+    };
+    let when = args.get(1).map(|when| strip_nonnull(infer_expr(env, when)));
+    if when == Some(Type::Scalar(ValueType::Date)) {
+        return Some(0);
+    }
+    TimeField::named(field).map(|field| u64::from(field.digits()))
+}
+
 /// The type of what a function of PostgreSQL gives of `args`.
 fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     let integer = || {
@@ -689,6 +737,17 @@ fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &[Expr]) -> 
         PostgresResult::Integer => integer(),
         PostgresResult::Integers => Type::TypedList(Box::new(integer())),
         PostgresResult::Any => Type::Unknown,
+        PostgresResult::Texts => Type::TypedList(Box::new(Type::Scalar(ValueType::String {
+            min_length: None,
+            max_length: None,
+        }))),
+        PostgresResult::Float => Type::Scalar(ValueType::Float64 {
+            keyword: Keyword::new("FLOAT64"),
+        }),
+        PostgresResult::Rounded => infer_rounded(env, args),
+        PostgresResult::Common => make_union(args.iter().map(|arg| infer_expr(env, arg)).collect()),
+        PostgresResult::Beginning => infer_beginning(env, args),
+        PostgresResult::Field => Type::Scalar(decimal_vt(digits_of_field(env, args))),
         PostgresResult::Quotient => infer_quotient(env, args),
         PostgresResult::Object => object(),
         PostgresResult::Objects => Type::TypedList(Box::new(object())),

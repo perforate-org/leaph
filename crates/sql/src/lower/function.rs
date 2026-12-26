@@ -119,14 +119,41 @@ impl Scope<'_> {
     fn values(self, function: &sql::Function, at: Location) -> Result<Vec<Expr>, SqlError> {
         let makes_text = matches!(
             Called::named(&function.name),
-            Some(Called::Gathering(_) | Called::Scalar(Scalar::Json(_)))
+            Some(
+                Called::Gathering(_)
+                    | Called::Scalar(
+                        Scalar::Json(_)
+                            | Scalar::Postgres(
+                                PostgresFunction::Concat | PostgresFunction::ConcatBetween
+                            )
+                    )
+            )
         );
+        let common = self.common(function);
         let values = function.args.iter().map(|argument| match argument {
             sql::Argument::Star => Err(SqlError::unsupported(Construct::Function, at)),
             sql::Argument::Value(value) if makes_text => self.named(value),
-            sql::Argument::Value(value) => self.expr(value),
+            sql::Argument::Value(value) => {
+                let value = self.expr(value)?;
+                Ok(match &common {
+                    Some(common) => literal::beside(value, common),
+                    None => value,
+                })
+            }
         });
         values.collect()
+    }
+
+    /// The type of the arguments of a function that gives one of them, which a quoted literal
+    /// among them is of too.
+    fn common(self, function: &sql::Function) -> Option<ValueType> {
+        if !gives_one(&function.name) {
+            return None;
+        }
+        function.args.iter().find_map(|argument| match argument {
+            sql::Argument::Value(value) => self.type_of(value),
+            sql::Argument::Star => None,
+        })
     }
 
     /// The same where there are to be `N`.
@@ -219,6 +246,17 @@ fn is_simple(function: &sql::Function) -> bool {
     function.filter.is_none()
         && function.order_by.is_empty()
         && matches!(function.duplicates, sql::Duplicates::All)
+}
+
+/// Whether the function called `name` gives one of its arguments.
+pub(super) fn gives_one(name: &str) -> bool {
+    matches!(
+        Called::named(name),
+        Some(Called::Scalar(
+            Scalar::Coalesce
+                | Scalar::Postgres(PostgresFunction::Greatest | PostgresFunction::Least)
+        ))
+    )
 }
 
 /// The place before `place`.
@@ -315,6 +353,8 @@ enum Scalar {
     Coalesce,
     /// `nullif(value, value)`
     NullIf,
+    /// `btrim(text [, letters])` and its like.
+    Trimmed(StringFoldKind),
     /// What the session or the clock says.
     Said(fn() -> ExprKind),
     /// A function of one value.
@@ -371,11 +411,9 @@ impl Called {
                 Self::Scalar(Scalar::Unary(char_length))
             }
             "octet_length" => Self::Scalar(Scalar::Unary(byte_length)),
-            "btrim" | "trim" => {
-                Self::Scalar(Scalar::Unary(|text| trimmed(text, StringFoldKind::BTrim)))
-            }
-            "ltrim" => Self::Scalar(Scalar::Unary(|text| trimmed(text, StringFoldKind::LTrim))),
-            "rtrim" => Self::Scalar(Scalar::Unary(|text| trimmed(text, StringFoldKind::RTrim))),
+            "btrim" => Self::Scalar(Scalar::Trimmed(StringFoldKind::BTrim)),
+            "ltrim" => Self::Scalar(Scalar::Trimmed(StringFoldKind::LTrim)),
+            "rtrim" => Self::Scalar(Scalar::Trimmed(StringFoldKind::RTrim)),
             "abs" => Self::Scalar(Scalar::Unary(ExprKind::Abs)),
             "ceil" | "ceiling" => Self::Scalar(Scalar::Unary(ExprKind::Ceil)),
             "floor" => Self::Scalar(Scalar::Unary(ExprKind::Floor)),
@@ -399,7 +437,7 @@ impl Called {
         if let Some(function) = JsonFunction::named(name) {
             return Some(Self::Scalar(Scalar::Json(function)));
         }
-        if let Some(function) = PostgresFunction::named(name) {
+        if let Some(function) = PostgresFunction::in_sql(name) {
             return Some(if function.result() == PostgresResult::Integers {
                 Self::Several(Several::Made(function))
             } else {
@@ -423,9 +461,16 @@ impl Scalar {
             Self::Said(say) => values.is_empty().then(say),
             Self::Coalesce => None,
             Self::Json(function) => Some(json(function, values)),
-            Self::Postgres(function) => Some(call(function.name(), values)),
+            Self::Postgres(function) => function
+                .takes(values.len())
+                .then(|| call(function.name(), values)),
             Self::Catalog(function) => Some(call(function.name(), values)),
-            Self::Upper | Self::Lower | Self::NullIf | Self::Unary(_) | Self::Binary(_) => {
+            Self::Upper
+            | Self::Lower
+            | Self::NullIf
+            | Self::Trimmed(_)
+            | Self::Unary(_)
+            | Self::Binary(_) => {
                 let mut values = values.into_iter();
                 let first = Box::new(values.next()?);
                 let second = values.next();
@@ -435,6 +480,11 @@ impl Scalar {
                     (Self::NullIf, Some(second), None) => {
                         Some(ExprKind::NullIf(first, Box::new(second)))
                     }
+                    (Self::Trimmed(kind), chars, None) => Some(ExprKind::FoldString {
+                        kind,
+                        expr: first,
+                        chars: chars.map(Box::new),
+                    }),
                     (Self::Unary(make), None, None) => Some(make(first)),
                     (Self::Binary(make), Some(second), None) => Some(make(first, Box::new(second))),
                     _ => None,
@@ -481,15 +531,6 @@ fn byte_length(text: Box<Expr>) -> ExprKind {
     }
 }
 
-/// `text` without the spaces that it has at the ends which `kind` tells.
-const fn trimmed(text: Box<Expr>, kind: StringFoldKind) -> ExprKind {
-    ExprKind::FoldString {
-        kind,
-        expr: text,
-        chars: None,
-    }
-}
-
 /// The function called `name` of `arguments`.
 pub(super) fn call(name: &str, arguments: Vec<Expr>) -> ExprKind {
     ExprKind::FunctionCall {
@@ -525,6 +566,12 @@ fn given(result: PostgresResult) -> Option<ValueType> {
         PostgresResult::Integers
         | PostgresResult::Element
         | PostgresResult::Quotient
+        | PostgresResult::Texts
+        | PostgresResult::Float
+        | PostgresResult::Rounded
+        | PostgresResult::Common
+        | PostgresResult::Beginning
+        | PostgresResult::Field
         | PostgresResult::Any => return None,
     };
     Some(column.value_type())
