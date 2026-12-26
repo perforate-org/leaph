@@ -11,6 +11,7 @@ use crate::error::{Misrecursion, SqlError};
 use crate::syntax::ast as sql;
 
 /// The recursive queries that a query is a part of the step of, the innermost first.
+#[derive(Clone, Copy)]
 pub(super) enum Around<'a> {
     /// There is none.
     Nothing,

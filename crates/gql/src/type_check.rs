@@ -517,6 +517,8 @@ fn set_op_types_compatible(a: &Type, b: &Type) -> bool {
         return true;
     }
     match (a, b) {
+        // Null is of every type.
+        (Type::Scalar(ValueType::Null), _) | (_, Type::Scalar(ValueType::Null)) => true,
         (Type::Scalar(va), Type::Scalar(vb)) => {
             std::mem::discriminant(va) == std::mem::discriminant(vb)
                 || (is_numeric_vt(va) && is_numeric_vt(vb))
@@ -524,7 +526,7 @@ fn set_op_types_compatible(a: &Type, b: &Type) -> bool {
         (Type::Node(_), Type::Node(_))
         | (Type::Edge(_), Type::Edge(_))
         | (Type::Path(_), Type::Path(_)) => true,
-        (Type::TypedList(_), Type::TypedList(_)) => true,
+        (Type::TypedList(_), Type::TypedList(_)) | (Type::Record(_), Type::Record(_)) => true,
         _ => false,
     }
 }

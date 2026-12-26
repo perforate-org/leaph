@@ -272,7 +272,7 @@ pub(crate) struct FromItem {
 /// One joined table.
 #[derive(Debug)]
 pub(crate) struct Join {
-    /// Inner or left.
+    /// Whose rows it keeps that join none.
     pub(crate) kind: JoinKind,
     /// The table.
     pub(crate) table: TableRef,
@@ -289,6 +289,8 @@ pub(crate) enum JoinCondition {
     On(Expr),
     /// `USING (column, …)`: those with the same value in each, which are one column then.
     Using(Vec<Name>),
+    /// `NATURAL`: as `USING` with every column that both have.
+    Natural,
 }
 
 /// How a table joins.
@@ -298,6 +300,10 @@ pub(crate) enum JoinKind {
     Inner,
     /// `LEFT [OUTER] JOIN`.
     Left,
+    /// `RIGHT [OUTER] JOIN`.
+    Right,
+    /// `FULL [OUTER] JOIN`.
+    Full,
 }
 
 /// A table in `FROM`, or the table a change is aimed at.
@@ -332,6 +338,8 @@ pub(crate) enum TableSource {
         /// What the first of its columns are called, when it says so.
         columns: Vec<Name>,
     },
+    /// `( table JOIN table … )`.
+    Joined(Box<FromItem>),
 }
 
 /// What the rows of a derived table may read.

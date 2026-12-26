@@ -9,6 +9,7 @@ use leaph_gql::ast::*;
 use crate::pushdown::collect_variables_ref;
 
 /// All `Variable` names appearing in `query` (parts, result, prefix bindings, nested composite in bindings).
+#[must_use]
 pub fn linear_query_referenced_variables(query: &LinearQueryStatement) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     linear_query_referenced_variables_into(query, &mut out);

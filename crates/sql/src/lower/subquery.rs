@@ -29,11 +29,12 @@ use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 
 use super::expr::{Scope, compare};
+use super::from::{Extra, From};
 use super::function::{call, gives_rows, is_aggregate};
 use super::recursive::Around;
 use super::table::{Naming, Presence};
 use super::tally::Tally;
-use super::{Called, Extra, From, Nest, derived, linear, query_in, return_item, returning_items};
+use super::{Called, Nest, derived, linear, query_in, return_item, returning_items};
 use crate::error::{Construct, Location, Misrecursion, SqlError};
 use crate::syntax::ast as sql;
 
@@ -50,9 +51,6 @@ pub(crate) struct Subqueries<'a> {
     arrays: Option<RefCell<Vec<Expr>>>,
     /// The number of those rows, once there are any.
     rows: Cell<Option<usize>>,
-    /// The tables that are bound where the calls are made, if not all are that an expression
-    /// reads.
-    within: Option<Scope<'a>>,
     /// The recursive queries they are a part of.
     around: Around<'a>,
 }
@@ -86,7 +84,6 @@ impl<'a> Subqueries<'a> {
             calls: RefCell::new(Vec::new()),
             arrays: None,
             rows: Cell::new(None),
-            within: None,
         }
     }
 
@@ -98,17 +95,15 @@ impl<'a> Subqueries<'a> {
         }
     }
 
-    /// The same for a condition on a table that is bound after the calls, which can read those
-    /// `before` it only.
-    pub(crate) fn joining<'n>(&'n self, before: Scope<'n>) -> Subqueries<'n> {
-        Subqueries {
+    /// None, for the calls of a condition that come before those of the others.
+    pub(super) const fn apart(&self) -> Self {
+        Self {
             schema: self.schema,
             tally: self.tally,
+            around: self.around,
             calls: RefCell::new(Vec::new()),
             arrays: None,
             rows: Cell::new(None),
-            within: Some(before),
-            around: Around::Past(Misrecursion::Subquery, &self.around),
         }
     }
 
@@ -170,10 +165,6 @@ impl<'a> Subqueries<'a> {
         negation: sql::Negation,
         outer: Scope<'_>,
     ) -> Result<ExprKind, SqlError> {
-        if self.within.is_some() {
-            // The value may be one of a table that the call comes before.
-            return Err(SqlError::unsupported(Construct::Subquery, query.at));
-        }
         let n = self.tally.take();
         let (parts, item) = self.filtered(query, outer, n, Reads::Item)?;
         let item = item.ok_or_else(|| SqlError::unsupported(Construct::Subquery, query.at))?;
@@ -348,7 +339,7 @@ impl<'a> Subqueries<'a> {
                 (None, Some(Extra { reads, condition }))
             }
         };
-        let parts = from.into_parts(query, nest, Vec::new(), extra)?;
+        let parts = from.into_parts(nest, Vec::new(), extra)?;
         Ok((parts, item))
     }
 
@@ -385,7 +376,7 @@ impl<'a> Subqueries<'a> {
         Nest {
             schema: self.schema,
             tally: self.tally,
-            outer: Some(self.within.as_ref().unwrap_or(outer)),
+            outer: Some(outer),
             naming: Naming::Fresh(n),
             around: &self.around,
         }
@@ -429,7 +420,7 @@ fn is_plain(query: &sql::Query) -> bool {
 }
 
 /// `count(*)`, or `count(expr)`.
-fn count(expr: Option<Expr>) -> Expr {
+pub(super) fn count(expr: Option<Expr>) -> Expr {
     Expr::new(ExprKind::Aggregate {
         func: if expr.is_some() {
             AggregateFunc::Count
@@ -459,7 +450,7 @@ fn when(condition: Expr, result: Expr) -> WhenClause {
 }
 
 /// The literal `value`.
-fn literal(value: Value) -> Expr {
+pub(super) fn literal(value: Value) -> Expr {
     Expr::new(ExprKind::Literal(value))
 }
 

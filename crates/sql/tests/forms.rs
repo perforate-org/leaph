@@ -48,15 +48,19 @@ impl PropertySchema for People {
     }
 }
 
-/// What `plan` does, but for where in a text its parts stand.
+/// What `plan` does, but for where in a text its parts stand and for the maps of names, which are
+/// in no order.
 fn said(plan: &PhysicalPlan) -> String {
-    let said = format!("{:?}", plan.ops());
-    let mut parts = said.split("Span { start: ");
-    let mut told = parts.next().unwrap().to_owned();
-    for part in parts {
-        told.push_str(part.split_once(" }").unwrap().1);
+    let mut said = format!("{:?}", plan.ops());
+    for begins in ["Span { start: ", "index: {"] {
+        let mut parts = said.split(begins);
+        let mut told = parts.next().unwrap().to_owned();
+        for part in parts {
+            told.push_str(part.split_once('}').unwrap().1);
+        }
+        said = told;
     }
-    told
+    said
 }
 
 /// The statement that `sql` is, and whose tables it reads.
@@ -507,9 +511,23 @@ fn a_join_reads_a_subquery() {
          RETURN max(__t0_c.age) AS __q0 } \
          OPTIONAL MATCH (b:person) WHERE b.age = __q0 RETURN a.name AS name",
     );
-    let sql = "SELECT 1 FROM person a LEFT JOIN person b \
-               ON a.age = (SELECT max(age) FROM person WHERE name = b.name)";
-    assert!(matches!(refused(sql), SqlError::NoTable { .. }));
+    // One that reads the row to be added is asked of each that may be.
+    same(
+        "SELECT a.name, b.age FROM person a LEFT JOIN person b \
+         ON a.age = (SELECT max(c.age) FROM person c WHERE c.name = b.name)",
+        "MATCH (a:person) OPTIONAL CALL { MATCH (b:person) \
+         OPTIONAL CALL { MATCH (__t0_c:person) WHERE __t0_c.name = b.name \
+         RETURN max(__t0_c.age) AS __q0 } FILTER WHERE a.age = __q0 RETURN b AS b } \
+         RETURN a.name AS name, b.age AS age",
+    );
+    same(
+        "SELECT a.name, b.age FROM person a LEFT JOIN person b \
+         ON b.age IN (SELECT c.age FROM person c WHERE c.name = a.name)",
+        "MATCH (a:person) OPTIONAL CALL { MATCH (b:person) \
+         CALL { MATCH (__t0_c:person) WHERE __t0_c.name = a.name AND __t0_c.age = b.age \
+         LIMIT 1 RETURN count(*) AS __q0 } FILTER WHERE __q0 > 0 RETURN b AS b } \
+         RETURN a.name AS name, b.age AS age",
+    );
 }
 
 #[test]

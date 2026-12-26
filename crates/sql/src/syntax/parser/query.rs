@@ -621,35 +621,32 @@ impl Parser<'_> {
 
     /// A `FROM` item and the tables joined to it.
     fn joined_tables(&mut self) -> Result<FromItem, SqlError> {
+        let before = self.size.tables;
         let first = self.table_ref()?;
         let mut joins = Vec::new();
+        let mut depth = self.depth;
         loop {
             let at = self.at();
-            let kind = if self.eat("cross") {
+            if self.eat("cross") {
                 self.expect("join")?;
-                let table = self.table_ref()?;
                 joins.push(Join {
                     kind: JoinKind::Inner,
-                    table,
+                    table: self.table_ref()?,
                     condition: JoinCondition::All,
                 });
                 continue;
-            } else if self.is_any(&["natural", "right", "full"]) {
-                return Err(self.unsupported(Construct::Join));
-            } else if self.eat("left") {
-                self.eat("outer");
-                self.expect("join")?;
-                JoinKind::Left
-            } else if self.eat("inner") {
-                self.expect("join")?;
-                JoinKind::Inner
-            } else if self.eat("join") {
-                JoinKind::Inner
-            } else {
+            }
+            let is_natural = self.eat("natural");
+            let Some(kind) = self.join_kind()? else {
+                if is_natural {
+                    self.expect("join")?;
+                }
                 return Ok(FromItem { first, joins });
             };
             let table = self.table_ref()?;
-            let condition = if self.eat("on") {
+            let condition = if is_natural {
+                JoinCondition::Natural
+            } else if self.eat("on") {
                 JoinCondition::On(self.expr()?)
             } else if self.eat("using") {
                 JoinCondition::Using(self.column_names()?)
@@ -658,11 +655,23 @@ impl Parser<'_> {
             };
             let is_said = match &condition {
                 JoinCondition::All => matches!(kind, JoinKind::Inner),
-                JoinCondition::On(_) => true,
+                JoinCondition::On(_) | JoinCondition::Natural => true,
                 JoinCondition::Using(columns) => !columns.is_empty(),
             };
             if !is_said {
                 return Err(SqlError::unsupported(Construct::Join, at));
+            }
+            // What is on the left is within what the join is then.
+            if matches!(kind, JoinKind::Right | JoinKind::Full) {
+                depth = depth.saturating_add(1);
+                self.size.reach(depth);
+            }
+            if depth > Self::MAX_DEPTH {
+                return Err(SqlError::TooDeep { at });
+            }
+            // Either side is read again for the rows that only the right has.
+            if matches!(kind, JoinKind::Full) {
+                self.count_tables(self.size.tables.saturating_sub(before), at)?;
             }
             joins.push(Join {
                 kind,
@@ -672,8 +681,29 @@ impl Parser<'_> {
         }
     }
 
+    /// `[INNER | {LEFT | RIGHT | FULL} [OUTER]] JOIN`, if one is next.
+    fn join_kind(&mut self) -> Result<Option<JoinKind>, SqlError> {
+        let outer = [
+            ("left", JoinKind::Left),
+            ("right", JoinKind::Right),
+            ("full", JoinKind::Full),
+        ];
+        for (word, kind) in outer {
+            if self.eat(word) {
+                self.eat("outer");
+                self.expect("join")?;
+                return Ok(Some(kind));
+            }
+        }
+        if self.eat("inner") {
+            self.expect("join")?;
+            return Ok(Some(JoinKind::Inner));
+        }
+        Ok(self.eat("join").then_some(JoinKind::Inner))
+    }
+
     /// A table: `[schema.]label [[AS] alias]`, `GRAPH_TABLE ( … ) [[AS] alias]`,
-    /// `[LATERAL] ( query ) [[AS] alias [(column, …)]]` or
+    /// `[LATERAL] ( query ) [[AS] alias [(column, …)]]`, `( table JOIN table … )` or
     /// `[LATERAL] function(…) [WITH ORDINALITY] [[AS] alias [(column, …)]]`.
     pub(super) fn table_ref(&mut self) -> Result<TableRef, SqlError> {
         let at = self.at();
@@ -687,7 +717,10 @@ impl Parser<'_> {
         if self.is_symbol(Symbol::Open) {
             self.bump();
             if !self.at_query() {
-                return Err(SqlError::unsupported(Construct::TableFactor, at));
+                if is_lateral || self.is_word(0, "table") {
+                    return Err(SqlError::unsupported(Construct::TableFactor, at));
+                }
+                return self.table_of_joined(at);
             }
             let rows = DerivedRows::Query(Arc::from(self.deeper(Self::subquery)?));
             let reach = if is_lateral {
@@ -745,6 +778,21 @@ impl Parser<'_> {
         }
         let source = TableSource::Named { graph, label };
         Ok(TableRef { at, source, alias })
+    }
+
+    /// `table JOIN table … )`, the tables within parentheses that begin `at`.
+    fn table_of_joined(&mut self, at: Location) -> Result<TableRef, SqlError> {
+        let joined = self.deeper(Self::joined_tables)?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        let is_within = matches!(joined.first.source, TableSource::Joined(_));
+        if joined.joins.is_empty() && !is_within || self.alias()?.is_some() {
+            return Err(SqlError::unsupported(Construct::TableFactor, at));
+        }
+        Ok(TableRef {
+            at,
+            source: TableSource::Joined(Box::new(joined)),
+            alias: None,
+        })
     }
 
     /// `(argument, …) [WITH ORDINALITY]` after the name of a function in `FROM`. Several arguments

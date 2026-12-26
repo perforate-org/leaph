@@ -1,12 +1,14 @@
 //! The table a `SELECT` reads: one vertex or edge label seen as a table, or one `GRAPH_TABLE`.
 
+use std::ops::Range;
+
 use leaph_gql::Value;
 use leaph_gql::ast::{
     CmpOp, EdgePattern, Expr, ExprKind, GraphPattern, GraphTable, InsertEdgePattern, InsertElement,
     InsertNodePattern, InsertPathPattern, InsertStatement, IsOrColon, LetBinding, LetStatement,
     MatchStatement, NodePattern, ObjectName, PathFactor, PathPattern, PathPatternExpr, PathPrimary,
     PathTerm, PropertySetting, SearchStatement, SetItem, SetStatement, SimpleQueryStatement,
-    ValueType,
+    ValueType, WhenClause,
 };
 #[cfg(feature = "cypher")]
 use leaph_gql::ast::{InsertConflict, MergeBy, MergeStatement};
@@ -21,11 +23,12 @@ use super::returning::{self, Added, Rows};
 use super::shown::{Look, Shown};
 use super::system;
 use crate::catalog::{OWN_SCHEMA, SystemTable};
-use crate::error::{Construct, SqlError};
+use crate::error::{Construct, Location, SqlError};
 use crate::literal;
 use crate::syntax::ast as sql;
 
 /// A `FROM` item: a vertex label, an edge label or a graph table, read by one name.
+#[derive(Clone)]
 pub(crate) struct Table {
     /// The name the query reads it by: its alias, or else the label (`graph_table` for an
     /// unaliased graph table).
@@ -36,12 +39,75 @@ pub(crate) struct Table {
     source: Source,
     /// The table of the system that it is, if it is one.
     system: Option<&'static SystemTable>,
-    /// The columns that `USING` has made one with those of a table before.
-    merged: Vec<String>,
+    /// The columns that `USING` has made one with those of other tables.
+    merged: Vec<Same>,
     /// Whether a join may have found no row of it.
     presence: Presence,
     /// How many tables the statement writes before it.
     place: usize,
+}
+
+/// That `USING` has made a column of a table one with that of another.
+#[derive(Clone)]
+pub(crate) struct Same {
+    /// What it is called.
+    pub(crate) name: String,
+    /// The place of the other table.
+    pub(crate) other: usize,
+    /// The places of the tables that the join puts together.
+    pub(crate) within: Range<usize>,
+    /// Which one of the columns that the join makes one it is.
+    pub(crate) nth: usize,
+    /// What reads it where no table is named: the other table does, if nothing.
+    pub(crate) read: Option<Unnamed>,
+}
+
+impl Same {
+    /// Whether it holds among `tables`.
+    fn is_among(&self, tables: &[Table]) -> bool {
+        tables.iter().any(|table| table.place == self.other)
+    }
+}
+
+/// What reads a column where no table is named.
+#[derive(Clone)]
+pub(crate) enum Unnamed {
+    /// The table of this name, by this column.
+    Of(String, sql::Name),
+    /// The first, or the second where that is null.
+    Either(Box<Self>, Box<Self>),
+}
+
+impl Unnamed {
+    /// It, or `other` where it is null.
+    pub(crate) fn or(self, other: Self) -> Self {
+        Self::Either(Box::new(self), Box::new(other))
+    }
+
+    /// What it means in SQL.
+    pub(crate) fn expr(&self) -> sql::Expr {
+        let of = |kind| sql::Expr {
+            kind,
+            at: Location::START,
+        };
+        of(match self {
+            Self::Of(table, column) => sql::ExprKind::Column {
+                table: Some(sql::Qualifier {
+                    schema: None,
+                    table: table.clone(),
+                }),
+                column: column.clone(),
+            },
+            Self::Either(first, second) => {
+                let found = sql::ExprKind::IsNull(Box::new(first.expr()), sql::Negation::Negated);
+                sql::ExprKind::Case {
+                    operand: None,
+                    whens: vec![(of(found), first.expr())],
+                    otherwise: Some(Box::new(second.expr())),
+                }
+            }
+        })
+    }
 }
 
 /// A column of a table.
@@ -83,7 +149,17 @@ pub(crate) enum Presence {
     Optional,
 }
 
+/// From where the columns of a table are read.
+#[derive(Clone, Copy)]
+pub(crate) enum Sight {
+    /// The condition that joins it.
+    Joining,
+    /// Anywhere else.
+    Joined,
+}
+
 /// Where a table's rows come from.
+#[derive(Clone)]
 enum Source {
     /// One row per vertex with the label.
     Label {
@@ -177,6 +253,7 @@ impl Key {
 }
 
 /// The vertex an edge table binds one of its endpoints to.
+#[derive(Clone)]
 enum End {
     /// A variable of its own, named by [`endpoint`], which nothing else reads.
     Own,
@@ -324,12 +401,14 @@ pub(crate) struct EdgeRow {
 }
 
 /// A property that the schema declares: a column of its label.
+#[derive(Clone)]
 struct Property {
     name: String,
     value_type: ValueType,
 }
 
 /// The columns of a label, as the schema knows them.
+#[derive(Clone)]
 enum Columns {
     /// The schema declares these properties, in its order.
     Declared(Vec<Property>),
@@ -530,7 +609,7 @@ impl Table {
                     source: graph_source(table)?,
                 })
             }
-            sql::TableSource::Derived { .. } => {
+            sql::TableSource::Derived { .. } | sql::TableSource::Joined(_) => {
                 Err(SqlError::unsupported(Construct::TableFactor, relation.at))
             }
             sql::TableSource::Named { graph, label } => {
@@ -994,7 +1073,7 @@ impl Table {
     }
 
     /// The value of an implicit column: the `ELEMENT_ID` of the element it reads, or its key.
-    fn implicit_value(&self, named: Named) -> Expr {
+    fn implicit_value(&self, named: Named, sight: Sight) -> Expr {
         let (element, key) = match (named.column, &self.source) {
             (
                 Implicit::Src,
@@ -1017,14 +1096,20 @@ impl Table {
             ),
             _ => (self.variable.clone(), None),
         };
+        let is_own = element == self.variable || element == endpoint(&self.variable, named.column);
         let vertex = Box::new(Expr::new(ExprKind::Variable(element)));
-        Expr::new(match key.filter(|_| named.by == By::Key) {
+        let value = Expr::new(match key.filter(|_| named.by == By::Key) {
             Some(key) => ExprKind::PropertyAccess {
                 expr: vertex,
                 property: key.column.clone(),
             },
             None => ExprKind::ElementId(vertex),
-        })
+        });
+        match sight {
+            // The vertex of another table is there also where the edge is not.
+            Sight::Joined if !is_own => self.where_found(value),
+            Sight::Joined | Sight::Joining => value,
+        }
     }
 
     /// The vertex this table's row binds to `variable`, if any: a declared vertex table's own
@@ -1173,15 +1258,94 @@ impl Table {
             }
     }
 
-    /// Makes `column` one with that of a table before, which reads it from then on wherever no
-    /// table is named.
-    pub(crate) fn merge(&mut self, column: &sql::Name) {
-        self.merged.push(column.folded.clone());
+    /// Notices that a column is the `same` as that of another table.
+    pub(crate) fn merge(&mut self, same: Same) {
+        self.merged.push(same);
     }
 
-    /// The columns that are one with those of a table before.
-    pub(crate) fn merged(&self) -> &[String] {
-        &self.merged
+    /// The columns that are one with those of another of `tables`.
+    pub(crate) fn merged(&self, tables: &[Self]) -> impl Iterator<Item = &Same> {
+        self.merged.iter().filter(|same| same.is_among(tables))
+    }
+
+    /// Whether another of `tables` reads `column` where no table is named.
+    pub(crate) fn hides(&self, column: &sql::Name, tables: &[Self]) -> bool {
+        let mut merged = self.merged(tables);
+        merged.any(|same| same.read.is_none() && column.names(&same.name))
+    }
+
+    /// What reads `column` where no table is named, if this table does not alone.
+    pub(crate) fn either(&self, column: &sql::Name, tables: &[Self]) -> Option<&Unnamed> {
+        let merged = self.merged(tables);
+        let read = merged.filter(|same| column.names(&same.name));
+        read.filter_map(|same| same.read.as_ref()).last()
+    }
+
+    /// The variables that its rows are bound to, each with what reads it where they are bound.
+    pub(crate) fn binding(&self) -> Vec<(Expr, String)> {
+        let of = |name: String| (super::variable(name.clone()), name);
+        match &self.source {
+            Source::Label { .. } => vec![of(self.variable.clone())],
+            Source::Edge { src, dst, .. } => {
+                let ends = [(Implicit::Src, src), (Implicit::Dst, dst)];
+                let ends = ends.map(|(end, bound)| {
+                    let read = end_variable(&self.variable, end, bound);
+                    (super::variable(read), endpoint(&self.variable, end))
+                });
+                [of(self.variable.clone())]
+                    .into_iter()
+                    .chain(ends)
+                    .collect()
+            }
+            Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
+                let found = self
+                    .found()
+                    .unwrap_or_else(|| Expr::new(ExprKind::Literal(Value::Bool(true))));
+                let read = read_by(columns).into_iter().map(of);
+                read.chain([(found, self.variable.clone())]).collect()
+            }
+        }
+    }
+
+    /// The statement that makes its rows, if one does.
+    pub(crate) fn statement(&self) -> Option<&SimpleQueryStatement> {
+        match &self.source {
+            Source::Derived { rows, .. } => rows.as_deref(),
+            Source::Label { .. } | Source::Edge { .. } | Source::Graph { .. } => None,
+        }
+    }
+
+    /// The endpoints that are bound to the vertices of other tables, each with the variable that
+    /// was its own.
+    pub(crate) fn joined_ends(&self) -> Vec<(Expr, String)> {
+        let Source::Edge { src, dst, .. } = &self.source else {
+            return Vec::new();
+        };
+        let ends = [(Implicit::Src, src), (Implicit::Dst, dst)].into_iter();
+        let ends = ends.filter_map(|(end, bound)| match bound {
+            End::Own => None,
+            End::Joined { variable, .. } => Some((
+                self.where_found(super::variable(variable.clone())),
+                endpoint(&self.variable, end),
+            )),
+        });
+        ends.collect()
+    }
+
+    /// `value`, or null where a join has found no row of it.
+    fn where_found(&self, value: Expr) -> Expr {
+        let Some(found) = self.found() else {
+            return value;
+        };
+        let whens = vec![WhenClause {
+            span: Span::DUMMY,
+            condition: Expr::new(ExprKind::IsNotNull(Box::new(found))),
+            result: value,
+        }];
+        Expr::new(ExprKind::CaseSearched {
+            when_clauses: whens,
+            else_clause: None,
+        })
     }
 
     /// Whether this table can have a column named `column`: a label whose schema declares
@@ -1198,9 +1362,16 @@ impl Table {
     /// the key of an endpoint. Its other columns are
     /// properties: one the schema declares by that name in any case, or, when the schema
     /// declares none, the property named as written.
-    pub(crate) fn column(&self, column: &sql::Name) -> Result<(Expr, String), SqlError> {
+    pub(crate) fn column(
+        &self,
+        column: &sql::Name,
+        sight: Sight,
+    ) -> Result<(Expr, String), SqlError> {
         if let Some(implicit) = self.implicit_named(column) {
-            return Ok((self.implicit_value(implicit), implicit.name.to_owned()));
+            return Ok((
+                self.implicit_value(implicit, sight),
+                implicit.name.to_owned(),
+            ));
         }
         let property = self.property(column)?;
         if let Source::Graph { columns, .. } | Source::Derived { columns, .. } = &self.source {
@@ -1328,7 +1499,7 @@ impl Table {
         let ends = self.plain().filter(|column| *column != Implicit::Id);
         let ends = ends.map(Named::plain).map(|named| Column {
             name: named.name.to_owned(),
-            read: self.implicit_value(named),
+            read: self.implicit_value(named, Sight::Joined),
             look: Look::PLAIN,
         });
         match &self.source {
@@ -1423,6 +1594,19 @@ impl Table {
     }
 }
 
+/// The variables that `columns` read, each once.
+fn read_by(columns: &[Column]) -> Vec<String> {
+    let mut bound: Vec<String> = Vec::new();
+    for column in columns {
+        for name in collect_expr_variables(&column.read) {
+            if !bound.contains(&name) {
+                bound.push(name);
+            }
+        }
+    }
+    bound
+}
+
 /// The statements that bind the `rows` of a derived table that `filter` accepts. Where they may be
 /// missing, an optional call gives what `columns` read, and as `found` that there is a row.
 fn derived_rows(
@@ -1435,15 +1619,7 @@ fn derived_rows(
     match presence {
         Presence::Required => parts,
         Presence::Optional => {
-            let mut bound: Vec<String> = Vec::new();
-            for column in columns {
-                for name in collect_expr_variables(&column.read) {
-                    if !bound.contains(&name) {
-                        bound.push(name);
-                    }
-                }
-            }
-            let items = bound.into_iter();
+            let items = read_by(columns).into_iter();
             let items = items.map(|name| super::return_item(super::variable(name.clone()), name));
             let is_there = Expr::new(ExprKind::Literal(Value::Bool(true)));
             let items = items.chain([super::return_item(is_there, found)]);
