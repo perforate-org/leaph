@@ -179,6 +179,133 @@ fn functions_give_rows() {
     unsupported("SELECT * FROM nothing(1)", Construct::Function);
 }
 
+#[test]
+fn documents_give_rows() {
+    same(
+        "SELECT e, e.value FROM jsonb_array_elements('[1]') e WHERE value IS NOT NULL",
+        "FOR __d0 IN jsonb_array_elements('[1]') FILTER WHERE __d0 IS NOT NULL \
+         RETURN __d0 AS e, __d0 AS value",
+    );
+    same(
+        "SELECT x FROM jsonb_array_elements_text('[1]') e (x)",
+        "FOR __d0 IN jsonb_array_elements_text('[1]') RETURN __d0 AS x",
+    );
+    same(
+        "SELECT * FROM jsonb_object_keys('{}') k",
+        "FOR __d0 IN jsonb_object_keys('{}') RETURN __d0 AS k",
+    );
+    same(
+        "SELECT * FROM person p, json_each(p.name) WITH ORDINALITY",
+        "MATCH (p:person) FOR __d0 IN jsonb_each(p.name) WITH ORDINALITY __o0 \
+         RETURN p.name AS name, p.age AS age, p.tags AS tags, \
+         __d0.key AS key, __d0.value AS value, __o0 AS ordinality",
+    );
+    same(
+        "SELECT k, value FROM jsonb_each_text('{}') e (k)",
+        "FOR __d0 IN jsonb_each_text('{}') RETURN __d0.key AS k, __d0.value AS value",
+    );
+    same(
+        "SELECT jsonb_array_elements('[1]')",
+        "FOR __d0 IN jsonb_array_elements('[1]') LET __d0_0 = __d0 \
+         RETURN __d0_0 AS jsonb_array_elements",
+    );
+    unsupported("SELECT jsonb_each('{}')", Construct::Function);
+    unsupported("SELECT jsonb_to_record('{}')", Construct::Function);
+    let error = refused("SELECT e.x FROM jsonb_array_elements('[1]') e");
+    assert!(matches!(error, SqlError::UnknownColumn { .. }), "{error:?}");
+}
+
+#[test]
+fn documents_give_records() {
+    for name in ["AS r (a int, \"B\" text)", "r (a int, \"B\" text)"] {
+        same(
+            &format!("SELECT * FROM jsonb_to_recordset('[]') {name}"),
+            "FOR __d0 IN jsonb_to_recordset('[]') \
+             RETURN CAST(jsonb_object_field_text(__d0, 'a') AS INT32) AS a, \
+             CAST(jsonb_object_field_text(__d0, 'B') AS STRING) AS B",
+        );
+    }
+    // A `null` of a document is no value of a column.
+    let sql = "SELECT jsonb_to_record.d FROM jsonb_to_record('{}') AS (d jsonb)";
+    let plan = format!("{:?}", lowered(sql).0);
+    assert!(
+        plan.contains("NullIf") && plan.contains("Literal(Json(null))"),
+        "{plan}"
+    );
+    same(
+        "SELECT l FROM jsonb_to_record('{}') AS (d jsonb, l int[], n numeric(5, 1))",
+        "FOR __d0 IN jsonb_to_record('{}') \
+         RETURN CAST(jsonb_populate_record_field(__d0, 'l') AS LIST<INT32>) AS l",
+    );
+    for sql in [
+        "SELECT 1 FROM jsonb_to_record('{}')",
+        "SELECT 1 FROM jsonb_to_record('{}') r",
+        "SELECT 1 FROM jsonb_to_record('{}') AS r (a regclass)",
+    ] {
+        unsupported(sql, Construct::TableFactor);
+    }
+    assert!(leaph_sql::lower("SELECT 1 FROM jsonb_to_record('{}') r (a)", &People).is_err());
+}
+
+#[test]
+fn a_row_is_a_document() {
+    let whole = "jsonb_build_object('name', p.name, 'age', p.age, 'tags', p.tags)";
+    for row in ["p", "p.*", "(p)"] {
+        same(
+            &format!("SELECT row_to_json({row}) AS row FROM person p"),
+            &format!("MATCH (p:person) RETURN to_jsonb({whole}) AS row"),
+        );
+    }
+    // A column of that name comes first.
+    same(
+        "SELECT to_jsonb(name) AS row FROM person name",
+        "MATCH (name:person) RETURN to_jsonb(name.name) AS row",
+    );
+    same(
+        "SELECT to_jsonb(name.*) AS row FROM person name",
+        &format!(
+            "MATCH (name:person) RETURN to_jsonb({}) AS row",
+            whole.replace("p.", "name.")
+        ),
+    );
+    same(
+        "SELECT count(p) AS n, count(p.*) AS m FROM person p",
+        "MATCH (p:person) RETURN count(true) AS n, count(true) AS m",
+    );
+    same(
+        "SELECT count(DISTINCT p) AS n FROM person p",
+        &format!("MATCH (p:person) RETURN count(DISTINCT {whole}) AS n"),
+    );
+    // A row that a join has not found is null.
+    same(
+        "SELECT to_jsonb(p) AS row FROM person q LEFT JOIN person p ON p.age = q.age",
+        &format!(
+            "MATCH (q:person) OPTIONAL MATCH (p:person) WHERE p.age = q.age \
+             RETURN to_jsonb(CASE WHEN p IS NOT NULL THEN {whole} END) AS row"
+        ),
+    );
+    same(
+        "SELECT count(p) AS n FROM person q LEFT JOIN person p ON p.age = q.age",
+        "MATCH (q:person) OPTIONAL MATCH (p:person) WHERE p.age = q.age RETURN count(p) AS n",
+    );
+    same(
+        "SELECT to_jsonb(x) AS row FROM person q LEFT JOIN (VALUES (1)) x (n) ON true",
+        "MATCH (q:person) OPTIONAL CALL { FOR __d0 IN [{column1: 1}] FILTER WHERE true \
+         RETURN __d0 AS __d0, true AS __p0 } RETURN to_jsonb(CASE WHEN __p0 IS NOT NULL \
+         THEN jsonb_build_object('n', __d0.column1) END) AS row",
+    );
+    // What a function gives is itself one, with no columns of its own.
+    same(
+        "SELECT to_jsonb(e) AS row, to_jsonb(e.*) AS all FROM jsonb_array_elements('[1]') e",
+        "FOR __d0 IN jsonb_array_elements('[1]') RETURN to_jsonb(__d0) AS row, to_jsonb(__d0) AS all",
+    );
+    unsupported("SELECT 1 + p.* FROM person p", Construct::Expression);
+    let error = refused("SELECT to_jsonb(q) FROM person p");
+    assert!(matches!(error, SqlError::UnknownColumn { .. }), "{error:?}");
+    let error = refused("SELECT to_jsonb(q.*) FROM person p");
+    assert!(matches!(error, SqlError::NoTable { .. }), "{error:?}");
+}
+
 /// Calls of functions, and what they are in GQL.
 const CALLS: &[(&str, &str)] = &[
     ("length(name)", "char_length(p.name)"),
@@ -356,7 +483,7 @@ fn tables_join_by_the_columns_they_share() {
         "SELECT * FROM (VALUES (1, 2)) a (x, y) LEFT JOIN (VALUES (3, 2)) b (z, y) USING (y)",
         "FOR __d0 IN [{column1: 1, column2: 2}] OPTIONAL CALL { \
          FOR __d1 IN [{column1: 3, column2: 2}] FILTER WHERE __d0.column2 = __d1.column2 \
-         RETURN __d1 AS __d1 } \
+         RETURN __d1 AS __d1, true AS __p1 } \
          RETURN __d0.column2 AS y, __d0.column1 AS x, __d1.column1 AS z",
     );
     let error = refused("SELECT 1 FROM person a JOIN person b USING (nothing)");

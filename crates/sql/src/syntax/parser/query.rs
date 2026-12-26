@@ -4,10 +4,12 @@
 use std::sync::Arc;
 
 use leaph_gql::ast::{FixpointRows, NullOrder, SetOp, SetQuantifier, SortDirection};
+use leaph_gql::json::{JsonFunction, JsonResult};
 
 use super::super::ast::{
     Argument, DerivedRows, Expr, FromItem, Function, Itself, Join, JoinCondition, JoinKind, Name,
     OrderKey, Ordinality, Qualifier, Query, Reach, Recursive, SelectItem, TableRef, TableSource,
+    Type,
 };
 use super::{Kind, Parser, SYSTEM, Symbol};
 use crate::error::{Construct, Location, Misrecursion, SqlError};
@@ -698,6 +700,11 @@ impl Parser<'_> {
             (None, first)
         };
         if self.is_symbol(Symbol::Open) && graph.as_ref().is_none_or(|graph| graph == SYSTEM) {
+            let is_of_records = JsonFunction::named(&label.folded)
+                .is_some_and(|function| function.result() == JsonResult::Records);
+            if is_of_records {
+                return self.records(label, at);
+            }
             let rows = self.function_rows(label.folded, at)?;
             let mut table = self.derived_table(at, rows, Reach::Lateral)?;
             table.alias = table.alias.or(Some(label.written));
@@ -768,6 +775,40 @@ impl Parser<'_> {
         };
         let functions = args.into_iter().map(each).collect();
         Ok(DerivedRows::Functions(functions, ordinality))
+    }
+
+    /// `(document) [AS] [alias] (column type, …)` after the `name` of a function of records.
+    fn records(&mut self, name: Name, at: Location) -> Result<TableRef, SqlError> {
+        let function = self.function(name.folded, at)?;
+        self.eat("as");
+        let alias = if self.is_symbol(Symbol::Open) {
+            None
+        } else {
+            self.alias()?
+        };
+        if !self.eat_symbol(Symbol::Open) {
+            return Err(SqlError::unsupported(Construct::TableFactor, at));
+        }
+        let columns = self.list(|parser| {
+            let name = parser.catalog_name()?;
+            let at = parser.at();
+            match parser.postfix_type()? {
+                Type::Value(value_type) => Ok((name, value_type)),
+                Type::Object(_) | Type::Objects(_) => {
+                    Err(SqlError::unsupported(Construct::TableFactor, at))
+                }
+            }
+        })?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        Ok(TableRef {
+            at,
+            source: TableSource::Derived {
+                rows: DerivedRows::Records(function, columns),
+                reach: Reach::Lateral,
+                columns: Vec::new(),
+            },
+            alias: alias.or(Some(name.written)),
+        })
     }
 
     /// `[[AS] alias [(column, …)]]` after `rows`, which begin `at`.

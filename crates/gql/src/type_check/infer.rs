@@ -660,19 +660,7 @@ fn infer_function_call(name: &str, env: &TypeEnv<'_>, args: &[Expr]) -> Type {
             max_length: None,
         })
     } else if let Some(function) = JsonFunction::named(&lower) {
-        Type::Scalar(match function.result() {
-            JsonResult::Document => ValueType::Json,
-            JsonResult::Text => ValueType::String {
-                min_length: None,
-                max_length: None,
-            },
-            JsonResult::Truth => ValueType::Bool {
-                keyword: Keyword::new("BOOL"),
-            },
-            JsonResult::Count => ValueType::Int32 {
-                keyword: Keyword::new("INT32"),
-            },
-        })
+        json_result(function.result())
     } else if let Some(function) = PostgresFunction::named(&lower) {
         postgres_result(function.result(), env, args)
     } else if let Some(function) = CatalogFunction::named(&lower) {
@@ -751,6 +739,39 @@ fn digits_of_field(env: &TypeEnv<'_>, args: &[Expr]) -> Option<u64> {
         return Some(0);
     }
     TimeField::named(field).map(|field| u64::from(field.digits()))
+}
+
+/// The type of what a function of JSON documents gives.
+fn json_result(result: JsonResult) -> Type {
+    let document = || Type::Scalar(ValueType::Json);
+    let text = || {
+        Type::Scalar(ValueType::String {
+            min_length: None,
+            max_length: None,
+        })
+    };
+    let fields = |value: Type| {
+        let field = vec![
+            (String::from("key"), text()),
+            (String::from("value"), value),
+        ];
+        Type::TypedList(Box::new(Type::Record(field)))
+    };
+    match result {
+        JsonResult::Document => document(),
+        JsonResult::Text => text(),
+        JsonResult::Truth => Type::Scalar(ValueType::Bool {
+            keyword: Keyword::new("BOOL"),
+        }),
+        JsonResult::Count => Type::Scalar(ValueType::Int32 {
+            keyword: Keyword::new("INT32"),
+        }),
+        JsonResult::Documents | JsonResult::Records => Type::TypedList(Box::new(document())),
+        JsonResult::Texts => Type::TypedList(Box::new(text())),
+        JsonResult::Fields => fields(document()),
+        JsonResult::FieldTexts => fields(text()),
+        JsonResult::Entries => Type::Unknown,
+    }
 }
 
 /// The type of what a function of PostgreSQL gives of `args`.

@@ -1783,7 +1783,7 @@ fn a_from_item_may_be_rows_of_its_own() {
         "SELECT p.name, t.n FROM person p LEFT JOIN (VALUES (1, 2)) t (n, m) \
          ON p.age = t.n AND t.m > 1",
         "MATCH (p:person) OPTIONAL CALL { FOR __d0 IN [{column1: 1, column2: 2}] \
-         FILTER WHERE p.age = __d0.column1 AND __d0.column2 > 1 RETURN __d0 AS __d0 } \
+         FILTER WHERE p.age = __d0.column1 AND __d0.column2 > 1 RETURN __d0 AS __d0, true AS __p0 } \
          RETURN p.name AS name, __d0.column1 AS n",
     );
     for (sql, why) in [

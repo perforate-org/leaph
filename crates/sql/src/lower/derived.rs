@@ -2,18 +2,18 @@
 
 use leaph_gql::ast::{
     CompositeQueryExpr, Expr, ExprKind, ForOrdinality, ForStatement, LetBinding, LetStatement,
-    SetOp, SetQuantifier, SimpleQueryStatement,
+    SetOp, SetQuantifier, SimpleQueryStatement, ValueType,
 };
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 
 use super::expr::Scope;
-use super::function::call;
+use super::function::{call, named_columns};
 use super::recursive::Around;
 use super::shown::Look;
-use super::table::{Column, Naming, Presence, Table};
-use super::{Called, Heading, Nest, query_in, recursive, returning, variable};
-use crate::error::{Misrecursion, SqlError};
+use super::table::{Column, Naming, Presence, Row, Table};
+use super::{Called, Heading, Nest, query_in, recursive, returning, row, variable};
+use crate::error::{Construct, Misrecursion, SqlError};
 use crate::syntax::ast as sql;
 
 /// The rows of a table, by the statement that binds each, and what reads its columns.
@@ -58,6 +58,10 @@ pub(super) fn table(
             name = name.or(called);
             rows
         }
+        sql::DerivedRows::Records(function, columns) => {
+            name = name.or_else(|| Some(function.name.clone()));
+            of_records(function, columns, nest, n)?
+        }
     };
     for columns in named {
         if columns.len() > reads.len() {
@@ -71,7 +75,12 @@ pub(super) fn table(
         }
     }
     let name = name.unwrap_or_else(|| format!("__d{n}"));
-    Ok(Table::derived(name, bound, reads))
+    let is_value = matches!(
+        (rows, reads.as_slice()),
+        (sql::DerivedRows::Functions(..), [_])
+    );
+    let row = if is_value { Row::Itself } else { Row::Whole };
+    Ok(Table::derived(name, (bound, reads), row, n))
 }
 
 /// The rows that `rows` are, and what the first of their columns are called, where they are
@@ -96,7 +105,10 @@ fn only_table(rows: &sql::DerivedRows) -> Option<(&sql::DerivedRows, &[sql::Name
     let sql::TableSource::Derived { rows, columns, .. } = &from.first.source else {
         return None;
     };
-    let is_function = matches!(rows, sql::DerivedRows::Functions(..));
+    let is_function = matches!(
+        rows,
+        sql::DerivedRows::Functions(..) | sql::DerivedRows::Records(..)
+    );
     (is_whole && !is_function).then_some((rows, columns.as_slice()))
 }
 
@@ -205,6 +217,7 @@ fn of_functions(
 ) -> Result<Bound, SqlError> {
     let scope = Scope::nested(&[], nest.outer);
     let mut arrays = Vec::with_capacity(functions.len());
+    let mut looks = Vec::with_capacity(functions.len());
     let mut columns = Vec::with_capacity(functions.len().saturating_add(1));
     for function in functions {
         let (array, look) = if let Some(array) = scope.several(function, function.at)? {
@@ -222,15 +235,34 @@ fn of_functions(
             (Expr::new(ExprKind::ListLiteral(vec![value])), look)
         };
         arrays.push(array);
-        columns.push((function.name.clone(), look));
-    }
-    if let (Some(alias), [(name, _)]) = (alias, columns.as_mut_slice()) {
-        name.clone_from(alias);
+        looks.push(look);
     }
     let (mut rows, reads) = side_by_side(n, arrays);
-    let columns = columns.into_iter().zip(reads);
-    let columns = columns.map(|((name, look), read)| Column { name, read, look });
-    let mut columns: Vec<_> = columns.collect();
+    for ((function, look), read) in functions.iter().zip(looks).zip(reads) {
+        let named = named_columns(&function.name);
+        if named.is_empty() {
+            let alias = alias.filter(|_| functions.len() == 1);
+            let name = alias.unwrap_or(&function.name).clone();
+            columns.push(Column { name, read, look });
+            continue;
+        }
+        let is_value = named.len() == 1;
+        columns.extend(named.into_iter().map(|(name, value_type)| Column {
+            name: name.to_owned(),
+            read: if is_value {
+                read.clone()
+            } else {
+                Expr::new(ExprKind::PropertyAccess {
+                    expr: Box::new(read.clone()),
+                    property: name.to_owned(),
+                })
+            },
+            look: Look {
+                value_type: Some(value_type),
+                ..Look::PLAIN
+            },
+        }));
+    }
     if matches!(ordinality, sql::Ordinality::Numbered) {
         let number = format!("__o{n}");
         columns.push(Column {
@@ -245,6 +277,31 @@ fn of_functions(
         });
     }
     Ok((SimpleQueryStatement::For(rows), columns))
+}
+
+/// The statement that binds each object of the document that `function` is of, number `n` of the
+/// subqueries, and its `columns`.
+fn of_records(
+    function: &sql::Function,
+    columns: &[(sql::Name, ValueType)],
+    nest: Nest<'_>,
+    n: usize,
+) -> Result<Bound, SqlError> {
+    let refused = || SqlError::unsupported(Construct::Function, function.at);
+    let scope = Scope::nested(&[], nest.outer);
+    let records = scope.several(function, function.at)?.ok_or_else(refused)?;
+    let row = format!("__d{n}");
+    let read = columns
+        .iter()
+        .map(|(name, value_type)| row::field(variable(row.clone()), name, value_type));
+    let read = read.collect();
+    let rows = ForStatement {
+        span: Span::DUMMY,
+        variable: row,
+        list: records,
+        ordinality: None,
+    };
+    Ok((SimpleQueryStatement::For(rows), read))
 }
 
 /// The statement that gives a row for each entry of `arrays`, which are side by side, by number

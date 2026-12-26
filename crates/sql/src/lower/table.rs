@@ -1,5 +1,6 @@
 //! The table a `SELECT` reads: one vertex or edge label seen as a table, or one `GRAPH_TABLE`.
 
+use leaph_gql::Value;
 use leaph_gql::ast::{
     CmpOp, EdgePattern, Expr, ExprKind, GraphPattern, GraphTable, InsertEdgePattern, InsertElement,
     InsertNodePattern, InsertPathPattern, InsertStatement, IsOrColon, LetBinding, LetStatement,
@@ -14,6 +15,7 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_planner::collect_expr_variables;
 
+use super::derived::Bound;
 use super::expr::nullable;
 use super::returning::{self, Added, Rows};
 use super::shown::{Look, Shown};
@@ -36,6 +38,8 @@ pub(crate) struct Table {
     system: Option<&'static SystemTable>,
     /// The columns that `USING` has made one with those of a table before.
     merged: Vec<String>,
+    /// Whether a join may have found no row of it.
+    presence: Presence,
     /// How many tables the statement writes before it.
     place: usize,
 }
@@ -126,7 +130,18 @@ enum Source {
         /// The columns, each with its name and the expression over what `rows` binds that
         /// reads it.
         columns: Vec<Column>,
+        /// What its rows are.
+        row: Row,
     },
+}
+
+/// What a row of a table that the statement makes for itself is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Row {
+    /// All of its columns.
+    Whole,
+    /// The value of its one column: a function gives it.
+    Itself,
 }
 
 /// A declared column called `id` that is the key of its label: it, and not the element id, is
@@ -323,6 +338,44 @@ enum Columns {
 }
 
 impl Table {
+    /// Says that a join may find no row of it.
+    pub(crate) const fn may_be_missing(&mut self) {
+        self.presence = Presence::Optional;
+    }
+
+    /// What is null just where a join has found no row of it, if one may.
+    pub(crate) fn found(&self) -> Option<Expr> {
+        match self.presence {
+            Presence::Required => None,
+            Presence::Optional => Some(super::variable(self.variable.clone())),
+        }
+    }
+
+    /// The one column of it that a row of it is, if one is.
+    pub(crate) fn itself(&self) -> Option<&Column> {
+        #[expect(clippy::wildcard_enum_match_arm, reason = "no other rows are values")]
+        match &self.source {
+            Source::Derived {
+                columns,
+                row: Row::Itself,
+                ..
+            } => columns.first(),
+            _ => None,
+        }
+    }
+
+    /// The column of the `known` ones that `column` names. What gives values is itself one, by the
+    /// name of the table.
+    fn known<'a>(
+        &'a self,
+        known: &'a [Column],
+        column: &sql::Name,
+    ) -> Result<Option<&'a Column>, SqlError> {
+        let named = known.iter().filter(|known| column.names(&known.name));
+        let itself = || self.itself().filter(|_| column.names(&self.name));
+        Ok(one_of(named, column)?.or_else(itself))
+    }
+
     /// It where the statement writes it after `place` others.
     pub(crate) fn at_place(self, place: usize) -> Self {
         Self { place, ..self }
@@ -333,18 +386,20 @@ impl Table {
         self.place
     }
 
-    /// The table read by `name` whose `rows` a statement binds, with each of `columns` and what
-    /// reads it.
-    pub(crate) fn derived(name: String, rows: SimpleQueryStatement, columns: Vec<Column>) -> Self {
+    /// The table read by `name` whose rows, which are `row`, a statement binds, with each of the
+    /// columns and what reads it; `n` is the number of the subquery that it is.
+    pub(crate) fn derived(name: String, (rows, columns): Bound, row: Row, n: usize) -> Self {
         Self {
-            variable: name.clone(),
+            variable: format!("__p{n}"),
             name,
             system: None,
             merged: Vec::new(),
+            presence: Presence::Required,
             place: 0,
             source: Source::Derived {
                 rows: Some(Box::new(rows)),
                 columns,
+                row,
             },
         }
     }
@@ -366,9 +421,11 @@ impl Table {
             name,
             system: None,
             merged: Vec::new(),
+            presence: Presence::Required,
             place: 0,
             source: Source::Derived {
                 rows: None,
+                row: Row::Whole,
                 columns,
             },
         }
@@ -389,9 +446,11 @@ impl Table {
             name,
             system: None,
             merged: Vec::new(),
+            presence: Presence::Required,
             place: 0,
             source: Source::Derived {
                 rows: None,
+                row: Row::Whole,
                 columns,
             },
         }
@@ -466,6 +525,7 @@ impl Table {
                     name,
                     system: None,
                     merged: Vec::new(),
+                    presence: Presence::Required,
                     place: 0,
                     source: graph_source(table)?,
                 })
@@ -502,6 +562,7 @@ impl Table {
             },
             system: Some(table),
             merged: Vec::new(),
+            presence: Presence::Required,
             place: 0,
         }
     }
@@ -543,7 +604,7 @@ impl Table {
     /// How SQL shows the column `column`.
     pub(crate) fn shown(&self, column: &sql::Name) -> Shown {
         if let Some(columns) = self.computed() {
-            let found = columns.iter().find(|known| column.names(&known.name));
+            let found = self.known(columns, column).ok().flatten();
             return found.map_or(Shown::Plain, |found| found.look.shown);
         }
         let known = self
@@ -627,6 +688,7 @@ impl Table {
             source,
             system: None,
             merged: Vec::new(),
+            presence: Presence::Required,
             place: 0,
         })
     }
@@ -1078,10 +1140,11 @@ impl Table {
             }
             Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
                 let mut columns = columns.iter();
-                columns.any(|column| {
-                    let read = collect_expr_variables(&column.read);
-                    read.iter().any(|read| read == name)
-                })
+                self.variable == name
+                    || columns.any(|column| {
+                        let read = collect_expr_variables(&column.read);
+                        read.iter().any(|read| read == name)
+                    })
             }
         }
     }
@@ -1101,7 +1164,8 @@ impl Table {
         self.implicit_named(column).is_some()
             || match &self.source {
                 Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
-                    columns.iter().any(|known| column.names(&known.name))
+                    let is_itself = self.itself().is_some() && column.names(&self.name);
+                    is_itself || columns.iter().any(|known| column.names(&known.name))
                 }
                 Source::Label { .. } | Source::Edge { .. } => {
                     self.has(|declared| column.names(declared))
@@ -1140,14 +1204,9 @@ impl Table {
         }
         let property = self.property(column)?;
         if let Source::Graph { columns, .. } | Source::Derived { columns, .. } = &self.source {
-            return one_of(
-                columns
-                    .iter()
-                    .filter(|known| column.names(&known.name))
-                    .map(|known| (known.read.clone(), known.name.clone())),
-                column,
-            )?
-            .ok_or_else(|| self.unknown(column));
+            let known = self.known(columns, column)?;
+            let known = known.ok_or_else(|| self.unknown(column))?;
+            return Ok((known.read.clone(), property));
         }
         let read = Expr::new(ExprKind::PropertyAccess {
             expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
@@ -1174,14 +1233,15 @@ impl Table {
                 columns: Columns::Open,
                 ..
             } => Ok(column.written.clone()),
-            Source::Graph { columns, .. } | Source::Derived { columns, .. } => one_of(
-                columns
-                    .iter()
-                    .filter(|known| column.names(&known.name))
-                    .map(|known| known.name.clone()),
-                column,
-            )?
-            .ok_or_else(|| self.unknown(column)),
+            Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
+                let known = self.known(columns, column)?;
+                let known = known.ok_or_else(|| self.unknown(column))?;
+                Ok(if column.names(&known.name) {
+                    known.name.clone()
+                } else {
+                    self.name.clone()
+                })
+            }
             Source::Label { .. } | Source::Edge { .. } => one_of(
                 self.declared()
                     .unwrap_or_default()
@@ -1220,7 +1280,7 @@ impl Table {
     /// computes it says it is of.
     pub(crate) fn type_of(&self, column: &sql::Name) -> Option<&ValueType> {
         if let Some(columns) = self.computed() {
-            let found = columns.iter().find(|known| column.names(&known.name));
+            let found = self.known(columns, column).ok().flatten();
             return found?.look.value_type.as_ref();
         }
         if self.implicit_named(column).is_some() {
@@ -1310,8 +1370,9 @@ impl Table {
         presence: Presence,
     ) -> Vec<SimpleQueryStatement> {
         let (graph, pattern, after) = match self.source {
-            Source::Derived { rows, columns } => {
-                return derived_rows(rows.map(|rows| *rows), &columns, filter, presence);
+            Source::Derived { rows, columns, .. } => {
+                let bound = (rows.map(|rows| *rows), columns.as_slice());
+                return derived_rows(bound, filter, (presence, self.variable));
             }
             Source::Label { label, graph, .. } => (
                 graph,
@@ -1363,12 +1424,11 @@ impl Table {
 }
 
 /// The statements that bind the `rows` of a derived table that `filter` accepts. Where they may be
-/// missing, an optional call gives what `columns` read.
+/// missing, an optional call gives what `columns` read, and as `found` that there is a row.
 fn derived_rows(
-    rows: Option<SimpleQueryStatement>,
-    columns: &[Column],
+    (rows, columns): (Option<SimpleQueryStatement>, &[Column]),
     filter: Option<Expr>,
-    presence: Presence,
+    (presence, found): (Presence, String),
 ) -> Vec<SimpleQueryStatement> {
     let mut parts: Vec<_> = rows.into_iter().collect();
     parts.extend(filter.map(super::filter_statement));
@@ -1385,6 +1445,8 @@ fn derived_rows(
             }
             let items = bound.into_iter();
             let items = items.map(|name| super::return_item(super::variable(name.clone()), name));
+            let is_there = Expr::new(ExprKind::Literal(Value::Bool(true)));
+            let items = items.chain([super::return_item(is_there, found)]);
             let body = super::linear(parts, Some(super::returning_items(items.collect())));
             vec![super::call(body, presence)]
         }

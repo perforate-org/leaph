@@ -1270,7 +1270,7 @@ impl Parser<'_> {
 
     /// The type after `::`: a name, its `( … )` if any, and the words some type names take
     /// (`double precision`, `timestamp with time zone`).
-    fn postfix_type(&mut self) -> Result<Type, SqlError> {
+    pub(super) fn postfix_type(&mut self) -> Result<Type, SqlError> {
         if let Some(target) = self.object_type() {
             return Ok(target);
         }
@@ -1356,6 +1356,13 @@ impl Parser<'_> {
             return Ok(Expr { kind, at });
         }
         let kind = if self.eat_symbol(Symbol::Dot) {
+            if self.eat_symbol(Symbol::Star) {
+                let kind = ExprKind::Row(Qualifier {
+                    schema: None,
+                    table: first.folded,
+                });
+                return Ok(Expr { kind, at });
+            }
             let column = self.catalog_name()?;
             if self.is_symbol(Symbol::Open) {
                 // Where PostgreSQL has the functions of its own.

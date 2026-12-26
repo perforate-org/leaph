@@ -60,7 +60,9 @@
 //! `array_agg`, `string_agg` and those of JSON; `CASE`, `CAST`, `LIKE` and comparisons with `ANY`
 //! or `ALL` of an array (both with the `cypher` feature), and `EXISTS`, `IN`, `ARRAY` and scalar
 //! subqueries. In `FROM` there may be `[LATERAL]` queries, `(VALUES …)` and functions such as
-//! `unnest(…) [WITH ORDINALITY]`, `WITH` may name queries, one of `WITH RECURSIVE` may read
+//! `unnest(…) [WITH ORDINALITY]` and `jsonb_to_recordset(…) AS t (column type, …)`; a function that
+//! makes a document takes a whole row, `to_jsonb(t)`. `WITH` may name queries, one of
+//! `WITH RECURSIVE` may read
 //! itself once in the second of two that `UNION [ALL]` puts together, and `UNION`, `INTERSECT` and
 //! `EXCEPT` put queries together. `INSERT` of `VALUES` or of a query, `UPDATE`
 //! and `DELETE` are on one

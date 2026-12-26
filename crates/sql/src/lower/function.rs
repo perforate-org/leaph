@@ -33,7 +33,12 @@ impl Scope<'_> {
                 self.aggregate(function, AggregateFunc::CountStar, None)
             }
             Called::Aggregate(func) => {
-                let [value] = self.arguments(function, call)?;
+                let value = if let Some(row) = self.counted(func, function)? {
+                    row
+                } else {
+                    let [value] = self.arguments(function, call)?;
+                    value
+                };
                 self.aggregate(function, func, Some(value))
             }
             Called::Gathering(gathering) => self.gathered(gathering, function, call),
@@ -48,12 +53,36 @@ impl Scope<'_> {
                 let values = self.values(function, call.at)?;
                 scalar.apply(values).ok_or_else(refused)
             }
+            Called::Several(Several::Json(function)) if result(function).is_none() => {
+                Err(refused())
+            }
             Called::Several(_) => {
                 let array = self.several(function, call.at)?.ok_or_else(refused)?;
                 let rows = self.subqueries(call).map_err(|_| refused())?;
                 rows.row(array, call.at)
             }
         }
+    }
+
+    /// What `func` counts of the rows of a table, if `function` is of those: `count(t)`.
+    fn counted(
+        self,
+        func: AggregateFunc,
+        function: &sql::Function,
+    ) -> Result<Option<Expr>, SqlError> {
+        let ([sql::Argument::Value(row)], AggregateFunc::Count) = (function.args.as_slice(), func)
+        else {
+            return Ok(None);
+        };
+        let Some(table) = self.row_of(row)? else {
+            return Ok(None);
+        };
+        Ok(Some(match function.duplicates {
+            sql::Duplicates::Distinct => Self::document(table)?,
+            sql::Duplicates::All => table
+                .found()
+                .unwrap_or_else(|| Expr::new(ExprKind::Literal(Value::Bool(true)))),
+        }))
     }
 
     /// The array with an entry for each row that `function` gives, if it is one that gives
@@ -90,6 +119,7 @@ impl Scope<'_> {
             }
             Several::Made(function) => Expr::new(call(function.name(), values)),
             Several::Known(function) => Expr::new(call(function.name(), values)),
+            Several::Json(function) => Expr::new(json(function, values)),
         };
         Ok(Some(array))
     }
@@ -373,7 +403,9 @@ pub(super) fn type_given(name: &str) -> Option<ValueType> {
             ExprKind::Cast { target, .. } => Some(target),
             _ => None,
         },
-        Called::Scalar(Scalar::Json(function)) => Some(result(function)),
+        Called::Scalar(Scalar::Json(function)) | Called::Several(Several::Json(function)) => {
+            result(function)
+        }
         Called::Scalar(Scalar::Postgres(function)) => given(function.result()),
         Called::Scalar(Scalar::Catalog(function)) => given(function.result()),
         Called::Gathering(Gathering::Json | Gathering::JsonObject) => Some(ValueType::Json),
@@ -425,6 +457,8 @@ enum Several {
     Made(PostgresFunction),
     /// The same of the tables of the system.
     Known(CatalogFunction),
+    /// A function that makes it of a JSON document.
+    Json(JsonFunction),
 }
 
 /// A scalar function GQL has under the same name.
@@ -520,7 +554,18 @@ impl Called {
     /// The function called `name` that a host evaluates by that name.
     fn of_value(name: &str) -> Option<Self> {
         if let Some(function) = JsonFunction::named(name) {
-            return Some(Self::Scalar(Scalar::Json(function)));
+            return Some(match function.result() {
+                JsonResult::Document
+                | JsonResult::Text
+                | JsonResult::Truth
+                | JsonResult::Count
+                | JsonResult::Entries => Self::Scalar(Scalar::Json(function)),
+                JsonResult::Documents
+                | JsonResult::Texts
+                | JsonResult::Fields
+                | JsonResult::FieldTexts
+                | JsonResult::Records => Self::Several(Several::Json(function)),
+            });
         }
         if let Some(function) = PostgresFunction::in_sql(name) {
             return Some(if function.result() == PostgresResult::Integers {
@@ -631,17 +676,41 @@ pub(super) fn call(name: &str, arguments: Vec<Expr>) -> ExprKind {
     }
 }
 
-/// The type of what `function` gives.
-pub(super) fn result(function: JsonFunction) -> ValueType {
+/// The type of what `function` gives, or of each entry of a list that it gives, if that is one.
+pub(super) fn result(function: JsonFunction) -> Option<ValueType> {
     match function.result() {
-        JsonResult::Document => ValueType::Json,
-        JsonResult::Text => text(),
-        JsonResult::Truth => ValueType::Bool {
+        JsonResult::Document | JsonResult::Documents => Some(ValueType::Json),
+        JsonResult::Text | JsonResult::Texts => Some(text()),
+        JsonResult::Truth => Some(ValueType::Bool {
             keyword: Keyword::new("BOOL"),
-        },
-        JsonResult::Count => ValueType::Int32 {
+        }),
+        JsonResult::Count => Some(ValueType::Int32 {
             keyword: Keyword::new("INT32"),
-        },
+        }),
+        JsonResult::Fields | JsonResult::FieldTexts | JsonResult::Records | JsonResult::Entries => {
+            None
+        }
+    }
+}
+
+/// The columns of the rows that the function called `name` gives, by the name and the type of each,
+/// where they have names of their own.
+pub(super) fn named_columns(name: &str) -> Vec<(&'static str, ValueType)> {
+    let Some(function) = JsonFunction::named(name) else {
+        return Vec::new();
+    };
+    match function.result() {
+        JsonResult::Documents => vec![("value", ValueType::Json)],
+        JsonResult::Texts if function == JsonFunction::ElementTexts => vec![("value", text())],
+        JsonResult::Fields => vec![("key", text()), ("value", ValueType::Json)],
+        JsonResult::FieldTexts => vec![("key", text()), ("value", text())],
+        JsonResult::Document
+        | JsonResult::Text
+        | JsonResult::Texts
+        | JsonResult::Truth
+        | JsonResult::Count
+        | JsonResult::Records
+        | JsonResult::Entries => Vec::new(),
     }
 }
 

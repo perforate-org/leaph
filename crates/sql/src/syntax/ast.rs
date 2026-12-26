@@ -424,6 +424,7 @@ impl Expr {
     fn children(&self) -> Vec<&Self> {
         match &self.kind {
             ExprKind::Column { .. }
+            | ExprKind::Row(_)
             | ExprKind::Literal(_)
             | ExprKind::Parameter(_)
             | ExprKind::Exists(_)
@@ -536,6 +537,8 @@ pub(crate) enum Registry {
 /// What a value expression is.
 #[derive(Debug)]
 pub(crate) enum ExprKind {
+    /// `table.*` as one value: the row itself.
+    Row(Qualifier),
     /// `column` or `[schema.]table.column`.
     Column {
         /// The table, when named.
@@ -728,6 +731,9 @@ pub(crate) enum DerivedRows {
     Newest(Itself),
     /// What functions give, side by side: `unnest(…) [WITH ORDINALITY]`.
     Functions(Vec<Function>, Ordinality),
+    /// The objects of a document, whose fields are these columns:
+    /// `jsonb_to_recordset(…) AS alias (column type, …)`.
+    Records(Function, Vec<(Name, ValueType)>),
 }
 
 /// `WITH RECURSIVE name (columns) AS (first UNION [ALL] step)`

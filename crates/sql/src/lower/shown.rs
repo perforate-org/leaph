@@ -235,7 +235,11 @@ impl Scope<'_> {
     }
 
     /// `sql`, or the name of the object that it is.
+    /// The row of a table is the object of its columns.
     pub(super) fn named(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
+        if let Some(table) = self.row_of(sql)? {
+            return Self::document(table);
+        }
         let value = self.expr(sql)?;
         Ok(match self.shown(sql) {
             shown @ Shown::Object(_) => shown.of(value),
