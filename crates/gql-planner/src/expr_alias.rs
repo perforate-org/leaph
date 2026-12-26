@@ -567,7 +567,6 @@ mod tests {
             "BYTE_LENGTH(x)",
             "CARDINALITY(x)",
             "TIME(x)",
-            "x IN [x, x]",
             "DURATION_BETWEEN(x, x)",
             "NORMALIZE(x)",
             "TRIM(LEADING x FROM x)",
@@ -594,6 +593,7 @@ mod tests {
         }
         if cfg!(feature = "cypher") {
             texts.extend([
+                "x IN [x, x]",
                 "LABELS(x)",
                 "NODES(x)",
                 "EDGES(x)",

@@ -56,9 +56,10 @@
 //! in parentheses or not, or over one
 //! `GRAPH_TABLE ( [graph [,]] MATCH … [SEARCH …] COLUMNS ( … ) )`, whose Gleaph `SEARCH` ranks
 //! the matches by a vector index, or a vector and a text index fused, as it does in GQL; with
-//! `WHERE`, `DISTINCT [ON]`, `GROUP BY` over any expressions, `HAVING`, `ORDER BY`, `LIMIT` and
-//! `OFFSET`, the aggregates `count`, `sum`, `avg`, `min`, `max`, `bool_and`, `bool_or`,
-//! `stddev`, `variance` and their like, `bit_and`, `bit_or`, `bit_xor`, `array_agg`, `string_agg` and those of JSON; any of these and the window functions `OVER` a
+//! `WHERE`, `DISTINCT [ON]`, `GROUP BY` over any expressions, with `ROLLUP`, `CUBE`,
+//! `GROUPING SETS` and `GROUPING(…)`, `HAVING`, `ORDER BY`, `LIMIT` and `OFFSET`, the aggregates `count`, `sum`, `avg`, `min`, `max`, `bool_and`, `bool_or`,
+//! `stddev`, `variance` and their like, `bit_and`, `bit_or`, `bit_xor`, `array_agg`, `string_agg`,
+//! those of JSON and, `WITHIN GROUP (ORDER BY …)`, `percentile_cont`, `percentile_disc` and `mode`; any of the others and the window functions `OVER` a
 //! window, which `WINDOW` may name, with frames of `ROWS`, `RANGE` and `GROUPS`; `CASE`, `CAST`, `LIKE` and comparisons with `ANY`
 //! or `ALL` of an array (both with the `cypher` feature), `IS [NOT] DISTINCT FROM`, comparisons of
 //! tuples such as `(a, b) > (1, 2)`, `BETWEEN [SYMMETRIC]`, `SIMILAR TO`, `OVERLAPS`, the slices

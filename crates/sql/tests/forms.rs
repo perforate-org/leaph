@@ -568,6 +568,48 @@ fn operators_are_functions() {
 }
 
 #[test]
+fn aggregates_of_an_order_collect_their_values_in_it() {
+    let sql = "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY age DESC), \
+               mode() WITHIN GROUP (ORDER BY name) FROM person";
+    let descending = Some(SortDirection::Desc);
+    let found = orders(sql);
+    let read = found.iter().flatten().map(|(key, direction)| {
+        let ExprKind::PropertyAccess { property, .. } = key else {
+            panic!("{key:?}");
+        };
+        (property.as_str(), *direction)
+    });
+    let read: Vec<_> = read.collect();
+    assert_eq!(read, [("age", descending), ("name", None)]);
+    let plan = leaph_sql::plan(sql, &People, None).unwrap();
+    let said = format!("{plan:?}");
+    for made in ["percentile_cont_final", "mode_final"] {
+        assert!(said.contains(made), "{made}: {said}");
+    }
+    // The fraction is of the group.
+    let of_age = "SELECT percentile_disc(1.0 / age) WITHIN GROUP (ORDER BY name) FROM person";
+    let grouped = leaph_sql::plan(&format!("{of_age} GROUP BY age"), &People, None);
+    assert!(grouped.is_ok(), "{grouped:?}");
+    let why = leaph_sql::plan(of_age, &People, None).unwrap_err();
+    assert!(matches!(why, SqlError::UngroupedColumn(_)), "{why}");
+    for call in [
+        "mode()",
+        "mode(name)",
+        "mode(name) WITHIN GROUP (ORDER BY name)",
+        "mode() WITHIN GROUP (ORDER BY name, age)",
+        "percentile_cont(0.5 ORDER BY age)",
+        "percentile_cont(0.5 ORDER BY age) WITHIN GROUP (ORDER BY age)",
+        "percentile_cont(DISTINCT 0.5) WITHIN GROUP (ORDER BY age)",
+        "percentile_cont() WITHIN GROUP (ORDER BY age)",
+        "percentile_disc(0.5, 1) WITHIN GROUP (ORDER BY age)",
+        "sum(age) WITHIN GROUP (ORDER BY age)",
+        "upper(name) WITHIN GROUP (ORDER BY age)",
+    ] {
+        unsupported(&format!("SELECT {call} FROM person"), Construct::Function);
+    }
+}
+
+#[test]
 fn aggregates_collect() {
     same(
         "SELECT array_agg(name), string_agg(DISTINCT name, ',') FROM person",

@@ -866,6 +866,7 @@ impl Parser<'_> {
             duplicates,
             args,
             order_by,
+            ordering,
             filter,
         } = function;
         if !order_by.is_empty() || filter.is_some() {
@@ -878,6 +879,7 @@ impl Parser<'_> {
             duplicates,
             args: vec![argument],
             order_by: Vec::new(),
+            ordering,
             filter: None,
         };
         let functions = args.into_iter().map(each).collect();

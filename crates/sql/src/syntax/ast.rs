@@ -732,8 +732,20 @@ pub(crate) struct Function {
     pub(crate) args: Vec<Argument>,
     /// `ORDER BY`, by which an aggregate reads its values.
     pub(crate) order_by: Vec<OrderKey>,
+    /// Where that is said.
+    pub(crate) ordering: Ordering,
     /// `FILTER (WHERE …)`.
     pub(crate) filter: Option<Box<Expr>>,
+}
+
+/// Where an aggregate has its `ORDER BY`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ordering {
+    /// After its arguments: the order in which it reads their values.
+    Arguments,
+    /// `WITHIN GROUP (ORDER BY …)`: the values are what is ordered by, and the arguments are of
+    /// the group.
+    Group,
 }
 
 /// How a function is written.
@@ -757,6 +769,7 @@ impl Function {
             duplicates: Duplicates::All,
             args: args.into_iter().map(Argument::Value).collect(),
             order_by: Vec::new(),
+            ordering: Ordering::Arguments,
             filter: None,
         }
     }

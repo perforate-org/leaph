@@ -227,6 +227,16 @@ pub enum PostgresFunction {
     Contains,
     /// `array <@ array`
     Contained,
+    /// The value that comes most often in an array where those alike are side by side: what
+    /// `mode()` makes of those that it has collected.
+    MostFrequent,
+    /// What is so far into the numbers or intervals of an array in their order, between two of
+    /// them: what `percentile_cont(fraction)` makes of those that it has collected. Of an array of
+    /// fractions, that of each.
+    PercentileContinuous,
+    /// The first value by which there are so many of an array: what `percentile_disc(fraction)`
+    /// makes of those that it has collected.
+    PercentileDiscrete,
 }
 
 /// As many arguments as there are.
@@ -244,6 +254,17 @@ const FUNCTIONS: &[(PostgresFunction, &str, RangeInclusive<usize>)] = &[
     (PostgresFunction::Subscripts, "generate_subscripts", 2..=2),
     (PostgresFunction::Only, "array_only", 1..=1),
     (PostgresFunction::Gathered, "array_agg_finalfn", 1..=1),
+    (PostgresFunction::MostFrequent, "mode_final", 1..=1),
+    (
+        PostgresFunction::PercentileContinuous,
+        "percentile_cont_final",
+        2..=2,
+    ),
+    (
+        PostgresFunction::PercentileDiscrete,
+        "percentile_disc_final",
+        2..=2,
+    ),
     (PostgresFunction::Zipped, "array_zipped", 0..=ANY),
     (PostgresFunction::Joined, "string_agg_finalfn", 2..=2),
     (PostgresFunction::Matches, "textregexeq", 2..=2),
@@ -630,8 +651,12 @@ impl PostgresFunction {
     #[must_use]
     pub const fn result(self) -> PostgresResult {
         match self {
-            Self::Element | Self::Only | Self::Gathered => PostgresResult::Element,
-            Self::Zipped => PostgresResult::Any,
+            Self::Element | Self::Only | Self::Gathered | Self::MostFrequent => {
+                PostgresResult::Element
+            }
+            Self::Zipped | Self::PercentileContinuous | Self::PercentileDiscrete => {
+                PostgresResult::Any
+            }
             Self::ArrayLength
             | Self::ArrayUpper
             | Self::ArrayLower

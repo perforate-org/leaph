@@ -5,13 +5,13 @@ use std::cmp::Reverse;
 use leaph_gql::Value;
 use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
-use leaph_gql::postgres::PostgresFunction;
+use leaph_gql::postgres::{PostgresFunction, PostgresResult};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_string_vt;
 
 use super::function::{
-    array_of, call, gives_array, gives_one, json, makes_array, result, text, texts, type_given,
-    zoned_datetime,
+    array_of, call, given, gives_array, gives_one, json, makes_array, result, text, texts,
+    type_given, zoned_datetime,
 };
 use super::shown::is_written;
 use super::subquery::Subqueries;
@@ -723,6 +723,21 @@ impl<'a> Scope<'a> {
         match function.name.as_str() {
             "min" | "max" => first(),
             "array_agg" => first().map(array_of),
+            "mode" | "percentile_cont" | "percentile_disc" => {
+                let is_interval = |of: &ValueType| *of == ValueType::Duration;
+                let of = function
+                    .order_by
+                    .first()
+                    .and_then(|key| self.type_of(&key.expr));
+                let of = if function.name == "percentile_cont" {
+                    of.filter(is_interval)
+                        .or_else(|| given(PostgresResult::Float))?
+                } else {
+                    of?
+                };
+                let is_several = matches!(first(), Some(ValueType::List { .. }));
+                Some(if is_several { array_of(of) } else { of })
+            }
             name if gives_array(name) => self.array_among(function),
             name if gives_one(name) => function.args.iter().find_map(|argument| match argument {
                 sql::Argument::Value(value) => self.type_of(value),
