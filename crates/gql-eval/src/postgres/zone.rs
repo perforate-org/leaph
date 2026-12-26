@@ -9,8 +9,8 @@ use std::sync::OnceLock;
 
 use jiff::Timestamp;
 use jiff::tz::{AmbiguousOffset, Offset, TimeZone, TimeZoneDatabase};
-use leaph_gql::Value;
 use leaph_gql::postgres::TimeField;
+use leaph_gql::{Value, spelling};
 
 use super::{INVALID, when};
 use crate::scalar::ExprEvaluationError;
@@ -34,7 +34,8 @@ const SETTLED: i64 = 2_208_988_800;
 static KNOWN: OnceLock<TimeZoneDatabase> = OnceLock::new();
 
 /// How clocks are set somewhere.
-enum Zone {
+#[derive(Debug)]
+pub(super) enum Zone {
     /// So many seconds ahead of UTC at all times.
     Fixed(i64),
     /// By rules.
@@ -45,7 +46,7 @@ enum Zone {
 
 impl Zone {
     /// The one that `zone` names, or that is ahead by it.
-    fn of(zone: &Value) -> Result<Self, ExprEvaluationError> {
+    pub(super) fn of(zone: &Value) -> Result<Self, ExprEvaluationError> {
         match zone {
             Value::Text(name) => Self::named(name).ok_or(ExprEvaluationError::UnknownTimeZone),
             Value::Duration(0, nanos) if nanos / SECOND / DAY == 0 => {
@@ -57,7 +58,7 @@ impl Zone {
 
     /// The one called `name`: an abbreviation, a name of the IANA database, or a rule as POSIX
     /// writes it, whose offset is behind UTC.
-    fn named(name: &str) -> Option<Self> {
+    pub(super) fn named(name: &str) -> Option<Self> {
         let is_name = |(known, _): &&(&str, i32)| known.eq_ignore_ascii_case(name);
         if let Some((_, ahead)) = abbreviations::FIXED.iter().find(is_name) {
             return Some(Self::Fixed(i64::from(*ahead)));
@@ -83,7 +84,7 @@ impl Zone {
     }
 
     /// The seconds that its clocks are ahead at `utc`.
-    fn at(&self, utc: i64) -> Option<i64> {
+    pub(super) fn at(&self, utc: i64) -> Option<i64> {
         Some(match self {
             Self::Fixed(ahead) => *ahead,
             Self::Ruled(rules) => i64::from(rules.to_offset(looked_up(utc)?).seconds()),
@@ -146,58 +147,79 @@ fn looked_up(seconds: i64) -> Option<Timestamp> {
     Timestamp::from_second(seconds.max(EARLIEST)).ok()
 }
 
-/// What clocks in `zone` show `when` there is a moment with a zone, and that moment when they
-/// show one without. A date is the moment that it began in UTC.
-pub(super) fn converted(zone: &Value, when: &Value) -> Result<Value, ExprEvaluationError> {
-    let zone = Zone::of(zone)?;
-    if let Value::Time(_) | Value::LocalTime(_) | Value::ZonedTime(..) = when {
-        // Where clocks are changed each year, the day that it is asked on would tell.
-        let ahead = zone.always().ok_or(INVALID)?;
-        let ahead = i32::try_from(ahead).map_err(|_| OVERFLOW)?;
-        let clock = Clock::of(when).and_then(|clock| clock.told(ahead));
-        return clock.map(Clock::zoned).ok_or(OVERFLOW);
+impl Zone {
+    /// What its clocks show `when` there is a moment with a zone, and that moment when they show
+    /// one without. A date is the moment that it began in UTC.
+    pub(super) fn converted(&self, when: &Value) -> Result<Value, ExprEvaluationError> {
+        if let Value::Time(_) | Value::LocalTime(_) | Value::ZonedTime(..) = when {
+            // Where clocks are changed each year, the day that it is asked on would tell.
+            let ahead = self.always().ok_or(INVALID)?;
+            let ahead = i32::try_from(ahead).map_err(|_| OVERFLOW)?;
+            let clock = Clock::of(when).and_then(|clock| clock.told(ahead));
+            return clock.map(Clock::zoned).ok_or(OVERFLOW);
+        }
+        let moment = Moment::of(when).ok_or(INVALID)?;
+        let found = if matches!(when, Value::LocalDateTime(..)) {
+            let ahead = moment.utc().and_then(|local| self.showing(local));
+            ahead.and_then(|ahead| moment.told_ahead(ahead)?.zoned())
+        } else {
+            let ahead = moment.utc().and_then(|utc| self.at(utc));
+            let shown = ahead.and_then(|ahead| moment.told_ahead(ahead.checked_neg()?));
+            shown.map(Moment::local)
+        };
+        found.ok_or(OVERFLOW)
     }
-    let moment = Moment::of(when).ok_or(INVALID)?;
-    let found = if matches!(when, Value::LocalDateTime(..)) {
-        let ahead = moment.utc().and_then(|local| zone.showing(local));
-        ahead.and_then(|ahead| moment.told_ahead(ahead)?.zoned())
-    } else {
-        let ahead = moment.utc().and_then(|utc| zone.at(utc));
-        let shown = ahead.and_then(|ahead| moment.told_ahead(ahead.checked_neg()?));
-        shown.map(Moment::local)
-    };
-    found.ok_or(OVERFLOW)
-}
 
-/// When the `field` that `when` is in began in `zone`.
-pub(super) fn beginning(
-    field: TimeField,
-    when: &Value,
-    zone: &Value,
-) -> Result<Value, ExprEvaluationError> {
-    // One without a zone is on a clock of UTC, as every session is.
-    let moment = Moment::of(when).ok_or(INVALID)?;
-    let when = moment.zoned().ok_or(OVERFLOW)?;
-    let began = when::beginning(field, &converted(zone, &when)?)?;
-    if !when::is_below_day(field) {
-        return converted(zone, &began);
+    /// When the `field` that `when` is in began here.
+    pub(super) fn beginning(
+        &self,
+        field: TimeField,
+        when: &Value,
+    ) -> Result<Value, ExprEvaluationError> {
+        // One without a zone is on a clock of UTC.
+        let moment = Moment::of(when).ok_or(INVALID)?;
+        let when = moment.zoned().ok_or(OVERFLOW)?;
+        let began = when::beginning(field, &self.converted(&when)?)?;
+        if !when::is_below_day(field) {
+            return self.converted(&began);
+        }
+        // An hour that there are two of began when its own clock showed it.
+        let ahead = moment.utc().and_then(|utc| self.at(utc));
+        let began = Moment::of(&began).ok_or(INVALID)?;
+        let began = ahead.and_then(|ahead| began.told_ahead(ahead)?.zoned());
+        began.ok_or(OVERFLOW)
     }
-    // An hour that there are two of began when its own clock showed it.
-    let ahead = moment.utc().and_then(|utc| Zone::of(zone).ok()?.at(utc));
-    let began = Moment::of(&began).ok_or(INVALID)?;
-    let began = ahead.and_then(|ahead| began.told_ahead(ahead)?.zoned());
-    began.ok_or(OVERFLOW)
+
+    /// What it is called `when` there is that moment.
+    pub(super) fn abbreviation(&self, when: &Value) -> Option<String> {
+        let utc = Moment::of(when)?.utc()?;
+        match self {
+            Self::Fixed(0) => Some("UTC".to_owned()),
+            Self::Fixed(ahead) => {
+                let ahead = i32::try_from(*ahead).ok()?;
+                Some(spelling::write_offset(ahead))
+            }
+            Self::Called(_, name) => Some((*name).to_owned()),
+            Self::Ruled(rules) => {
+                let now = rules.to_offset_info(looked_up(utc)?);
+                Some(now.abbreviation().to_owned())
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use leaph_gql::ast::{Keyword, ValueType};
     use leaph_gql::postgres::PostgresFunction;
-    use leaph_gql::spelling;
 
     use super::*;
     use crate::cast::eval_cast_expr;
     use crate::postgres::eval_postgres_function;
+
+    fn converted(zone: &Value, when: &Value) -> Result<Value, ExprEvaluationError> {
+        Zone::of(zone)?.converted(when)
+    }
 
     /// Zones that are no names of the database, what clocks show, what those in the zone show when
     /// ones in UTC do, and what those do when these in the zone do, by `PostgreSQL` 16.

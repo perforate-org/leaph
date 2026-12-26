@@ -12,7 +12,8 @@ mod written;
 use crate::Value;
 use crate::ast::ValueType;
 
-pub use written::write;
+pub use clock::says_zone;
+pub use written::{write, write_offset, write_on_clock};
 
 /// What `spelt` says as a `declared` in words that only PostgreSQL has, if it is in such.
 ///
