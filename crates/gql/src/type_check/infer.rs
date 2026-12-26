@@ -99,11 +99,10 @@ pub(crate) fn infer_expr(env: &TypeEnv<'_>, expr: &Expr) -> Type {
         // CAST
         ExprKind::Cast { target, .. } => Type::from_value_type(target),
 
-        // Concat → String
-        ExprKind::Concat(_, _) => Type::Scalar(ValueType::String {
-            min_length: None,
-            max_length: None,
-        }),
+        // Lists, bytes and documents make more of their kind, and the rest a text.
+        ExprKind::Concat(left, right) => {
+            infer_concat(infer_expr(env, left), infer_expr(env, right))
+        }
 
         // List literal
         ExprKind::ListLiteral(elems) | ExprKind::ListConstructor { items: elems, .. } => {
@@ -498,6 +497,38 @@ fn infer_binary_op(env: &TypeEnv<'_>, op: BinaryOp, left: &Expr, right: &Expr) -
             quotient => quotient,
         },
     }
+}
+
+fn infer_concat(left: Type, right: Type) -> Type {
+    let is_text = |own: &Type| scalar_type(own).is_some_and(is_string_vt);
+    let is_whole = |own: &Type| match own {
+        Type::NonNull(inner) => matches!(**inner, Type::TypedList(_)),
+        Type::TypedList(_) => true,
+        _ => false,
+    } || matches!(
+        scalar_type(own),
+        Some(
+            ValueType::List { .. }
+                | ValueType::Bytes { .. }
+                | ValueType::Binary { .. }
+                | ValueType::Varbinary { .. }
+                | ValueType::Json
+        )
+    );
+    if !is_text(&left) && !is_text(&right) {
+        // A list of nothing yet is one of what the other has.
+        let is_empty = matches!(&left, Type::TypedList(entry) if **entry == Type::Unknown);
+        if is_whole(&left) && !(is_empty && is_whole(&right)) {
+            return left;
+        }
+        if is_whole(&right) {
+            return right;
+        }
+    }
+    Type::Scalar(ValueType::String {
+        min_length: None,
+        max_length: None,
+    })
 }
 
 fn infer_add(lt: &Type, rt: &Type) -> Type {

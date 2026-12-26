@@ -1,6 +1,6 @@
 //! A span of time as PostgreSQL writes it: `1 year 2 mons 3 days 04:05:06`.
 //!
-//! It is months and nanoseconds, as [`leaph_gql::Value::Duration`] has it: a day is 24 hours.
+//! It is months and nanoseconds, as [`crate::Value::Duration`] has it: a day is 24 hours.
 
 const SECOND: i64 = 1_000_000_000;
 const MINUTE: i64 = 60 * SECOND;
@@ -8,8 +8,7 @@ const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
 /// `months` and `nanos` in words, down to a microsecond.
-#[must_use]
-pub fn write(months: i32, nanos: i64) -> String {
+pub(super) fn write(months: i32, nanos: i64) -> String {
     let mut parts = Vec::new();
     let mut part = |count: i64, unit: &str| {
         if count != 0 {
@@ -42,8 +41,7 @@ pub fn write(months: i32, nanos: i64) -> String {
 }
 
 /// The months and nanoseconds that `spelt` says in such words, or `None` where it says none.
-#[must_use]
-pub fn read(spelt: &str) -> Option<(i32, i64)> {
+pub(super) fn read(spelt: &str) -> Option<(i32, i64)> {
     let (mut months, mut nanos) = (0_i32, 0_i64);
     let mut words = spelt.split_ascii_whitespace().peekable();
     let _some = words.peek()?;

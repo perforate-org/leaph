@@ -117,21 +117,24 @@ impl Scope<'_> {
     /// The arguments of `function`, which are values. What SQL shows by a name is one where a
     /// document is made of it.
     fn values(self, function: &sql::Function, at: Location) -> Result<Vec<Expr>, SqlError> {
-        let makes_text = matches!(
-            Called::named(&function.name),
-            Some(
-                Called::Gathering(_)
-                    | Called::Scalar(
-                        Scalar::Json(_)
-                            | Scalar::Postgres(
-                                PostgresFunction::Concat | PostgresFunction::ConcatBetween
-                            )
-                    )
-            )
+        let called = Called::named(&function.name);
+        let is_concat = matches!(
+            called,
+            Some(Called::Scalar(Scalar::Postgres(
+                PostgresFunction::Concat | PostgresFunction::ConcatBetween
+            )))
         );
+        let makes_text = is_concat
+            || matches!(
+                called,
+                Some(Called::Gathering(_) | Called::Scalar(Scalar::Json(_)))
+            );
         let common = self.common(function);
         let values = function.args.iter().map(|argument| match argument {
             sql::Argument::Star => Err(SqlError::unsupported(Construct::Function, at)),
+            sql::Argument::Value(value) if is_concat && self.digits(value) > Some(0) => {
+                self.expr(value).map(|shown| self.written(value, shown))
+            }
             sql::Argument::Value(value) if makes_text => self.named(value),
             sql::Argument::Value(value) => {
                 let value = self.expr(value)?;

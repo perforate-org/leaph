@@ -10,6 +10,7 @@
 
 use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
+use leaph_gql::spelling;
 
 use leaph_gql::value::json::{Json, JsonRef, Node};
 
@@ -51,10 +52,25 @@ pub fn eval_cast_expr(value: Value, target: &ValueType) -> Result<Value, ExprEva
         }
         (value, ValueType::Json) => store(value, target).map_err(refused),
         (value, target) if value.is_numeric() && !is_open(target) => convert_number(value, target),
+        (Value::Text(spelt), target) => of_text(spelt, target),
         (value, target) => match instant(&value, target) {
             Some(value) => Ok(value),
             None => store(value, target).map_err(refused),
         },
+    }
+}
+
+/// What `spelt` says as a `target`, in the words of GQL or else in those of PostgreSQL, such as
+/// `2026-01-02 03:04`, `1 day` or `{1,2}`.
+fn of_text(spelt: String, target: &ValueType) -> Result<Value, ExprEvaluationError> {
+    let read = spelling::read(&spelt, target);
+    let own = store(Value::Text(spelt), target).map_err(refused);
+    match (own, read) {
+        (Ok(value), _) => Ok(value),
+        // The entries of an array are texts yet.
+        (Err(_), Some(Value::List(entries))) => eval_cast_expr(Value::List(entries), target),
+        (Err(_), Some(read)) => store(read, target).map_err(refused),
+        (Err(refused), None) => Err(refused),
     }
 }
 
@@ -153,6 +169,40 @@ mod tests {
 
     fn text(text: &str) -> Value {
         Value::Text(text.to_owned())
+    }
+
+    #[test]
+    fn a_text_is_read_in_the_words_of_postgresql_too() {
+        for (spelt, target, value) in [
+            (
+                "1970-01-02 01:00",
+                "LOCAL DATETIME",
+                Value::LocalDateTime(90_000, 0),
+            ),
+            (
+                "1970-01-01 09:00+09",
+                "ZONED DATETIME",
+                Value::ZonedDateTime(0, 0, 32_400),
+            ),
+            (
+                "1 day 02:00",
+                "DURATION",
+                Value::Duration(0, 93_600_000_000_000),
+            ),
+            ("P1D", "DURATION", Value::Duration(0, 86_400_000_000_000)),
+            ("\\x01ff", "BYTES", Value::Bytes(vec![1, 255])),
+            (
+                "{1,NULL}",
+                "LIST<INT64>",
+                Value::List(vec![Value::Int64(1), Value::Null]),
+            ),
+        ] {
+            assert_eq!(cast(text(spelt), target), Ok(value), "{spelt}");
+        }
+        for (spelt, target) in [("soon", "DURATION"), ("{a}", "LIST<INT64>"), ("a", "DATE")] {
+            let refused = Err(ExprEvaluationError::InvalidValue);
+            assert_eq!(cast(text(spelt), target), refused, "{spelt}");
+        }
     }
 
     #[test]

@@ -1,13 +1,14 @@
 //! SQL value expressions as GQL expressions.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
+use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, Keyword, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
-use leaph_gql::type_check::types::{is_numeric_vt, is_string_vt, is_temporal_vt};
+use leaph_gql::type_check::types::{is_string_vt, is_temporal_vt};
 
 use super::function::{call, gives_one, json, result, text, texts, type_given};
+use super::shown::is_written;
 use super::subquery::Subqueries;
 use super::table::{Column, Table};
 use crate::catalog::ColumnType;
@@ -381,17 +382,23 @@ impl<'a> Scope<'a> {
         })
     }
 
-    /// `sql`, which is put together with `other`: a quoted literal is a document if that is one,
-    /// and what is no text, beside one, is what it is written as.
+    /// `sql`, which is put together with `other`: a quoted literal is a document, bytes or an
+    /// array if that is one, and what is no text, beside one, is what it is written as.
     fn joined(self, sql: &sql::Expr, other: &sql::Expr) -> Result<Expr, SqlError> {
-        if self.type_of(other) == Some(ValueType::Json) {
+        if self.type_of(other).as_ref().is_some_and(is_whole) {
             return self.beside(sql, other);
         }
         let value = self.shown(sql).of(self.expr(sql)?);
-        let is_written = self.is_text(other)
-            && !self.shown(sql).is_changed()
-            && self.type_of(sql).is_some_and(|own| is_one(&own));
-        Ok(if is_written {
+        let is_plain = self.is_text(other) && !self.shown(sql).is_changed();
+        let declared = self.type_of(sql);
+        let is_array = matches!(declared, Some(ValueType::List { .. }));
+        let is_read_alike = is_quoted(other) && declared.as_ref().is_some_and(is_whole);
+        if !is_plain || is_array || is_read_alike {
+            return Ok(value);
+        }
+        let is_known = declared.is_some_and(|own| !is_string_vt(&own));
+        let value = self.written(sql, value);
+        Ok(if is_known && !is_written(&value) {
             Expr::new(ExprKind::Cast {
                 expr: Box::new(value),
                 target: text(),
@@ -402,7 +409,7 @@ impl<'a> Scope<'a> {
     }
 
     /// Whether `sql` says that it is a text.
-    fn is_text(self, sql: &sql::Expr) -> bool {
+    pub(super) fn is_text(self, sql: &sql::Expr) -> bool {
         #[expect(
             clippy::wildcard_enum_match_arm,
             reason = "whatever else is a text says its type"
@@ -410,9 +417,6 @@ impl<'a> Scope<'a> {
         match &sql.kind {
             sql::ExprKind::Paren(inner) => self.is_text(inner),
             sql::ExprKind::Literal(Value::Text(_)) => true,
-            sql::ExprKind::Binary(left, sql::Operator::Concat, right) => {
-                self.is_text(left) || self.is_text(right)
-            }
             _ => self.type_of(sql).is_some_and(|own| is_string_vt(&own)),
         }
     }
@@ -449,21 +453,49 @@ impl<'a> Scope<'a> {
                 owner.type_of(column).map(nullable)
             }
             sql::ExprKind::Binary(_, sql::Operator::Json(function), _) => Some(result(*function)),
-            sql::ExprKind::Binary(left, op, right) => {
-                let gives = matches!(op, sql::Operator::Arithmetic(_) | sql::Operator::Concat);
-                if gives && self.type_of(left) == Some(ValueType::Json) {
-                    return Some(ValueType::Json);
+            sql::ExprKind::Binary(left, sql::Operator::Concat, right) => {
+                let (left_type, right_type) = (self.type_of(left), self.type_of(right));
+                let is_text = |own: &Option<ValueType>| own.as_ref().is_some_and(is_string_vt);
+                let has_text = is_text(&left_type) || is_text(&right_type);
+                if !has_text
+                    && let Some(whole) = [&left_type, &right_type]
+                        .into_iter()
+                        .flatten()
+                        .find(|own| is_whole(own))
+                {
+                    return Some(whole.clone());
                 }
-                let sql::Operator::Arithmetic(op @ (BinaryOp::Add | BinaryOp::Sub)) = op else {
-                    return None;
-                };
-                let (when, by) = match self.type_of(right)? {
-                    ValueType::Duration => (self.type_of(left)?, ValueType::Duration),
-                    other if *op == BinaryOp::Add => (other, self.type_of(left)?),
+                (has_text || is_quoted(left) || is_quoted(right)).then(text)
+            }
+            sql::ExprKind::Binary(left, sql::Operator::Arithmetic(op), right) => {
+                let (left, right) = (self.type_of(left)?, self.type_of(right));
+                if left == ValueType::Json {
+                    return Some(left);
+                }
+                let (when, by) = match (right?, op) {
+                    (ValueType::Duration, BinaryOp::Add | BinaryOp::Sub) => {
+                        (left, ValueType::Duration)
+                    }
+                    (right, BinaryOp::Add) => (right, left),
                     _ => return None,
                 };
                 (by == ValueType::Duration && (is_temporal_vt(&when) || when == by))
                     .then(|| moved(when))
+            }
+            sql::ExprKind::Array(entries) => {
+                let named = entries.iter().find_map(|entry| self.type_of(entry));
+                let element_type = named.or_else(|| {
+                    let is_number = |entry: &sql::Expr| {
+                        matches!(entry.kind, sql::ExprKind::Literal(Value::Int64(_)))
+                    };
+                    let is_counted = !entries.is_empty() && entries.iter().all(is_number);
+                    is_counted.then(|| ColumnType::Int4.value_type())
+                })?;
+                Some(ValueType::List {
+                    keyword: Keyword::new("LIST"),
+                    element_type: Box::new(element_type),
+                    max_length: None,
+                })
             }
             sql::ExprKind::Element(array, _) => entry(&self.type_of(array)?),
             sql::ExprKind::Function(function) => self.type_given_by(function),
@@ -608,15 +640,20 @@ fn entry(declared: &ValueType) -> Option<ValueType> {
     None
 }
 
-/// Whether what is `declared` is one value that is no text: no bytes, no document, and not made
-/// of others.
-fn is_one(declared: &ValueType) -> bool {
-    is_numeric_vt(declared)
-        || is_temporal_vt(declared)
-        || matches!(
-            declared,
-            ValueType::Bool { .. } | ValueType::Uuid | ValueType::Duration
-        )
+/// Whether what is `declared` is put together with more of its kind.
+fn is_whole(declared: &ValueType) -> bool {
+    matches!(
+        declared,
+        ValueType::Json | ValueType::Bytes { .. } | ValueType::List { .. }
+    )
+}
+
+/// Whether `sql` is a quoted literal, whose type is that of what it is used with.
+fn is_quoted(sql: &sql::Expr) -> bool {
+    if let sql::ExprKind::Paren(inner) = &sql.kind {
+        return is_quoted(inner);
+    }
+    matches!(sql.kind, sql::ExprKind::Literal(Value::Text(_)))
 }
 
 /// What a `when` is that an interval is added to.

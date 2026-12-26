@@ -13,11 +13,9 @@ mod when;
 use std::cmp::Ordering;
 
 use leaph_gql::Value;
-use leaph_gql::ast::ValueType;
 use leaph_gql::parser::is_reserved_keyword;
 use leaph_gql::postgres::{PostgresFunction, TimeField};
 
-use crate::cast::eval_cast_expr;
 use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, eval_quotient_expr};
 use number::Cut;
@@ -28,12 +26,6 @@ const INVALID: ExprEvaluationError = ExprEvaluationError::InvalidValue;
 
 /// How long a series may be: it is an array, which is all there at once.
 const LONGEST: usize = 1_000_000;
-
-/// What a text is.
-const TEXT: ValueType = ValueType::String {
-    min_length: None,
-    max_length: None,
-};
 
 /// What `function` makes of `arguments`.
 ///
@@ -173,6 +165,10 @@ fn of_one(function: PostgresFunction, arguments: &[Value]) -> Result<Value, Expr
         }
         (PostgresFunction::Extract, [Value::Text(field), when]) => {
             when::extract(TimeField::named(field).ok_or(INVALID)?, when)
+        }
+        (PostgresFunction::Written, [value]) => text::cast(value, 0).map(Value::Text),
+        (PostgresFunction::Written, [value, digits]) => {
+            text::cast(value, integer(digits).ok_or(INVALID)?).map(Value::Text)
         }
         (PostgresFunction::Letter, [number]) => text::letter(number).map(Value::Text),
         (function, [Value::Text(text), rest @ ..]) => of_text(function, text, rest),
@@ -322,10 +318,7 @@ fn joined(
         match one {
             Value::Null => texts.extend(for_null.cloned()),
             Value::List(inner) => texts.push(joined(inner, between, for_null)?),
-            one => match eval_cast_expr(one.clone(), &TEXT)? {
-                Value::Text(text) => texts.push(text),
-                _ => return Err(INVALID),
-            },
+            one => texts.push(text::written(one)?),
         }
     }
     Ok(texts.join(between))
