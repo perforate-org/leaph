@@ -1659,6 +1659,39 @@ fn a_quoted_literal_is_written_as_its_column_reads_it() {
 }
 
 #[test]
+fn a_date_beside_a_time_is_one() {
+    for (condition, cast) in [
+        ("day < at", "day::timestamptz < at"),
+        ("at >= day", "at >= day::timestamptz"),
+        (
+            "at = timestamp '2026-01-02 10:00'",
+            "at = timestamp '2026-01-02 10:00'::timestamptz",
+        ),
+        (
+            "at::timestamp BETWEEN day AND '2026-01-03'",
+            "at::timestamp BETWEEN day::timestamp AND '2026-01-03 00:00:00'::timestamp",
+        ),
+        ("at IN (day, now())", "at IN (day::timestamptz, now())"),
+    ] {
+        let plan = |condition: &str| {
+            let sql = format!("SELECT name FROM event e WHERE {condition}");
+            let plan =
+                leaph_sql::to_gql(&sql, &Events).unwrap_or_else(|why| panic!("{sql}: {why}"));
+            format!("{plan:?}")
+        };
+        assert_eq!(plan(condition), plan(cast));
+    }
+    for condition in ["at = at", "day = day", "at::timestamp = at::timestamp"] {
+        let sql = format!("SELECT name FROM event e WHERE {condition}");
+        let plan = format!("{:?}", leaph_sql::to_gql(&sql, &Events).unwrap());
+        assert_eq!(
+            plan.matches("Cast").count(),
+            condition.matches("::").count()
+        );
+    }
+}
+
+#[test]
 fn a_date_with_an_interval_is_a_timestamp() {
     for (condition, cast) in [
         (
