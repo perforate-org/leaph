@@ -42,7 +42,6 @@
     clippy::unnecessary_wraps,
     clippy::unwrap_used,
     clippy::wildcard_enum_match_arm,
-    unreachable_pub,
     reason = "existing violations; remove each lint as the crate becomes clean of it"
 )]
 #![cfg_attr(
@@ -106,3 +105,4 @@ pub use planner::{
 };
 pub use pushdown::collect_variables as collect_expr_variables;
 pub use stats::{GraphStats, NoStats, TableStats};
+pub use variable_refs::linear_query_referenced_variables;

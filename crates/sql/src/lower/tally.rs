@@ -6,7 +6,7 @@ use crate::Source;
 use crate::error::SqlError;
 
 /// The numbers that the subqueries of a statement take, and whose tables it reads.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Tally {
     /// The number of the next subquery.
     next: Cell<usize>,

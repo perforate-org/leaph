@@ -670,6 +670,8 @@ pub fn types_broadly_same_category(a: &Type, b: &Type) -> bool {
     match (a, b) {
         (Type::Unknown, _) | (_, Type::Unknown) => true,
         (Type::Never, _) | (_, Type::Never) => true,
+        // Null is of every category.
+        (Type::Scalar(ValueType::Null), _) | (_, Type::Scalar(ValueType::Null)) => true,
         (Type::Node(_), Type::Node(_)) => true,
         (Type::Edge(_), Type::Edge(_)) => true,
         (Type::Path(_), Type::Path(_)) => true,

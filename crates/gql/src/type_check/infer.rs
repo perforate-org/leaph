@@ -74,6 +74,11 @@ pub(crate) fn infer_expr(env: &TypeEnv<'_>, expr: &Expr) -> Type {
                 .collect();
             if let Some(e) = else_clause {
                 types.push(infer_expr(env, e));
+            } else {
+                // Null where no condition holds.
+                for ty in &mut types {
+                    *ty = unwrap_nonnull(ty).clone();
+                }
             }
             make_union(types)
         }

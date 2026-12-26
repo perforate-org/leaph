@@ -6,7 +6,7 @@ mod helpers;
 mod pools;
 mod types;
 
-pub use types::*;
+pub(super) use types::*;
 
 use crate::plan::{PhysicalPlan, PlanAnnotations, PlanDiagnostics};
 

@@ -287,10 +287,6 @@ fn star_over_an_undeclared_label_is_refused() {
 fn unsupported_constructs_are_refused() {
     let cases = [
         (
-            "SELECT a.name FROM person a FULL JOIN person b ON a.name = b.name",
-            Construct::Join,
-        ),
-        (
             "WITH t AS (DELETE FROM person) SELECT * FROM t",
             Construct::With,
         ),
@@ -441,9 +437,9 @@ fn join_names_must_be_unambiguous() {
 #[test]
 fn unlowered_joins_are_refused() {
     for sql in [
-        "SELECT a.age FROM person a RIGHT JOIN person b ON a.age = b.age",
-        "SELECT a.age FROM person a NATURAL JOIN person b",
         "SELECT a.age FROM person a LEFT JOIN person b",
+        "SELECT a.age FROM person a RIGHT JOIN person b",
+        "SELECT a.age FROM person a FULL JOIN person b",
         "SELECT a.age FROM person a, GRAPH_TABLE (MATCH (n) COLUMNS (n.age AS x)) g",
     ] {
         let err = leaph_sql::plan(sql, &People, None).unwrap_err();
@@ -709,7 +705,6 @@ fn subqueries_this_front_end_does_not_lower_are_refused() {
         // Outside the select list and WHERE.
         "SELECT city FROM person GROUP BY city HAVING EXISTS (SELECT 1 FROM city)",
         "SELECT name FROM person ORDER BY (SELECT max(age) FROM person)",
-        "SELECT a.name FROM person a LEFT JOIN person b ON b.age IN (SELECT 1 FROM city)",
         "UPDATE person SET age = 1 WHERE EXISTS (SELECT 1 FROM city)",
         // A graph table inside a subquery.
         "SELECT name FROM person WHERE EXISTS (SELECT 1 FROM GRAPH_TABLE (MATCH (n) COLUMNS (n.x)))",
@@ -772,6 +767,13 @@ fn joined_endpoints_bind_the_vertices_they_equal() {
         "SELECT p.name, l.since FROM person p LEFT JOIN lives_in l ON l.src = p.id",
         "MATCH (p:person) OPTIONAL MATCH (p:person)-[l:lives_in]->(__dst_l) \
          RETURN p.name AS name, l.since AS since",
+    );
+    // Where there is no edge, there is no endpoint of it.
+    same_plan_in_places(
+        "SELECT l.src, l.dst FROM person p LEFT JOIN lives_in l ON l.src = p.id WHERE l.src IS NULL",
+        "MATCH (p:person) OPTIONAL MATCH (p:person)-[l:lives_in]->(__dst_l) \
+         FILTER WHERE CASE WHEN l IS NOT NULL THEN ELEMENT_ID(p) END IS NULL \
+         RETURN CASE WHEN l IS NOT NULL THEN ELEMENT_ID(p) END AS src, ELEMENT_ID(__dst_l) AS dst",
     );
     // A `LEFT JOIN`ed vertex table may be missing, so the edge does not bind it.
     same_plan_in_places(

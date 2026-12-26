@@ -52,7 +52,8 @@
 //! ```
 //!
 //! What is lowered so far: `SELECT` over labels (`graph.label` names the graph) joined by
-//! commas, `CROSS JOIN`, `[INNER] JOIN` and `LEFT [OUTER] JOIN`, with `ON` or `USING`, or over one
+//! commas, `CROSS JOIN` and `[NATURAL] [INNER | LEFT | RIGHT | FULL] JOIN`, with `ON` or `USING` and
+//! in parentheses or not, or over one
 //! `GRAPH_TABLE ( [graph [,]] MATCH … [SEARCH …] COLUMNS ( … ) )`, whose Gleaph `SEARCH` ranks
 //! the matches by a vector index, or a vector and a text index fused, as it does in GQL; with
 //! `WHERE`, `DISTINCT [ON]`, `GROUP BY` over any expressions, `HAVING`, `ORDER BY`, `LIMIT` and
@@ -77,7 +78,8 @@
 //! Everything else is refused with
 //! [`SqlError::Unsupported`] rather than planned with a meaning SQL does not give it.
 //!
-//! Joined tables bind in order, one `MATCH` each (`OPTIONAL MATCH` for a `LEFT JOIN`), and each
+//! Joined tables bind in order, one `MATCH` each (`OPTIONAL MATCH` for a `LEFT JOIN`, an
+//! `OPTIONAL CALL` where it adds several tables, and a `CALL` for a `FULL JOIN`), and each
 //! condition of `ON` and `WHERE` is checked by the first `MATCH` that has bound every table it
 //! reads, since the planner plans each `MATCH` on its own.
 //!

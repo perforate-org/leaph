@@ -1,5 +1,7 @@
 //! SQL value expressions as GQL expressions.
 
+use std::cmp::Reverse;
+
 use leaph_gql::Value;
 use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
@@ -12,7 +14,7 @@ use super::function::{
 };
 use super::shown::is_written;
 use super::subquery::Subqueries;
-use super::table::{Column, Table};
+use super::table::{Column, Sight, Table};
 use super::window::{Ranked, Windowing, Windows};
 use crate::catalog::ColumnType;
 use crate::error::{Construct, SqlError};
@@ -36,6 +38,8 @@ pub(crate) struct Scope<'a> {
     subqueries: Option<&'a Subqueries<'a>>,
     /// Where window functions may be.
     windowing: Windowing<'a>,
+    /// The place of the table that the expression joins, if it is a condition that does.
+    joining: Option<usize>,
 }
 
 impl<'a> Scope<'a> {
@@ -51,6 +55,15 @@ impl<'a> Scope<'a> {
             outer,
             subqueries: None,
             windowing: Windowing::Nowhere,
+            joining: None,
+        }
+    }
+
+    /// This scope, in the condition that joins the table at the `place`.
+    pub(super) const fn joining(self, place: Option<usize>) -> Self {
+        Self {
+            joining: place,
+            ..self
         }
     }
 
@@ -110,7 +123,19 @@ impl<'a> Scope<'a> {
         table: Option<&sql::Qualifier>,
         column: &sql::Name,
     ) -> Result<(Expr, String), SqlError> {
-        self.owner(table, column)?.column(column)
+        let owner = self.owner(table, column)?;
+        let sight = match self.joining {
+            Some(place) if place == owner.place() => Sight::Joining,
+            Some(_) | None => Sight::Joined,
+        };
+        let either = owner
+            .either(column, self.tables)
+            .filter(|_| table.is_none());
+        let (read, name) = owner.column(column, sight)?;
+        match either {
+            Some(either) => Ok((self.expr(&either.expr())?, name)),
+            None => Ok((read, name)),
+        }
     }
 
     /// The table that [`Scope::column`] reads `column` from.
@@ -122,9 +147,10 @@ impl<'a> Scope<'a> {
         if let Some(table) = table {
             return self.table(table);
         }
-        let mut candidates = self.tables.iter().filter(|table| {
-            table.may_have(column) && !table.merged().iter().any(|merged| column.names(merged))
-        });
+        let mut candidates = self
+            .tables
+            .iter()
+            .filter(|table| table.may_have(column) && !table.hides(column, self.tables));
         match (candidates.next(), candidates.next()) {
             (Some(table), None) => Ok(table),
             (Some(_), Some(_)) => Err(SqlError::AmbiguousColumn(column.written.clone())),
@@ -143,31 +169,46 @@ impl<'a> Scope<'a> {
         }
     }
 
-    /// Every column of the tables, those that `USING` has made one first and once.
+    /// Every column of the tables. Those that a `USING` has made one are first among those of the
+    /// tables that it joins, and once.
     pub(crate) fn all_columns(self) -> Result<Vec<Column>, SqlError> {
-        let mut first: Vec<Column> = Vec::new();
-        let mut rest = Vec::new();
-        let merged = || self.tables.iter().flat_map(Table::merged);
         let mut tables: Vec<_> = self.tables.iter().collect();
         tables.sort_by_key(|table| table.place());
-        for table in tables {
-            for column in table.all_columns()? {
-                let is_it = |name: &String| name.eq_ignore_ascii_case(&column.name);
-                if table.merged().iter().any(is_it) {
+        let mut all = Vec::new();
+        for table in &tables {
+            for mut column in table.all_columns()? {
+                let name = sql::Name {
+                    folded: column.name.clone(),
+                    written: column.name.clone(),
+                };
+                if table.hides(&name, self.tables) {
                     continue;
                 }
-                if merged().any(is_it) {
-                    first.push(column);
-                } else {
-                    rest.push(column);
+                if let Some(either) = table.either(&name, self.tables) {
+                    column.read = self.expr(&either.expr())?;
                 }
+                all.push((table.place(), column));
             }
         }
-        first.sort_by_key(|column| {
-            merged().position(|name| name.eq_ignore_ascii_case(&column.name))
-        });
-        first.extend(rest);
-        Ok(first)
+        let merged = tables.iter().flat_map(|table| table.merged(self.tables));
+        let mut merged: Vec<_> = merged.collect();
+        merged.sort_by_key(|same| (same.within.len(), Reverse(same.nth)));
+        for same in merged {
+            let is_within = |(place, _): &(usize, _)| same.within.contains(place);
+            let Some(first) = all.iter().position(is_within) else {
+                continue;
+            };
+            let is_it = |(place, column): &(usize, Column)| {
+                same.within.contains(place) && column.name.eq_ignore_ascii_case(&same.name)
+            };
+            if let Some(moved) = all.get_mut(first..)
+                && let Some(at) = moved.iter().position(is_it)
+                && let Some(moved) = moved.get_mut(..=at)
+            {
+                moved.rotate_right(1);
+            }
+        }
+        Ok(all.into_iter().map(|(_, column)| column).collect())
     }
 
     /// Where the subquery at `at` is lowered.
