@@ -263,6 +263,17 @@ impl<'s> Parser<'s> {
     }
 }
 
+/// How tight an operator binds, from the loosest.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Level {
+    /// `||`, `->`, `~` and whatever PostgreSQL gives no place of its own.
+    Other,
+    /// `+` and `-`
+    Sum,
+    /// `*`, `/` and `%`
+    Product,
+}
+
 impl Parser<'_> {
     /// How deep expressions may nest. The limit of `leaph_gql` is the same.
     const MAX_DEPTH: usize = 32;
@@ -693,7 +704,7 @@ impl Parser<'_> {
         self.is()
     }
 
-    /// `… IS [NOT] NULL | TRUE | FALSE | UNKNOWN`
+    /// `… IS [NOT] NULL | TRUE | FALSE | UNKNOWN` or `… IS [NOT] DISTINCT FROM …`
     fn is(&mut self) -> Result<Expr, SqlError> {
         let mut left = self.comparison()?;
         while self.eat("is") {
@@ -713,10 +724,11 @@ impl Parser<'_> {
                 ExprKind::IsTruth(inner, TruthValue::False, negation)
             } else if self.eat("unknown") {
                 ExprKind::IsTruth(inner, TruthValue::Unknown, negation)
-            } else if self.is_word(0, "distinct") {
-                return Err(self.unsupported(Construct::Expression));
+            } else if self.eat("distinct") {
+                self.expect("from")?;
+                ExprKind::IsDistinct(inner, Box::new(self.comparison()?), negation)
             } else {
-                return Err(self.error("NULL, TRUE, FALSE or UNKNOWN"));
+                return Err(self.error("NULL, TRUE, FALSE, UNKNOWN or DISTINCT FROM"));
             };
             left = Expr { kind, at };
         }
@@ -739,74 +751,131 @@ impl Parser<'_> {
 
     /// `… [NOT] BETWEEN … AND …`, `… [NOT] IN (…)`
     fn predicate(&mut self) -> Result<Expr, SqlError> {
-        let mut left = self.concat()?;
-        loop {
-            let negated = self.is_word(0, "not")
-                && matches!(self.kind(1), Kind::Word(word)
-                    if ["between", "in", "like", "ilike", "similar"].contains(&word.as_str()));
-            let negation = if negated {
-                self.bump();
-                Negation::Negated
-            } else {
-                Negation::Plain
-            };
-            let at = left.at;
-            let kind = if self.eat("between") {
-                let low = self.concat()?;
-                self.expect("and")?;
-                let high = self.concat()?;
-                ExprKind::Between {
-                    expr: Box::new(left),
-                    low: Box::new(low),
-                    high: Box::new(high),
-                    negation,
-                }
-            } else if self.eat("in") {
-                self.is_in(Box::new(left), negation)?
-            } else if self.is_any(&["like", "ilike"]) {
-                self.like(left, negation)?
-            } else if self.is_word(0, "similar") {
-                return Err(self.unsupported(Construct::Expression));
-            } else {
-                return Ok(left);
-            };
-            self.grow(1)?;
-            left = Expr { kind, at };
+        let mut left = self.operation(Level::Other)?;
+        while let Some(negation) = self.at_predicate() {
+            left = self.predicated(left, negation)?;
         }
+        Ok(left)
+    }
+
+    /// Whether `[NOT] BETWEEN`, `IN` or `LIKE` comes next, and whether with the `NOT`.
+    fn at_predicate(&self) -> Option<Negation> {
+        const WORDS: &[&str] = &["between", "in", "like", "ilike", "similar"];
+        if self.is_any(WORDS) {
+            return Some(Negation::Plain);
+        }
+        let is_negated = self.is_word(0, "not")
+            && matches!(self.kind(1), Kind::Word(word) if WORDS.contains(&word.as_str()));
+        is_negated.then_some(Negation::Negated)
+    }
+
+    /// What [`at_predicate`](Self::at_predicate) has found after `left`.
+    fn predicated(&mut self, left: Expr, negation: Negation) -> Result<Expr, SqlError> {
+        if negation == Negation::Negated {
+            self.bump();
+        }
+        let at = left.at;
+        let kind = if self.eat("between") {
+            let low = self.operation(Level::Other)?;
+            self.expect("and")?;
+            let high = self.operation(Level::Other)?;
+            ExprKind::Between {
+                expr: Box::new(left),
+                low: Box::new(low),
+                high: Box::new(high),
+                negation,
+            }
+        } else if self.eat("in") {
+            self.is_in(Box::new(left), negation)?
+        } else if self.is_word(0, "similar") {
+            return Err(self.unsupported(Construct::Expression));
+        } else {
+            self.like(left, negation)?
+        };
+        self.grow(1)?;
+        Ok(Expr { kind, at })
     }
 
     /// `( list | query )` after `left [NOT] IN`.
     fn is_in(&mut self, left: Box<Expr>, negation: Negation) -> Result<ExprKind, SqlError> {
         self.expect_symbol(Symbol::Open, "(")?;
         if self.at_query() {
-            return Ok(ExprKind::InQuery(left, self.subquery()?, negation));
+            return Ok(ExprKind::InQuery(
+                left,
+                CmpOp::Eq,
+                self.subquery()?,
+                negation,
+            ));
         }
         let list = self.list(Self::expr)?;
         self.expect_symbol(Symbol::Close, ")")?;
         Ok(ExprKind::InList(left, list, negation))
     }
 
-    /// `… || …`, `… -> …`, `… ~ …`
-    fn concat(&mut self) -> Result<Expr, SqlError> {
-        let mut left = self.additive()?;
-        loop {
-            let at = self.at();
-            let Some((op, negation)) = self.operator()? else {
-                return if matches!(self.kind(0), Kind::Other(_)) {
-                    Err(self.unsupported(Construct::Expression))
-                } else {
-                    Ok(left)
-                };
-            };
-            self.grow(1)?;
-            let right = self.additive()?;
-            left = binary(left, op, right);
-            if negation == Negation::Negated {
-                self.grow(1)?;
-                let kind = ExprKind::Not(Box::new(left));
-                left = Expr { kind, at };
-            }
+    /// What operators that bind as `least` does or tighter make of what they are between, each of
+    /// a level from the left. One function reads all levels, so that what is in parentheses takes
+    /// little of the stack.
+    fn operation(&mut self, least: Level) -> Result<Expr, SqlError> {
+        let mut left = self.unary()?;
+        while let Some((level, op, negation)) = self.infix(least)? {
+            left = self.operated(left, (level, op), negation)?;
         }
+        Ok(left)
+    }
+
+    /// `left op …`, whose right side is of what binds tighter than the `level` of `op`.
+    fn operated(
+        &mut self,
+        left: Expr,
+        (level, op): (Level, Operator),
+        negation: Negation,
+    ) -> Result<Expr, SqlError> {
+        let at = left.at;
+        self.grow(1)?;
+        let right = match level {
+            Level::Other => self.operation(Level::Sum)?,
+            Level::Sum => self.operation(Level::Product)?,
+            Level::Product => self.unary()?,
+        };
+        let made = binary(left, op, right);
+        if negation == Negation::Plain {
+            return Ok(made);
+        }
+        self.grow(1)?;
+        Ok(Expr {
+            kind: ExprKind::Not(Box::new(made)),
+            at,
+        })
+    }
+
+    /// The operator that comes next, if it binds as `least` does or tighter.
+    fn infix(&mut self, least: Level) -> Result<Option<(Level, Operator, Negation)>, SqlError> {
+        let level = match self.kind(0) {
+            Kind::Symbol(Symbol::Star | Symbol::Slash | Symbol::Percent) => Level::Product,
+            Kind::Symbol(Symbol::Plus | Symbol::Minus) => Level::Sum,
+            Kind::Other(_) if least == Level::Other => {
+                return Err(self.unsupported(Construct::Expression));
+            }
+            Kind::Word(_)
+            | Kind::Quoted(_)
+            | Kind::Text(_)
+            | Kind::Number(_)
+            | Kind::Parameter(_)
+            | Kind::Symbol(_)
+            | Kind::Other(_)
+            | Kind::End => Level::Other,
+        };
+        if level < least {
+            return Ok(None);
+        }
+        let op = if level == Level::Other {
+            self.operator()?
+        } else {
+            let op = self.symbol_operator();
+            self.bump();
+            op
+        };
+        Ok(op.map(|(op, negation)| (level, op, negation)))
     }
 
     /// The operator that comes next if it is one that PostgreSQL gives no place of its own among
@@ -873,45 +942,6 @@ impl Parser<'_> {
         Some((op, Negation::Plain))
     }
 
-    /// `… + …`, `… - …`
-    fn additive(&mut self) -> Result<Expr, SqlError> {
-        let mut left = self.multiplicative()?;
-        loop {
-            let op = if self.eat_symbol(Symbol::Plus) {
-                BinaryOp::Add
-            } else if self.eat_symbol(Symbol::Minus) {
-                BinaryOp::Sub
-            } else {
-                return Ok(left);
-            };
-            self.grow(1)?;
-            let right = self.multiplicative()?;
-            left = binary(left, Operator::Arithmetic(op), right);
-        }
-    }
-
-    /// `… * …`, `… / …`
-    fn multiplicative(&mut self) -> Result<Expr, SqlError> {
-        let mut left = self.unary()?;
-        loop {
-            let op = if self.eat_symbol(Symbol::Star) {
-                BinaryOp::Mul
-            } else if self.eat_symbol(Symbol::Slash) {
-                BinaryOp::Div
-            } else if self.eat_symbol(Symbol::Percent) {
-                self.grow(1)?;
-                let right = self.unary()?;
-                left = binary(left, Operator::Modulo, right);
-                continue;
-            } else {
-                return Ok(left);
-            };
-            self.grow(1)?;
-            let right = self.unary()?;
-            left = binary(left, Operator::Arithmetic(op), right);
-        }
-    }
-
     /// `-…`, `+…`
     fn unary(&mut self) -> Result<Expr, SqlError> {
         let at = self.at();
@@ -920,30 +950,36 @@ impl Parser<'_> {
         } else if self.eat_symbol(Symbol::Plus) {
             UnaryOp::Pos
         } else {
-            let mut primary = self.primary()?;
-            loop {
-                let kind = if self.eat_symbol(Symbol::Cast) {
-                    let target = self.postfix_type()?;
-                    cast(primary, target)
-                } else if self.eat_symbol(Symbol::OpenArray) {
-                    let place = self.expr()?;
-                    self.expect_symbol(Symbol::CloseArray, "]")?;
-                    ExprKind::Element(Box::new(primary), Box::new(place))
-                } else if self.eat("collate") {
-                    self.collation()?;
-                    continue;
-                } else {
-                    return Ok(primary);
-                };
-                self.grow(1)?;
-                primary = Expr { kind, at };
-            }
+            let primary = self.primary()?;
+            return self.postfixed(primary);
         };
         let inner = self.deeper(Self::unary)?;
         Ok(Expr {
             kind: ExprKind::Unary(op, Box::new(inner)),
             at,
         })
+    }
+
+    /// `primary` and what comes right after it: `::type`, `[place]`, `COLLATE …`.
+    fn postfixed(&mut self, mut primary: Expr) -> Result<Expr, SqlError> {
+        let at = primary.at;
+        loop {
+            let kind = if self.eat_symbol(Symbol::Cast) {
+                let target = self.postfix_type()?;
+                cast(primary, target)
+            } else if self.eat_symbol(Symbol::OpenArray) {
+                let place = self.expr()?;
+                self.expect_symbol(Symbol::CloseArray, "]")?;
+                ExprKind::Element(Box::new(primary), Box::new(place))
+            } else if self.eat("collate") {
+                self.collation()?;
+                continue;
+            } else {
+                return Ok(primary);
+            };
+            self.grow(1)?;
+            primary = Expr { kind, at };
+        }
     }
 
     /// The collation after `COLLATE`, which must be the one there is: texts are in the order of
@@ -1013,19 +1049,28 @@ impl Parser<'_> {
         })
     }
 
-    /// `( expression )` or `( query )`
+    /// `( expression )`, `( expression, … )` or `( query )`
     fn parenthesised(&mut self) -> Result<ExprKind, SqlError> {
-        let at = self.at();
         self.bump();
         if self.at_query() {
             return self.subquery().map(ExprKind::Subquery);
         }
-        let inner = Box::new(self.expr()?);
-        if self.is_symbol(Symbol::Comma) {
-            return Err(SqlError::unsupported(Construct::Expression, at));
+        let inner = self.expr()?;
+        if self.eat_symbol(Symbol::Comma) {
+            let mut entries = vec![inner];
+            entries.extend(self.list(Self::expr)?);
+            return self.tuple(entries);
         }
         self.expect_symbol(Symbol::Close, ")")?;
-        Ok(ExprKind::Paren(inner))
+        Ok(ExprKind::Paren(Box::new(inner)))
+    }
+
+    /// The rest of `( … )` after its `entries`.
+    fn tuple(&mut self, entries: Vec<Expr>) -> Result<ExprKind, SqlError> {
+        self.expect_symbol(Symbol::Close, ")")?;
+        // What is less goes by the later ones only where those before are the same.
+        self.grow(entries.len().saturating_mul(2))?;
+        Ok(ExprKind::Tuple(entries))
     }
 
     /// `EXISTS ( query )` or `CAST ( expression AS type )`
@@ -1043,7 +1088,7 @@ impl Parser<'_> {
         Ok(cast(inner, target))
     }
 
-    /// `ARRAY [ … ]` or `ARRAY ( query )`; a `ROW` is not supported.
+    /// `ARRAY [ … ]`, `ARRAY ( query )` or `ROW ( … )`.
     fn array_or_row(&mut self) -> Result<ExprKind, SqlError> {
         if self.is_word(0, "array") {
             if matches!(self.kind(1), Kind::Symbol(Symbol::OpenArray)) {
@@ -1055,6 +1100,11 @@ impl Parser<'_> {
                 self.bump();
                 return self.subquery().map(ExprKind::Rows);
             }
+        } else if matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
+            self.bump();
+            self.bump();
+            let entries = self.list(Self::expr)?;
+            return self.tuple(entries);
         }
         Err(self.unsupported(Construct::Expression))
     }
@@ -1121,13 +1171,12 @@ impl Parser<'_> {
         let place = left.at;
         let left = Box::new(left);
         let kind = if self.at_query() {
-            // The others are not an `IN`.
-            let negation = match (quantity, op) {
-                (Quantity::Any, CmpOp::Eq) => Negation::Plain,
-                (Quantity::All, CmpOp::Ne) => Negation::Negated,
-                _ => return Err(SqlError::unsupported(Construct::Subquery, at)),
+            // It is so of all where the contrary is of none.
+            let (op, negation) = match quantity {
+                Quantity::Any => (op, Negation::Plain),
+                Quantity::All => (contrary(op), Negation::Negated),
             };
-            ExprKind::InQuery(left, self.subquery()?, negation)
+            ExprKind::InQuery(left, op, self.subquery()?, negation)
         } else {
             let array = Box::new(self.expr()?);
             self.expect_symbol(Symbol::Close, ")")?;
@@ -1172,8 +1221,11 @@ impl Parser<'_> {
             self.bump();
             LetterCase::Sensitive
         };
-        let pattern = self.concat()?;
-        let escape = self.eat("escape").then(|| self.concat()).transpose()?;
+        let pattern = self.operation(Level::Other)?;
+        let escape = self
+            .eat("escape")
+            .then(|| self.operation(Level::Other))
+            .transpose()?;
         Ok(ExprKind::Like {
             expr: Box::new(left),
             pattern: Box::new(pattern),
@@ -1468,6 +1520,18 @@ impl Parser<'_> {
             order_by,
             filter,
         })
+    }
+}
+
+/// What holds of two values that are not NULL where `op` does not.
+const fn contrary(op: CmpOp) -> CmpOp {
+    match op {
+        CmpOp::Eq => CmpOp::Ne,
+        CmpOp::Ne => CmpOp::Eq,
+        CmpOp::Lt => CmpOp::Ge,
+        CmpOp::Le => CmpOp::Gt,
+        CmpOp::Gt => CmpOp::Le,
+        CmpOp::Ge => CmpOp::Lt,
     }
 }
 

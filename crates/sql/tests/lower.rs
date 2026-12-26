@@ -668,11 +668,11 @@ fn not_in_keeps_three_values() {
         "SELECT name FROM person AS p WHERE p.city NOT IN (SELECT c.name FROM city AS c)",
         "MATCH (p:person) \
          CALL { MATCH (__t0_c:city) \
-                RETURN count(*) AS __q0_rows, \
-                       count(CASE WHEN __t0_c.name = p.city THEN 1 END) AS __q0, \
-                       count(CASE WHEN __t0_c.name IS NULL THEN 1 END) AS __q0_nulls } \
-         FILTER NOT (CASE WHEN __q0 > 0 THEN TRUE WHEN __q0_rows = 0 THEN FALSE \
-                          WHEN p.city IS NULL OR __q0_nulls > 0 THEN NULL ELSE FALSE END) \
+                RETURN count(CASE WHEN __t0_c.name = p.city THEN 1 END) AS __q0, \
+                       count(CASE WHEN (__t0_c.name = p.city) IS NULL THEN 1 END) \
+                           AS __q0_unknown } \
+         FILTER NOT (CASE WHEN __q0 > 0 THEN TRUE WHEN __q0_unknown > 0 THEN NULL \
+                          ELSE FALSE END) \
          RETURN p.name AS name",
     );
 }
@@ -702,13 +702,16 @@ fn scalar_subqueries_are_optional_calls() {
 fn subqueries_this_front_end_does_not_lower_are_refused() {
     for sql in [
         "SELECT (SELECT city, count(*) FROM person GROUP BY city) FROM person",
-        // Outside the select list and WHERE.
-        "SELECT city FROM person GROUP BY city HAVING EXISTS (SELECT 1 FROM city)",
-        "SELECT name FROM person ORDER BY (SELECT max(age) FROM person)",
+        // Outside a query.
         "UPDATE person SET age = 1 WHERE EXISTS (SELECT 1 FROM city)",
         // A graph table inside a subquery.
         "SELECT name FROM person WHERE EXISTS (SELECT 1 FROM GRAPH_TABLE (MATCH (n) COLUMNS (n.x)))",
         "SELECT name FROM person WHERE age IN (SELECT * FROM person)",
+        // Another number of columns.
+        "SELECT name FROM person WHERE (age, 1) IN (SELECT size FROM city)",
+        "SELECT name FROM person WHERE age IN (SELECT size, 1 FROM city LIMIT 3)",
+        // It is asked of what another has said.
+        "SELECT 1 FROM person HAVING (SELECT 1) IN (SELECT 1)",
     ] {
         let err = leaph_sql::plan(sql, &People, None).unwrap_err();
         assert!(

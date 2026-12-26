@@ -2,7 +2,7 @@
 
 use leaph_gql::Value;
 
-use super::Parser;
+use super::{Level, Parser};
 use crate::error::SqlError;
 use crate::syntax::ast::{Argument, Expr, ExprKind};
 use crate::syntax::lexer::{Kind, Symbol};
@@ -60,7 +60,7 @@ impl Parser<'_> {
 
     /// `part IN text`
     fn sought(&mut self) -> Result<Vec<Expr>, SqlError> {
-        let part = self.concat()?;
+        let part = self.operation(Level::Other)?;
         self.expect("in")?;
         Ok(vec![self.expr()?, part])
     }

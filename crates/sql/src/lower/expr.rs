@@ -12,10 +12,11 @@ use leaph_gql::type_check::types::{is_string_vt, is_temporal_vt};
 use super::function::{
     array_of, call, gives_array, gives_one, json, makes_array, result, text, texts, type_given,
 };
+use super::has_aggregate;
 use super::shown::is_written;
 use super::subquery::Subqueries;
 use super::table::{Column, Sight, Table};
-use super::window::{Ranked, Windowing, Windows};
+use super::window::{Carrying, Ranked, Windowing, Windows, reads};
 use crate::catalog::ColumnType;
 use crate::error::{Construct, SqlError};
 use crate::literal;
@@ -40,6 +41,17 @@ pub(crate) struct Scope<'a> {
     windowing: Windowing<'a>,
     /// The place of the table that the expression joins, if it is a condition that does.
     joining: Option<usize>,
+    /// What there is before the rows are made groups of, where the expression is read after.
+    groups: Option<Before<'a>>,
+}
+
+/// What an expression that is read of groups of rows has of what there is before.
+#[derive(Clone, Copy)]
+struct Before<'a> {
+    /// Where the subqueries within what is made of the rows of a group are lowered.
+    subqueries: &'a Subqueries<'a>,
+    /// What is carried of the groups for the subqueries that are asked of each.
+    carrying: &'a Carrying<'a>,
 }
 
 impl<'a> Scope<'a> {
@@ -56,6 +68,7 @@ impl<'a> Scope<'a> {
             subqueries: None,
             windowing: Windowing::Nowhere,
             joining: None,
+            groups: None,
         }
     }
 
@@ -83,10 +96,31 @@ impl<'a> Scope<'a> {
         }
     }
 
+    /// This scope, whose rows are groups of them: `carrying` what subqueries read of each, and
+    /// with those that are asked of each row before in `subqueries`.
+    pub(super) const fn grouped(
+        self,
+        subqueries: &'a Subqueries<'a>,
+        carrying: &'a Carrying<'a>,
+    ) -> Self {
+        Self {
+            groups: Some(Before {
+                subqueries,
+                carrying,
+            }),
+            ..self
+        }
+    }
+
     /// This scope, within the arguments of a function of several rows.
     pub(super) const fn inside(self) -> Self {
         Self {
             windowing: self.windowing.inside(),
+            subqueries: match self.groups {
+                Some(before) => Some(before.subqueries),
+                None => self.subqueries,
+            },
+            groups: None,
             ..self
         }
     }
@@ -132,10 +166,23 @@ impl<'a> Scope<'a> {
             .either(column, self.tables)
             .filter(|_| table.is_none());
         let (read, name) = owner.column(column, sight)?;
+        let read = match self.outer.and_then(|outer| outer.carrying(owner)) {
+            Some(carrying) => carrying.read(&read),
+            None => read,
+        };
         match either {
             Some(either) => Ok((self.expr(&either.expr())?, name)),
             None => Ok((read, name)),
         }
+    }
+
+    /// What carries what is read of `owner`, if that is of an enclosing query here whose groups are
+    /// asked.
+    fn carrying(self, owner: &Table) -> Option<&'a Carrying<'a>> {
+        if self.tables.iter().any(|table| std::ptr::eq(table, owner)) {
+            return self.groups.map(|before| before.carrying);
+        }
+        self.outer.and_then(|outer| outer.carrying(owner))
     }
 
     /// The table that [`Scope::column`] reads `column` from.
@@ -218,26 +265,60 @@ impl<'a> Scope<'a> {
     }
 
     /// `sql` as a condition that only needs to hold: as [`Scope::expr`], except that
-    /// `value IN (SELECT …)` becomes a semi-join, which never has to tell false from unknown.
+    /// `value IN (SELECT …)` and its like become a semi-join, which never has to tell false from
+    /// unknown.
     pub(crate) fn condition(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
-        if let sql::ExprKind::InQuery(value, query, sql::Negation::Plain) = &sql.kind {
-            let value = self.expr(value)?;
+        if let sql::ExprKind::InQuery(value, op, query, sql::Negation::Plain) = &sql.kind {
+            let sought = self.sought(value, *op)?;
             return Ok(Expr::new(
-                self.subqueries(sql)?.semi_join(value, query, self)?,
+                self.subqueries(sql)?.semi_join(sought, query, self)?,
             ));
         }
         self.expr(sql)
     }
 
+    /// `sql` as a subquery of the expression reads it: where that is asked of groups, what is made
+    /// of one is carried to it.
+    pub(super) fn asked(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
+        let value = self.expr(sql)?;
+        let Some(before) = self.groups else {
+            return Ok(value);
+        };
+        if !has_aggregate(&value) && !reads(&value, &|_| true) {
+            return Ok(value);
+        }
+        if reads(&value, &|name| {
+            self.subqueries.is_some_and(|own| own.binds(name))
+        }) {
+            return Err(SqlError::unsupported(Construct::Subquery, sql.at));
+        }
+        Ok(before.carrying.read(&value))
+    }
+
     /// `sql` as a GQL expression.
+    ///
+    /// Each kind is lowered by one of three functions, so that what is in another takes little of
+    /// the stack.
     pub(crate) fn expr(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
-        let kind = match &sql.kind {
-            sql::ExprKind::Column { table, column } => {
-                return self.column(table.as_ref(), column).map(|(expr, _)| expr);
-            }
-            sql::ExprKind::Row(_) => {
-                return Err(SqlError::unsupported(Construct::Expression, sql.at));
-            }
+        if let sql::ExprKind::Column { table, column } = &sql.kind {
+            return self.column(table.as_ref(), column).map(|(expr, _)| expr);
+        }
+        if let Some(kind) = self.operated(sql)? {
+            return Ok(Expr::new(kind));
+        }
+        if let Some(kind) = self.listed(sql)? {
+            return Ok(Expr::new(kind));
+        }
+        self.made(sql).map(Expr::new)
+    }
+
+    /// `sql` if it is a value that is given, or what an operator makes of one or two.
+    fn operated(self, sql: &sql::Expr) -> Result<Option<ExprKind>, SqlError> {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "the others are lowered elsewhere"
+        )]
+        Ok(Some(match &sql.kind {
             sql::ExprKind::Literal(value) => ExprKind::Literal(value.clone()),
             sql::ExprKind::Parameter(name) => ExprKind::Parameter(name.clone()),
             sql::ExprKind::Paren(inner) => ExprKind::Paren(self.boxed(inner)?),
@@ -258,9 +339,28 @@ impl<'a> Scope<'a> {
                 value: *value,
                 negated: matches!(negation, sql::Negation::Negated),
             },
+            sql::ExprKind::IsDistinct(left, right, negation) => {
+                self.is_distinct(left, right, *negation)?
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// `sql` if it is a list, or tells whether a value is among some.
+    fn listed(self, sql: &sql::Expr) -> Result<Option<ExprKind>, SqlError> {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "the others are lowered elsewhere"
+        )]
+        Ok(Some(match &sql.kind {
             sql::ExprKind::Array(entries) => {
                 let entries = entries.iter().map(|entry| self.expr(entry));
                 ExprKind::ListLiteral(entries.collect::<Result<_, _>>()?)
+            }
+            sql::ExprKind::InList(inner, list, negation)
+                if matches!(inner.kind, sql::ExprKind::Tuple(_)) =>
+            {
+                self.tuple_in(inner, list, *negation)?
             }
             sql::ExprKind::InList(inner, list, negation) => ExprKind::InList {
                 expr: self.boxed(inner)?,
@@ -290,6 +390,17 @@ impl<'a> Scope<'a> {
                     )))),
                 }
             }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// `sql`, which is a call, a cast, a query or the like. What is none of these is no value.
+    fn made(self, sql: &sql::Expr) -> Result<ExprKind, SqlError> {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "the others are lowered elsewhere, or are no value"
+        )]
+        Ok(match &sql.kind {
             sql::ExprKind::Function(function) => self.function(function, sql)?,
             sql::ExprKind::Over(over) => self.over(over, sql)?,
             sql::ExprKind::Case {
@@ -300,10 +411,10 @@ impl<'a> Scope<'a> {
             sql::ExprKind::Cast(inner, target) => self.cast(inner, target, sql.at)?,
             sql::ExprKind::Element(array, place) => self.element(array, place)?,
             sql::ExprKind::Exists(query) => self.subqueries(sql)?.exists(query, self)?,
-            sql::ExprKind::InQuery(value, query, negation) => {
-                let value = self.expr(value)?;
+            sql::ExprKind::InQuery(value, op, query, negation) => {
+                let sought = self.sought(value, *op)?;
                 self.subqueries(sql)?
-                    .in_query(value, query, *negation, self)?
+                    .in_query(&sought, query, *negation, self)?
             }
             sql::ExprKind::Subquery(query) => self.subqueries(sql)?.scalar(query, self)?,
             sql::ExprKind::Rows(query) => self.subqueries(sql)?.array(query, self)?,
@@ -322,8 +433,8 @@ impl<'a> Scope<'a> {
                 case,
                 negation,
             } => self.like(expr, pattern, escape.as_deref(), *case, *negation)?,
-        };
-        Ok(Expr::new(kind))
+            _ => return Err(SqlError::unsupported(Construct::Expression, sql.at)),
+        })
     }
 
     /// `left op right`.
@@ -339,6 +450,13 @@ impl<'a> Scope<'a> {
                 self.postgres(PostgresFunction::Quotient, left, right)
             }
             sql::Operator::Arithmetic(op) => self.arithmetic(left, op, right),
+            sql::Operator::Compare(op)
+                if [left, right]
+                    .iter()
+                    .any(|side| matches!(side.kind, sql::ExprKind::Tuple(_))) =>
+            {
+                self.tuples(left, op, right)
+            }
             sql::Operator::Compare(op) => Ok(ExprKind::Compare {
                 left: Box::new(self.beside(left, right)?),
                 op,
@@ -674,8 +792,7 @@ impl<'a> Scope<'a> {
 }
 
 /// Whether `value` is read and not computed.
-#[cfg(feature = "cypher")]
-fn is_read(value: &Expr) -> bool {
+pub(super) fn is_read(value: &Expr) -> bool {
     if let ExprKind::Paren(inner) | ExprKind::PropertyAccess { expr: inner, .. } = &value.kind {
         return is_read(inner);
     }

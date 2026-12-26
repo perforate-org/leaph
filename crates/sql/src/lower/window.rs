@@ -16,7 +16,7 @@ use leaph_gql::ast::{
 use leaph_gql::token::Span;
 use leaph_gql_planner::for_each_immediate_child_expr;
 
-pub(super) use self::carried::Carried;
+pub(super) use self::carried::{Carried, Carrying};
 use super::expr::{Scope, midnight};
 use super::function::is_aggregate;
 use super::tally::Tally;
@@ -223,7 +223,7 @@ pub(super) fn refuse(expr: &Expr, at: Location) -> Result<(), SqlError> {
 }
 
 /// Whether `expr` reads a variable whose name `is_it`.
-fn reads(expr: &Expr, is_it: &dyn Fn(&str) -> bool) -> bool {
+pub(super) fn reads(expr: &Expr, is_it: &dyn Fn(&str) -> bool) -> bool {
     let mut does = matches!(&expr.kind, ExprKind::Variable(name) if is_it(name));
     for_each_immediate_child_expr(expr, |child| does = does || reads(child, is_it));
     does

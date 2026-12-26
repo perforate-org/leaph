@@ -153,6 +153,8 @@ pub enum PostgresFunction {
     Match,
     /// `regexp_split_to_array(text, pattern [, flags])`
     SplitByMatch,
+    /// `left IS DISTINCT FROM right`: whether two are not the same, as a NULL and another are.
+    Distinct,
 }
 
 /// Each function with the name that it is called by. Where another dialect has a function of that
@@ -225,6 +227,7 @@ const FUNCTIONS: &[(PostgresFunction, &str)] = &[
     (PostgresFunction::Overlaid, "text_overlay"),
     (PostgresFunction::Match, "regexp_match"),
     (PostgresFunction::SplitByMatch, "regexp_split_to_array"),
+    (PostgresFunction::Distinct, "is_distinct"),
 ];
 
 /// The names that a statement in SQL has for those that are called by another.
@@ -511,7 +514,9 @@ impl PostgresFunction {
             | Self::PlaceOf
             | Self::Cardinality => PostgresResult::Count,
             Self::Series | Self::Subscripts => PostgresResult::Integers,
-            Self::Matches | Self::MatchesAnyCase | Self::StartsWith => PostgresResult::Truth,
+            Self::Matches | Self::MatchesAnyCase | Self::StartsWith | Self::Distinct => {
+                PostgresResult::Truth
+            }
             Self::BitAnd | Self::BitOr => PostgresResult::Integer,
             Self::Quotient => PostgresResult::Quotient,
             Self::Round | Self::Truncate | Self::Sign => PostgresResult::Rounded,
@@ -607,6 +612,7 @@ impl PostgresFunction {
             | Self::PlacesOf
             | Self::Shaped
             | Self::DateRead
+            | Self::Distinct
             | Self::Age => count == 2,
             Self::ArrayToString
             | Self::Series

@@ -155,6 +155,9 @@ fn of_null(
         (PostgresFunction::Format, [Value::Text(template), values @ ..]) => {
             text::format(template, values).map(Value::Text)
         }
+        (PostgresFunction::Distinct, [one, other]) => {
+            array::is_distinct(one, other).map(Value::Bool)
+        }
         (PostgresFunction::QuoteNullable, [Value::Null]) => Ok(Value::Text("NULL".to_owned())),
         (PostgresFunction::Greatest, values) => number::extreme(values, Ordering::Greater),
         (PostgresFunction::Least, values) => number::extreme(values, Ordering::Less),

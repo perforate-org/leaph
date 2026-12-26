@@ -74,7 +74,8 @@ impl Scope<'_> {
         }
     }
 
-    /// What `func` counts of the rows of a table, if `function` is of those: `count(t)`.
+    /// What `func` counts of the rows of a table, if `function` is of those: `count(t)`; or of
+    /// several values at once: `count(DISTINCT (a, b))`.
     fn counted(
         self,
         func: AggregateFunc,
@@ -84,6 +85,12 @@ impl Scope<'_> {
         else {
             return Ok(None);
         };
+        if let sql::ExprKind::Tuple(entries) = &row.kind {
+            // It is no NULL, whatever is in it.
+            let entries = entries.iter().map(|entry| self.expr(entry));
+            let entries = entries.collect::<Result<_, _>>()?;
+            return Ok(Some(Expr::new(ExprKind::ListLiteral(entries))));
+        }
         let Some(table) = self.row_of(row)? else {
             return Ok(None);
         };
