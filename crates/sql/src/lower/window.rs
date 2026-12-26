@@ -17,7 +17,8 @@ use leaph_gql::token::Span;
 use leaph_gql_planner::for_each_immediate_child_expr;
 
 pub(super) use self::carried::{Carried, Carrying};
-use super::expr::{Scope, midnight};
+use super::day::midnight;
+use super::expr::Scope;
 use super::function::is_aggregate;
 use super::tally::Tally;
 use super::{has_aggregate, variable};

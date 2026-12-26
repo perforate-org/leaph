@@ -3,13 +3,14 @@
 
 use leaph_decimal::Decimal;
 use leaph_gql::Value;
-use leaph_gql::postgres::TimeField;
+use leaph_gql::ast::BinaryOp;
+use leaph_gql::postgres::{PostgresFunction, TimeField};
 use leaph_gql::value::temporal::{days_in_month, days_to_ymd, ymd_to_days};
 
 use super::INVALID;
 use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, cast_to_decimal};
-use crate::temporal::{Clock, Moment};
+use crate::temporal::{Clock, Moment, combined};
 
 const OVERFLOW: ExprEvaluationError = ExprEvaluationError::NumericOverflow;
 
@@ -285,6 +286,189 @@ pub(super) fn age(end: &Value, start: &Value) -> Result<Value, ExprEvaluationErr
         Value::Duration(-months, -nanos)
     } else {
         Value::Duration(months, nanos)
+    })
+}
+
+/// What `function` makes of times and intervals, if it is one of theirs.
+pub(super) fn made(
+    function: PostgresFunction,
+    arguments: &[Value],
+) -> Option<Result<Value, ExprEvaluationError>> {
+    Some(match (function, arguments) {
+        (PostgresFunction::BinOf, [Value::Duration(0, stride), when, origin]) => {
+            bin(*stride, when, origin)
+        }
+        (PostgresFunction::JustifiedDays, [Value::Duration(months, nanos)]) => {
+            with_months(*months, nanos / DAY, nanos % DAY)
+        }
+        (PostgresFunction::JustifiedHours, [Value::Duration(months, nanos)]) => {
+            Ok(Value::Duration(*months, *nanos))
+        }
+        (PostgresFunction::Justified, [Value::Duration(months, nanos)]) => {
+            justified(*months, *nanos)
+        }
+        (PostgresFunction::IntervalOf, parts) => interval(parts),
+        (PostgresFunction::DaysBetween, [Value::Date(end), Value::Date(start)]) => {
+            end.checked_sub(*start).map(Value::Int32).ok_or(OVERFLOW)
+        }
+        _ => return None,
+    })
+}
+
+/// The nanoseconds from when 1970 began to `when`.
+fn instant(when: &Value) -> Result<i128, ExprEvaluationError> {
+    let (days, nanos) = Moment::of(when).ok_or(INVALID)?.civil().ok_or(OVERFLOW)?;
+    Ok(i128::from(days) * i128::from(DAY) + i128::from(nanos))
+}
+
+/// When the `stride` that `when` is in began, of those that are counted from `origin`.
+fn bin(stride: i64, when: &Value, origin: &Value) -> Result<Value, ExprEvaluationError> {
+    if stride <= 0 {
+        return Err(INVALID);
+    }
+    let day = i128::from(DAY);
+    let into = (instant(when)? - instant(origin)?).rem_euclid(i128::from(stride));
+    let began = instant(when)? - into;
+    let days = i32::try_from(began.div_euclid(day)).map_err(|_| OVERFLOW)?;
+    let nanos = u64::try_from(began.rem_euclid(day)).map_err(|_| OVERFLOW)?;
+    let began = Moment::at((days, nanos));
+    let began = match when {
+        Value::LocalDateTime(..) => began.map(Moment::local),
+        Value::DateTime(..) => began.and_then(Moment::instant),
+        _ => began.and_then(Moment::zoned),
+    };
+    began.ok_or(OVERFLOW)
+}
+
+/// The days of a month of an interval.
+const MONTH: i64 = 30;
+
+/// `months`, `days` and `nanos` with thirty of the days a month, and none of the days below zero
+/// where the months are above, or the other way round.
+fn with_months(months: i32, days: i64, nanos: i64) -> Result<Value, ExprEvaluationError> {
+    let mut months = i64::from(months) + days / MONTH;
+    let mut days = days % MONTH;
+    if months > 0 && days < 0 {
+        (months, days) = (months - 1, days + MONTH);
+    } else if months < 0 && days > 0 {
+        (months, days) = (months + 1, days - MONTH);
+    }
+    let months = i32::try_from(months).map_err(|_| OVERFLOW)?;
+    Ok(Value::Duration(months, days * DAY + nanos))
+}
+
+/// The same of `months` and `nanos` where a part of a day counts too.
+fn justified(months: i32, nanos: i64) -> Result<Value, ExprEvaluationError> {
+    const LONG: i64 = MONTH * DAY;
+    let mut months = i64::from(months) + nanos / LONG;
+    let mut nanos = nanos % LONG;
+    if months > 0 && nanos < 0 {
+        (months, nanos) = (months - 1, nanos + LONG);
+    } else if months < 0 && nanos > 0 {
+        (months, nanos) = (months + 1, nanos - LONG);
+    }
+    let months = i32::try_from(months).map_err(|_| OVERFLOW)?;
+    Ok(Value::Duration(months, nanos))
+}
+
+/// The interval of `parts`: years, months, weeks, days, hours, minutes and seconds, of which the
+/// last may be missing.
+fn interval(parts: &[Value]) -> Result<Value, ExprEvaluationError> {
+    let part = |place: usize| {
+        parts
+            .get(place)
+            .map_or(Ok(0), |part| integer(part).ok_or(INVALID))
+    };
+    let sum = |of: &[(usize, i64)]| {
+        of.iter().try_fold(0_i64, |sum, (place, length)| {
+            let longer = part(*place)?.checked_mul(*length);
+            longer
+                .and_then(|longer| sum.checked_add(longer))
+                .ok_or(OVERFLOW)
+        })
+    };
+    let months = i32::try_from(sum(&[(0, 12), (1, 1)])?).map_err(|_| OVERFLOW)?;
+    let nanos = sum(&[(2, 7 * DAY), (3, DAY), (4, HOUR), (5, MINUTE)])?;
+    let seconds = parts.get(6).map_or(Ok(0), nanos_of)?;
+    let nanos = nanos.checked_add(seconds).ok_or(OVERFLOW)?;
+    Ok(Value::Duration(months, nanos))
+}
+
+/// The moments from `first` to `last`, `step` apart. Those of dates have a zone.
+pub(super) fn series(
+    first: &Value,
+    last: &Value,
+    step: (i32, i64),
+    longest: usize,
+) -> Result<Value, ExprEvaluationError> {
+    let length = i128::from(step.0) * i128::from(MONTH * DAY) + i128::from(step.1);
+    if length == 0 {
+        return Err(INVALID);
+    }
+    let last = instant(last)?;
+    let step = Value::Duration(step.0, step.1);
+    let mut next = match first {
+        Value::Date(_) => Moment::of(first).and_then(Moment::zoned).ok_or(OVERFLOW)?,
+        first => first.clone(),
+    };
+    let mut all = Vec::new();
+    loop {
+        let at = instant(&next)?;
+        if if length > 0 { at > last } else { at < last } {
+            return Ok(Value::List(all));
+        }
+        if all.len() == longest {
+            return Err(OVERFLOW);
+        }
+        let after = combined(&next, BinaryOp::Add, &step)?;
+        all.push(std::mem::replace(&mut next, after));
+    }
+}
+
+/// Whether two times have a moment in common, each from the one of its ends to the other, which
+/// may be how long it is. The later end is no part of it, unless it is all there is.
+pub(super) fn overlaps(one: [&Value; 2], other: [&Value; 2]) -> Result<Value, ExprEvaluationError> {
+    let (Some(one), Some(other)) = (ends(one)?, ends(other)?) else {
+        return Ok(Value::Null);
+    };
+    let (earlier, later) = if one.0 <= other.0 {
+        (one, other)
+    } else {
+        (other, one)
+    };
+    let is_so = match (earlier, later) {
+        ((start, Some(_)), (begun, Some(_))) if start == begun => Some(true),
+        ((start, _), (begun, _)) if start == begun => None,
+        ((_, Some(end)), (begun, _)) if begun < end => Some(true),
+        ((_, Some(_)), (_, Some(_))) => Some(false),
+        _ => None,
+    };
+    Ok(is_so.map_or(Value::Null, Value::Bool))
+}
+
+/// The start of a time and its end, the earlier first, if that is known.
+type Ends = (i128, Option<i128>);
+
+/// The ends of a time, if either is known.
+fn ends([start, end]: [&Value; 2]) -> Result<Option<Ends>, ExprEvaluationError> {
+    let at = |when: &Value| match when {
+        Value::Null => Ok(None),
+        when => match Clock::of(when) {
+            Some(clock) => Ok(Some(
+                i128::from(clock.nanos()) - i128::from(clock.offset()) * i128::from(SECOND),
+            )),
+            None => instant(when).map(Some),
+        },
+    };
+    let end = match (start, end) {
+        (Value::Null, Value::Duration(..)) => None,
+        (start, Value::Duration(..)) => at(&combined(start, BinaryOp::Add, end)?)?,
+        (_, end) => at(end)?,
+    };
+    Ok(match (at(start)?, end) {
+        (Some(start), Some(end)) => Some((start.min(end), Some(start.max(end)))),
+        (Some(one), None) | (None, Some(one)) => Some((one, None)),
+        (None, None) => None,
     })
 }
 
@@ -637,5 +821,177 @@ mod tests {
         }
         let text = Value::Text(String::from("x"));
         assert!(eval_postgres_function(PostgresFunction::MomentRead, &[text]).is_err());
+    }
+
+    fn made(function: PostgresFunction, given: &[Value]) -> Result<Value, ExprEvaluationError> {
+        eval_postgres_function(function, given)
+    }
+
+    #[test]
+    fn a_moment_is_in_a_stride() {
+        let quarter = interval(0, 0, 15 * MINUTE / MILLISECOND);
+        for (when, origin, began) in [
+            (
+                "2020-02-11T15:44:17",
+                "2001-01-01T00:00:00",
+                "2020-02-11T15:30:00",
+            ),
+            (
+                "2000-02-11T15:44:17",
+                "2001-01-01T00:05:00",
+                "2000-02-11T15:35:00",
+            ),
+            (
+                "2000-02-11T15:35:00",
+                "2001-01-01T00:05:00",
+                "2000-02-11T15:35:00",
+            ),
+        ] {
+            let given = [quarter.clone(), moment(when), moment(origin)];
+            assert_eq!(
+                made(PostgresFunction::BinOf, &given),
+                Ok(moment(began)),
+                "{when}"
+            );
+        }
+        let zoned = [
+            interval(0, 1, 0),
+            Value::ZonedDateTime(-60, 5, 32_400),
+            date("2000-01-01"),
+        ];
+        let began = Value::ZonedDateTime(-86_400, 0, 0);
+        assert_eq!(made(PostgresFunction::BinOf, &zoned), Ok(began));
+        let instant = [
+            interval(0, 1, 0),
+            Value::DateTime(5, 5),
+            Value::DateTime(0, 0),
+        ];
+        assert_eq!(
+            made(PostgresFunction::BinOf, &instant),
+            Ok(Value::DateTime(0, 0))
+        );
+        for stride in [interval(1, 0, 0), interval(0, 0, 0), interval(0, -1, 0)] {
+            let when = moment("2020-02-11T15:44:17");
+            let refused = made(PostgresFunction::BinOf, &[stride, when.clone(), when]);
+            assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
+        }
+    }
+
+    #[test]
+    fn an_interval_is_justified() {
+        const HOURS: i64 = HOUR / MILLISECOND;
+        for (given, days, all) in [
+            (interval(0, 35, 0), interval(1, 5, 0), interval(1, 5, 0)),
+            (interval(0, 30, 0), interval(1, 0, 0), interval(1, 0, 0)),
+            (interval(1, -5, 0), interval(0, 25, 0), interval(0, 25, 0)),
+            (interval(-1, 5, 0), interval(0, -25, 0), interval(0, -25, 0)),
+            (
+                interval(-1, 40, HOURS),
+                interval(0, 10, HOURS),
+                interval(0, 10, HOURS),
+            ),
+            (
+                interval(1, 0, -HOURS),
+                interval(1, 0, -HOURS),
+                interval(0, 30, -HOURS),
+            ),
+            (
+                interval(-1, 0, HOURS),
+                interval(-1, 0, HOURS),
+                interval(0, -30, HOURS),
+            ),
+            (interval(0, -5, 0), interval(0, -5, 0), interval(0, -5, 0)),
+        ] {
+            let of = |function| made(function, std::slice::from_ref(&given));
+            assert_eq!(of(PostgresFunction::JustifiedDays), Ok(days), "{given:?}");
+            assert_eq!(of(PostgresFunction::Justified), Ok(all), "{given:?}");
+            assert_eq!(of(PostgresFunction::JustifiedHours), Ok(given));
+        }
+    }
+
+    #[test]
+    fn an_interval_is_made_of_its_parts() {
+        let parts =
+            |parts: &[i64]| -> Vec<Value> { parts.iter().copied().map(Value::Int64).collect() };
+        let of = |given: &[Value]| made(PostgresFunction::IntervalOf, given);
+        let nanos = 25 * DAY + 5 * HOUR + 6 * MINUTE + 7 * SECOND + 500 * MILLISECOND;
+        let mut all = parts(&[1, 2, 3, 4, 5, 6]);
+        all.push(Value::Float64(7.5));
+        assert_eq!(of(&all), Ok(Value::Duration(14, nanos)));
+        assert_eq!(of(&[]), Ok(Value::Duration(0, 0)));
+        assert_eq!(of(&parts(&[0, 0, 0, 10])), Ok(interval(0, 10, 0)));
+        for given in [
+            parts(&[i64::MAX]),
+            parts(&[0, 0, i64::MAX, 1]),
+            parts(&[0, 1 << 31]),
+        ] {
+            assert_eq!(of(&given), Err(ExprEvaluationError::NumericOverflow));
+        }
+        let text = [Value::Text("a".to_owned())];
+        assert_eq!(of(&text), Err(ExprEvaluationError::InvalidValue));
+    }
+
+    #[test]
+    fn days_are_between_two_dates() {
+        let given = [date("2020-03-01"), date("2020-02-01")];
+        assert_eq!(
+            made(PostgresFunction::DaysBetween, &given),
+            Ok(Value::Int32(29))
+        );
+        let far = [Value::Date(i32::MAX), Value::Date(-1)];
+        let refused = made(PostgresFunction::DaysBetween, &far);
+        assert_eq!(refused, Err(ExprEvaluationError::NumericOverflow));
+    }
+
+    #[test]
+    fn two_times_overlap() {
+        let day = |day: u32| date(&format!("2020-01-{day:02}"));
+        let hour = |hour: u64| Value::LocalTime(hour * 3_600_000_000_000);
+        let (yes, no) = (Value::Bool(true), Value::Bool(false));
+        for (given, is) in [
+            ([day(1), day(5), day(5), day(6)], &no),
+            ([day(5), day(6), day(1), day(5)], &no),
+            ([day(1), day(5), day(4), day(6)], &yes),
+            ([day(5), day(1), day(4), interval(0, 3, 0)], &yes),
+            ([day(1), day(1), day(1), day(6)], &yes),
+            ([Value::Null, day(5), day(4), day(6)], &yes),
+            ([day(5), Value::Null, day(4), day(6)], &yes),
+            ([day(1), Value::Null, day(4), day(6)], &Value::Null),
+            ([day(7), Value::Null, day(4), day(6)], &Value::Null),
+            ([day(4), Value::Null, day(4), day(6)], &Value::Null),
+            ([day(1), day(7), day(4), Value::Null], &yes),
+            ([Value::Null, Value::Null, day(4), day(6)], &Value::Null),
+            ([hour(10), hour(12), hour(11), hour(13)], &yes),
+            ([hour(10), hour(11), hour(12), hour(13)], &no),
+        ] {
+            let found = made(PostgresFunction::Overlaps, &given);
+            assert_eq!(found.as_ref(), Ok(is), "{given:?}");
+        }
+    }
+
+    #[test]
+    fn moments_come_a_step_apart() {
+        let series = |given: &[Value]| made(PostgresFunction::Series, given);
+        let months = [
+            moment("2020-01-31T00:00:00"),
+            moment("2020-04-30T00:00:00"),
+            interval(1, 0, 0),
+        ];
+        let all = ["2020-01-31", "2020-02-29", "2020-03-29", "2020-04-29"];
+        let all = all.map(|day| moment(&format!("{day}T00:00:00")));
+        assert_eq!(series(&months), Ok(Value::List(all.to_vec())));
+        let back = [date("1970-01-02"), date("1970-01-01"), interval(0, -1, 0)];
+        let days = [86_400, 0].map(|seconds| Value::ZonedDateTime(seconds, 0, 0));
+        assert_eq!(series(&back), Ok(Value::List(days.to_vec())));
+        let none = [date("1970-01-02"), date("1970-01-01"), interval(0, 1, 0)];
+        assert_eq!(series(&none), Ok(Value::List(Vec::new())));
+        let still = [date("1970-01-02"), date("1970-01-01"), interval(0, 0, 0)];
+        assert_eq!(series(&still), Err(ExprEvaluationError::InvalidValue));
+        let long = [
+            date("1970-01-01"),
+            date("2020-01-01"),
+            interval(0, 0, 1_000),
+        ];
+        assert_eq!(series(&long), Err(ExprEvaluationError::NumericOverflow));
     }
 }

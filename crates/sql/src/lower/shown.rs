@@ -6,7 +6,7 @@ use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
 use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
 
 use super::expr::Scope;
-use super::function::{call, gives_one, texts};
+use super::function::{Bits, call, gives_one, of_bits, texts};
 use super::window::Ranked;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, SqlError};
@@ -106,6 +106,18 @@ impl Shown {
     }
 }
 
+/// The wider of the types of two integers.
+pub(super) fn wider(one: ValueType, other: ValueType) -> Option<ValueType> {
+    let columns = [ColumnType::Int2, ColumnType::Int4, ColumnType::Int8];
+    let columns = columns.map(ColumnType::value_type);
+    let place = |of: &ValueType| columns.iter().position(|column| column == of);
+    Some(if place(&other)? > place(&one)? {
+        other
+    } else {
+        one
+    })
+}
+
 impl Scope<'_> {
     /// What is known of what `sql` gives.
     pub(crate) fn look(self, sql: &sql::Expr) -> Look {
@@ -143,23 +155,12 @@ impl Scope<'_> {
                 };
                 Some(column.value_type())
             }
-            sql::ExprKind::Binary(left, sql::Operator::Arithmetic(_), right) => {
-                self.widest([left, right].map(|side| &**side))
-            }
+            sql::ExprKind::Binary(_, sql::Operator::Arithmetic(_), _) => self.known(sql).width,
             sql::ExprKind::Case {
                 whens, otherwise, ..
             } => {
                 let results = whens.iter().map(|(_, result)| result);
                 self.widest(results.chain(otherwise.as_deref()))
-            }
-            sql::ExprKind::Function(function)
-                if function.name == "generate_series" || gives_one(&function.name) =>
-            {
-                let values = function.args.iter().map(|argument| match argument {
-                    sql::Argument::Value(value) => Some(value),
-                    sql::Argument::Star => None,
-                });
-                self.widest(values.collect::<Option<Vec<_>>>()?)
             }
             sql::ExprKind::Over(over)
                 if Ranked::named(&over.function.name)
@@ -171,9 +172,34 @@ impl Scope<'_> {
             sql::ExprKind::Column { .. }
             | sql::ExprKind::Cast(..)
             | sql::ExprKind::Element(..)
-            | sql::ExprKind::Over(_)
-            | sql::ExprKind::Function(_) => self.type_of(sql).filter(is_integer_vt),
+            | sql::ExprKind::Over(_) => self.type_of(sql).filter(is_integer_vt),
+            sql::ExprKind::Function(function) => self.width_given_by(function),
             _ => None,
+        }
+    }
+
+    /// The type of the integer that `function` gives, or each of several, as [`Self::width`] has it.
+    fn width_given_by(self, function: &sql::Function) -> Option<ValueType> {
+        let bits = of_bits(&function.name);
+        if bits == Some(Bits::First) {
+            return self.width(function.args.first().and_then(value)?);
+        }
+        let is_among = function.name == "generate_series"
+            || gives_one(&function.name)
+            || bits == Some(Bits::Widest);
+        if is_among {
+            let values = function.args.iter().map(value);
+            return self.widest(values.collect::<Option<Vec<_>>>()?);
+        }
+        self.type_given_by(function).filter(is_integer_vt)
+    }
+
+    /// What is known of what `function` gives, or of each where it gives several.
+    pub(super) fn look_of(self, function: &sql::Function, shown: Shown) -> Look {
+        let width = self.width_given_by(function);
+        Look {
+            shown,
+            value_type: width.or_else(|| self.type_given_by(function)),
         }
     }
 
@@ -185,17 +211,7 @@ impl Scope<'_> {
         let all = all.into_iter();
         let mut all = all.filter(|one| !matches!(one.kind, sql::ExprKind::Literal(Value::Null)));
         let first = self.width(all.next()?)?;
-        all.try_fold(first, |widest, one| {
-            let one = self.width(one)?;
-            let columns = [ColumnType::Int2, ColumnType::Int4, ColumnType::Int8];
-            let columns = columns.map(ColumnType::value_type);
-            let place = |of: &ValueType| columns.iter().position(|column| column == of);
-            Some(if place(&one)? > place(&widest)? {
-                one
-            } else {
-                widest
-            })
-        })
+        all.try_fold(first, |widest, one| wider(widest, self.width(one)?))
     }
 
     /// How SQL shows what `sql` gives.

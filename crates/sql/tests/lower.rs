@@ -1697,7 +1697,7 @@ fn a_date_with_an_interval_is_a_timestamp() {
     }
     // Neither the time between two of them nor a number says a type of its own.
     for condition in [
-        "day - day = '1'",
+        "at - at = '1'",
         "interval '1 day' - day = '1'",
         "cost + 1 = '1'",
     ] {

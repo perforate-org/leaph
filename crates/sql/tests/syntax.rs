@@ -143,11 +143,7 @@ fn a_query_may_be_other_than_a_select() {
 #[test]
 fn unsupported_forms_are_refused_where_they_begin() {
     let cases = [
-        (
-            "SELECT x FROM t WHERE x SIMILAR TO 'a'",
-            Construct::Expression,
-            25,
-        ),
+        ("SELECT x[1:2][1] FROM t", Construct::Expression, 14),
         (
             "SELECT x FROM t FETCH FIRST 1 ROWS WITH TIES",
             Construct::Clause,

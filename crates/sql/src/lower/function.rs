@@ -8,6 +8,7 @@ use leaph_gql::ast::{
 use leaph_gql::json::{JsonFunction, JsonResult};
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction, PostgresResult};
 use leaph_gql::token::Span;
+use leaph_gql::type_check::types::is_temporal_vt;
 
 use super::expr::{Scope, entry};
 use super::shown::Shown;
@@ -58,6 +59,12 @@ impl Scope<'_> {
             )) if self.is_of_vector(function) => {
                 let values = self.values(function, call.at)?;
                 Ok(before(super::function::call(place.name(), values)))
+            }
+            // Its places are counted from another than those of an array.
+            Called::Scalar(Scalar::Postgres(PostgresFunction::Slice))
+                if self.is_of_vector(function) =>
+            {
+                Err(refused())
             }
             Called::Scalar(scalar) => {
                 let values = self.values(function, call.at)?;
@@ -117,11 +124,25 @@ impl Scope<'_> {
             return Err(refused());
         }
         let mut values = Vec::with_capacity(function.args.len());
-        for argument in &function.args {
+        // The steps from one time to another are of the time that they begin with.
+        let when = function.args.first().and_then(|first| match first {
+            sql::Argument::Value(first) => self.type_of(first).filter(is_temporal_vt),
+            sql::Argument::Star => None,
+        });
+        for (place, argument) in function.args.iter().enumerate() {
             let sql::Argument::Value(value) = argument else {
                 return Err(refused());
             };
-            values.push(self.expr(value)?);
+            let value = self.expr(value)?;
+            values.push(match (several, &when, place) {
+                (Several::Made(PostgresFunction::Series), Some(when), 1) => {
+                    literal::beside(value, when)
+                }
+                (Several::Made(PostgresFunction::Series), Some(_), 2) => {
+                    literal::beside(value, &ValueType::Duration)
+                }
+                _ => value,
+            });
         }
         let array = match several {
             Several::Entries => {
@@ -134,6 +155,7 @@ impl Scope<'_> {
                 let places = vec![first, Expr::new(before(last))];
                 Expr::new(call(PostgresFunction::Series.name(), places))
             }
+            Several::Made(function) if !function.takes(values.len()) => return Err(refused()),
             Several::Made(function) => Expr::new(call(function.name(), values)),
             Several::Known(function) => Expr::new(call(function.name(), values)),
             Several::Json(function) => Expr::new(json(function, values)),
@@ -180,14 +202,10 @@ impl Scope<'_> {
                 called,
                 Some(Called::Gathering(_) | Called::Scalar(Scalar::Json(_)))
             );
-        let is_of_bits = matches!(
-            called,
-            Some(Called::Scalar(Scalar::Postgres(
-                PostgresFunction::Hexadecimal
-            )))
-        );
+        let is_of_bits = matches!(of_bits(&function.name), Some(Bits::First | Bits::Text));
         let common = self.common(function);
-        let values = function.args.iter().map(|argument| match argument {
+        let values = function.args.iter().enumerate();
+        let values = values.map(|(place, argument)| match argument {
             sql::Argument::Star => Err(SqlError::unsupported(Construct::Function, at)),
             sql::Argument::Value(value) if is_concat && self.digits(value) > Some(0) => {
                 self.expr(value).map(|shown| self.written(value, shown))
@@ -206,8 +224,8 @@ impl Scope<'_> {
             }
             sql::Argument::Value(value) => {
                 let value = self.expr(value)?;
-                Ok(match &common {
-                    Some(common) => literal::beside(value, common),
+                Ok(match common.clone().or_else(|| wanted(function, place)) {
+                    Some(common) => literal::beside(value, &common),
                     None => value,
                 })
             }
@@ -225,13 +243,17 @@ impl Scope<'_> {
                 Wanted::Entry => entry(&array),
             };
         }
+        let mut own = function.args.iter().filter_map(|argument| match argument {
+            sql::Argument::Value(value) => self.type_of(value),
+            sql::Argument::Star => None,
+        });
+        if function.name == PostgresFunction::Overlaps.name() {
+            return own.find(|own| *own != ValueType::Duration);
+        }
         if !gives_one(&function.name) {
             return None;
         }
-        function.args.iter().find_map(|argument| match argument {
-            sql::Argument::Value(value) => self.type_of(value),
-            sql::Argument::Star => None,
-        })
+        own.next()
     }
 
     /// The type of the array among the arguments of `function`.
@@ -341,9 +363,66 @@ pub(super) fn gives_one(name: &str) -> bool {
         Called::named(name),
         Some(Called::Scalar(
             Scalar::Coalesce
-                | Scalar::Postgres(PostgresFunction::Greatest | PostgresFunction::Least)
+                | Scalar::Postgres(
+                    PostgresFunction::Greatest
+                        | PostgresFunction::Least
+                        | PostgresFunction::CommonDivisor
+                        | PostgresFunction::CommonMultiple
+                )
         ))
     )
+}
+
+/// How wide what a function gives of the bits of integers is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Bits {
+    /// As the widest of its arguments.
+    Widest,
+    /// As the first, whose width what it is goes by.
+    First,
+    /// It is a text, which goes by the width of its argument.
+    Text,
+}
+
+/// How wide what the function called `name` gives is, if it is one of the bits of integers.
+pub(super) fn of_bits(name: &str) -> Option<Bits> {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the others are of something else"
+    )]
+    match PostgresFunction::in_sql(name)? {
+        PostgresFunction::BitAnd
+        | PostgresFunction::BitOr
+        | PostgresFunction::BitXor
+        | PostgresFunction::BitNot => Some(Bits::Widest),
+        PostgresFunction::ShiftedLeft | PostgresFunction::ShiftedRight => Some(Bits::First),
+        PostgresFunction::Hexadecimal => Some(Bits::Text),
+        _ => None,
+    }
+}
+
+/// The type of a quoted literal at the `place` among the arguments of `function`, where it is no
+/// text and that does not go by the others.
+fn wanted(function: &sql::Function, place: usize) -> Option<ValueType> {
+    match (PostgresFunction::in_sql(&function.name)?, place) {
+        (
+            PostgresFunction::JustifiedDays
+            | PostgresFunction::JustifiedHours
+            | PostgresFunction::Justified
+            | PostgresFunction::BinOf,
+            0,
+        ) => Some(ValueType::Duration),
+        (PostgresFunction::BinOf, 1 | 2) => Some(zoned_datetime()),
+        (
+            PostgresFunction::Encoded
+            | PostgresFunction::Sha224
+            | PostgresFunction::Sha256
+            | PostgresFunction::Sha384
+            | PostgresFunction::Sha512,
+            0,
+        ) => Some(ColumnType::Bytes.value_type()),
+        _ => None,
+    }
 }
 
 /// What a function of an array takes beside it.
@@ -358,7 +437,13 @@ fn array_wanted(name: &str) -> Option<Wanted> {
     let Some(Called::Scalar(Scalar::Postgres(function))) = Called::named(name) else {
         return None;
     };
-    if function == PostgresFunction::Catenated {
+    if matches!(
+        function,
+        PostgresFunction::Catenated
+            | PostgresFunction::Overlap
+            | PostgresFunction::Contains
+            | PostgresFunction::Contained
+    ) {
         return Some(Wanted::Array);
     }
     matches!(
@@ -495,6 +580,8 @@ enum Scalar {
     Said(fn() -> ExprKind),
     /// A function of one value.
     Unary(fn(Box<Expr>) -> ExprKind),
+    /// `log(number)` to the base 10, or `log(base, number)`
+    Log,
     /// A function of two numbers.
     Binary(fn(Box<Expr>, Box<Expr>) -> ExprKind),
     /// A function of JSON documents.
@@ -564,6 +651,26 @@ impl Called {
             "exp" => Self::Scalar(Scalar::Unary(ExprKind::Exp)),
             "ln" => Self::Scalar(Scalar::Unary(ExprKind::Ln)),
             "log10" => Self::Scalar(Scalar::Unary(ExprKind::Log10)),
+            "log" => Self::Scalar(Scalar::Log),
+            "sin" => Self::Scalar(Scalar::Unary(ExprKind::Sin)),
+            "cos" => Self::Scalar(Scalar::Unary(ExprKind::Cos)),
+            "tan" => Self::Scalar(Scalar::Unary(ExprKind::Tan)),
+            "cot" => Self::Scalar(Scalar::Unary(ExprKind::Cot)),
+            "asin" => Self::Scalar(Scalar::Unary(ExprKind::Asin)),
+            "acos" => Self::Scalar(Scalar::Unary(ExprKind::Acos)),
+            "atan" => Self::Scalar(Scalar::Unary(ExprKind::Atan)),
+            "sinh" => Self::Scalar(Scalar::Unary(ExprKind::Sinh)),
+            "cosh" => Self::Scalar(Scalar::Unary(ExprKind::Cosh)),
+            "tanh" => Self::Scalar(Scalar::Unary(ExprKind::Tanh)),
+            "degrees" => Self::Scalar(Scalar::Unary(ExprKind::Degrees)),
+            "radians" => Self::Scalar(Scalar::Unary(ExprKind::Radians)),
+            "pi" => Self::Scalar(Scalar::Said(|| {
+                let pi = Value::Float64(std::f64::consts::PI);
+                let target = ValueType::Float64 {
+                    keyword: Keyword::new("FLOAT64"),
+                };
+                said(ExprKind::Literal(pi), target)
+            })),
             "mod" => Self::Scalar(Scalar::Binary(ExprKind::Mod)),
             "power" | "pow" => Self::Scalar(Scalar::Binary(ExprKind::Power)),
             "jsonb_agg" | "json_agg" => Self::Gathering(Gathering::Json),
@@ -592,7 +699,11 @@ impl Called {
             });
         }
         if let Some(function) = PostgresFunction::in_sql(name) {
-            return Some(if function.result() == PostgresResult::Integers {
+            let is_several = matches!(
+                function.result(),
+                PostgresResult::Integers | PostgresResult::Steps | PostgresResult::TextLists
+            );
+            return Some(if is_several {
                 Self::Several(Several::Made(function))
             } else {
                 Self::Scalar(Scalar::Postgres(function))
@@ -630,6 +741,7 @@ impl Scalar {
             | Self::NullIf
             | Self::Trimmed(_)
             | Self::Unary(_)
+            | Self::Log
             | Self::Binary(_) => {
                 let mut values = values.into_iter();
                 let first = Box::new(values.next()?);
@@ -646,6 +758,8 @@ impl Scalar {
                         chars: chars.map(Box::new),
                     }),
                     (Self::Unary(make), None, None) => Some(make(first)),
+                    (Self::Log, None, None) => Some(ExprKind::Log10(first)),
+                    (Self::Log, Some(number), None) => Some(ExprKind::Log(first, Box::new(number))),
                     (Self::Binary(make), Some(second), None) => Some(make(first, Box::new(second))),
                     _ => None,
                 }
@@ -738,7 +852,8 @@ pub(super) fn named_columns(name: &str) -> Vec<(&'static str, ValueType)> {
     }
 }
 
-/// The type of what a function of PostgreSQL gives, where that does not go by its arguments.
+/// The type of what a function of PostgreSQL gives, or of each where it gives several rows, where
+/// that does not go by its arguments.
 fn given(result: PostgresResult) -> Option<ValueType> {
     let column = match result {
         PostgresResult::Text => ColumnType::Text,
@@ -750,14 +865,19 @@ fn given(result: PostgresResult) -> Option<ValueType> {
         PostgresResult::Date => return Some(ValueType::Date),
         PostgresResult::Timestamp => return Some(ValueType::Timestamp),
         PostgresResult::Interval => return Some(ValueType::Duration),
-        PostgresResult::Moment => {
-            return Some(ValueType::ZonedDateTime {
-                keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+        PostgresResult::Moment => return Some(zoned_datetime()),
+        PostgresResult::Texts | PostgresResult::TextLists => return Some(texts()),
+        PostgresResult::Bytes => ColumnType::Bytes,
+        PostgresResult::Whole => {
+            return Some(ValueType::Decimal {
+                keyword: Keyword::new("DECIMAL"),
+                precision: Some(38),
+                scale: Some(0),
             });
         }
-        PostgresResult::Texts => return Some(texts()),
         PostgresResult::Counts => return Some(array_of(ColumnType::Int4.value_type())),
         PostgresResult::Integers
+        | PostgresResult::Steps
         | PostgresResult::Array
         | PostgresResult::Element
         | PostgresResult::Quotient
@@ -807,7 +927,7 @@ fn setting(setting: Setting) -> ExprKind {
 }
 
 /// `TIMESTAMP WITH TIME ZONE`
-fn zoned_datetime() -> ValueType {
+pub(super) fn zoned_datetime() -> ValueType {
     ValueType::ZonedDateTime {
         keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
     }

@@ -6,7 +6,9 @@
 )]
 
 mod array;
+mod bytes;
 mod digest;
+mod math;
 mod number;
 mod pattern;
 mod template;
@@ -93,6 +95,9 @@ pub fn eval_postgres_function(
             joined(all, between, None).map(Value::Text)
         }
         (PostgresFunction::Series, [first, last]) => series(first, last, 1),
+        (PostgresFunction::Series, [first, last, Value::Duration(months, nanos)]) => {
+            when::series(first, last, (*months, *nanos), LONGEST)
+        }
         (PostgresFunction::Series, [first, last, step]) => {
             series(first, last, integer(step).ok_or(INVALID)?)
         }
@@ -117,9 +122,25 @@ pub fn eval_postgres_function(
         (PostgresFunction::BitAnd, [one, other]) => bits(one, other, |one, other| one & other),
         (PostgresFunction::BitOr, [one, other]) => bits(one, other, |one, other| one | other),
         (PostgresFunction::Quotient, [left, right]) => eval_quotient_expr(left, right),
-        (function, arguments) => of_one(function, arguments),
+        (function, arguments) => {
+            let mut families = FAMILIES.iter();
+            let made = families.find_map(|made| made(function, arguments));
+            made.unwrap_or_else(|| of_one(function, arguments))
+        }
     }
 }
+
+/// What a family of functions makes of its arguments, none of which is NULL, if the function is
+/// one of its own.
+type Family = fn(PostgresFunction, &[Value]) -> Option<Result<Value, ExprEvaluationError>>;
+
+const FAMILIES: &[Family] = &[
+    math::made,
+    bytes::made,
+    pattern::made,
+    when::made,
+    array::made,
+];
 
 /// What `function`, which takes a NULL for more than that nothing is known, makes of `arguments`.
 fn of_null(
@@ -154,6 +175,11 @@ fn of_null(
         }
         (PostgresFunction::Format, [Value::Text(template), values @ ..]) => {
             text::format(template, values).map(Value::Text)
+        }
+        (PostgresFunction::NullCount, values) => array::null_count(values),
+        (PostgresFunction::ValueCount, values) => array::value_count(values),
+        (PostgresFunction::Overlaps, [start, end, other, last]) => {
+            when::overlaps([start, end], [other, last])
         }
         (PostgresFunction::Distinct, [one, other]) => {
             array::is_distinct(one, other).map(Value::Bool)
@@ -256,7 +282,7 @@ fn of_text(
         (PostgresFunction::MomentRead, [Value::Text(template)]) => {
             return template::read(text, template)?.zoned().ok_or(INVALID);
         }
-        (PostgresFunction::Digest, []) => digest::md5(text.as_bytes()),
+        (PostgresFunction::Digest, []) => bytes::hexadecimal(&digest::md5(text.as_bytes())),
         (PostgresFunction::Overlaid, [Value::Text(by), first, count @ ..]) => {
             let count = count.first().map(|count| integer(count).ok_or(INVALID));
             text::overlaid(text, by, integer(first).ok_or(INVALID)?, count.transpose()?)?

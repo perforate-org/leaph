@@ -61,11 +61,13 @@
 //! `stddev`, `variance` and their like, `bit_and`, `bit_or`, `bit_xor`, `array_agg`, `string_agg` and those of JSON; any of these and the window functions `OVER` a
 //! window, which `WINDOW` may name, with frames of `ROWS`, `RANGE` and `GROUPS`; `CASE`, `CAST`, `LIKE` and comparisons with `ANY`
 //! or `ALL` of an array (both with the `cypher` feature), `IS [NOT] DISTINCT FROM`, comparisons of
-//! tuples such as `(a, b) > (1, 2)`, and `EXISTS`, `IN`, `ANY`, `ALL`, `ARRAY` and scalar
+//! tuples such as `(a, b) > (1, 2)`, `BETWEEN [SYMMETRIC]`, `SIMILAR TO`, `OVERLAPS`, the slices
+//! `a[1:2]` of arrays and their `&&`, `@>` and `<@`, the operators of the bits of integers, `^`,
+//! `date - date` and `date + 7`, strings between `$$`, and `EXISTS`, `IN`, `ANY`, `ALL`, `ARRAY` and scalar
 //! subqueries, which `HAVING`, `ORDER BY` and the select list may ask of each group too. `FETCH
 //! FIRST n ROWS ONLY` is `LIMIT n`, `TABLE t` is `SELECT * FROM t`, and `FOR UPDATE` and its like
 //! are read and lock nothing: a host must make transactions serializable. In `FROM` there may be `[LATERAL]` queries, `(VALUES …)` and functions such as
-//! `unnest(…) [WITH ORDINALITY]` and `jsonb_to_recordset(…) AS t (column type, …)`; a function that
+//! `unnest(…) [WITH ORDINALITY]`, `generate_series(…)` of integers or of times and `jsonb_to_recordset(…) AS t (column type, …)`; a function that
 //! makes a document takes a whole row, `to_jsonb(t)`. `WITH` may name queries, one of
 //! `WITH RECURSIVE` may read
 //! itself once in the second of two that `UNION [ALL]` puts together, and `UNION`, `INTERSECT` and

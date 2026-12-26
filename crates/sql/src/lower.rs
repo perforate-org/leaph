@@ -3,6 +3,7 @@
 //! A `SELECT` over a label becomes `MATCH (t:label) WHERE … RETURN … GROUP BY … ORDER BY …
 //! OFFSET … LIMIT …`, with every returned column named the way SQL names it.
 
+mod day;
 mod ddl;
 mod derived;
 mod distinct;
@@ -876,7 +877,11 @@ fn column_name(expr: &sql::Expr) -> String {
         sql::ExprKind::Column { column, .. } => column.folded.clone(),
         sql::ExprKind::Row(table) => table.table.clone(),
         sql::ExprKind::Tuple(_) => String::from("row"),
-        sql::ExprKind::Function(function) => function.name.clone(),
+        sql::ExprKind::Function(function) => match (function.spelling, function.args.first()) {
+            (sql::Spelling::Slice, Some(sql::Argument::Value(array))) => column_name(array),
+            (sql::Spelling::Operator, _) => String::from(NAMELESS),
+            (sql::Spelling::Call | sql::Spelling::Slice, _) => function.name.clone(),
+        },
         sql::ExprKind::Over(over) => over.function.name.clone(),
         sql::ExprKind::Paren(inner) => column_name(inner),
         sql::ExprKind::Literal(Value::Duration(..)) => "interval".to_owned(),

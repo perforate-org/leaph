@@ -4,9 +4,11 @@
 use std::cell::RefCell;
 
 use leaph_gql::Value;
+use leaph_gql::postgres::PostgresFunction;
 use regex_lite::{Captures, Regex, RegexBuilder};
 
-use super::{INVALID, text};
+use super::{INVALID, flags_of, text};
+use crate::json::integer;
 use crate::scalar::ExprEvaluationError;
 
 /// Whether upper and lower case are told apart.
@@ -42,12 +44,144 @@ fn with<T>(
         if !last.as_ref().is_some_and(is_last) {
             let read = RegexBuilder::new(pattern)
                 .case_insensitive(case == Case::Insensitive)
+                .dot_matches_new_line(true)
                 .build();
             *last = Some((case, pattern.to_owned(), read.map_err(|_| INVALID)?));
         }
         let found = last.as_ref().map(|(_, _, read)| of(read));
         found.ok_or(INVALID)
     })
+}
+
+/// What `function` makes of a text and a pattern, if it is one of theirs.
+pub(super) fn made(
+    function: PostgresFunction,
+    arguments: &[Value],
+) -> Option<Result<Value, ExprEvaluationError>> {
+    let of = match function {
+        PostgresFunction::MatchCount => count,
+        PostgresFunction::IsMatch => |text: &str, pattern: &str, rest: &[Value]| {
+            let (case, Which::First) = told(flags_of(rest)?)? else {
+                return Err(INVALID);
+            };
+            matches(text, pattern, case).map(Value::Bool)
+        },
+        PostgresFunction::EveryMatch => {
+            |text: &str, pattern: &str, rest: &[Value]| every(text, pattern, flags_of(rest)?)
+        }
+        PostgresFunction::Similar => |text: &str, pattern: &str, rest: &[Value]| {
+            let pattern = of_sql(
+                pattern,
+                flags_of(rest).map(Some)?.filter(|_| !rest.is_empty()),
+            )?;
+            matches(text, &pattern, Case::Sensitive).map(Value::Bool)
+        },
+        _ => return None,
+    };
+    Some(match arguments {
+        [Value::Text(text), Value::Text(pattern), rest @ ..] => of(text, pattern, rest),
+        _ => Err(INVALID),
+    })
+}
+
+/// What `pattern` finds in `text` from the byte `from` on, one after the other. After what is
+/// nothing it goes on behind the next letter, and after any other where that ends.
+fn each<'t>(pattern: &Regex, text: &'t str, from: usize) -> impl Iterator<Item = Captures<'t>> {
+    let mut from = Some(from);
+    std::iter::from_fn(move || {
+        let start = from.take()?;
+        let found = pattern.captures_at(text, start)?;
+        let whole = found.get(0)?;
+        from = if whole.is_empty() {
+            let next = text.get(whole.end()..).and_then(|rest| rest.chars().next());
+            next.map(|next| whole.end() + next.len_utf8())
+        } else {
+            Some(whole.end())
+        };
+        Some(found)
+    })
+}
+
+/// How often `pattern` is found in `text`, from the letter on that `rest` begins with.
+fn count(text: &str, pattern: &str, rest: &[Value]) -> Result<Value, ExprEvaluationError> {
+    let (first, flags) = match rest {
+        [] => (1, rest),
+        [first, flags @ ..] => (integer(first).ok_or(INVALID)?, flags),
+    };
+    let (case, Which::First) = told(flags_of(flags)?)? else {
+        return Err(INVALID);
+    };
+    let before = usize::try_from(first)
+        .ok()
+        .and_then(|first| first.checked_sub(1));
+    let before = before.ok_or(INVALID)?;
+    let mut starts = text.char_indices().map(|(start, _)| start);
+    let start = starts.by_ref().chain([text.len()]).nth(before);
+    let Some(start) = start else {
+        return Ok(Value::Int32(0));
+    };
+    let count = with(pattern, case, |pattern| each(pattern, text, start).count())?;
+    let count = i32::try_from(count).map_err(|_| ExprEvaluationError::NumericOverflow)?;
+    Ok(Value::Int32(count))
+}
+
+/// What [`parts`] gives of the first that `pattern` finds in `text`, or of each where `flags` has
+/// a `g`.
+fn every(text: &str, pattern: &str, flags: &str) -> Result<Value, ExprEvaluationError> {
+    let (case, which) = told(flags)?;
+    let most = match which {
+        Which::First => 1,
+        Which::Every => usize::MAX,
+    };
+    with(pattern, case, |pattern| {
+        let all = each(pattern, text, 0).take(most);
+        Value::List(all.map(|found| parts_of(&found)).collect())
+    })
+}
+
+/// The regular expression for `pattern`, one of `SIMILAR TO`, in which `escape` is before a letter
+/// that stands for itself: a backslash unless another is given, and none if that is nothing.
+fn of_sql(pattern: &str, escape: Option<&str>) -> Result<String, ExprEvaluationError> {
+    let mut letters = escape.unwrap_or("\\").chars();
+    let (escape, None) = (letters.next(), letters.next()) else {
+        return Err(INVALID);
+    };
+    let mut whole = String::from("^(?:");
+    let mut place = Place::Outside;
+    let mut rest = pattern.chars();
+    while let Some(letter) = rest.next() {
+        if Some(letter) == escape {
+            let letter = rest.next().ok_or(INVALID)?;
+            if letter.is_ascii_alphanumeric() {
+                whole.extend(['\\', letter]);
+            } else {
+                whole.push_str(&regex_lite::escape(letter.encode_utf8(&mut [0; 4])));
+            }
+            continue;
+        }
+        match (place, letter) {
+            (_, '\\') | (Place::Outside, '.' | '^' | '$') => whole.extend(['\\', letter]),
+            (Place::Outside, '%') => whole.push_str(".*"),
+            (Place::Outside, '_') => whole.push('.'),
+            (Place::Outside, '(') => whole.push_str("(?:"),
+            (_, letter) => whole.push(letter),
+        }
+        place = match (place, letter) {
+            (Place::Outside, '[') => Place::Brackets,
+            (Place::Brackets, ']') => Place::Outside,
+            _ => place,
+        };
+    }
+    whole.push_str(")$");
+    Ok(whole)
+}
+
+/// Where a letter of a pattern is.
+#[derive(Clone, Copy)]
+enum Place {
+    /// In the brackets around the letters that one may be.
+    Brackets,
+    Outside,
 }
 
 /// Whether `pattern` is found in `text`.
@@ -85,16 +219,18 @@ pub(super) fn parts(text: &str, pattern: &str, flags: &str) -> Result<Value, Exp
         return Err(INVALID);
     };
     with(pattern, case, |pattern| {
-        let Some(found) = pattern.captures(text) else {
-            return Value::Null;
-        };
-        let first = usize::from(found.len() > 1);
-        let parts = found
-            .iter()
-            .skip(first)
-            .map(|part| part.map_or(Value::Null, |part| Value::Text(part.as_str().to_owned())));
-        Value::List(parts.collect())
+        let found = pattern.captures(text);
+        found.map_or(Value::Null, |found| parts_of(&found))
     })
+}
+
+/// What is in each of the parentheses of `found`, or all of it where there are none.
+fn parts_of(found: &Captures<'_>) -> Value {
+    let first = usize::from(found.len() > 1);
+    let parts = found.iter().skip(first);
+    let parts =
+        parts.map(|part| part.map_or(Value::Null, |part| Value::Text(part.as_str().to_owned())));
+    Value::List(parts.collect())
 }
 
 /// The parts of `text` between what `pattern` finds. Nothing that it finds at an end or right
@@ -131,7 +267,7 @@ pub(super) fn replaced(
     with(pattern, case, |pattern| {
         let mut whole = String::with_capacity(text.len());
         let mut end = 0;
-        for captures in pattern.captures_iter(text) {
+        for captures in each(pattern, text, 0) {
             let Some(found) = captures.get(0) else {
                 break;
             };
@@ -195,6 +331,8 @@ mod tests {
             (vec!["FOO", "o", "x", "gi"], "Fxx"),
             (vec!["FOO", "o", "x", "gic"], "FOO"),
             (vec!["abc", "", "-", "g"], "-a-b-c-"),
+            (vec!["aab", "a*", "x", "g"], "xxbx"),
+            (vec!["a\nb", "a.b", "x"], "x"),
             (vec!["abc", "(z)?b", "[\\1]"], "a[]c"),
             (vec!["abc", "b", "\\q"], "a\\qc"),
             (vec!["abc", "b", "\\\\"], "a\\c"),
@@ -206,6 +344,87 @@ mod tests {
         for given in [vec!["a", "(", "b"], vec!["a", "a", "b", "z"]] {
             let found = eval_postgres_function(PostgresFunction::ReplaceMatch, &texts(&given));
             assert_eq!(found, Err(ExprEvaluationError::InvalidValue), "{given:?}");
+        }
+    }
+
+    fn mixed(given: &[&str], first: i64, flags: &[&str]) -> Vec<Value> {
+        [texts(given), vec![Value::Int64(first)], texts(flags)].concat()
+    }
+
+    #[test]
+    fn what_a_pattern_finds_is_counted() {
+        let count = |given: &[Value]| eval_postgres_function(PostgresFunction::MatchCount, given);
+        for (given, made) in [
+            (texts(&["aab", "a*"]), 3),
+            (mixed(&["abcabc", "b"], 3, &[]), 1),
+            (mixed(&["ABab", "a"], 1, &["i"]), 2),
+            (mixed(&["aab", "^a"], 2, &[]), 0),
+            (mixed(&["\u{e9}a", "a"], 2, &[]), 1),
+            (mixed(&["ab", ""], 3, &[]), 1),
+            (mixed(&["ab", ""], 4, &[]), 0),
+        ] {
+            assert_eq!(count(&given), Ok(Value::Int32(made)), "{given:?}");
+        }
+        for given in [
+            mixed(&["a", "a"], 0, &[]),
+            mixed(&["a", "a"], 1, &["g"]),
+            vec![Value::Int64(1), Value::Int64(1)],
+        ] {
+            let refused = count(&given);
+            assert_eq!(refused, Err(ExprEvaluationError::InvalidValue), "{given:?}");
+        }
+        for (given, is) in [(vec!["Ab", "a"], false), (vec!["Ab", "a", "i"], true)] {
+            let found = eval_postgres_function(PostgresFunction::IsMatch, &texts(&given));
+            assert_eq!(found, Ok(Value::Bool(is)), "{given:?}");
+        }
+        let refused = eval_postgres_function(PostgresFunction::IsMatch, &texts(&["a", "a", "g"]));
+        assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
+    }
+
+    #[test]
+    fn each_match_has_its_parts() {
+        for (given, made) in [
+            (
+                vec!["a1b22", "([a-z])(\\d+)", "g"],
+                vec![vec!["a", "1"], vec!["b", "22"]],
+            ),
+            (vec!["a1b22", "\\d+"], vec![vec!["1"]]),
+            (vec!["a1b22", "x"], vec![]),
+        ] {
+            let found = eval_postgres_function(PostgresFunction::EveryMatch, &texts(&given));
+            let made = made.iter().map(|parts| Value::List(texts(parts)));
+            assert_eq!(found, Ok(Value::List(made.collect())), "{given:?}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_of_sql_is_all_of_a_text() {
+        for (given, is) in [
+            (vec!["abc", "a%"], true),
+            (vec!["abc", "_b_"], true),
+            (vec!["abc", "b"], false),
+            (vec!["abc", "(a|x)bc"], true),
+            (vec!["a.c", "a.c"], true),
+            (vec!["abc", "a.c"], false),
+            (vec!["a%", "a\\%"], true),
+            (vec!["ab", "a\\%"], false),
+            (vec!["a%", "a#%", "#"], true),
+            (vec!["a\\", "a\\", ""], true),
+            (vec!["a1", "a\\d"], true),
+            (vec!["b", "[a-c]"], true),
+            (vec!["%", "[%_]"], true),
+            (vec!["x", "[%_]"], false),
+            (vec!["$x", "[$]_"], true),
+            (vec!["abab", "(ab)+"], true),
+            (vec!["a", "a|b"], true),
+            (vec!["ab", "a|b"], false),
+        ] {
+            let found = eval_postgres_function(PostgresFunction::Similar, &texts(&given));
+            assert_eq!(found, Ok(Value::Bool(is)), "{given:?}");
+        }
+        for given in [vec!["a", "a\\"], vec!["a", "a", "##"], vec!["a", "("]] {
+            let refused = eval_postgres_function(PostgresFunction::Similar, &texts(&given));
+            assert_eq!(refused, Err(ExprEvaluationError::InvalidValue), "{given:?}");
         }
     }
 
