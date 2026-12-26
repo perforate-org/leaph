@@ -1133,14 +1133,13 @@ impl Parser<'_> {
     /// names join `Ident (- segment)*`; double-quoted names stay exact)
     /// GRANT READ_METADATA ON (GRAPH objectName | CONTROL PLANE) TO subject   (ADR 0080)
     /// privilege      := MATCH | TRAVERSE [OUTGOING | INCOMING] | READ | CREATE | UPDATE | DELETE
-    /// resourceSelector := (NODES | VERTICES) ident [ "{" ident ("," ident)* "}" ]
-    ///                   | EDGES ident
+    /// resourceSelector := (NODES | VERTICES | EDGES) ( "*" | ident [ "{" ident ("," ident)* "}" ] )
     /// condition      := FOR patternSelector WHERE predicate   (ADR 0075)
     /// subject        := PRINCIPAL stringLiteral | PUBLIC
     /// ```
     ///
-    /// The property list is only valid together with the `READ` privilege and only on
-    /// a vertex selector; it lowers to per-property `READ_PROPERTY` rows. Both `NODES`
+    /// The property list is only valid together with the `READ` privilege; on a vertex
+    /// selector it lowers to per-property `READ_PROPERTY` rows. Both `NODES`
     /// and `VERTICES` are accepted; the canonical form is vertex. The three targets are one
     /// discriminated union ([`GrantTarget`]), so a graph privilege can never pair with a
     /// prepared-query resource or a metadata scope, and vice versa.
@@ -1404,40 +1403,49 @@ impl Parser<'_> {
         &mut self,
         privilege: &mut GrantPrivilege,
     ) -> Result<GrantResourceSelector, GqlError> {
-        if self.eat_keyword("EDGES") {
-            return Ok(GrantResourceSelector::Edge {
-                label: self.expect_ident()?.clone(),
+        let is_edges = self.eat_keyword("EDGES");
+        if !is_edges && !self.eat_keyword("NODES") {
+            self.expect_keyword("VERTICES")
+                .map_err(|_| self.expected("NODES, VERTICES, or EDGES"))?;
+        }
+        // `NODES *` ([ADR 0089]) and `EDGES *` — every label. It must not be followed by a
+        // `{...}` property list, since the wildcard has no single label to bind properties to.
+        if self.eat_token(&Token::Star) {
+            return Ok(if is_edges {
+                GrantResourceSelector::AllEdgeLabels
+            } else {
+                GrantResourceSelector::AllVertexLabels
             });
         }
-        if !self.at_keyword("NODES") && !self.at_keyword("VERTICES") {
-            return Err(self.expected("NODES, VERTICES, or EDGES"));
-        }
-        self.advance();
-        // `NODES *` — the wildcard vertex-label resource ([ADR 0089]). It must not
-        // be followed by a `{...}` property list, since the wildcard has no single
-        // label to bind properties to.
-        if self.eat_token(&Token::Star) {
-            return Ok(GrantResourceSelector::AllVertexLabels);
-        }
         let label = self.expect_ident()?.clone();
-        if matches!(self.peek(), Some(Token::LBrace)) {
-            if !matches!(privilege, GrantPrivilege::Read { .. }) {
-                return Err(self.expected("`{...}` property lists require the READ privilege"));
-            }
-            self.advance();
-            let mut properties = Vec::new();
-            loop {
-                properties.push(self.expect_ident()?.clone());
-                if !self.eat_token(&Token::Comma) {
-                    break;
-                }
-            }
-            self.expect_token(&Token::RBrace)?;
-            if let GrantPrivilege::Read { properties: slot } = privilege {
-                *slot = properties;
+        self.parse_grant_property_list_opt(privilege)?;
+        Ok(if is_edges {
+            GrantResourceSelector::Edge { label }
+        } else {
+            GrantResourceSelector::Vertex { label }
+        })
+    }
+
+    /// Parses the `{ident, ...}` that narrows `READ` to those properties of the label before it.
+    #[cfg(feature = "gleaph")]
+    fn parse_grant_property_list_opt(
+        &mut self,
+        privilege: &mut GrantPrivilege,
+    ) -> Result<(), GqlError> {
+        if !matches!(self.peek(), Some(Token::LBrace)) {
+            return Ok(());
+        }
+        let GrantPrivilege::Read { properties } = privilege else {
+            return Err(self.expected("`{...}` property lists require the READ privilege"));
+        };
+        self.advance();
+        loop {
+            properties.push(self.expect_ident()?.clone());
+            if !self.eat_token(&Token::Comma) {
+                break;
             }
         }
-        Ok(GrantResourceSelector::Vertex { label })
+        self.expect_token(&Token::RBrace)
     }
 
     #[cfg(feature = "gleaph")]
@@ -2845,6 +2853,55 @@ mod grant_parser_tests {
             }
         );
         assert_eq!(stmt.subject, GrantSubjectLiteral::Public);
+    }
+
+    #[test]
+    fn parse_grant_edges_wildcard() {
+        let SimpleQueryStatement::Grant(stmt) =
+            parse_valid("GRANT TRAVERSE ON GRAPH social EDGES * TO PUBLIC")
+        else {
+            panic!("expected Grant");
+        };
+        let GrantTarget::Graph { resource, .. } = stmt.target else {
+            panic!("expected graph target");
+        };
+        assert_eq!(resource, GrantResourceSelector::AllEdgeLabels);
+        for input in [
+            "GRANT READ ON GRAPH g EDGES * {since} TO PUBLIC",
+            "GRANT READ ON GRAPH g NODES * {name} TO PUBLIC",
+        ] {
+            assert!(parser::parse(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn parse_grant_read_property_list_of_edges() {
+        let SimpleQueryStatement::Grant(stmt) =
+            parse_valid("GRANT READ ON GRAPH g EDGES KNOWS {since} TO PUBLIC")
+        else {
+            panic!("expected Grant");
+        };
+        let GrantTarget::Graph {
+            privilege,
+            resource,
+            ..
+        } = stmt.target
+        else {
+            panic!("expected graph target");
+        };
+        assert_eq!(
+            privilege,
+            GrantPrivilege::Read {
+                properties: vec!["since".to_string()]
+            }
+        );
+        assert_eq!(
+            resource,
+            GrantResourceSelector::Edge {
+                label: "KNOWS".to_string()
+            }
+        );
+        assert!(parser::parse("GRANT TRAVERSE ON GRAPH g EDGES KNOWS {since} TO PUBLIC").is_err());
     }
 
     #[test]
