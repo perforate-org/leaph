@@ -166,6 +166,12 @@ pub enum PlanOpWire {
         step: Box<PhysicalPlanWire>,
         kept: FixpointRows,
     },
+    Aside {
+        variable: String,
+        #[rkyv(omit_bounds)]
+        body: Box<PhysicalPlanWire>,
+    },
+    Current,
     Window {
         window: Vec<u8>,
     },

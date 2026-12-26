@@ -688,6 +688,9 @@ impl Formatter<'_> {
                 Ok(text)
             }
             SimpleQueryStatement::Fixpoint(_) => self.unsupported("fixpoint"),
+            SimpleQueryStatement::Aside(_) | SimpleQueryStatement::Current(_) => {
+                self.unsupported("change beside others")
+            }
             SimpleQueryStatement::Window(_) => self.unsupported("window"),
             SimpleQueryStatement::Filter(x) => Ok(format!(
                 "{}{} {}",

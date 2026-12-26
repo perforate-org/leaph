@@ -48,6 +48,9 @@ pub enum SqlError {
         /// What is wrong with that.
         why: Misrecursion,
     },
+    /// A change that `WITH` names, read by its name though it returns nothing.
+    #[error("WITH query \"{0}\" does not have a RETURNING clause")]
+    NoReturning(String),
     /// A window function, or a window, where or as it cannot be.
     #[error("{why} (at {at})")]
     Window {
@@ -212,6 +215,8 @@ pub enum Misrecursion {
     SetOperation,
     /// Its step makes one value of the rows.
     Aggregate,
+    /// It is no query, but a change.
+    Changes,
 }
 
 impl fmt::Display for Misrecursion {
@@ -224,6 +229,7 @@ impl fmt::Display for Misrecursion {
             Self::OuterJoin => "must not read itself within an outer join",
             Self::SetOperation => "must not read itself within INTERSECT or EXCEPT",
             Self::Aggregate => "must not have an aggregate function in its recursive term",
+            Self::Changes => "must not contain data-modifying statements",
         })
     }
 }
@@ -351,7 +357,7 @@ impl fmt::Display for Location {
 pub enum Construct {
     /// A statement other than a query.
     Statement,
-    /// A `WITH` that changes a table.
+    /// A `WITH` that changes a table, other than before a whole statement.
     With,
     /// What stands for a query and is none.
     QueryBody,

@@ -118,6 +118,11 @@ fn validate_linear_query(
                 validate_fixpoint(fixpoint, &scope, &graph_scope)?;
                 scope.extend(composite_query_result_bindings(&fixpoint.first, &scope)?);
             }
+            SimpleQueryStatement::Current(_) => {}
+            SimpleQueryStatement::Aside(aside) => {
+                validate_composite_query(&aside.body, &scope, &graph_scope)?;
+                introduce_variable(&mut scope, &aside.variable, "a change beside others")?;
+            }
             SimpleQueryStatement::Window(window) => {
                 validate_window(window, &scope, &graph_scope)?;
                 for item in &window.items {
@@ -802,6 +807,10 @@ fn collect_linear_query_scopes(
             SimpleQueryStatement::Fixpoint(fixpoint) => {
                 scope.extend(composite_query_result_bindings(&fixpoint.first, scope)?);
             }
+            SimpleQueryStatement::Current(_) => {}
+            SimpleQueryStatement::Aside(aside) => {
+                scope.insert(aside.variable.clone());
+            }
             SimpleQueryStatement::Window(window) => {
                 scope.extend(window.items.iter().map(|item| item.variable.clone()));
             }
@@ -932,6 +941,10 @@ fn collect_linear_query_scopes_with_order(
                 for name in layout.into_iter().flatten() {
                     replace_visible_binding(scope, order, &name);
                 }
+            }
+            SimpleQueryStatement::Current(_) => {}
+            SimpleQueryStatement::Aside(aside) => {
+                replace_visible_binding(scope, order, &aside.variable);
             }
             SimpleQueryStatement::Window(window) => {
                 for item in &window.items {

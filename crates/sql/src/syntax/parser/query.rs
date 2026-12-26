@@ -8,7 +8,7 @@ use leaph_gql::ast::{FixpointRows, NullOrder, SetOp, SetQuantifier, SortDirectio
 use leaph_gql::json::{JsonFunction, JsonResult};
 
 use super::super::ast::{
-    Argument, DerivedRows, Expr, ExprKind, FromItem, Function, Itself, Join, JoinCondition,
+    Argument, Change, DerivedRows, Expr, ExprKind, FromItem, Function, Itself, Join, JoinCondition,
     JoinKind, Name, OrderKey, Ordinality, Qualifier, Query, Reach, Recursive, SelectItem, TableRef,
     TableSource, Type,
 };
@@ -73,6 +73,10 @@ enum Named {
     Query(Arc<Query>),
     /// Those of the query that is being read itself: which it is, and where it was read so far.
     Itself(usize, Vec<Itself>),
+    /// What a change returns, by its place among those that `WITH` names.
+    Returned(usize),
+    /// Nothing, by the name of a change without `RETURNING`.
+    Nothing,
 }
 
 /// The two queries that a recursive one puts together, and which of their rows it keeps; `None`
@@ -251,16 +255,18 @@ impl Parser<'_> {
     /// the names is a table.
     ///
     /// A name stands for its query wherever it is read. That gives what PostgreSQL gives, as no
-    /// query here changes anything.
+    /// query here changes anything. A name may also be that of a change, which goes to `asides`
+    /// to be made once: only where there are any, as before a whole statement.
     pub(super) fn with<T>(
         &mut self,
+        mut asides: Option<&mut Vec<Change>>,
         parse: impl FnOnce(&mut Self) -> Result<T, SqlError>,
     ) -> Result<T, SqlError> {
         self.expect("with")?;
         let before = self.named.len();
         let is_recursive = self.eat("recursive");
         loop {
-            self.common(is_recursive.then_some(()))?;
+            self.common(is_recursive.then_some(()), asides.as_deref_mut())?;
             if !self.eat_symbol(Symbol::Comma) {
                 break;
             }
@@ -271,8 +277,12 @@ impl Parser<'_> {
     }
 
     /// `name [(column, …)] AS [[NOT] MATERIALIZED] ( query )`, which may read itself where
-    /// `recursive` says so.
-    fn common(&mut self, recursive: Option<()>) -> Result<(), SqlError> {
+    /// `recursive` says so; or a change in place of the query, where there are `asides`.
+    fn common(
+        &mut self,
+        recursive: Option<()>,
+        asides: Option<&mut Vec<Change>>,
+    ) -> Result<(), SqlError> {
         let name = self.name()?;
         let columns = self.column_names()?;
         self.expect("as")?;
@@ -283,7 +293,14 @@ impl Parser<'_> {
         }
         self.expect_symbol(Symbol::Open, "(")?;
         if !self.at_query() {
-            return Err(self.unsupported(Construct::With));
+            let rows = self.aside((name.clone(), recursive), asides)?;
+            self.named.push(Common {
+                name,
+                columns,
+                rows,
+                size: Size::default(),
+            });
+            return Ok(());
         }
         if recursive.is_some() {
             let number = self.recursions;
@@ -325,6 +342,46 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// `change )`, which `WITH` names `name` and which goes to `asides`; what is read by the name.
+    fn aside(
+        &mut self,
+        (name, recursive): (String, Option<()>),
+        asides: Option<&mut Vec<Change>>,
+    ) -> Result<Named, SqlError> {
+        let Some(asides) = asides else {
+            return Err(self.unsupported(Construct::With));
+        };
+        if recursive.is_some() {
+            self.named.push(Common {
+                name,
+                columns: Vec::new(),
+                rows: Named::Itself(self.recursions, Vec::new()),
+                size: Size::default(),
+            });
+        }
+        let Some(change) = self.deeper(Self::change)? else {
+            return Err(self.error("a query or a change"));
+        };
+        self.expect_symbol(Symbol::Close, ")")?;
+        if recursive.is_some()
+            && let Some(Common {
+                rows: Named::Itself(_, reads),
+                ..
+            }) = self.named.pop()
+            && let Some(read) = reads.first()
+        {
+            return Err(read.refused(Misrecursion::Changes));
+        }
+        let place = asides.len();
+        let rows = if change.returning().is_empty() {
+            Named::Nothing
+        } else {
+            Named::Returned(place)
+        };
+        asides.push(change);
+        Ok(rows)
+    }
+
     /// The query that `WITH` names `name`, read as a table `at`, if one is.
     fn common_named(&mut self, name: &Name, at: Location) -> Result<Option<TableSource>, SqlError> {
         let mut named = self.named.iter_mut().rev();
@@ -342,6 +399,8 @@ impl Parser<'_> {
                 reads.push(itself.clone());
                 DerivedRows::Newest(itself)
             }
+            Named::Returned(place) => DerivedRows::Returned(*place),
+            Named::Nothing => return Err(SqlError::NoReturning(name.folded.clone())),
         };
         let source = TableSource::Derived {
             rows,
@@ -371,7 +430,7 @@ impl Parser<'_> {
     /// `UNION`, `INTERSECT` or `EXCEPT` between them, and `ORDER BY`, `LIMIT` and `OFFSET`.
     pub(super) fn query(&mut self) -> Result<Box<Query>, SqlError> {
         if self.is_word(0, "with") {
-            return self.with(|parser| parser.deeper(Self::query));
+            return self.with(None, |parser| parser.deeper(Self::query));
         }
         let at = self.at();
         let body = self.combined(&["union", "except"], |parser| {

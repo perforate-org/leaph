@@ -246,6 +246,10 @@ fn register_op_bindings(op: &PlanOp, layout: &mut BindingLayout) {
                 layout.insert_name(item.variable.as_str().into());
             }
         }
+        PlanOp::Aside { variable, body } => {
+            register_subplan_bindings(&body.ops, layout);
+            layout.insert_name(variable.clone());
+        }
         PlanOp::Fixpoint {
             first,
             newest,
@@ -306,6 +310,7 @@ fn register_op_bindings(op: &PlanOp, layout: &mut BindingLayout) {
         }
         PlanOp::Filter { .. }
         | PlanOp::DistinctEdges { .. }
+        | PlanOp::Current
         | PlanOp::PropertyFilter { .. }
         | PlanOp::Sort { .. }
         | PlanOp::Limit { .. }

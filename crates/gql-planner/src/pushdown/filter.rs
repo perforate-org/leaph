@@ -193,6 +193,9 @@ pub(crate) fn add_produced_vars(op: &PlanOp, current: &mut RapidHashSet<String>)
         PlanOp::Window { window } => {
             current.extend(window.items.iter().map(|item| item.variable.clone()));
         }
+        PlanOp::Aside { variable, .. } => {
+            current.insert(variable.to_string());
+        }
         PlanOp::Fixpoint { first, .. } => {
             let columns = first.output.columns.iter();
             current.extend(columns.map(|column| column.name.to_string()));

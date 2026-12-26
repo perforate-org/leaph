@@ -44,7 +44,7 @@ fn first_unfused_gleaph_vector_expr_in_op(op: &PlanOp) -> Option<String> {
             first_unfused_gleaph_vector_expr_in_exprs(dst_filter)
         }
         PlanOp::Expand { .. } => None,
-        PlanOp::KeepBindings { .. } | PlanOp::DistinctEdges { .. } => None,
+        PlanOp::KeepBindings { .. } | PlanOp::DistinctEdges { .. } | PlanOp::Current => None,
         PlanOp::ShortestPath { cost, .. } => match cost {
             ShortestPathCost::HopCount => None,
             ShortestPathCost::EdgeCostExpr { expr, .. } => {
@@ -65,7 +65,7 @@ fn first_unfused_gleaph_vector_expr_in_op(op: &PlanOp) -> Option<String> {
                     .and_then(first_unfused_gleaph_vector_expr_in_expr)
             }),
         PlanOp::CallProcedure { args, .. } => first_unfused_gleaph_vector_expr_in_exprs(args),
-        PlanOp::InlineProcedureCall { sub_plan, .. } => {
+        PlanOp::InlineProcedureCall { sub_plan, .. } | PlanOp::Aside { body: sub_plan, .. } => {
             first_unfused_gleaph_vector_expr_in_ops(&sub_plan.ops)
         }
         PlanOp::Fixpoint { first, step, .. } => first_unfused_gleaph_vector_expr_in_ops(&first.ops)

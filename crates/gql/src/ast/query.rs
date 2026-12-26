@@ -419,6 +419,11 @@ pub enum SimpleQueryStatement {
     CallProcedure(CallProcedureStatement),
     InlineProcedureCall(InlineProcedureCall),
     Fixpoint(FixpointStatement),
+    /// A change to the graph beside those that follow; no GQL text is read as one.
+    Aside(AsideStatement),
+    /// What follows reads the graph as every [`AsideStatement`] so far left it, as after a change
+    /// of its own; no GQL text is read as one.
+    Current(#[cfg_attr(feature = "ast-rkyv-no-span", rkyv(with = rkyv::with::Skip))] Span),
     /// Values made of each row and of the rows around it; no GQL text is read as one.
     Window(WindowStatement),
     /// A focused statement: `USE GRAPH <name>` scoping a subsequent statement.
@@ -1785,6 +1790,29 @@ pub struct FixpointStatement {
     pub step: Box<CompositeQueryExpr>,
     /// Which of the rows count.
     pub kept: FixpointRows,
+}
+
+/// A change that is made beside what follows: what SQL's `WITH name AS (UPDATE …)` names. GQL has no
+/// words for it, so no GQL text is read as one or written of one.
+///
+/// `body` runs once for each row, and all that it changes stays. What follows does not see that, but
+/// in `variable`: a list with a record for each row that `body` returns, whose fields are its
+/// columns. It reads the graph as it was before the first such statement until it changes the graph
+/// itself or comes to a [`SimpleQueryStatement::Current`], and from then on as it is. So does
+/// another `body`, which sees the variables bound before the statement and, of the graph, no more
+/// than the first.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub struct AsideStatement {
+    #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(with = rkyv::with::Skip))]
+    pub span: Span,
+    /// The variable of what `body` returns, which is nothing where it has no result.
+    pub variable: String,
+    /// The change.
+    pub body: Box<CompositeQueryExpr>,
 }
 
 /// Which of the rows that a [`FixpointStatement`] makes are kept, and made more rows of.

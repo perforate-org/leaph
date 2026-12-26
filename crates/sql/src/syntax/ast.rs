@@ -15,17 +15,22 @@ use leaph_gql::json::JsonFunction;
 
 use crate::error::{Location, Misrecursion, SqlError};
 
+/// `[WITH …] statement`
+#[derive(Debug)]
+pub(crate) struct Whole {
+    /// The changes that `WITH` names, in order. What it names of queries stands where it is read.
+    pub(crate) asides: Vec<Change>,
+    /// The statement.
+    pub(crate) statement: Statement,
+}
+
 /// One statement.
 #[derive(Debug)]
 pub(crate) enum Statement {
     /// `SELECT …`
     Query(Box<Query>),
-    /// `INSERT INTO … VALUES …`
-    Insert(Insert),
-    /// `UPDATE … SET …`
-    Update(Update),
-    /// `DELETE FROM …`
-    Delete(Delete),
+    /// `INSERT`, `UPDATE` or `DELETE`
+    Change(Box<Change>),
     /// `CREATE [EDGE] TABLE …`
     CreateTable(CreateTable),
     /// `ALTER TABLE …`
@@ -371,6 +376,28 @@ pub(crate) struct OrderKey {
     pub(crate) direction: Option<SortDirection>,
     /// `NULLS FIRST` or `NULLS LAST`.
     pub(crate) nulls: Option<NullOrder>,
+}
+
+/// A statement that changes the rows of a table.
+#[derive(Debug)]
+pub(crate) enum Change {
+    /// `INSERT INTO … VALUES …`
+    Insert(Insert),
+    /// `UPDATE … SET …`
+    Update(Update),
+    /// `DELETE FROM …`
+    Delete(Delete),
+}
+
+impl Change {
+    /// `RETURNING`: nothing without one.
+    pub(crate) const fn returning(&self) -> &[SelectItem] {
+        match self {
+            Self::Insert(insert) => insert.returning.as_slice(),
+            Self::Update(update) => update.returning.as_slice(),
+            Self::Delete(delete) => delete.returning.as_slice(),
+        }
+    }
 }
 
 /// `INSERT INTO table [(columns)] VALUES (…), … [RETURNING …]`.
@@ -862,6 +889,8 @@ pub(crate) enum DerivedRows {
     Recursive(Box<Recursive>),
     /// The newest rows of the [`Recursive`] query around it.
     Newest(Itself),
+    /// What a change that `WITH` names returns, by its place in [`Whole::asides`].
+    Returned(usize),
     /// What functions give, side by side: `unnest(…) [WITH ORDINALITY]`.
     Functions(Vec<Function>, Ordinality),
     /// The objects of a document, whose fields are these columns:

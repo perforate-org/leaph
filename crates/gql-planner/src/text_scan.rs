@@ -417,7 +417,7 @@ pub fn op_mentions_text_score(op: &PlanOp) -> bool {
                 || contains_text_scan(sub_plan)
                 || sub_plan.iter().any(op_mentions_text_score)
         }
-        PlanOp::InlineProcedureCall { sub_plan, .. } => {
+        PlanOp::InlineProcedureCall { sub_plan, .. } | PlanOp::Aside { body: sub_plan, .. } => {
             sub_plan.ops.iter().any(op_mentions_text_score)
         }
         PlanOp::Fixpoint { first, step, .. } => {
@@ -444,7 +444,9 @@ pub fn contains_text_scan(ops: &[PlanOp]) -> bool {
             contains_text_scan(sub_plan)
         }
         PlanOp::Merge { matcher, .. } => contains_text_scan(matcher),
-        PlanOp::InlineProcedureCall { sub_plan, .. } => contains_text_scan(&sub_plan.ops),
+        PlanOp::InlineProcedureCall { sub_plan, .. } | PlanOp::Aside { body: sub_plan, .. } => {
+            contains_text_scan(&sub_plan.ops)
+        }
         PlanOp::Fixpoint { first, step, .. } => {
             contains_text_scan(&first.ops) || contains_text_scan(&step.ops)
         }

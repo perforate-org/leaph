@@ -391,6 +391,18 @@ pub(crate) enum Written {
     Property(String),
 }
 
+impl Written {
+    /// It, as SQL names it.
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Id => "_id",
+            Self::Src => "src",
+            Self::Dst => "dst",
+            Self::Property(property) => property,
+        }
+    }
+}
+
 /// One row of an `INSERT` that adds a label to an existing vertex: the value naming it by its
 /// `id`, and the properties to give it.
 pub(crate) struct LabelRow {
