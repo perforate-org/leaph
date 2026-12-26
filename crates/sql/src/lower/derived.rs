@@ -98,7 +98,7 @@ fn only_table(rows: &sql::DerivedRows) -> Option<(&sql::DerivedRows, &[sql::Name
         && query.order_by.is_empty()
         && query.limit.is_none()
         && query.offset.is_none()
-        && query.group_by.is_empty()
+        && query.group_by.is_none()
         && query.having.is_none()
         && query.distinct_on.is_empty()
         && !matches!(query.quantifier, SetQuantifier::Distinct);

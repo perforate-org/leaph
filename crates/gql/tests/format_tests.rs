@@ -8,8 +8,8 @@
 #![cfg(feature = "format")]
 
 use leaph_gql::ast::{
-    FixpointRows, FixpointStatement, SimpleQueryStatement, Statement, WindowFrame, WindowFunction,
-    WindowItem, WindowStatement,
+    FixpointRows, FixpointStatement, GroupingSet, ResultStatement, ReturnBody,
+    SimpleQueryStatement, Statement, WindowFrame, WindowFunction, WindowItem, WindowStatement,
 };
 use leaph_gql::parser::parse;
 use leaph_gql::token::Span;
@@ -1070,4 +1070,25 @@ fn a_type_or_an_expression_on_its_own_reads_back_as_itself() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn several_groupings_have_no_text() {
+    let mut program = parse("MATCH (n) LET a = n.a RETURN count(*) AS c GROUP BY a").unwrap();
+    let activity = program.transaction_activity.as_mut().unwrap();
+    let Statement::Query(query) = &mut activity.body.as_mut().unwrap().first else {
+        panic!("a query");
+    };
+    let Some(ResultStatement::Return(returned)) = &mut query.left.result else {
+        panic!("a result");
+    };
+    let ReturnBody::Items { group_by, .. } = &mut returned.body else {
+        panic!("items");
+    };
+    group_by.as_mut().unwrap().sets = vec![GroupingSet { items: vec![0] }];
+    let printed = format_program(&program, &FormatOptions::default());
+    assert!(
+        matches!(printed, Err(FormatError::Unsupported { .. })),
+        "{printed:?}"
+    );
 }

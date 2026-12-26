@@ -723,9 +723,20 @@ fn format_op(op: &PlanOp) -> String {
 
         PlanOp::Aggregate {
             group_by,
+            sets,
             aggregates,
         } => {
             let gb: Vec<String> = group_by.iter().map(format_expr).collect();
+            let gb = if sets.is_empty() {
+                gb.join(", ")
+            } else {
+                let sets = sets.iter().map(|set| {
+                    let keys = set.items.iter().filter_map(|item| gb.get(*item as usize));
+                    let keys: Vec<_> = keys.map(String::as_str).collect();
+                    format!("({})", keys.join(", "))
+                });
+                format!("SETS {}", sets.collect::<Vec<_>>().join(", "))
+            };
             let aggs: Vec<String> = aggregates
                 .iter()
                 .map(|a| {
@@ -736,11 +747,7 @@ fn format_op(op: &PlanOp) -> String {
                     }
                 })
                 .collect();
-            format!(
-                "Aggregate(GROUP BY [{}], [{}])",
-                gb.join(", "),
-                aggs.join(", ")
-            )
+            format!("Aggregate(GROUP BY [{}], [{}])", gb, aggs.join(", "))
         }
 
         PlanOp::Project { columns, distinct } => {

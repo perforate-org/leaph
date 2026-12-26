@@ -20,7 +20,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use leaph_gql::ast::{AggregateFunc, Expr, ExprKind, LetBinding, OrderByClause, PropertyMapWrite};
-pub use leaph_gql::ast::{CmpOp, FixpointRows, WindowStatement};
+pub use leaph_gql::ast::{CmpOp, FixpointRows, GroupingSet, WindowStatement};
 pub use leaph_gql::type_check::DmlDiagnostic as PlannerDiagnostic;
 pub use leaph_gql::type_check::TypeDiagnostic;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
@@ -941,6 +941,10 @@ pub enum PlanOp {
     Aggregate {
         /// Grouping key expressions; empty aggregates all rows into one group.
         group_by: Vec<Expr>,
+        /// The keys of each of several groupings of the same rows, every group of each a row; empty
+        /// groups once, by all keys. With sets each key is a variable, NULL after this in the rows
+        /// of those that lack it, and a set of no keys has its one group even of no rows.
+        sets: Vec<GroupingSet>,
         /// Aggregate expressions evaluated per group.
         aggregates: Vec<AggregateSpec>,
     },
@@ -1675,6 +1679,7 @@ fn for_each_row_expr(op: &PlanOp, mut visit: impl FnMut(&Expr)) {
         PlanOp::Aggregate {
             group_by,
             aggregates,
+            ..
         } => {
             for expr in group_by {
                 visit(expr);
@@ -2740,6 +2745,7 @@ mod property_uses_tests {
             node_scan("p"),
             PlanOp::Aggregate {
                 group_by: vec![prop("p", "author")],
+                sets: vec![],
                 aggregates: vec![AggregateSpec {
                     func: AggregateFunc::Sum,
                     expr: Some(prop("p", "score")),

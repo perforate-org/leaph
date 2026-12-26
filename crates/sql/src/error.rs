@@ -158,6 +158,9 @@ pub enum SqlError {
     /// A column that may differ from row to row of a group, returned or sorted by for the group.
     #[error("{0} must appear in GROUP BY or be used in an aggregate function")]
     UngroupedColumn(String),
+    /// `GROUPING` of what the rows are not grouped by.
+    #[error("the arguments of GROUPING must be what GROUP BY of the same query names")]
+    Grouping,
     /// An `ORDER BY` or `GROUP BY` position past the end of the select list.
     #[error("position {0} is not in the select list")]
     Position(String),

@@ -2,7 +2,7 @@ use leaph_gql::ast::{Expr, OrderByClause};
 use leaph_gql::types::LabelExpr;
 
 use crate::plan::{
-    AggregateSpec, Delivery, EdgeLabelRef, InlineProcedureScope, NodeLabelRef, PlanOp,
+    AggregateSpec, Delivery, EdgeLabelRef, GroupingSet, InlineProcedureScope, NodeLabelRef, PlanOp,
     ProjectColumn, PropertyAssignment, SemiHop, SetPlanItem, Str, WcojEdge,
 };
 use leaph_gql::ast::LetBinding;
@@ -481,8 +481,15 @@ impl<'a> Decoder<'a> {
             },
             PlanOpWire::Aggregate {
                 group_by,
+                sets,
                 aggregates,
             } => PlanOp::Aggregate {
+                sets: sets
+                    .iter()
+                    .map(|items| GroupingSet {
+                        items: items.clone(),
+                    })
+                    .collect(),
                 group_by: group_by
                     .iter()
                     .map(|id| self.expr(*id))

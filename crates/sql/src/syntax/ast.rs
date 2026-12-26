@@ -230,8 +230,8 @@ pub(crate) struct Query {
     pub(crate) from: Vec<FromItem>,
     /// `WHERE`.
     pub(crate) filter: Option<Expr>,
-    /// The `GROUP BY` keys.
-    pub(crate) group_by: Vec<Expr>,
+    /// `GROUP BY`.
+    pub(crate) group_by: Option<GroupBy>,
     /// `HAVING`.
     pub(crate) having: Option<Expr>,
     /// `WINDOW name AS ( … ), …`
@@ -242,6 +242,17 @@ pub(crate) struct Query {
     pub(crate) limit: Option<Expr>,
     /// `OFFSET`.
     pub(crate) offset: Option<Expr>,
+}
+
+/// `GROUP BY [ALL | DISTINCT] …`
+#[derive(Debug)]
+pub(crate) struct GroupBy {
+    /// The keys that are written, one after another.
+    pub(crate) keys: Vec<Expr>,
+    /// The places of the keys of each grouping; `None` for the one by all of them.
+    pub(crate) sets: Option<Vec<Vec<usize>>>,
+    /// Whether two groupings by the same keys are both made.
+    pub(crate) duplicates: Duplicates,
 }
 
 /// One item of a select list.
@@ -721,8 +732,20 @@ pub(crate) struct Function {
     pub(crate) args: Vec<Argument>,
     /// `ORDER BY`, by which an aggregate reads its values.
     pub(crate) order_by: Vec<OrderKey>,
+    /// Where that is said.
+    pub(crate) ordering: Ordering,
     /// `FILTER (WHERE …)`.
     pub(crate) filter: Option<Box<Expr>>,
+}
+
+/// Where an aggregate has its `ORDER BY`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ordering {
+    /// After its arguments: the order in which it reads their values.
+    Arguments,
+    /// `WITHIN GROUP (ORDER BY …)`: the values are what is ordered by, and the arguments are of
+    /// the group.
+    Group,
 }
 
 /// How a function is written.
@@ -746,6 +769,7 @@ impl Function {
             duplicates: Duplicates::All,
             args: args.into_iter().map(Argument::Value).collect(),
             order_by: Vec::new(),
+            ordering: Ordering::Arguments,
             filter: None,
         }
     }

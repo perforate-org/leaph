@@ -149,6 +149,7 @@ impl Parser<'_> {
             return Ok(GroupByClause {
                 span: self.span_since(start),
                 items: vec![],
+                sets: vec![],
             });
         }
 
@@ -156,6 +157,7 @@ impl Parser<'_> {
         Ok(GroupByClause {
             span: self.span_since(start),
             items,
+            sets: vec![],
         })
     }
 

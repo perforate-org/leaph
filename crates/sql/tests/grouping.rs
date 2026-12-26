@@ -1,0 +1,188 @@
+//! `ROLLUP`, `CUBE`, `GROUPING SETS` and `GROUPING`: several groupings of the same rows.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "the helpers fail the test that calls them by panicking"
+)]
+
+use leaph_gql::type_check::NoSchema;
+use leaph_gql_planner::{PlanOp, explain_plan};
+use leaph_sql::SqlError;
+
+/// What the query with `group_by` does.
+fn does(select: &str, group_by: &str) -> String {
+    let sql = format!("SELECT {select} FROM t GROUP BY {group_by}");
+    let plan = leaph_sql::plan(&sql, &NoSchema, None);
+    explain_plan(&plan.unwrap_or_else(|why| panic!("{sql}: {why}")))
+}
+
+/// The groupings that `group_by` makes, a letter for each key.
+fn sets(group_by: &str) -> Vec<String> {
+    let sql = format!("SELECT count(*) FROM t GROUP BY {group_by}");
+    let plan = leaph_sql::plan(&sql, &NoSchema, None);
+    let plan = plan.unwrap_or_else(|why| panic!("{sql}: {why}"));
+    let sets = plan.ops().iter().find_map(|op| {
+        if let PlanOp::Aggregate { sets, .. } = op {
+            return Some(sets);
+        }
+        None
+    });
+    let sets = sets.unwrap_or_else(|| panic!("{sql}: no groups"));
+    let letter = |place: &u32| char::from_digit(place.saturating_add(10), 36).unwrap();
+    let name = |items: &Vec<u32>| items.iter().map(letter).collect();
+    sets.iter().map(|set| name(&set.items)).collect()
+}
+
+/// What the query that ends with `group_by` is refused for.
+fn refused(select: &str, group_by: &str) -> SqlError {
+    let sql = format!("SELECT {select} FROM t GROUP BY {group_by}");
+    leaph_sql::plan(&sql, &NoSchema, None).unwrap_err()
+}
+
+#[test]
+fn a_list_says_which_keys_each_grouping_has() {
+    let cases: [(&str, &[&str]); 18] = [
+        ("ROLLUP (a, b, c)", &["abc", "ab", "a", ""]),
+        ("ROLLUP ((a, b), c)", &["abc", "ab", ""]),
+        ("CUBE (a, b)", &["ab", "a", "b", ""]),
+        ("CUBE (a, (b, c))", &["abc", "a", "bc", ""]),
+        ("GROUPING SETS (a, (a, b), ())", &["a", "ab", ""]),
+        ("GROUPING SETS ((a), ((b)))", &["a", "b"]),
+        ("GROUPING SETS (a, ROLLUP (b, c))", &["a", "bc", "b", ""]),
+        ("GROUPING SETS (a, GROUPING SETS (b, ()))", &["a", "b", ""]),
+        // Each with each.
+        ("a, ROLLUP (b, c)", &["abc", "ab", "a"]),
+        ("ROLLUP (a), ROLLUP (b)", &["ab", "a", "b", ""]),
+        // A key told twice is one, and so is a grouping if it says so.
+        ("ROLLUP (a, a)", &["a", "a", ""]),
+        ("DISTINCT ROLLUP (a, a)", &["a", ""]),
+        ("ALL ROLLUP (a, a)", &["a", "a", ""]),
+        (
+            "DISTINCT ROLLUP (a, b), ROLLUP (a, c)",
+            &["abc", "ab", "ac", "a", ""],
+        ),
+        ("()", &[""]),
+        ("(), a", &[]),
+        ("(a, b), c", &[]),
+        ("a, b", &[]),
+    ];
+    for (group_by, wanted) in cases {
+        assert_eq!(sets(group_by), wanted, "{group_by}");
+    }
+}
+
+#[test]
+fn keys_are_variables_that_a_group_may_lack() {
+    let done = does("a, b + 1, sum(c)", "ROLLUP (a, b + 1) ORDER BY a, b + 1");
+    assert!(
+        done.contains("GROUP BY [SETS (__s0_0, __s0_1), (__s0_0), ()], [Sum()]"),
+        "{done}"
+    );
+    assert!(!done.contains("__s0_m"), "{done}");
+    // Only what is asked of is marked.
+    let done = does("grouping(b)", "CUBE (a, b)");
+    assert!(
+        done.contains("SETS (__s0_0, __s0_1, __s0_m1), (__s0_0), (__s0_1, __s0_m1), ()"),
+        "{done}"
+    );
+}
+
+#[test]
+fn a_window_over_groups_may_go_by_which_they_are_of() {
+    let done = does(
+        "rank() OVER (PARTITION BY grouping(a) ORDER BY a)",
+        "ROLLUP (a)",
+    );
+    let place = |of: &str| done.find(of).unwrap_or_else(|| panic!("no {of}: {done}"));
+    assert!(place("SETS (") < place("Window("), "{done}");
+    let done = does("upper(a) || abs(b)", "ROLLUP (a, b)");
+    assert!(
+        done.contains("SETS (__s0_0, __s0_1), (__s0_0), ()"),
+        "{done}"
+    );
+}
+
+#[test]
+fn grouping_is_asked_of_groups_alone() {
+    for sql in [
+        "SELECT grouping(a) FROM t",
+        "SELECT rank() OVER (ORDER BY grouping(a)) FROM t",
+        "SELECT count(*) FROM t WHERE grouping(a) = 0 GROUP BY a",
+        "SELECT sum(grouping(a)) FROM t GROUP BY a",
+        "SELECT a FROM t GROUP BY a, grouping(a)",
+    ] {
+        let why = leaph_sql::plan(sql, &NoSchema, None).unwrap_err();
+        assert!(matches!(why, SqlError::Grouping), "{sql}: {why}");
+    }
+}
+
+#[test]
+fn a_single_grouping_lacks_no_key() {
+    let done = does("a, b", "(a), ((b))");
+    assert!(done.contains("GROUP BY [t.a, t.b]"), "{done}");
+    let done = does("a, grouping(a, b)", "a, b");
+    assert!(
+        done.contains("Aggregate(GROUP BY [t.a, t.b], [])"),
+        "{done}"
+    );
+}
+
+#[test]
+fn grouping_is_asked_of_keys_alone() {
+    for (select, group_by) in [
+        ("grouping(b)", "a"),
+        ("grouping(b)", "ROLLUP (a)"),
+        ("grouping(a, b)", "ROLLUP (a)"),
+    ] {
+        let why = refused(select, group_by);
+        assert!(matches!(why, SqlError::Grouping), "{select}: {why}");
+    }
+    // 31 are asked of at once, no more.
+    let keys = |most| {
+        (0..most)
+            .map(|key| format!("a{key}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let _is_read = does(&format!("grouping({})", keys(31)), &keys(31));
+    let why = refused(&format!("grouping({})", keys(32)), &keys(32));
+    assert!(matches!(why, SqlError::Grouping), "{why}");
+}
+
+#[test]
+fn what_is_no_key_is_refused_of_several_groupings_too() {
+    for select in ["b", "a + b", "sum(c) + b"] {
+        let why = refused(select, "ROLLUP (a)");
+        assert!(
+            matches!(&why, SqlError::UngroupedColumn(b) if b == "t.b"),
+            "{select}: {why}"
+        );
+    }
+}
+
+#[test]
+fn groupings_are_no_more_than_may_be() {
+    let keys = |most| {
+        (0..most)
+            .map(|key| format!("a{key}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    assert_eq!(sets(&format!("CUBE ({})", keys(12))).len(), 4096);
+    for group_by in [
+        format!("CUBE ({})", keys(13)),
+        format!("CUBE ({}), ROLLUP (b)", keys(12)),
+    ] {
+        let why = refused("1", &group_by);
+        assert!(matches!(why, SqlError::Unsupported { .. }), "{why}");
+    }
+    let deep = format!("{}a{}", "GROUPING SETS (".repeat(9999), ")".repeat(9999));
+    let _why = refused("1", &deep);
+}
+
+#[test]
+fn the_words_are_names_where_nothing_follows_them() {
+    assert_eq!(sets("rollup, cube"), Vec::<String>::new());
+    assert_eq!(sets("grouping"), Vec::<String>::new());
+}

@@ -11,6 +11,7 @@ mod dml;
 mod expr;
 mod from;
 mod function;
+mod grouping;
 mod recursive;
 pub(crate) mod returning;
 mod row;
@@ -34,11 +35,12 @@ use leaph_gql::ast::{
 use leaph_gql::chain::balanced;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
-use leaph_gql_planner::for_each_immediate_child_expr;
+use leaph_gql_planner::{for_each_immediate_child_expr, map_immediate_children_expr};
 
 use self::expr::Scope;
 use self::from::From;
 use self::function::text;
+use self::grouping::Told;
 use self::recursive::Around;
 use self::returning::Rows;
 use self::shown::{Look, Shown};
@@ -218,7 +220,7 @@ fn query_in(
         Some(selected.order_by(&query.order_by, asked.of_groups(computed, &asked.after))?)
     };
     let (limit, offset) = part_of(query)?;
-    let mut group_by = selected.group_by(&query.group_by, scope)?;
+    let mut group_by = selected.group_by(query.group_by.as_ref(), scope)?;
     let mut having = query
         .having
         .as_ref()
@@ -230,6 +232,7 @@ fn query_in(
         let _whole = group_by.get_or_insert(GroupByClause {
             span: Span::DUMMY,
             items: Vec::new(),
+            sets: Vec::new(),
         });
     }
     if let Some(itself) = &from.itself
@@ -250,14 +253,8 @@ fn query_in(
         .map(|key| selected.key(key, computed));
     let keys = keys.collect::<Result<Vec<_>, _>>()?;
     let mut parts = if is_grouped {
-        let grouped = Grouped {
-            keys: group_by.as_ref().map_or(&[], |keys| keys.items.as_slice()),
-            scope,
-        };
         let read = (&mut selected, order_by.as_mut(), &mut windows);
-        let groups = grouped.read(read, &mut having, &asked)?;
-        let of_rows = |calls| from.into_parts(nest, calls, None);
-        asked.around(of_rows, groups, (&mut group_by, &mut having))?
+        groups_in((from, asked), nest, read, (&mut group_by, &mut having))?
     } else {
         from.into_parts(nest, asked.before.into_calls(), None)?
     };
@@ -291,6 +288,39 @@ fn query_in(
         }))),
     );
     Ok((query, selected.names))
+}
+
+/// What `read` reads of groups: what is returned, what that is sorted by and the windows.
+type Read<'r, 'w> = (
+    &'r mut Selected,
+    Option<&'r mut OrderByClause>,
+    &'r mut Windows<'w>,
+);
+
+/// The statements that give the rows of `from` for what `read` has to be of the groups that
+/// `group_by` makes of them and `having` leaves; both are taken by a statement among them where
+/// something is `asked` of a group.
+fn groups_in(
+    (from, mut asked): (From<'_>, Asked<'_>),
+    nest: Nest<'_>,
+    (selected, mut order_by, windows): Read<'_, '_>,
+    (group_by, having): (&mut Option<GroupByClause>, &mut Option<Expr>),
+) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+    let told = Told::of(group_by.as_mut(), nest.tally);
+    let read = (&mut *selected, order_by.as_deref_mut(), &mut *windows);
+    told.read(read, having.as_mut(), &mut asked)?;
+    let named = told.into_statement(group_by.as_mut());
+    let grouped = Grouped {
+        keys: group_by.as_ref().map_or(&[], |keys| keys.items.as_slice()),
+        scope: Scope::nested(&from.tables, nest.outer),
+    };
+    let groups = grouped.read((selected, order_by, windows), having, &asked)?;
+    let of_rows = |calls| {
+        let mut parts = from.into_parts(nest, calls, None)?;
+        parts.extend(named);
+        Ok(parts)
+    };
+    asked.around(of_rows, groups, (group_by, having))
 }
 
 /// `LIMIT` and `OFFSET` of `query`.
@@ -391,7 +421,7 @@ impl<'a> Asked<'a> {
             sql::SelectItem::Star | sql::SelectItem::TableStar(_) => None,
         });
         let sorted = query.order_by.iter().map(|key| &key.expr);
-        let is_grouped = !query.group_by.is_empty()
+        let is_grouped = query.group_by.is_some()
             || query.having.is_some()
             || selected.chain(sorted).any(|expr| expr.any(&is_aggregated));
         Self {
@@ -464,11 +494,7 @@ impl Grouped<'_> {
     /// to be made before: gives what the call that makes them returns, and reads that from then on.
     fn read(
         &self,
-        (selected, order_by, windows): (
-            &mut Selected,
-            Option<&mut OrderByClause>,
-            &mut Windows<'_>,
-        ),
+        (selected, order_by, windows): Read<'_, '_>,
         having: &mut Option<Expr>,
         asked: &Asked<'_>,
     ) -> Result<Option<Vec<ReturnItem>>, SqlError> {
@@ -538,6 +564,21 @@ impl Grouped<'_> {
         });
         checked
     }
+}
+
+/// `expr`, whose parts are what `read` makes of them.
+fn try_within(
+    expr: &Expr,
+    read: impl Fn(&Expr) -> Result<Expr, SqlError>,
+) -> Result<Expr, SqlError> {
+    let mut refused = None;
+    let made = map_immediate_children_expr(expr, |child| {
+        read(child).unwrap_or_else(|error| {
+            let _first = refused.get_or_insert(error);
+            child.clone()
+        })
+    });
+    refused.map_or(Ok(made), Err)
 }
 
 /// `FILTER WHERE condition`.
@@ -763,21 +804,19 @@ impl Selected {
     /// `GROUP BY`.
     fn group_by(
         &self,
-        keys: &[sql::Expr],
+        group_by: Option<&sql::GroupBy>,
         scope: Scope<'_>,
     ) -> Result<Option<GroupByClause>, SqlError> {
-        if keys.is_empty() {
+        let Some(group_by) = group_by else {
             return Ok(None);
-        }
-        let items = keys.iter().map(|key| {
+        };
+        let items = group_by.keys.iter().map(|key| {
             let read = self.key(key, scope)?;
             window::refuse(&read, key.at)?;
             Ok::<_, SqlError>(read)
         });
-        Ok(Some(GroupByClause {
-            span: Span::DUMMY,
-            items: items.collect::<Result<_, _>>()?,
-        }))
+        let items = items.collect::<Result<_, _>>()?;
+        Ok(Some(grouping::clause(items, group_by)))
     }
 }
 
@@ -800,7 +839,8 @@ fn is_grouped_by(query: &sql::Query, index: usize) -> bool {
             false
         }
     };
-    query.group_by.iter().any(is_it)
+    let mut keys = query.group_by.iter().flat_map(|group_by| &group_by.keys);
+    keys.any(is_it)
 }
 
 /// Whether `key` is the name of one of `items`.

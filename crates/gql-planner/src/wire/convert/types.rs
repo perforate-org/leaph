@@ -189,6 +189,7 @@ pub enum PlanOpWire {
     },
     Aggregate {
         group_by: Vec<u32>,
+        sets: Vec<Vec<u32>>,
         aggregates: Vec<AggregateSpecWire>,
     },
     Project {

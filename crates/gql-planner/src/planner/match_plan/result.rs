@@ -266,6 +266,7 @@ fn plan_return(ret: &ReturnStatement, ops: &mut Vec<PlanOp>) -> Result<(), Plann
                 let (agg_specs, proj_cols) = extract_aggregates(items, having_rw.as_ref());
                 ops.push(PlanOp::Aggregate {
                     group_by: grouping_keys(items, &gb.items),
+                    sets: gb.sets.clone(),
                     aggregates: agg_specs,
                 });
                 if let Some(h) = having_rw {
@@ -281,6 +282,7 @@ fn plan_return(ret: &ReturnStatement, ops: &mut Vec<PlanOp>) -> Result<(), Plann
                 let (agg_specs, proj_cols) = extract_aggregates(items, having_rw.as_ref());
                 ops.push(PlanOp::Aggregate {
                     group_by: implicit_grouping_keys(items),
+                    sets: vec![],
                     aggregates: agg_specs,
                 });
                 if let Some(h) = having_rw {
@@ -378,6 +380,7 @@ fn plan_select(
             let (agg_specs, proj_cols) = extract_aggregates(items, having_rw.as_ref());
             ops.push(PlanOp::Aggregate {
                 group_by: grouping_keys(items, &gb.items),
+                sets: gb.sets.clone(),
                 aggregates: agg_specs,
             });
             if let Some(h) = having_rw {
@@ -396,6 +399,7 @@ fn plan_select(
             let (agg_specs, proj_cols) = extract_aggregates(items, having_rw.as_ref());
             ops.push(PlanOp::Aggregate {
                 group_by: implicit_grouping_keys(items),
+                sets: vec![],
                 aggregates: agg_specs,
             });
             if let Some(h) = having_rw {

@@ -10,6 +10,7 @@ use leaph_gql::postgres::{CatalogFunction, PostgresFunction, PostgresResult};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_temporal_vt;
 
+use super::Kind;
 use super::expr::{Scope, entry};
 use super::shown::Shown;
 use super::window::Ranked;
@@ -29,12 +30,23 @@ impl Scope<'_> {
         let refused = || SqlError::unsupported(Construct::Function, call.at);
         let called = match Called::named(&function.name) {
             Some(called) => called,
+            None if function.name == GROUPING => {
+                if self.rows() == Kind::Rows {
+                    return Err(SqlError::Grouping);
+                }
+                let keys = self.values(function, call.at)?;
+                return Ok(self::call(GROUPING, keys));
+            }
             None if Ranked::named(&function.name).is_some() => {
                 let why = Miswindow::NoOver(function.name.clone());
                 return Err(SqlError::Window { at: call.at, why });
             }
             None => return Err(refused()),
         };
+        // An aggregate has its order in the one place or in the other.
+        if matches!(called, Called::Ordered(_)) != (function.ordering == sql::Ordering::Group) {
+            return Err(refused());
+        }
         match called {
             Called::Aggregate(AggregateFunc::Count)
                 if matches!(function.args.as_slice(), [sql::Argument::Star]) =>
@@ -53,6 +65,7 @@ impl Scope<'_> {
                 inside.aggregate(function, func, Some(value))
             }
             Called::Gathering(gathering) => self.inside().gathered(gathering, function, call),
+            Called::Ordered(ordered) => self.ordered(ordered, function, call),
             Called::Scalar(_) | Called::Several(_) if !is_simple(function) => Err(refused()),
             Called::Scalar(Scalar::Postgres(
                 place @ (PostgresFunction::ArrayUpper | PostgresFunction::ArrayLower),
@@ -316,6 +329,29 @@ impl Scope<'_> {
         })
     }
 
+    /// `ordered` of the values that `function` puts in order.
+    fn ordered(
+        self,
+        ordered: PostgresFunction,
+        function: &sql::Function,
+        call: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
+        let refused = || SqlError::unsupported(Construct::Function, call.at);
+        let [key] = function.order_by.as_slice() else {
+            return Err(refused());
+        };
+        let fraction = self.values(function, call.at)?;
+        let is_whole = matches!(function.duplicates, sql::Duplicates::All);
+        if !is_whole || !ordered.takes(fraction.len().saturating_add(1)) {
+            return Err(refused());
+        }
+        let inside = self.inside();
+        let value = Some(inside.expr(&key.expr)?);
+        let all = inside.aggregate(function, AggregateFunc::Collect, value)?;
+        let values = std::iter::once(Expr::new(all)).chain(fraction).collect();
+        Ok(super::function::call(ordered.name(), values))
+    }
+
     /// `func` of `value`, over the rows and the values and in the order that `function` says.
     fn aggregate(
         self,
@@ -516,11 +552,14 @@ pub(super) fn type_given(name: &str) -> Option<ValueType> {
     }
 }
 
+/// The name of what tells by which of its arguments the rows of a group were grouped.
+pub(super) const GROUPING: &str = "grouping";
+
 /// Whether the function called `name` (already folded) is an aggregate.
 pub(crate) fn is_aggregate(name: &str) -> bool {
     matches!(
         Called::named(name),
-        Some(Called::Aggregate(_) | Called::Gathering(_))
+        Some(Called::Aggregate(_) | Called::Gathering(_) | Called::Ordered(_))
     )
 }
 
@@ -531,6 +570,8 @@ enum Called {
     Aggregate(AggregateFunc),
     /// An aggregate that collects.
     Gathering(Gathering),
+    /// An aggregate of values in their order, which makes this of all that it has collected.
+    Ordered(PostgresFunction),
     /// A scalar function.
     Scalar(Scalar),
     /// A function that gives several rows.
@@ -677,6 +718,9 @@ impl Called {
             "jsonb_object_agg" | "json_object_agg" => Self::Gathering(Gathering::JsonObject),
             "array_agg" => Self::Gathering(Gathering::Array),
             "string_agg" => Self::Gathering(Gathering::Text),
+            "mode" => Self::Ordered(PostgresFunction::MostFrequent),
+            "percentile_cont" => Self::Ordered(PostgresFunction::PercentileContinuous),
+            "percentile_disc" => Self::Ordered(PostgresFunction::PercentileDiscrete),
             "unnest" => Self::Several(Several::Entries),
             name => return Self::of_value(name),
         })
@@ -854,7 +898,7 @@ pub(super) fn named_columns(name: &str) -> Vec<(&'static str, ValueType)> {
 
 /// The type of what a function of PostgreSQL gives, or of each where it gives several rows, where
 /// that does not go by its arguments.
-fn given(result: PostgresResult) -> Option<ValueType> {
+pub(super) fn given(result: PostgresResult) -> Option<ValueType> {
     let column = match result {
         PostgresResult::Text => ColumnType::Text,
         PostgresResult::Truth => ColumnType::Truth,

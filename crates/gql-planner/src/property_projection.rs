@@ -781,6 +781,7 @@ fn collect_exprs_from_op_deep<'a>(op: &'a PlanOp, out: &mut Vec<&'a Expr>) {
         PlanOp::Aggregate {
             group_by,
             aggregates,
+            ..
         } => {
             for e in group_by {
                 out.push(e);

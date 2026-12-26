@@ -1690,6 +1690,24 @@ pub struct GroupByClause {
     #[cfg_attr(feature = "ast-rkyv-no-span", rkyv(with = rkyv::with::Skip))]
     pub span: Span,
     pub items: Vec<Expr>,
+    /// What SQL's `GROUPING SETS` are: the rows are grouped once by each, and every group of each
+    /// is a row. Without any they are grouped once, by all of `items`.
+    ///
+    /// Each of `items` is a variable then, which is NULL in the rows of the sets that do not have
+    /// it. GQL has no words for it, so no GQL text is read as one or written of one.
+    pub sets: Vec<GroupingSet>,
+}
+
+/// Some of the items of a [`GroupByClause`], by which rows are grouped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub struct GroupingSet {
+    /// The places of the items, in ascending order. All rows are one group without any, also
+    /// where there are none.
+    pub items: Vec<u32>,
 }
 
 // ════════════════════════════════════════════════════════════════════════════════

@@ -6,6 +6,7 @@
 //! [`SqlError::Syntax`] error.
 
 mod ddl;
+mod grouping;
 mod query;
 mod session;
 mod spoken;
@@ -22,8 +23,8 @@ use leaph_gql::{GqlError, Value};
 use self::query::{Common, Size};
 use super::ast::{
     Argument, Delete, Duplicates, Expr, ExprKind, Function, Insert, InsertRows, LetterCase, Name,
-    Negation, Operator, Over, Qualifier, Quantity, Registry, SelectItem, Spelling, Statement,
-    Symmetry, TableRef, TableSource, Type, Update,
+    Negation, Operator, Ordering, Over, Qualifier, Quantity, Registry, SelectItem, Spelling,
+    Statement, Symmetry, TableRef, TableSource, Type, Update,
 };
 #[cfg(feature = "cypher")]
 use super::ast::{ConflictAction, OnConflict};
@@ -1487,6 +1488,7 @@ impl Parser<'_> {
                 duplicates: Duplicates::All,
                 args: Vec::new(),
                 order_by: Vec::new(),
+                ordering: Ordering::Arguments,
                 filter: None,
             };
             let kind = ExprKind::Function(function);
@@ -1577,9 +1579,19 @@ impl Parser<'_> {
                 break;
             }
         }
-        if self.is_word(0, "within") {
-            return Err(SqlError::unsupported(Construct::Function, at));
-        }
+        let ordering = if self.is_word(0, "within") && self.is_word(1, "group") {
+            self.bump();
+            self.bump();
+            if !order_by.is_empty() {
+                return Err(SqlError::unsupported(Construct::Function, at));
+            }
+            self.expect_symbol(Symbol::Open, "(")?;
+            order_by = self.order_by()?;
+            self.expect_symbol(Symbol::Close, ")")?;
+            Ordering::Group
+        } else {
+            Ordering::Arguments
+        };
         let filter = if self.eat("filter") {
             self.expect_symbol(Symbol::Open, "(")?;
             self.expect("where")?;
@@ -1596,6 +1608,7 @@ impl Parser<'_> {
             duplicates,
             args,
             order_by,
+            ordering,
             filter,
         })
     }

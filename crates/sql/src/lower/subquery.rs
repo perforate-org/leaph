@@ -234,7 +234,7 @@ impl<'a> Subqueries<'a> {
         query: &sql::Query,
         outer: Scope<'_>,
     ) -> Result<ExprKind, SqlError> {
-        let is_whole = query.group_by.is_empty()
+        let is_whole = query.group_by.is_none()
             && query.items.iter().any(|item| match item {
                 sql::SelectItem::Expr { expr, .. } => expr.any(&is_aggregated),
                 sql::SelectItem::Star | sql::SelectItem::TableStar(_) => false,
@@ -437,7 +437,7 @@ fn is_plain(query: &sql::Query) -> bool {
         }
         sql::SelectItem::Star | sql::SelectItem::TableStar(_) => false,
     };
-    query.group_by.is_empty()
+    query.group_by.is_none()
         && query.having.is_none()
         && query.limit.is_none()
         && query.offset.is_none()

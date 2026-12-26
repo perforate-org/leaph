@@ -1028,6 +1028,9 @@ impl Formatter<'_> {
         clauses: ResultClauses<'_>,
     ) -> Result<(), FormatError> {
         if let Some(g) = clauses.group {
+            if !g.sets.is_empty() {
+                return self.unsupported("grouping sets");
+            }
             lines.push(format!(
                 "{} {}",
                 self.kw("GROUP BY"),

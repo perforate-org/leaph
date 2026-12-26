@@ -198,6 +198,33 @@ impl<'a> Windows<'a> {
         })
     }
 
+    /// Has all of them read what `read` makes of each expression, but for the aggregates among
+    /// the functions: of these `within` makes others.
+    pub(super) fn try_map(
+        &mut self,
+        read: impl Fn(&Expr) -> Result<Expr, SqlError>,
+        within: impl Fn(&Expr) -> Result<Expr, SqlError>,
+    ) -> Result<(), SqlError> {
+        for statement in self.statements.get_mut() {
+            for key in &mut statement.partition_by {
+                *key = read(key)?;
+            }
+            let order_by = statement.order_by.iter_mut();
+            for key in order_by.flat_map(|order| &mut order.items) {
+                key.expr = read(&key.expr)?;
+            }
+            for item in &mut statement.items {
+                item.function = if let WindowFunction::Aggregate(aggregate) = &item.function {
+                    WindowFunction::Aggregate(within(aggregate)?)
+                } else {
+                    let same = |aggregate: &Expr| Ok(aggregate.clone());
+                    item.function.try_map(&read, same)?
+                };
+            }
+        }
+        Ok(())
+    }
+
     /// The statements that bind the variables.
     pub(super) fn into_statements(self) -> impl Iterator<Item = SimpleQueryStatement> {
         let statements = self.statements.into_inner().into_iter();
@@ -321,7 +348,7 @@ impl Scope<'_> {
             }
             sql::Window::Written(spec) => windows.written(spec)?,
         };
-        let inside = self.inside();
+        let inside = self.in_window();
         let mut window = inside.window(&written)?;
         if let Some(ranked) = Ranked::named(&function.name) {
             if function.filter.is_some() {
