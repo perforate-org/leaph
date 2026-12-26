@@ -1659,6 +1659,38 @@ fn a_quoted_literal_is_written_as_its_column_reads_it() {
 }
 
 #[test]
+fn what_is_written_to_a_timestamptz_is_cast_to_one() {
+    let written = |sql: &str| {
+        let gql = leaph_sql::to_gql(sql, &Events).unwrap_or_else(|why| panic!("{sql}: {why}"));
+        format!("{gql:?}")
+    };
+    for (value, cast) in [
+        ("'2026-01-02 03:04'", "'2026-01-02 03:04'::timestamptz"),
+        ("DATE '2026-01-02'", "'2026-01-02'::date::timestamptz"),
+        ("$1", "$1::timestamptz"),
+    ] {
+        for sql in [
+            "INSERT INTO event (at) VALUES (?)",
+            "UPDATE event SET at = ?",
+        ] {
+            let of = |value| written(&sql.replace('?', value));
+            assert_eq!(of(value), of(cast), "{sql}: {value}");
+        }
+    }
+    assert_eq!(
+        written("UPDATE event SET at = day"),
+        written("UPDATE event SET at = day::timestamptz")
+    );
+    for (sql, casts) in [
+        ("INSERT INTO event (at) VALUES (now())", 1),
+        ("INSERT INTO event (at) VALUES (NULL)", 0),
+        ("INSERT INTO event (day, name) VALUES ($1, 'a')", 0),
+    ] {
+        assert_eq!(written(sql).matches("Cast").count(), casts, "{sql}");
+    }
+}
+
+#[test]
 fn a_date_beside_a_time_is_one() {
     for (condition, cast) in [
         ("day < at", "day::timestamptz < at"),

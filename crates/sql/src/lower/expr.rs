@@ -899,16 +899,24 @@ pub(super) fn nullable(declared: &ValueType) -> ValueType {
     declared.clone()
 }
 
+/// Whether a value of the type `declared` is a moment, which clocks show by their zones.
+pub(super) const fn is_moment(declared: &ValueType) -> bool {
+    matches!(
+        declared,
+        ValueType::DateTime | ValueType::ZonedDateTime { .. }
+    )
+}
+
 /// Whether a date or a time of the type `other` is one of the type `declared` beside one of that: a
 /// date is the timestamp of its midnight, and a timestamp the moment when the clocks show it.
 fn is_wider(declared: &ValueType, other: &ValueType) -> bool {
-    let is_date = *other == ValueType::Date;
     let is_local =
         |of: &ValueType| matches!(of, ValueType::Timestamp | ValueType::LocalDateTime { .. });
-    match declared {
-        ValueType::DateTime | ValueType::ZonedDateTime { .. } => is_date || is_local(other),
-        declared => is_date && is_local(declared),
+    let is_moment = is_moment(declared);
+    if *other == ValueType::Date {
+        return is_moment || is_local(declared);
     }
+    is_moment && is_local(other)
 }
 
 /// The type of the entries of an array that is `declared`.

@@ -18,7 +18,7 @@ use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_planner::collect_expr_variables;
 
 use super::derived::Bound;
-use super::expr::nullable;
+use super::expr::{entry, is_moment, nullable};
 use super::returning::{self, Added, Rows};
 use super::shown::{Look, Shown};
 use super::system;
@@ -1514,12 +1514,23 @@ impl Table {
     }
 
     /// `value` as it is written to the property `column`: a quoted literal is what PostgreSQL
-    /// reads in it for a column of that type.
+    /// reads in it for a column of that type, and a date is a moment by the clocks of the session.
     pub(crate) fn stored(&self, column: &str, value: Expr) -> Expr {
-        match self.type_of_property(column) {
-            Some(declared) => literal::said(value, declared),
-            None => value,
+        let Some(declared) = self.type_of_property(column) else {
+            return value;
+        };
+        let value = literal::said(value, declared);
+        let is_one = matches!(&value.kind, ExprKind::Literal(Value::Null))
+            || matches!(&value.kind, ExprKind::Cast { target, .. } if is_moment(target));
+        let declared = nullable(declared);
+        let holds_moments = is_moment(entry(&declared).as_ref().unwrap_or(&declared));
+        if is_one || !holds_moments {
+            return value;
         }
+        Expr::new(ExprKind::Cast {
+            expr: Box::new(value),
+            target: declared,
+        })
     }
 
     /// What the property `column` is where a row says nothing of it.
