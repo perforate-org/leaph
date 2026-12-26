@@ -9,7 +9,7 @@ use leaph_gql::json::{JsonFunction, JsonResult};
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction, PostgresResult};
 use leaph_gql::token::Span;
 
-use super::expr::Scope;
+use super::expr::{Scope, entry};
 use super::shown::Shown;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, SqlError};
@@ -121,7 +121,11 @@ impl Scope<'_> {
         let is_concat = matches!(
             called,
             Some(Called::Scalar(Scalar::Postgres(
-                PostgresFunction::Concat | PostgresFunction::ConcatBetween
+                PostgresFunction::Concat
+                    | PostgresFunction::ConcatBetween
+                    | PostgresFunction::Format
+                    | PostgresFunction::QuoteLiteral
+                    | PostgresFunction::QuoteNullable
             )))
         );
         let makes_text = is_concat
@@ -129,6 +133,12 @@ impl Scope<'_> {
                 called,
                 Some(Called::Gathering(_) | Called::Scalar(Scalar::Json(_)))
             );
+        let is_of_bits = matches!(
+            called,
+            Some(Called::Scalar(Scalar::Postgres(
+                PostgresFunction::Hexadecimal
+            )))
+        );
         let common = self.common(function);
         let values = function.args.iter().map(|argument| match argument {
             sql::Argument::Star => Err(SqlError::unsupported(Construct::Function, at)),
@@ -136,6 +146,17 @@ impl Scope<'_> {
                 self.expr(value).map(|shown| self.written(value, shown))
             }
             sql::Argument::Value(value) if makes_text => self.named(value),
+            // How many bits it has goes by its type.
+            sql::Argument::Value(value) if is_of_bits => {
+                let number = self.expr(value)?;
+                Ok(match self.width(value) {
+                    Some(target) => Expr::new(ExprKind::Cast {
+                        expr: Box::new(number),
+                        target,
+                    }),
+                    None => number,
+                })
+            }
             sql::Argument::Value(value) => {
                 let value = self.expr(value)?;
                 Ok(match &common {
@@ -150,6 +171,13 @@ impl Scope<'_> {
     /// The type of the arguments of a function that gives one of them, which a quoted literal
     /// among them is of too.
     fn common(self, function: &sql::Function) -> Option<ValueType> {
+        if let Some(wanted) = array_wanted(&function.name) {
+            let array = self.array_among(function)?;
+            return match wanted {
+                Wanted::Array => Some(array),
+                Wanted::Entry => entry(&array),
+            };
+        }
         if !gives_one(&function.name) {
             return None;
         }
@@ -157,6 +185,15 @@ impl Scope<'_> {
             sql::Argument::Value(value) => self.type_of(value),
             sql::Argument::Star => None,
         })
+    }
+
+    /// The type of the array among the arguments of `function`.
+    pub(super) fn array_among(self, function: &sql::Function) -> Option<ValueType> {
+        let mut own = function.args.iter().filter_map(|argument| match argument {
+            sql::Argument::Value(value) => self.type_of(value),
+            sql::Argument::Star => None,
+        });
+        own.find(|own| matches!(own, ValueType::List { .. }))
     }
 
     /// The same where there are to be `N`.
@@ -259,6 +296,42 @@ pub(super) fn gives_one(name: &str) -> bool {
             Scalar::Coalesce
                 | Scalar::Postgres(PostgresFunction::Greatest | PostgresFunction::Least)
         ))
+    )
+}
+
+/// What a function of an array takes beside it.
+#[derive(Clone, Copy)]
+enum Wanted {
+    Array,
+    Entry,
+}
+
+/// What the function called `name` takes beside an array, if it is one that does.
+fn array_wanted(name: &str) -> Option<Wanted> {
+    let Some(Called::Scalar(Scalar::Postgres(function))) = Called::named(name) else {
+        return None;
+    };
+    if function == PostgresFunction::Catenated {
+        return Some(Wanted::Array);
+    }
+    matches!(
+        function,
+        PostgresFunction::Appended
+            | PostgresFunction::Prepended
+            | PostgresFunction::Without
+            | PostgresFunction::EntryReplaced
+            | PostgresFunction::PlaceOf
+            | PostgresFunction::PlacesOf
+    )
+    .then_some(Wanted::Entry)
+}
+
+/// Whether the function called `name` gives an array as the one that it is of.
+pub(super) fn gives_array(name: &str) -> bool {
+    matches!(
+        Called::named(name),
+        Some(Called::Scalar(Scalar::Postgres(function)))
+            if function.result() == PostgresResult::Array
     )
 }
 
@@ -464,6 +537,12 @@ impl Scalar {
             Self::Said(say) => values.is_empty().then(say),
             Self::Coalesce => None,
             Self::Json(function) => Some(json(function, values)),
+            Self::Postgres(PostgresFunction::Age) if values.len() == 1 => {
+                // How long ago it was when the day began.
+                let today = Expr::new(said(ExprKind::CurrentDate, ValueType::Date));
+                let values = [vec![today], values].concat();
+                Some(call(PostgresFunction::Age.name(), values))
+            }
             Self::Postgres(function) => function
                 .takes(values.len())
                 .then(|| call(function.name(), values)),
@@ -566,10 +645,20 @@ fn given(result: PostgresResult) -> Option<ValueType> {
         PostgresResult::Integer => ColumnType::Int8,
         PostgresResult::Object => ColumnType::Object,
         PostgresResult::Objects => ColumnType::Objects,
+        PostgresResult::Date => return Some(ValueType::Date),
+        PostgresResult::Timestamp => return Some(ValueType::Timestamp),
+        PostgresResult::Interval => return Some(ValueType::Duration),
+        PostgresResult::Moment => {
+            return Some(ValueType::ZonedDateTime {
+                keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+            });
+        }
+        PostgresResult::Texts => return Some(texts()),
+        PostgresResult::Counts => return Some(array_of(ColumnType::Int4.value_type())),
         PostgresResult::Integers
+        | PostgresResult::Array
         | PostgresResult::Element
         | PostgresResult::Quotient
-        | PostgresResult::Texts
         | PostgresResult::Float
         | PostgresResult::Rounded
         | PostgresResult::Common
@@ -590,9 +679,14 @@ pub(super) const fn text() -> ValueType {
 
 /// `text[]`
 pub(super) fn texts() -> ValueType {
+    array_of(text())
+}
+
+/// The type of an array of `entries`.
+pub(super) fn array_of(entries: ValueType) -> ValueType {
     ValueType::List {
         keyword: Keyword::new("LIST"),
-        element_type: Box::new(text()),
+        element_type: Box::new(entries),
         max_length: None,
     }
 }

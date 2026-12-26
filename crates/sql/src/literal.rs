@@ -17,27 +17,53 @@ pub(crate) fn said(value: Expr, declared: &ValueType) -> Expr {
 /// `value`, which is compared with one of the type `other`: of that type too if it is a quoted
 /// literal, whatever its length or number of digits.
 pub(crate) fn beside(value: Expr, other: &ValueType) -> Expr {
+    if let ExprKind::Paren(inner) = value.kind {
+        return Expr {
+            kind: ExprKind::Paren(Box::new(beside(*inner, other))),
+            ..value
+        };
+    }
     if !matches!(value.kind, ExprKind::Literal(Value::Text(_))) {
         return value;
     }
+    let target = unbounded(other);
+    if matches!(target, ValueType::String { .. }) {
+        return value;
+    }
+    Expr::new(ExprKind::Cast {
+        expr: Box::new(said(value, &target)),
+        target,
+    })
+}
+
+/// `declared` without a length or a number of digits, also of what is in an array.
+fn unbounded(declared: &ValueType) -> ValueType {
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "a literal is of the other types as they are"
     )]
-    let target = match other {
-        ValueType::NotNull(inner) => return beside(value, inner),
+    match declared {
+        ValueType::NotNull(inner) => unbounded(inner),
         ValueType::String { .. } | ValueType::Char { .. } | ValueType::Varchar { .. } => {
-            return value;
+            ValueType::String {
+                min_length: None,
+                max_length: None,
+            }
         }
         ValueType::Decimal { keyword, .. } => ValueType::Decimal {
             keyword: keyword.clone(),
             precision: None,
             scale: None,
         },
-        other => other.clone(),
-    };
-    Expr::new(ExprKind::Cast {
-        expr: Box::new(said(value, &target)),
-        target,
-    })
+        ValueType::List {
+            keyword,
+            element_type,
+            ..
+        } => ValueType::List {
+            keyword: keyword.clone(),
+            element_type: Box::new(unbounded(element_type)),
+            max_length: None,
+        },
+        declared => declared.clone(),
+    }
 }

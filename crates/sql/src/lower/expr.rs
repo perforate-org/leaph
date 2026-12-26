@@ -1,13 +1,15 @@
 //! SQL value expressions as GQL expressions.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, Keyword, ValueType, WhenClause};
+use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::{is_string_vt, is_temporal_vt};
 
-use super::function::{call, gives_one, json, result, text, texts, type_given};
+use super::function::{
+    array_of, call, gives_array, gives_one, json, result, text, texts, type_given,
+};
 use super::shown::is_written;
 use super::subquery::Subqueries;
 use super::table::{Column, Table};
@@ -285,11 +287,7 @@ impl<'a> Scope<'a> {
             }
             sql::Operator::BitAnd => self.postgres(PostgresFunction::BitAnd, left, right),
             sql::Operator::BitOr => self.postgres(PostgresFunction::BitOr, left, right),
-            sql::Operator::Concat => {
-                let left_said = Box::new(self.joined(left, right)?);
-                let right_said = Box::new(self.joined(right, left)?);
-                Ok(ExprKind::Concat(left_said, right_said))
-            }
+            sql::Operator::Concat => self.together(left, right),
             sql::Operator::Json(function) => {
                 let mut right = self.expr(right)?;
                 if matches!(function, JsonFunction::Extract | JsonFunction::ExtractText) {
@@ -380,6 +378,31 @@ impl<'a> Scope<'a> {
             Some(declared) => literal::beside(value, &declared),
             None => value,
         })
+    }
+
+    /// `left || right`: two texts, documents or the like, or an array and another or an entry.
+    fn together(self, left: &sql::Expr, right: &sql::Expr) -> Result<ExprKind, SqlError> {
+        let function = match (self.is_array(left), self.is_array(right)) {
+            (true, false) if !says_array(right) => PostgresFunction::Appended,
+            (false, true) if !says_array(left) => PostgresFunction::Prepended,
+            (true, _) | (_, true) => PostgresFunction::Catenated,
+            (false, false) => {
+                let left_said = Box::new(self.joined(left, right)?);
+                let right_said = Box::new(self.joined(right, left)?);
+                return Ok(ExprKind::Concat(left_said, right_said));
+            }
+        };
+        let values = vec![self.beside(left, right)?, self.beside(right, left)?];
+        Ok(call(function.name(), values))
+    }
+
+    /// Whether `sql` says that it is an array.
+    fn is_array(self, sql: &sql::Expr) -> bool {
+        if let sql::ExprKind::Paren(inner) = &sql.kind {
+            return self.is_array(inner);
+        }
+        matches!(sql.kind, sql::ExprKind::Array(_))
+            || matches!(self.type_of(sql), Some(ValueType::List { .. }))
     }
 
     /// `sql`, which is put together with `other`: a quoted literal is a document, bytes or an
@@ -484,18 +507,11 @@ impl<'a> Scope<'a> {
             }
             sql::ExprKind::Array(entries) => {
                 let named = entries.iter().find_map(|entry| self.type_of(entry));
-                let element_type = named.or_else(|| {
-                    let is_number = |entry: &sql::Expr| {
-                        matches!(entry.kind, sql::ExprKind::Literal(Value::Int64(_)))
-                    };
-                    let is_counted = !entries.is_empty() && entries.iter().all(is_number);
-                    is_counted.then(|| ColumnType::Int4.value_type())
+                let element_type = named.or_else(|| self.widest(entries)).or_else(|| {
+                    let is_text = !entries.is_empty() && entries.iter().all(is_quoted);
+                    is_text.then(text)
                 })?;
-                Some(ValueType::List {
-                    keyword: Keyword::new("LIST"),
-                    element_type: Box::new(element_type),
-                    max_length: None,
-                })
+                Some(array_of(element_type))
             }
             sql::ExprKind::Element(array, _) => entry(&self.type_of(array)?),
             sql::ExprKind::Function(function) => self.type_given_by(function),
@@ -515,6 +531,7 @@ impl<'a> Scope<'a> {
         };
         match function.name.as_str() {
             "min" | "max" => first(),
+            name if gives_array(name) => self.array_among(function),
             name if gives_one(name) => function.args.iter().find_map(|argument| match argument {
                 sql::Argument::Value(value) => self.type_of(value),
                 sql::Argument::Star => None,
@@ -633,7 +650,7 @@ pub(super) fn nullable(declared: &ValueType) -> ValueType {
 }
 
 /// The type of the entries of an array that is `declared`.
-fn entry(declared: &ValueType) -> Option<ValueType> {
+pub(super) fn entry(declared: &ValueType) -> Option<ValueType> {
     if let ValueType::List { element_type, .. } = declared {
         return Some(nullable(element_type));
     }
@@ -646,6 +663,18 @@ fn is_whole(declared: &ValueType) -> bool {
         declared,
         ValueType::Json | ValueType::Bytes { .. } | ValueType::List { .. }
     )
+}
+
+/// Whether `sql`, of no type of its own, is an array where it is put together with one.
+fn says_array(sql: &sql::Expr) -> bool {
+    if let sql::ExprKind::Paren(inner) = &sql.kind {
+        return says_array(inner);
+    }
+    let is_open = matches!(
+        sql.kind,
+        sql::ExprKind::Literal(Value::Null) | sql::ExprKind::Parameter(_)
+    );
+    is_open || is_quoted(sql)
 }
 
 /// Whether `sql` is a quoted literal, whose type is that of what it is used with.

@@ -295,7 +295,7 @@ fn unsupported_constructs_are_refused() {
             Construct::With,
         ),
         ("SELECT row_number() OVER () FROM person", Construct::Window),
-        ("SELECT md5(name) FROM person", Construct::Function),
+        ("SELECT soundex(name) FROM person", Construct::Function),
         ("CREATE VIEW v AS SELECT 1", Construct::Statement),
     ];
     for (sql, construct) in cases {
@@ -1400,6 +1400,14 @@ fn the_operators_of_documents_are_their_functions() {
         ("doc ?& '{a}'", "jsonb_exists_all(doc, '{a}')"),
         ("doc #- '{a}'", "jsonb_delete_path(doc, '{a}')"),
         ("doc || '[1]'", "doc || '[1]'::jsonb"),
+        (
+            "ARRAY[name] || '{x}'",
+            "array_cat(ARRAY[name], '{x}'::text[])",
+        ),
+        (
+            "('{x}') || ARRAY[name]",
+            "array_cat(('{x}'::text[]), ARRAY[name])",
+        ),
         ("'[1]' || (doc -> 'a')", "'[1]'::json || (doc -> 'a')"),
         (
             "doc -> 'a' -> 'b' ->> 'c'",

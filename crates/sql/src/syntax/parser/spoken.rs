@@ -16,6 +16,7 @@ impl Parser<'_> {
     pub(super) fn spoken(&mut self, name: &str) -> Result<Option<Spoken>, SqlError> {
         let (name, args) = match name {
             "extract" => ("extract", self.extracted()?),
+            "overlay" => ("overlay", self.covered()?),
             "position" => ("position", self.sought()?),
             "substring" => ("substring", self.cut_out()?),
             "trim" => self.trimmed()?,
@@ -39,6 +40,22 @@ impl Parser<'_> {
         self.expect("from")?;
         let kind = ExprKind::Literal(Value::Text(field));
         Ok(vec![Expr { kind, at }, self.expr()?])
+    }
+
+    /// `text PLACING by FROM first [FOR count]`, or the same with commas.
+    fn covered(&mut self) -> Result<Vec<Expr>, SqlError> {
+        let mut args = self.list(Self::expr)?;
+        if args.len() > 1 {
+            return Ok(args);
+        }
+        self.expect("placing")?;
+        args.push(self.expr()?);
+        self.expect("from")?;
+        args.push(self.expr()?);
+        if self.eat("for") {
+            args.push(self.expr()?);
+        }
+        Ok(args)
     }
 
     /// `part IN text`

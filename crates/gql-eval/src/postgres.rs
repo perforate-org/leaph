@@ -5,8 +5,11 @@
     reason = "a value of any kind that a rule does not name is refused"
 )]
 
+mod array;
+mod digest;
 mod number;
 mod pattern;
+mod template;
 mod text;
 mod when;
 
@@ -135,6 +138,24 @@ fn of_null(
             Ok(text::split(text, Some(between), None))
         }
         (PostgresFunction::Zipped, arrays) => zipped(arrays),
+        (PostgresFunction::Appended, [array, entry]) => {
+            array::followed(array, std::slice::from_ref(entry))
+        }
+        (PostgresFunction::Prepended, [entry, array]) => array::after(entry, array),
+        (PostgresFunction::Catenated, [one, other]) => array::joined(one, other),
+        (
+            function @ (PostgresFunction::Without
+            | PostgresFunction::PlaceOf
+            | PostgresFunction::PlacesOf),
+            [array, sought],
+        ) => array::searched(function, array, sought),
+        (PostgresFunction::EntryReplaced, [array, sought, by]) => {
+            array::replaced(array, sought, by)
+        }
+        (PostgresFunction::Format, [Value::Text(template), values @ ..]) => {
+            text::format(template, values).map(Value::Text)
+        }
+        (PostgresFunction::QuoteNullable, [Value::Null]) => Ok(Value::Text("NULL".to_owned())),
         (PostgresFunction::Greatest, values) => number::extreme(values, Ordering::Greater),
         (PostgresFunction::Least, values) => number::extreme(values, Ordering::Less),
         (PostgresFunction::Concat, values) => text::concat(values, ""),
@@ -170,6 +191,23 @@ fn of_one(function: PostgresFunction, arguments: &[Value]) -> Result<Value, Expr
         (PostgresFunction::Written, [value, digits]) => {
             text::cast(value, integer(digits).ok_or(INVALID)?).map(Value::Text)
         }
+        (PostgresFunction::Cardinality, [Value::List(all)]) => array::cardinality(all),
+        (PostgresFunction::Shaped, [value, Value::Text(template)]) => if value.is_numeric() {
+            template::number::written(value, template)
+        } else {
+            template::written(value, template)
+        }
+        .map(Value::Text),
+        (PostgresFunction::DateOf, [year, month, day]) => when::date([year, month, day]),
+        (PostgresFunction::MomentOf, [year, month, day, hour, minute, second]) => {
+            when::moment([year, month, day], [hour, minute], second)
+        }
+        (PostgresFunction::MomentRead, [seconds]) => when::since_1970(seconds),
+        (PostgresFunction::Age, [end, start]) => when::age(end, start),
+        (PostgresFunction::QuoteLiteral | PostgresFunction::QuoteNullable, [value]) => {
+            text::written(value).map(|value| Value::Text(text::literal(&value)))
+        }
+        (PostgresFunction::Hexadecimal, [number]) => text::hexadecimal(number).map(Value::Text),
         (PostgresFunction::Letter, [number]) => text::letter(number).map(Value::Text),
         (function, [Value::Text(text), rest @ ..]) => of_text(function, text, rest),
         _ => Err(INVALID),
@@ -202,6 +240,23 @@ fn of_text(
                 Some(between),
                 null.first().and_then(letters),
             ));
+        }
+        (PostgresFunction::Match, [Value::Text(pattern), flags @ ..]) => {
+            return pattern::parts(text, pattern, flags_of(flags)?);
+        }
+        (PostgresFunction::SplitByMatch, [Value::Text(pattern), flags @ ..]) => {
+            return pattern::split(text, pattern, flags_of(flags)?);
+        }
+        (PostgresFunction::DateRead, [Value::Text(template)]) => {
+            return template::read(text, template)?.date().ok_or(INVALID);
+        }
+        (PostgresFunction::MomentRead, [Value::Text(template)]) => {
+            return template::read(text, template)?.zoned().ok_or(INVALID);
+        }
+        (PostgresFunction::Digest, []) => digest::md5(text.as_bytes()),
+        (PostgresFunction::Overlaid, [Value::Text(by), first, count @ ..]) => {
+            let count = count.first().map(|count| integer(count).ok_or(INVALID));
+            text::overlaid(text, by, integer(first).ok_or(INVALID)?, count.transpose()?)?
         }
         (PostgresFunction::Substring, [Value::Text(pattern)]) => {
             let found = pattern::found(text, pattern)?;
@@ -246,6 +301,15 @@ fn of_text(
         _ => return Err(INVALID),
     };
     Ok(Value::Text(made))
+}
+
+/// The flags of a regular expression that `rest` may be.
+fn flags_of(rest: &[Value]) -> Result<&str, ExprEvaluationError> {
+    match rest {
+        [] => Ok(""),
+        [Value::Text(flags)] => Ok(flags),
+        _ => Err(INVALID),
+    }
 }
 
 /// What `text` lacks for the length that `rest` begins with, and what there is of it.

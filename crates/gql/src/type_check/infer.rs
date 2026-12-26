@@ -730,6 +730,17 @@ fn infer_beginning(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     }
 }
 
+/// The type of an array that is made of one among `args`. One of nothing has no type of its own.
+fn infer_array(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
+    let arrays = args.iter().map(|arg| strip_nonnull(infer_expr(env, arg)));
+    let mut arrays = arrays.filter(|own| match own {
+        Type::TypedList(entry) => **entry != Type::Unknown,
+        Type::Scalar(ValueType::List { .. }) => true,
+        _ => false,
+    });
+    arrays.next().unwrap_or(Type::Unknown)
+}
+
 /// How many digits after the point the field has that the first of `args` names, of the second.
 fn digits_of_field(env: &TypeEnv<'_>, args: &[Expr]) -> Option<u64> {
     let ExprKind::Literal(crate::Value::Text(field)) = &args.first()?.kind else {
@@ -768,6 +779,16 @@ fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &[Expr]) -> 
         PostgresResult::Integer => integer(),
         PostgresResult::Integers => Type::TypedList(Box::new(integer())),
         PostgresResult::Any => Type::Unknown,
+        PostgresResult::Counts => Type::TypedList(Box::new(Type::Scalar(ValueType::Int32 {
+            keyword: Keyword::new("INT32"),
+        }))),
+        PostgresResult::Array => infer_array(env, args),
+        PostgresResult::Date => Type::Scalar(ValueType::Date),
+        PostgresResult::Timestamp => Type::Scalar(ValueType::Timestamp),
+        PostgresResult::Moment => Type::Scalar(ValueType::ZonedDateTime {
+            keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+        }),
+        PostgresResult::Interval => Type::Scalar(ValueType::Duration),
         PostgresResult::Texts => Type::TypedList(Box::new(Type::Scalar(ValueType::String {
             min_length: None,
             max_length: None,

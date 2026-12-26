@@ -240,6 +240,122 @@ pub(super) fn bounded(text: &str) -> Result<(), ExprEvaluationError> {
     within(Some(text.len())).map(drop)
 }
 
+/// `text` as a statement has it.
+pub(super) fn literal(text: &str) -> String {
+    let quoted = text.replace('\'', "''");
+    if text.contains('\\') {
+        format!("E'{}'", quoted.replace('\\', "\\\\"))
+    } else {
+        format!("'{quoted}'")
+    }
+}
+
+/// The digits of `number` in base 16, those of one below zero as its own type has its bits.
+pub(super) fn hexadecimal(number: &Value) -> Result<String, ExprEvaluationError> {
+    let wide = integer(number).ok_or(INVALID)?;
+    let is_wide = matches!(number, Value::Int64(_));
+    Ok(match i32::try_from(wide) {
+        Ok(number) if !is_wide => format!("{number:x}"),
+        _ => format!("{wide:x}"),
+    })
+}
+
+/// `text` with `by` in the place of `count` letters from `first` on, or of as many as it has.
+pub(super) fn overlaid(
+    text: &str,
+    by: &str,
+    first: i64,
+    count: Option<i64>,
+) -> Result<String, ExprEvaluationError> {
+    let length = i64::try_from(by.chars().count()).map_err(|_| INVALID)?;
+    let before = first.checked_sub(1).ok_or(INVALID)?;
+    let start = substring(text, 1, Some(before))?;
+    let rest = first.checked_add(count.unwrap_or(length)).ok_or(INVALID)?;
+    Ok(start + by + &substring(text, rest, None)?)
+}
+
+/// Where the text of a value is in its room.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// `template` with `values` in the places that `%s`, `%I` and `%L` are at. `%2$s` is the second of
+/// them, and `%-5s` has room for five letters.
+pub(super) fn format(template: &str, values: &[Value]) -> Result<String, ExprEvaluationError> {
+    let mut made = String::with_capacity(template.len());
+    let mut rest = template;
+    let mut next = 0;
+    while let Some((before, spelt)) = rest.split_once('%') {
+        made.push_str(before);
+        if let Some(more) = spelt.strip_prefix('%') {
+            made.push('%');
+            rest = more;
+            continue;
+        }
+        let mut spelt = spelt;
+        if let Some((place, more)) = count(spelt)
+            && let Some(more) = more.strip_prefix('$')
+        {
+            next = place.checked_sub(1).ok_or(INVALID)?;
+            spelt = more;
+        }
+        let mut side = Side::Right;
+        while let Some(more) = spelt.strip_prefix('-') {
+            (side, spelt) = (Side::Left, more);
+        }
+        let mut width = 0;
+        if let Some(more) = spelt.strip_prefix('*') {
+            let given = values.get(next).ok_or(INVALID)?;
+            let given = if *given == Value::Null {
+                0
+            } else {
+                integer(given).ok_or(INVALID)?
+            };
+            if given < 0 {
+                side = Side::Left;
+            }
+            width = usize::try_from(given.unsigned_abs()).map_err(|_| INVALID)?;
+            (next, spelt) = (next + 1, more);
+        } else if let Some((count, more)) = count(spelt) {
+            (width, spelt) = (count, more);
+        }
+        let kind = spelt.chars().next().ok_or(INVALID)?;
+        rest = spelt.get(1..).ok_or(INVALID)?;
+        let shown = shown(kind, values.get(next).ok_or(INVALID)?)?;
+        next += 1;
+        let width = within(Some(width))?;
+        let filled = match side {
+            Side::Left => format!("{shown:<width$}"),
+            Side::Right => format!("{shown:>width$}"),
+        };
+        made.push_str(&filled);
+        bounded(&made)?;
+    }
+    Ok(made + rest)
+}
+
+/// The number that `spelt` begins with, and what follows it.
+fn count(spelt: &str) -> Option<(usize, &str)> {
+    let end = spelt.find(|letter: char| !letter.is_ascii_digit())?;
+    let (digits, rest) = spelt.split_at_checked(end)?;
+    digits.parse().ok().map(|count| (count, rest))
+}
+
+/// `value` as a `kind` of [`format`]. A NULL is nothing, but the word as a literal, and no name.
+fn shown(kind: char, value: &Value) -> Result<String, ExprEvaluationError> {
+    match (kind, value) {
+        ('s', Value::Null) => Ok(String::new()),
+        ('L', Value::Null) => Ok("NULL".to_owned()),
+        ('s', value) => written(value),
+        ('L', value) => written(value).map(|value| literal(&value)),
+        ('I', Value::Null) => Err(INVALID),
+        ('I', value) => written(value).map(|value| super::quoted(&value)),
+        _ => Err(INVALID),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use leaph_gql::Value;
@@ -484,5 +600,87 @@ mod tests {
             let refused = Err(ExprEvaluationError::NumericOverflow);
             assert!(found == refused, "{function:?}");
         }
+    }
+
+    #[test]
+    fn a_template_has_room_for_values() {
+        let all = ["a b", "C d", "it's"].map(text);
+        let format = |template: &str, rest: &[Value]| {
+            let given = [&[text(template)], &all[..], rest].concat();
+            eval_postgres_function(F::Format, &given)
+        };
+        let (null, five) = (Value::Null, Value::Int64(5));
+        for (template, rest, made) in [
+            (
+                "%s-%I-%L-%%-%2$s-%-5s|%5s|",
+                vec![null.clone(), Value::Int64(1)],
+                "a b-\"C d\"-'it''s'-%-C d-it's |     |",
+            ),
+            ("%4$L %4$s.", vec![null.clone()], "NULL ."),
+            ("%4$s", vec![Value::Bool(true)], "t"),
+            ("%s é%s", vec![], "a b éC d"),
+            ("none", vec![], "none"),
+        ] {
+            assert_eq!(format(template, &rest), Ok(text(made)), "{template}");
+        }
+        for (template, width, made) in [
+            ("%*s|", five.clone(), "    x|"),
+            ("%-*s|", five, "x    |"),
+            ("%*s|", Value::Int64(-3), "x  |"),
+            ("%*s|", null, "x|"),
+        ] {
+            let found = eval_postgres_function(F::Format, &[text(template), width, text("x")]);
+            assert_eq!(found, Ok(text(made)), "{template}");
+        }
+        for template in ["%", "%d", "%4$I", "%0$s", "%5$s", "%99999999999s"] {
+            assert!(format(template, &[Value::Null]).is_err(), "{template}");
+        }
+    }
+
+    #[test]
+    fn a_value_is_quoted_for_a_statement() {
+        let quote = |function, value: Value| eval_postgres_function(function, &[value]);
+        for (value, made) in [
+            (text("a'b"), "'a''b'"),
+            (text("a'b\\c"), "E'a''b\\\\c'"),
+            (Value::Int64(12), "'12'"),
+        ] {
+            assert_eq!(quote(F::QuoteLiteral, value.clone()), Ok(text(made)));
+            assert_eq!(quote(F::QuoteNullable, value), Ok(text(made)));
+        }
+        assert_eq!(quote(F::QuoteLiteral, Value::Null), Ok(Value::Null));
+        assert_eq!(quote(F::QuoteNullable, Value::Null), Ok(text("NULL")));
+    }
+
+    #[test]
+    fn a_number_has_the_bits_of_its_type() {
+        for (number, made) in [
+            (Value::Int32(255), "ff"),
+            (Value::Int32(-1), "ffffffff"),
+            (Value::Int64(-1), "ffffffffffffffff"),
+            (Value::Int64(4_294_967_296), "100000000"),
+        ] {
+            let found = eval_postgres_function(F::Hexadecimal, &[number]);
+            assert_eq!(found, Ok(text(made)));
+        }
+        assert!(eval_postgres_function(F::Hexadecimal, &[text("1")]).is_err());
+    }
+
+    #[test]
+    fn a_text_is_laid_over_another() {
+        for (by, places, made) in [
+            ("X", vec![3], "abXdef"),
+            ("XYZ", vec![3, 1], "abXYZdef"),
+            ("zz", vec![2, 0], "azzbcdef"),
+            ("XY", vec![6], "abcdeXY"),
+            ("X", vec![9], "abcdefX"),
+        ] {
+            let mut given = vec![text("abcdef"), text(by)];
+            given.extend(places.into_iter().map(Value::Int64));
+            let found = eval_postgres_function(F::Overlaid, &given);
+            assert_eq!(found, Ok(text(made)), "{by}");
+        }
+        let given = [text("abc"), text("x"), Value::Int64(0)];
+        assert!(eval_postgres_function(F::Overlaid, &given).is_err());
     }
 }

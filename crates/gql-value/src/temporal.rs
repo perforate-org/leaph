@@ -9,14 +9,15 @@ use jiff::{Span, Timestamp, Zoned, civil, tz};
 /// Parse "YYYY-MM-DD" -> days since 1970-01-01.
 #[must_use]
 pub fn parse_date(s: &str) -> Option<i32> {
-    let mut parts = s.split('-');
+    let (sign, unsigned) = s.strip_prefix('-').map_or((1, s), |year| (-1, year));
+    let mut parts = unsigned.split('-');
     let year = number(parts.next()?, 4)?;
     let month = number(parts.next()?, 2)?;
     let day = number(parts.next()?, 2)?;
     if parts.next().is_some() {
         return None;
     }
-    ymd_to_days(i32::try_from(year).ok()?, month, day)
+    ymd_to_days(i32::try_from(year).ok()? * sign, month, day)
 }
 
 /// Parse "HH:MM:SS[.nanos]" -> nanoseconds since midnight.
@@ -138,7 +139,9 @@ pub fn parse_duration(s: &str) -> Option<(i32, i64)> {
 #[must_use]
 pub fn format_date(days: i32) -> String {
     let (y, m, d) = days_to_ymd(days);
-    format!("{y:04}-{m:02}-{d:02}")
+    // The sign of a year before the year 0 is beside its four digits.
+    let width = if y < 0 { 5 } else { 4 };
+    format!("{y:0width$}-{m:02}-{d:02}")
 }
 
 /// Format nanos since midnight -> "HH:MM:SS[.nnnnnnnnn]".
@@ -299,7 +302,7 @@ pub fn ymd_to_days(y: i32, m: u32, d: u32) -> Option<i32> {
     let doy = (153 * m + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    Some(days as i32)
+    i32::try_from(days).ok()
 }
 
 /// Convert days since 1970-01-01 -> (year, month, day).
@@ -559,6 +562,11 @@ mod tests {
     fn parse_date_basic() {
         assert_eq!(parse_date("2024-03-15"), Some(19797));
         assert_eq!(parse_date("1970-01-01"), Some(0));
+        assert_eq!(parse_date("0000-12-31"), Some(-719_163));
+        for before in ["-0043-03-15", "-0001-01-01"] {
+            assert_eq!(format_date(parse_date(before).unwrap()), before);
+        }
+        assert_eq!(ymd_to_days(20_240_110, 1, 1), None);
         assert!(parse_date("bad").is_none());
         assert!(parse_date("2024-13-01").is_none());
     }
