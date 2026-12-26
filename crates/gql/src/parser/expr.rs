@@ -1594,26 +1594,9 @@ impl Parser<'_> {
         }
 
         // Other aggregate functions
-        let func = if self.at_keyword("SUM") {
-            Some(AggregateFunc::Sum)
-        } else if self.at_keyword("AVG") {
-            Some(AggregateFunc::Avg)
-        } else if self.at_keyword("MIN") {
-            Some(AggregateFunc::Min)
-        } else if self.at_keyword("MAX") {
-            Some(AggregateFunc::Max)
-        } else if self.at_keyword("COLLECT_LIST") {
-            Some(AggregateFunc::Collect)
-        } else if self.at_keyword("STDDEV_SAMP") {
-            Some(AggregateFunc::StddevSamp)
-        } else if self.at_keyword("STDDEV_POP") {
-            Some(AggregateFunc::StddevPop)
-        } else if self.at_keyword("PERCENTILE_CONT") {
-            Some(AggregateFunc::PercentileCont)
-        } else if self.at_keyword("PERCENTILE_DISC") {
-            Some(AggregateFunc::PercentileDisc)
-        } else {
-            None
+        let func = match self.peek() {
+            Some(Token::Ident(name)) => AggregateFunc::named(name),
+            _ => None,
         };
 
         if let Some(func) = func {

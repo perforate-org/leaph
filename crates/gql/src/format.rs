@@ -1962,18 +1962,7 @@ impl Formatter<'_> {
                 if order_by.is_some() || filter.is_some() {
                     return self.unsupported("aggregate ORDER BY / FILTER");
                 }
-                let name = match func {
-                    AggregateFunc::Count | AggregateFunc::CountStar => self.kw("COUNT"),
-                    AggregateFunc::Sum => self.kw("SUM"),
-                    AggregateFunc::Avg => self.kw("AVG"),
-                    AggregateFunc::Min => self.kw("MIN"),
-                    AggregateFunc::Max => self.kw("MAX"),
-                    AggregateFunc::Collect => self.kw("COLLECT_LIST"),
-                    AggregateFunc::StddevSamp => self.kw("STDDEV_SAMP"),
-                    AggregateFunc::StddevPop => self.kw("STDDEV_POP"),
-                    AggregateFunc::PercentileCont => self.kw("PERCENTILE_CONT"),
-                    AggregateFunc::PercentileDisc => self.kw("PERCENTILE_DISC"),
-                };
+                let name = self.kw(func.name());
                 let Some(expr) = expr
                     .as_ref()
                     .filter(|_| !matches!(func, AggregateFunc::CountStar))

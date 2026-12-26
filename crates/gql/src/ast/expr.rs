@@ -874,6 +874,67 @@ pub enum AggregateFunc {
     StddevPop,
     PercentileCont,
     PercentileDisc,
+    /// The square of [`Self::StddevSamp`]. ISO GQL has none of these and the
+    /// next, which are as in SQL.
+    VarSamp,
+    /// The square of [`Self::StddevPop`].
+    VarPop,
+    /// The bits that all integers have.
+    BitAnd,
+    /// The bits that any of the integers has.
+    BitOr,
+    /// The bits that an odd number of the integers has.
+    BitXor,
+}
+
+impl AggregateFunc {
+    /// Those that take one or two values, not all of a row.
+    const OF_VALUES: [Self; 15] = [
+        Self::Count,
+        Self::Sum,
+        Self::Avg,
+        Self::Min,
+        Self::Max,
+        Self::Collect,
+        Self::StddevSamp,
+        Self::StddevPop,
+        Self::PercentileCont,
+        Self::PercentileDisc,
+        Self::VarSamp,
+        Self::VarPop,
+        Self::BitAnd,
+        Self::BitOr,
+        Self::BitXor,
+    ];
+
+    /// What it is called.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Count | Self::CountStar => "COUNT",
+            Self::Sum => "SUM",
+            Self::Avg => "AVG",
+            Self::Min => "MIN",
+            Self::Max => "MAX",
+            Self::Collect => "COLLECT_LIST",
+            Self::StddevSamp => "STDDEV_SAMP",
+            Self::StddevPop => "STDDEV_POP",
+            Self::PercentileCont => "PERCENTILE_CONT",
+            Self::PercentileDisc => "PERCENTILE_DISC",
+            Self::VarSamp => "VAR_SAMP",
+            Self::VarPop => "VAR_POP",
+            Self::BitAnd => "BIT_AND",
+            Self::BitOr => "BIT_OR",
+            Self::BitXor => "BIT_XOR",
+        }
+    }
+
+    /// The one of values that is called `name`, in letters of either case.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        let mut all = Self::OF_VALUES.into_iter();
+        all.find(|func| func.name().eq_ignore_ascii_case(name))
+    }
 }
 
 // ──── CASE when clause ──
