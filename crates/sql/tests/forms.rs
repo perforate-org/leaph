@@ -183,13 +183,80 @@ fn functions_give_rows() {
         ("btrim(name)", "btrim(p.name)"),
         ("ltrim(name)", "ltrim(p.name)"),
         ("rtrim(name)", "rtrim(p.name)"),
+        ("trim(name, 'x')", "btrim(p.name, 'x')"),
+        ("trim(both from name)", "btrim(p.name)"),
+        ("trim(from name)", "btrim(p.name)"),
+        ("trim(both name)", "btrim(p.name)"),
+        ("trim('x' from name)", "btrim(p.name, 'x')"),
+        ("trim(leading 'x' from name)", "ltrim(p.name, 'x')"),
+        ("trim(trailing 'x' from name)", "rtrim(p.name, 'x')"),
+        ("rtrim(name, 'x')", "rtrim(p.name, 'x')"),
+        ("left(name, 2)", "text_left(p.name, 2)"),
+        ("right(name, 2)", "text_right(p.name, 2)"),
+        ("substring(name, 2)", "text_substr(p.name, 2)"),
+        ("substring(name, 2, 3)", "text_substr(p.name, 2, 3)"),
+        ("substring(name from 2)", "text_substr(p.name, 2)"),
+        ("substring(name from 2 for 3)", "text_substr(p.name, 2, 3)"),
+        ("substring(name for 3 from 2)", "text_substr(p.name, 2, 3)"),
+        ("substring(name for 3)", "text_substr(p.name, 1, 3)"),
+        ("substr(name, 2)", "text_substr(p.name, 2)"),
+        (
+            "position('a' || 'b' in name)",
+            "textpos(p.name, 'a' || 'b')",
+        ),
+        ("strpos(name, 'a')", "textpos(p.name, 'a')"),
+        ("replace(name, 'a', 'b')", "replace_text(p.name, 'a', 'b')"),
+        ("round(age)", "numeric_round(p.age)"),
+        ("round(age, 2)", "numeric_round(p.age, 2)"),
+        ("extract(year from now())", "extract_timestamp('year', NOW)"),
+        (
+            "extract('year' from now())",
+            "extract_timestamp('year', NOW)",
+        ),
+        (
+            "date_trunc('month', now())",
+            "timestamp_trunc('month', NOW)",
+        ),
+        ("greatest(age, '5')", "greatest(p.age, CAST('5' AS INT64))"),
+        ("coalesce(age, '5')", "coalesce(p.age, CAST('5' AS INT64))"),
+        ("concat(name, age)", "text_concat(p.name, p.age)"),
     ] {
+        let gql = gql.replace("NOW", "CAST(CURRENT_TIMESTAMP AS TIMESTAMP WITH TIME ZONE)");
         same(
             &format!("SELECT {sql} AS n FROM person p"),
             &format!("MATCH (p:person) RETURN {gql} AS n"),
         );
     }
+    // The words of a join are still those.
+    same(
+        "SELECT p.age FROM person p LEFT JOIN person q ON p.age = q.age",
+        "MATCH (p:person) OPTIONAL MATCH (q:person) WHERE p.age = q.age RETURN p.age AS age",
+    );
     unsupported("SELECT length(name, 1) FROM person", Construct::Function);
+    for called in [
+        "left(name)",
+        "replace(name, 'a')",
+        "round(age, 1, 1)",
+        "trim(name, 'a', 'b')",
+        "greatest()",
+        "date_trunc('day')",
+    ] {
+        let sql = format!("SELECT {called} FROM person");
+        unsupported(&sql, Construct::Function);
+    }
+    for called in [
+        "extract(year, now())",
+        "extract(5 from now())",
+        "position('a', name)",
+        "substring(name from 1, 2)",
+        "trim(leading 'x' name)",
+    ] {
+        let error = refused(&format!("SELECT {called} FROM person"));
+        assert!(
+            matches!(error, SqlError::Syntax { .. }),
+            "{called}: {error}"
+        );
+    }
     unsupported("SELECT * FROM max(1)", Construct::Function);
     unsupported("SELECT * FROM nothing(1)", Construct::Function);
 }

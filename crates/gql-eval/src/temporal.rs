@@ -55,6 +55,29 @@ impl Moment {
         i32::try_from(days).ok().map(Value::Date)
     }
 
+    /// The days since 1970 and the nanoseconds of the day, both in UTC where it has a zone.
+    pub(crate) fn civil(self) -> Option<(i32, u64)> {
+        let utc = Self {
+            local: self.utc()?,
+            offset: 0,
+            ..self
+        };
+        let days = i32::try_from(utc.local.div_euclid(SECONDS_PER_DAY)).ok()?;
+        Some((days, utc.clock()?.nanos))
+    }
+
+    /// The moment that has them, on a clock of UTC.
+    pub(crate) fn at((days, nanos): (i32, u64)) -> Option<Self> {
+        let seconds = i64::try_from(nanos.checked_div(NANOS_PER_SECOND)?).ok()?;
+        Some(Self {
+            local: i64::from(days)
+                .checked_mul(SECONDS_PER_DAY)?
+                .checked_add(seconds)?,
+            nanos: u32::try_from(nanos.checked_rem(NANOS_PER_SECOND)?).ok()?,
+            offset: 0,
+        })
+    }
+
     /// It as its own clock tells it, without the zone.
     pub(crate) const fn local(self) -> Value {
         Value::LocalDateTime(self.local, self.nanos)
@@ -134,6 +157,16 @@ impl Clock {
             Value::Date(_) => None,
             value => Moment::of(value)?.clock(),
         }
+    }
+
+    /// The nanoseconds since midnight.
+    pub(crate) const fn nanos(self) -> u64 {
+        self.nanos
+    }
+
+    /// The seconds that it is ahead of UTC.
+    pub(crate) const fn offset(self) -> i32 {
+        self.offset
     }
 
     /// It as the type that says nothing of a zone has it.

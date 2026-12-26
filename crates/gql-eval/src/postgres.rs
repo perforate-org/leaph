@@ -5,17 +5,23 @@
     reason = "a value of any kind that a rule does not name is refused"
 )]
 
-use std::cell::RefCell;
+mod number;
+mod pattern;
+mod text;
+mod when;
+
+use std::cmp::Ordering;
 
 use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
 use leaph_gql::parser::is_reserved_keyword;
-use leaph_gql::postgres::PostgresFunction;
-use regex_lite::{Regex, RegexBuilder};
+use leaph_gql::postgres::{PostgresFunction, TimeField};
 
 use crate::cast::eval_cast_expr;
 use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, eval_quotient_expr};
+use number::Cut;
+use pattern::Case;
 
 /// An operand of a kind that the function does not take.
 const INVALID: ExprEvaluationError = ExprEvaluationError::InvalidValue;
@@ -29,31 +35,21 @@ const TEXT: ValueType = ValueType::String {
     max_length: None,
 };
 
-thread_local! {
-    /// The pattern that a text was matched against last: the next one, of another row, is most
-    /// often matched against the same.
-    static LAST: RefCell<Option<(PostgresFunction, String, Regex)>> = const { RefCell::new(None) };
-}
-
 /// What `function` makes of `arguments`.
 ///
 /// # Errors
 ///
 /// [`ExprEvaluationError::InvalidValue`] where there are too few or too many arguments, or one is
 /// of a kind that the function does not take, [`ExprEvaluationError::MoreThanOne`] of
-/// [`PostgresFunction::Only`], and [`ExprEvaluationError::NumericOverflow`] of a series that is
-/// too long.
+/// [`PostgresFunction::Only`], [`ExprEvaluationError::IncomparableValues`] of the greatest of values
+/// that do not compare, and [`ExprEvaluationError::NumericOverflow`] of a series or a text that is
+/// too long and of a number that has too many digits.
 pub fn eval_postgres_function(
     function: PostgresFunction,
     arguments: &[Value],
 ) -> Result<Value, ExprEvaluationError> {
-    if function == PostgresFunction::ArrayToString
-        && let [Value::List(all), Value::Text(between), Value::Null] = arguments
-    {
-        return joined(all, between, None).map(Value::Text);
-    }
-    if function == PostgresFunction::Zipped {
-        return zipped(arguments);
+    if let Some(made) = of_null(function, arguments) {
+        return made;
     }
     if arguments.contains(&Value::Null) {
         return Ok(Value::Null);
@@ -114,13 +110,156 @@ pub fn eval_postgres_function(
         (
             PostgresFunction::Matches | PostgresFunction::MatchesAnyCase,
             [Value::Text(text), Value::Text(pattern)],
-        ) => matches(function, text, pattern).map(Value::Bool),
+        ) => {
+            let case = if function == PostgresFunction::Matches {
+                Case::Sensitive
+            } else {
+                Case::Insensitive
+            };
+            pattern::matches(text, pattern, case).map(Value::Bool)
+        }
         (PostgresFunction::QuoteIdent, [Value::Text(name)]) => Ok(Value::Text(quoted(name))),
         (PostgresFunction::BitAnd, [one, other]) => bits(one, other, |one, other| one & other),
         (PostgresFunction::BitOr, [one, other]) => bits(one, other, |one, other| one | other),
         (PostgresFunction::Quotient, [left, right]) => eval_quotient_expr(left, right),
+        (function, arguments) => of_one(function, arguments),
+    }
+}
+
+/// What `function`, which takes a NULL for more than that nothing is known, makes of `arguments`.
+fn of_null(
+    function: PostgresFunction,
+    arguments: &[Value],
+) -> Option<Result<Value, ExprEvaluationError>> {
+    Some(match (function, arguments) {
+        (
+            PostgresFunction::ArrayToString,
+            [Value::List(all), Value::Text(between), Value::Null],
+        ) => joined(all, between, None).map(Value::Text),
+        (PostgresFunction::Split, [Value::Text(text), Value::Null, null @ ..]) => {
+            Ok(text::split(text, None, null.first().and_then(letters)))
+        }
+        (PostgresFunction::Split, [Value::Text(text), Value::Text(between), Value::Null]) => {
+            Ok(text::split(text, Some(between), None))
+        }
+        (PostgresFunction::Zipped, arrays) => zipped(arrays),
+        (PostgresFunction::Greatest, values) => number::extreme(values, Ordering::Greater),
+        (PostgresFunction::Least, values) => number::extreme(values, Ordering::Less),
+        (PostgresFunction::Concat, values) => text::concat(values, ""),
+        (PostgresFunction::ConcatBetween, [Value::Text(between), values @ ..]) => {
+            text::concat(values, between)
+        }
+        _ => return None,
+    })
+}
+
+/// What `function` makes of a number, a time or a text, and of what says how. None is NULL.
+fn of_one(function: PostgresFunction, arguments: &[Value]) -> Result<Value, ExprEvaluationError> {
+    match (function, arguments) {
+        (PostgresFunction::Round, [number]) => number::whole(number, Cut::Rounded),
+        (PostgresFunction::Truncate, [number]) => number::whole(number, Cut::Dropped),
+        (PostgresFunction::Round, [number, places]) => {
+            number::to_places(number, places, Cut::Rounded)
+        }
+        (PostgresFunction::Truncate, [number, places]) => {
+            number::to_places(number, places, Cut::Dropped)
+        }
+        (PostgresFunction::Sign, [number]) => number::sign(number),
+        (PostgresFunction::BeginningOf, [Value::Text(field), when]) => {
+            when::beginning(TimeField::named(field).ok_or(INVALID)?, when)
+        }
+        (PostgresFunction::PartOf, [Value::Text(field), when]) => {
+            when::part(TimeField::named(field).ok_or(INVALID)?, when)
+        }
+        (PostgresFunction::Extract, [Value::Text(field), when]) => {
+            when::extract(TimeField::named(field).ok_or(INVALID)?, when)
+        }
+        (PostgresFunction::Letter, [number]) => text::letter(number).map(Value::Text),
+        (function, [Value::Text(text), rest @ ..]) => of_text(function, text, rest),
         _ => Err(INVALID),
     }
+}
+
+/// The text that `value` is.
+fn letters(value: &Value) -> Option<&str> {
+    match value {
+        Value::Text(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// What `function` makes of `text` and `rest`, none of which is NULL.
+fn of_text(
+    function: PostgresFunction,
+    text: &str,
+    rest: &[Value],
+) -> Result<Value, ExprEvaluationError> {
+    let made = match (function, rest) {
+        (PostgresFunction::Position, [Value::Text(part)]) => return text::position(text, part),
+        (PostgresFunction::LetterNumber, []) => return text::letter_number(text),
+        (PostgresFunction::StartsWith, [Value::Text(prefix)]) => {
+            return Ok(Value::Bool(text.starts_with(prefix)));
+        }
+        (PostgresFunction::Split, [Value::Text(between), null @ ..]) => {
+            return Ok(text::split(
+                text,
+                Some(between),
+                null.first().and_then(letters),
+            ));
+        }
+        (PostgresFunction::Substring, [Value::Text(pattern)]) => {
+            let found = pattern::found(text, pattern)?;
+            return Ok(found.map_or(Value::Null, Value::Text));
+        }
+        (PostgresFunction::Substring, [first]) => {
+            text::substring(text, integer(first).ok_or(INVALID)?, None)?
+        }
+        (PostgresFunction::Substring, [first, count]) => {
+            let count = integer(count).ok_or(INVALID)?;
+            text::substring(text, integer(first).ok_or(INVALID)?, Some(count))?
+        }
+        (PostgresFunction::Left, [count]) => text::left(text, integer(count).ok_or(INVALID)?),
+        (PostgresFunction::Right, [count]) => text::right(text, integer(count).ok_or(INVALID)?),
+        (PostgresFunction::Repeat, [count]) => text::repeat(text, integer(count).ok_or(INVALID)?)?,
+        (PostgresFunction::Reverse, []) => text.chars().rev().collect(),
+        (PostgresFunction::Capitals, []) => text::capitals(text),
+        (PostgresFunction::Replace, [Value::Text(from), Value::Text(to)]) => {
+            text::replace(text, from, to)?
+        }
+        (PostgresFunction::Translate, [Value::Text(letters), Value::Text(others)]) => {
+            text::translate(text, letters, others)
+        }
+        (PostgresFunction::SplitPart, [Value::Text(between), place]) => {
+            text::split_part(text, between, integer(place).ok_or(INVALID)?)?
+        }
+        (PostgresFunction::ReplaceMatch, [Value::Text(pattern), Value::Text(by)]) => {
+            pattern::replaced(text, pattern, by, "")?
+        }
+        (
+            PostgresFunction::ReplaceMatch,
+            [Value::Text(pattern), Value::Text(by), Value::Text(flags)],
+        ) => pattern::replaced(text, pattern, by, flags)?,
+        (PostgresFunction::PadLeft, rest) => {
+            let (padding, text) = padded(text, rest)?;
+            padding + text
+        }
+        (PostgresFunction::PadRight, rest) => {
+            let (padding, text) = padded(text, rest)?;
+            text.to_owned() + &padding
+        }
+        _ => return Err(INVALID),
+    };
+    Ok(Value::Text(made))
+}
+
+/// What `text` lacks for the length that `rest` begins with, and what there is of it.
+fn padded<'a>(text: &'a str, rest: &[Value]) -> Result<(String, &'a str), ExprEvaluationError> {
+    let (length, fill) = match rest {
+        [length] => (length, " "),
+        [length, Value::Text(fill)] => (length, fill.as_str()),
+        _ => return Err(INVALID),
+    };
+    text::padding(text, integer(length).ok_or(INVALID)?, fill)
 }
 
 /// The entries of the arrays that `all` has, one after the other; NULL for none.
@@ -208,28 +347,6 @@ fn series(first: &Value, last: &Value, step: i64) -> Result<Value, ExprEvaluatio
         next = one.checked_add(step);
     }
     Ok(Value::List(all))
-}
-
-/// Whether `pattern` is found in `text`, by the `function` that tells upper from lower case or
-/// the one that does not. The time it takes is that of the text by that of the pattern at most.
-fn matches(
-    function: PostgresFunction,
-    text: &str,
-    pattern: &str,
-) -> Result<bool, ExprEvaluationError> {
-    LAST.with_borrow_mut(|last| {
-        let is_last = |(by, of, _): &(PostgresFunction, String, Regex)| {
-            *by == function && of.as_str() == pattern
-        };
-        if !last.as_ref().is_some_and(is_last) {
-            let read = RegexBuilder::new(pattern)
-                .case_insensitive(function == PostgresFunction::MatchesAnyCase)
-                .build();
-            *last = Some((function, pattern.to_owned(), read.map_err(|_| INVALID)?));
-        }
-        let found = last.as_ref().map(|(_, _, read)| read.is_match(text));
-        found.ok_or(INVALID)
-    })
 }
 
 /// `name` as a statement has it: in quotes unless it is of small letters, digits and `_`, and no

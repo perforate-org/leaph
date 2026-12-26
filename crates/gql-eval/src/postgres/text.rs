@@ -1,0 +1,448 @@
+//! Parts of a text, and texts made of others. Letters are Unicode code points.
+
+use leaph_gql::Value;
+
+use super::{INVALID, TEXT};
+use crate::cast::eval_cast_expr;
+use crate::json::integer;
+use crate::scalar::ExprEvaluationError;
+
+/// How many bytes a text may have that is longer than those it is made of.
+const LONGEST: usize = 16 << 20;
+
+/// `length` bytes, if a text may have so many.
+fn within(length: Option<usize>) -> Result<usize, ExprEvaluationError> {
+    let length = length.filter(|length| *length <= LONGEST);
+    length.ok_or(ExprEvaluationError::NumericOverflow)
+}
+
+/// What PostgreSQL writes of `value` in a text, which is one letter of a truth value.
+pub(super) fn written(value: &Value) -> Result<String, ExprEvaluationError> {
+    match value {
+        Value::Bool(is) => Ok(String::from(if *is { "t" } else { "f" })),
+        Value::Text(text) => Ok(text.clone()),
+        value => match eval_cast_expr(value.clone(), &TEXT)? {
+            Value::Text(text) => Ok(text),
+            _ => Err(INVALID),
+        },
+    }
+}
+
+/// The texts of `values` that are not NULL with `between` between each two.
+pub(super) fn concat(values: &[Value], between: &str) -> Result<Value, ExprEvaluationError> {
+    let texts = values.iter().filter(|value| **value != Value::Null);
+    let texts = texts.map(written).collect::<Result<Vec<_>, _>>()?;
+    Ok(Value::Text(texts.join(between)))
+}
+
+/// The place in `text` where the letter `count` begins, counted from 0, or its end.
+fn offset(text: &str, count: usize) -> usize {
+    text.char_indices()
+        .nth(count)
+        .map_or(text.len(), |(offset, _)| offset)
+}
+
+/// Where `text` is cut for `count` letters to be on the one side, or all but `-count` of them.
+fn cut(length: usize, count: i64) -> usize {
+    let letters = usize::try_from(count.unsigned_abs()).unwrap_or(usize::MAX);
+    if count >= 0 {
+        letters.min(length)
+    } else {
+        length.saturating_sub(letters)
+    }
+}
+
+/// The first `count` letters of `text`, or all but the last `-count`.
+pub(super) fn left(text: &str, count: i64) -> String {
+    let cut = cut(text.chars().count(), count);
+    text.chars().take(cut).collect()
+}
+
+/// The last `count` letters of `text`, or all but the first `-count`.
+pub(super) fn right(text: &str, count: i64) -> String {
+    let length = text.chars().count();
+    let cut = cut(length, count);
+    text.chars().skip(length.saturating_sub(cut)).collect()
+}
+
+/// The letters of `text` from the place `first`, counted from 1, `count` of them or all. A place
+/// before the text counts too.
+pub(super) fn substring(
+    text: &str,
+    first: i64,
+    count: Option<i64>,
+) -> Result<String, ExprEvaluationError> {
+    if count.is_some_and(i64::is_negative) {
+        return Err(INVALID);
+    }
+    let place = |place: i64| usize::try_from(place.saturating_sub(1).max(0)).unwrap_or(usize::MAX);
+    let start = place(first);
+    let end = count.map_or(usize::MAX, |count| place(first.saturating_add(count)));
+    let letters = text.chars().skip(start);
+    Ok(letters.take(end.saturating_sub(start)).collect())
+}
+
+/// `text` with `to` in the place of each `from`.
+pub(super) fn replace(text: &str, from: &str, to: &str) -> Result<String, ExprEvaluationError> {
+    if from.is_empty() {
+        return Ok(text.to_owned());
+    }
+    if to.len() > from.len() {
+        let more = text.matches(from).count().checked_mul(to.len());
+        let _ = within(more.and_then(|more| more.checked_add(text.len())))?;
+    }
+    Ok(text.replace(from, to))
+}
+
+/// `text` with each letter that is one of `letters` as the one of `others` at its place, or
+/// without it where there is none.
+pub(super) fn translate(text: &str, letters: &str, others: &str) -> String {
+    let translated = text.chars().filter_map(|letter| {
+        let place = letters.chars().position(|known| known == letter);
+        place.map_or(Some(letter), |place| others.chars().nth(place))
+    });
+    translated.collect()
+}
+
+/// Where `part` begins in `text`, counted from 1, or 0 where it does not.
+pub(super) fn position(text: &str, part: &str) -> Result<Value, ExprEvaluationError> {
+    let before = text.find(part).and_then(|offset| text.get(..offset));
+    let place = before.map_or(0, |before| before.chars().count().saturating_add(1));
+    let place = i32::try_from(place).map_err(|_| ExprEvaluationError::NumericOverflow)?;
+    Ok(Value::Int32(place))
+}
+
+/// The parts of `text` that have `between` between them. An empty one is between none.
+fn parts<'a>(text: &'a str, between: &str) -> Vec<&'a str> {
+    if between.is_empty() {
+        return vec![text];
+    }
+    text.split(between).collect()
+}
+
+/// The part of `text` at `place`, counted from 1 or back from -1; an empty one where there is
+/// none.
+pub(super) fn split_part(
+    text: &str,
+    between: &str,
+    place: i64,
+) -> Result<String, ExprEvaluationError> {
+    let parts = parts(text, between);
+    let at = usize::try_from(place.unsigned_abs()).unwrap_or(usize::MAX);
+    let at = at.checked_sub(1).ok_or(INVALID)?;
+    let part = if place > 0 {
+        parts.get(at)
+    } else {
+        parts.iter().rev().nth(at)
+    };
+    Ok(part.copied().unwrap_or_default().to_owned())
+}
+
+/// The parts of `text` as an array: its letters where nothing is `between` them. One that is
+/// `null` is a NULL.
+pub(super) fn split(text: &str, between: Option<&str>, null: Option<&str>) -> Value {
+    let part = |part: &str| {
+        if Some(part) == null {
+            Value::Null
+        } else {
+            Value::Text(part.to_owned())
+        }
+    };
+    if text.is_empty() {
+        return Value::List(Vec::new());
+    }
+    Value::List(match between {
+        None => text
+            .chars()
+            .map(|letter| part(letter.encode_utf8(&mut [0; 4])))
+            .collect(),
+        Some(between) => parts(text, between).into_iter().map(part).collect(),
+    })
+}
+
+/// `text` `count` times.
+pub(super) fn repeat(text: &str, count: i64) -> Result<String, ExprEvaluationError> {
+    if text.is_empty() {
+        return Ok(String::new());
+    }
+    let count = usize::try_from(count.max(0)).unwrap_or(usize::MAX);
+    let _ = within(text.len().checked_mul(count))?;
+    Ok(text.repeat(count))
+}
+
+/// The letters of `fill`, over and over, that `text` lacks for `length`, and `text` without those
+/// that are too many.
+pub(super) fn padding<'a>(
+    text: &'a str,
+    length: i64,
+    fill: &str,
+) -> Result<(String, &'a str), ExprEvaluationError> {
+    let length = usize::try_from(length.max(0)).unwrap_or(usize::MAX);
+    let missing = length.saturating_sub(text.chars().count());
+    if missing == 0 {
+        let end = offset(text, length);
+        return Ok((String::new(), text.get(..end).unwrap_or(text)));
+    }
+    if fill.is_empty() {
+        return Ok((String::new(), text));
+    }
+    let _ = within(missing.checked_mul(char::MAX.len_utf8()))?;
+    Ok((fill.chars().cycle().take(missing).collect(), text))
+}
+
+/// `text` with the first letter of each word a capital and no other. A word is of letters and
+/// digits.
+pub(super) fn capitals(text: &str) -> String {
+    let mut capitals = String::with_capacity(text.len());
+    let mut is_within = false;
+    for letter in text.chars() {
+        if is_within {
+            capitals.extend(letter.to_lowercase());
+        } else {
+            capitals.extend(letter.to_uppercase());
+        }
+        is_within = letter.is_alphanumeric();
+    }
+    capitals
+}
+
+/// The number of the first letter of `text`, or 0 for none.
+pub(super) fn letter_number(text: &str) -> Result<Value, ExprEvaluationError> {
+    let number = text.chars().next().map_or(0, u32::from);
+    let number = i32::try_from(number).map_err(|_| ExprEvaluationError::NumericOverflow)?;
+    Ok(Value::Int32(number))
+}
+
+/// The letter that has `number`, which is not 0.
+pub(super) fn letter(number: &Value) -> Result<String, ExprEvaluationError> {
+    let number = integer(number).filter(|number| *number != 0);
+    let number = number.and_then(|number| u32::try_from(number).ok());
+    let letter = number.and_then(char::from_u32);
+    letter.map(String::from).ok_or(INVALID)
+}
+
+/// `text`, to which more is added, if it may be so long.
+pub(super) fn bounded(text: &str) -> Result<(), ExprEvaluationError> {
+    within(Some(text.len())).map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql::Value;
+    use leaph_gql::postgres::PostgresFunction as F;
+
+    use super::LONGEST;
+    use crate::postgres::eval_postgres_function;
+    use crate::scalar::ExprEvaluationError;
+
+    fn text(text: &str) -> Value {
+        Value::Text(text.to_owned())
+    }
+
+    fn list(all: &[Option<&str>]) -> Value {
+        let all = all.iter().map(|one| one.map_or(Value::Null, text));
+        Value::List(all.collect())
+    }
+
+    /// Checks what a function makes of a text and numbers.
+    fn check(all: &[(F, &str, &[i64], &str)]) {
+        for (function, of, numbers, made) in all {
+            let mut given = vec![text(of)];
+            given.extend(numbers.iter().copied().map(Value::Int64));
+            let found = eval_postgres_function(*function, &given);
+            assert_eq!(found, Ok(text(made)), "{function:?} {of} {numbers:?}");
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_text_is_told_by_its_places() {
+        check(&[
+            (F::Left, "あbcde", &[2], "あb"),
+            (F::Left, "abcde", &[-2], "abc"),
+            (F::Left, "ab", &[-5], ""),
+            (F::Left, "ab", &[9], "ab"),
+            (F::Left, "ab", &[0], ""),
+            (F::Right, "abcdう", &[2], "dう"),
+            (F::Right, "abcde", &[-2], "cde"),
+            (F::Right, "ab", &[-5], ""),
+            (F::Right, "ab", &[9], "ab"),
+            (F::Substring, "abcdef", &[2], "bcdef"),
+            (F::Substring, "abcdef", &[-3], "abcdef"),
+            (F::Substring, "abcdef", &[0, 3], "ab"),
+            (F::Substring, "abcdef", &[-1, 3], "a"),
+            (F::Substring, "abcdef", &[-9, 3], ""),
+            (F::Substring, "abcdef", &[3, 2], "cd"),
+            (F::Substring, "abc", &[9], ""),
+            (F::Substring, "abc", &[2, i64::MAX], "bc"),
+            (F::Repeat, "ab", &[3], "ababab"),
+            (F::Repeat, "ab", &[-1], ""),
+            (F::Repeat, "", &[i64::MAX], ""),
+            (F::Reverse, "abう", &[], "うba"),
+            (
+                F::Capitals,
+                "hi THOMAS o'neil 2nd x_y",
+                &[],
+                "Hi Thomas O'Neil 2nd X_Y",
+            ),
+        ]);
+        let refused = eval_postgres_function(
+            F::Substring,
+            &[text("abc"), Value::Int64(2), Value::Int64(-1)],
+        );
+        assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
+    }
+
+    #[test]
+    fn a_text_is_filled_to_a_length() {
+        for (function, of, length, fill, made) in [
+            (F::PadLeft, "hi", 5, "xy", "xyxhi"),
+            (F::PadLeft, "héllo", 2, "x", "hé"),
+            (F::PadLeft, "hi", 2, "x", "hi"),
+            (F::PadLeft, "hi", 5, "", "hi"),
+            (F::PadLeft, "hi", -1, "x", ""),
+            (F::PadRight, "hi", 5, "xy", "hixyx"),
+            (F::PadRight, "hello", 3, "x", "hel"),
+        ] {
+            let given = [text(of), Value::Int64(length), text(fill)];
+            let found = eval_postgres_function(function, &given);
+            assert_eq!(found, Ok(text(made)), "{function:?} {of} {length} {fill}");
+        }
+        check(&[
+            (F::PadLeft, "hi", &[4], "  hi"),
+            (F::PadRight, "hi", &[4], "hi  "),
+        ]);
+    }
+
+    #[test]
+    fn parts_are_replaced() {
+        for (function, of, from, to, made) in [
+            (F::Replace, "aXbX", "X", "--", "a--b--"),
+            (F::Replace, "aXbX", "X", "", "ab"),
+            (F::Replace, "ab", "", "x", "ab"),
+            (F::Translate, "12345", "143", "ax", "a2x5"),
+        ] {
+            let given = [text(of), text(from), text(to)];
+            let found = eval_postgres_function(function, &given);
+            assert_eq!(found, Ok(text(made)), "{function:?} {of} {from} {to}");
+        }
+    }
+
+    #[test]
+    fn a_part_is_found_or_taken_by_its_number() {
+        for (of, part, place) in [("highい", "い", 5), ("a", "z", 0), ("abc", "", 1)] {
+            let found = eval_postgres_function(F::Position, &[text(of), text(part)]);
+            assert_eq!(found, Ok(Value::Int32(place)), "{of} {part}");
+        }
+        for (prefix, is) in [("al", true), ("l", false)] {
+            let found = eval_postgres_function(F::StartsWith, &[text("alpha"), text(prefix)]);
+            assert_eq!(found, Ok(Value::Bool(is)), "{prefix}");
+        }
+        for (of, between, place, part) in [
+            ("a,b,c", ",", 2, "b"),
+            ("a,b,c", ",", -1, "c"),
+            ("a,b", ",", 5, ""),
+            ("a,b", ",", -3, ""),
+            ("abc", "", 1, "abc"),
+            ("abc", "", -1, "abc"),
+            ("abc", "", 2, ""),
+        ] {
+            let given = [text(of), text(between), Value::Int64(place)];
+            let found = eval_postgres_function(F::SplitPart, &given);
+            assert_eq!(found, Ok(text(part)), "{of} {between} {place}");
+        }
+        let given = [text("a"), text(","), Value::Int64(0)];
+        let refused = eval_postgres_function(F::SplitPart, &given);
+        assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
+    }
+
+    #[test]
+    fn a_text_is_split_into_an_array() {
+        let (a, b, none) = (Some("a"), Some("b"), None);
+        let comma = || text(",");
+        for (rest, parts) in [
+            (vec![text("a,b,,a"), comma()], list(&[a, b, Some(""), a])),
+            (
+                vec![text("a,b,,a"), comma(), text("")],
+                list(&[a, b, none, a]),
+            ),
+            (vec![text("a,b"), comma(), Value::Null], list(&[a, b])),
+            (vec![text(""), comma()], list(&[])),
+            (vec![text("ab"), Value::Null], list(&[a, b])),
+            (vec![text("ab"), Value::Null, text("b")], list(&[a, none])),
+            (vec![text("ab"), text("")], list(&[Some("ab")])),
+            (vec![Value::Null, comma()], Value::Null),
+        ] {
+            let shown = format!("{rest:?}");
+            let found = eval_postgres_function(F::Split, &rest);
+            assert_eq!(found, Ok(parts), "{shown}");
+        }
+    }
+
+    #[test]
+    fn texts_are_made_of_what_is_no_null() {
+        let some = [
+            text("a"),
+            Value::Null,
+            Value::Int64(1),
+            Value::Bool(true),
+            Value::Bool(false),
+        ];
+        let found = eval_postgres_function(F::Concat, &some);
+        assert_eq!(found, Ok(text("a1tf")));
+        let mut given = vec![text(", ")];
+        given.extend(some);
+        let found = eval_postgres_function(F::ConcatBetween, &given);
+        assert_eq!(found, Ok(text("a, 1, t, f")));
+        let found = eval_postgres_function(F::Concat, &[Value::Null]);
+        assert_eq!(found, Ok(text("")));
+        let found = eval_postgres_function(F::ConcatBetween, &[Value::Null, text("a")]);
+        assert_eq!(found, Ok(Value::Null));
+    }
+
+    #[test]
+    fn a_letter_has_a_number() {
+        for (of, number) in [("x", 120), ("あい", 12354), ("", 0)] {
+            let found = eval_postgres_function(F::LetterNumber, &[text(of)]);
+            assert_eq!(found, Ok(Value::Int32(number)), "{of}");
+        }
+        let letter = |number| eval_postgres_function(F::Letter, &[Value::Int64(number)]);
+        assert_eq!(letter(12354), Ok(text("あ")));
+        for number in [0, -1, 0xD800] {
+            assert_eq!(letter(number), Err(ExprEvaluationError::InvalidValue));
+        }
+    }
+
+    #[test]
+    fn a_text_grows_only_so_long() {
+        let longest = i64::try_from(LONGEST).expect("a length");
+        let long = eval_postgres_function(F::Repeat, &[text("a"), Value::Int64(longest)]);
+        assert!(long.is_ok(), "as long as may be");
+        for (function, given) in [
+            (F::Repeat, vec![text("a"), Value::Int64(longest + 1)]),
+            (F::Repeat, vec![text("ab"), Value::Int64(i64::MAX)]),
+            (F::PadLeft, vec![text("a"), Value::Int64(longest)]),
+            (F::PadRight, vec![text("a"), Value::Int64(i64::MAX)]),
+            (
+                F::Replace,
+                vec![
+                    text(&"a".repeat(5_000)),
+                    text("a"),
+                    text(&"b".repeat(5_000)),
+                ],
+            ),
+            (
+                F::ReplaceMatch,
+                vec![
+                    text(&"a".repeat(5_000)),
+                    text("a"),
+                    text(&"b".repeat(5_000)),
+                    text("g"),
+                ],
+            ),
+        ] {
+            let found = eval_postgres_function(function, &given);
+            let refused = Err(ExprEvaluationError::NumericOverflow);
+            assert!(found == refused, "{function:?}");
+        }
+    }
+}

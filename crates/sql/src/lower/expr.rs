@@ -7,7 +7,7 @@ use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::{is_numeric_vt, is_string_vt, is_temporal_vt};
 
-use super::function::{call, json, result, text, texts, type_given};
+use super::function::{call, gives_one, json, result, text, texts, type_given};
 use super::subquery::Subqueries;
 use super::table::{Column, Table};
 use crate::catalog::ColumnType;
@@ -482,7 +482,11 @@ impl<'a> Scope<'a> {
             sql::Argument::Star => None,
         };
         match function.name.as_str() {
-            "min" | "max" | "coalesce" => first(),
+            "min" | "max" => first(),
+            name if gives_one(name) => function.args.iter().find_map(|argument| match argument {
+                sql::Argument::Value(value) => self.type_of(value),
+                sql::Argument::Star => None,
+            }),
             "unnest" => entry(&first()?),
             "generate_subscripts" => Some(ColumnType::Int4.value_type()),
             name => type_given(name),

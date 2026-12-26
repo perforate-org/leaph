@@ -3,6 +3,10 @@
 //! SQL writes some of them as operators or clauses. In a GQL statement each is a plain call, as
 //! those of [`json`](crate::json) are.
 
+mod field;
+
+pub use field::TimeField;
+
 /// A function of values alone: of arrays, texts or the bits of an integer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[expect(
@@ -48,9 +52,64 @@ pub enum PostgresFunction {
     BitOr,
     /// `left / right`, that of two integers towards zero. GQL's own is a fraction.
     Quotient,
+    /// `round(number [, places])`: a tie away from zero, but to the even one of a float.
+    Round,
+    /// `trunc(number [, places])`: towards zero.
+    Truncate,
+    /// `sign(number)`: 1, 0 or -1.
+    Sign,
+    /// `greatest(value, …)` of those that are not NULL.
+    Greatest,
+    /// `least(value, …)` of those that are not NULL.
+    Least,
+    /// `concat(value, …)`: the texts of those that are not NULL.
+    Concat,
+    /// `concat_ws(between, value, …)`: the same with a text between each two.
+    ConcatBetween,
+    /// `left(text, count)`: the first letters, or all but so many of the last.
+    Left,
+    /// `right(text, count)`: the last letters, or all but so many of the first.
+    Right,
+    /// `substr(text, first [, count])`, or what a regular expression finds in the text.
+    Substring,
+    /// `replace(text, from, to)`
+    Replace,
+    /// `translate(text, letters, others)`: a letter for a letter.
+    Translate,
+    /// `regexp_replace(text, pattern, by [, flags])`
+    ReplaceMatch,
+    /// `strpos(text, part)`: where a part of it begins, from 1, or 0.
+    Position,
+    /// `starts_with(text, prefix)`
+    StartsWith,
+    /// `split_part(text, between, place)`: the part at a place, from 1 or back from -1.
+    SplitPart,
+    /// `string_to_array(text, between [, that is a null])`
+    Split,
+    /// `repeat(text, count)`
+    Repeat,
+    /// `reverse(text)`
+    Reverse,
+    /// `lpad(text, length [, fill])`
+    PadLeft,
+    /// `rpad(text, length [, fill])`
+    PadRight,
+    /// `initcap(text)`: each word with a capital.
+    Capitals,
+    /// `ascii(text)`: the number of its first letter.
+    LetterNumber,
+    /// `chr(number)`: the letter of a number.
+    Letter,
+    /// `date_trunc(field, when)`: when the [field](TimeField) of it began.
+    BeginningOf,
+    /// `date_part(field, when)`: a [field](TimeField) of it as a float.
+    PartOf,
+    /// `extract(field FROM when)`: a [field](TimeField) of it as an exact number.
+    Extract,
 }
 
-/// Each function with the name that it is called by.
+/// Each function with the name that it is called by. Where another dialect has a function of that
+/// name with rules of its own, it is the name of the one behind it in PostgreSQL.
 const FUNCTIONS: &[(PostgresFunction, &str)] = &[
     (PostgresFunction::Element, "array_subscript"),
     (PostgresFunction::ArrayLength, "array_length"),
@@ -69,6 +128,56 @@ const FUNCTIONS: &[(PostgresFunction, &str)] = &[
     (PostgresFunction::BitAnd, "int8and"),
     (PostgresFunction::BitOr, "int8or"),
     (PostgresFunction::Quotient, "int8div"),
+    (PostgresFunction::Round, "numeric_round"),
+    (PostgresFunction::Truncate, "numeric_trunc"),
+    (PostgresFunction::Sign, "numeric_sign"),
+    (PostgresFunction::Greatest, "greatest"),
+    (PostgresFunction::Least, "least"),
+    (PostgresFunction::Concat, "text_concat"),
+    (PostgresFunction::ConcatBetween, "text_concat_ws"),
+    (PostgresFunction::Left, "text_left"),
+    (PostgresFunction::Right, "text_right"),
+    (PostgresFunction::Substring, "text_substr"),
+    (PostgresFunction::Replace, "replace_text"),
+    (PostgresFunction::Translate, "translate"),
+    (PostgresFunction::ReplaceMatch, "textregexreplace"),
+    (PostgresFunction::Position, "textpos"),
+    (PostgresFunction::StartsWith, "text_starts_with"),
+    (PostgresFunction::SplitPart, "split_part"),
+    (PostgresFunction::Split, "text_to_array"),
+    (PostgresFunction::Repeat, "repeat"),
+    (PostgresFunction::Reverse, "text_reverse"),
+    (PostgresFunction::PadLeft, "lpad"),
+    (PostgresFunction::PadRight, "rpad"),
+    (PostgresFunction::Capitals, "initcap"),
+    (PostgresFunction::LetterNumber, "ascii"),
+    (PostgresFunction::Letter, "chr"),
+    (PostgresFunction::BeginningOf, "timestamp_trunc"),
+    (PostgresFunction::PartOf, "timestamp_part"),
+    (PostgresFunction::Extract, "extract_timestamp"),
+];
+
+/// The names that a statement in SQL has for those that are called by another.
+const IN_SQL: &[(&str, PostgresFunction)] = &[
+    ("round", PostgresFunction::Round),
+    ("trunc", PostgresFunction::Truncate),
+    ("sign", PostgresFunction::Sign),
+    ("concat", PostgresFunction::Concat),
+    ("concat_ws", PostgresFunction::ConcatBetween),
+    ("left", PostgresFunction::Left),
+    ("right", PostgresFunction::Right),
+    ("substr", PostgresFunction::Substring),
+    ("substring", PostgresFunction::Substring),
+    ("replace", PostgresFunction::Replace),
+    ("regexp_replace", PostgresFunction::ReplaceMatch),
+    ("strpos", PostgresFunction::Position),
+    ("position", PostgresFunction::Position),
+    ("starts_with", PostgresFunction::StartsWith),
+    ("string_to_array", PostgresFunction::Split),
+    ("reverse", PostgresFunction::Reverse),
+    ("date_trunc", PostgresFunction::BeginningOf),
+    ("date_part", PostgresFunction::PartOf),
+    ("extract", PostgresFunction::Extract),
 ];
 
 /// A function that says what the system tables have of something: only the host that keeps the
@@ -258,8 +367,20 @@ pub enum PostgresResult {
     Objects,
     /// An element of the array that the function is of.
     Element,
+    /// Several texts.
+    Texts,
+    /// A float of 64 bits.
+    Float,
     /// The first argument divided by the second.
     Quotient,
+    /// The first argument with as many digits after the point as the second says, or none.
+    Rounded,
+    /// One of its arguments.
+    Common,
+    /// The second argument, when that has a date, or the start of the day that it is.
+    Beginning,
+    /// The [field](TimeField) that the first argument names of the second.
+    Field,
     /// What its arguments say and no type tells.
     Any,
 }
@@ -271,6 +392,14 @@ impl PostgresFunction {
         let mut all = FUNCTIONS.iter();
         let found = all.find(|(_, known)| known.eq_ignore_ascii_case(name));
         found.map(|(function, _)| *function)
+    }
+
+    /// The function that a statement in SQL calls `name`, in letters of either case.
+    #[must_use]
+    pub fn in_sql(name: &str) -> Option<Self> {
+        let mut all = IN_SQL.iter();
+        let found = all.find(|(known, _)| known.eq_ignore_ascii_case(name));
+        found.map_or_else(|| Self::named(name), |(_, function)| Some(*function))
     }
 
     /// The name that it is called by.
@@ -287,12 +416,85 @@ impl PostgresFunction {
         match self {
             Self::Element | Self::Only | Self::Gathered => PostgresResult::Element,
             Self::Zipped => PostgresResult::Any,
-            Self::ArrayLength | Self::ArrayUpper | Self::ArrayLower => PostgresResult::Count,
-            Self::ArrayToString | Self::Joined | Self::QuoteIdent => PostgresResult::Text,
+            Self::ArrayLength
+            | Self::ArrayUpper
+            | Self::ArrayLower
+            | Self::Position
+            | Self::LetterNumber => PostgresResult::Count,
             Self::Series | Self::Subscripts => PostgresResult::Integers,
-            Self::Matches | Self::MatchesAnyCase => PostgresResult::Truth,
+            Self::Matches | Self::MatchesAnyCase | Self::StartsWith => PostgresResult::Truth,
             Self::BitAnd | Self::BitOr => PostgresResult::Integer,
             Self::Quotient => PostgresResult::Quotient,
+            Self::Round | Self::Truncate | Self::Sign => PostgresResult::Rounded,
+            Self::Greatest | Self::Least => PostgresResult::Common,
+            Self::ArrayToString
+            | Self::Joined
+            | Self::QuoteIdent
+            | Self::Concat
+            | Self::ConcatBetween
+            | Self::Left
+            | Self::Right
+            | Self::Substring
+            | Self::Replace
+            | Self::Translate
+            | Self::ReplaceMatch
+            | Self::SplitPart
+            | Self::Repeat
+            | Self::Reverse
+            | Self::PadLeft
+            | Self::PadRight
+            | Self::Capitals
+            | Self::Letter => PostgresResult::Text,
+            Self::Split => PostgresResult::Texts,
+            Self::BeginningOf => PostgresResult::Beginning,
+            Self::PartOf => PostgresResult::Float,
+            Self::Extract => PostgresResult::Field,
+        }
+    }
+
+    /// Whether it may have so many arguments.
+    #[must_use]
+    pub const fn takes(self, count: usize) -> bool {
+        match self {
+            Self::Zipped => true,
+            Self::Only
+            | Self::Gathered
+            | Self::QuoteIdent
+            | Self::Sign
+            | Self::Reverse
+            | Self::Capitals
+            | Self::LetterNumber
+            | Self::Letter => count == 1,
+            Self::Round | Self::Truncate => matches!(count, 1 | 2),
+            Self::Element
+            | Self::ArrayLength
+            | Self::ArrayUpper
+            | Self::ArrayLower
+            | Self::Subscripts
+            | Self::Joined
+            | Self::Matches
+            | Self::MatchesAnyCase
+            | Self::BitAnd
+            | Self::BitOr
+            | Self::Quotient
+            | Self::Left
+            | Self::Right
+            | Self::Position
+            | Self::StartsWith
+            | Self::Repeat
+            | Self::BeginningOf
+            | Self::PartOf
+            | Self::Extract => count == 2,
+            Self::ArrayToString
+            | Self::Series
+            | Self::Substring
+            | Self::Split
+            | Self::PadLeft
+            | Self::PadRight => matches!(count, 2 | 3),
+            Self::Replace | Self::Translate | Self::SplitPart => count == 3,
+            Self::ReplaceMatch => matches!(count, 3 | 4),
+            Self::Greatest | Self::Least | Self::Concat => count > 0,
+            Self::ConcatBetween => count > 1,
         }
     }
 }
@@ -358,7 +560,7 @@ impl CatalogFunction {
 
 #[cfg(test)]
 mod tests {
-    use super::{CATALOG, CatalogFunction, FUNCTIONS, PostgresFunction};
+    use super::{CATALOG, CatalogFunction, FUNCTIONS, IN_SQL, PostgresFunction};
     use crate::json::JsonFunction;
 
     #[test]
@@ -381,5 +583,40 @@ mod tests {
         }
         assert_eq!(PostgresFunction::named("array_"), None);
         assert_eq!(CatalogFunction::named("pg_"), None);
+    }
+
+    #[test]
+    fn a_function_is_found_by_the_name_that_sql_has_for_it() {
+        for (name, function) in IN_SQL {
+            let upper = name.to_ascii_uppercase();
+            assert_eq!(PostgresFunction::in_sql(&upper), Some(*function), "{name}");
+            // GQL and Cypher have others by these names, or none.
+            assert_eq!(PostgresFunction::named(name), None, "{name}");
+            assert_eq!(CatalogFunction::named(name), None, "{name}");
+            assert_eq!(JsonFunction::named(name), None, "{name}");
+        }
+        let own = PostgresFunction::in_sql("LPAD");
+        assert_eq!(own, Some(PostgresFunction::PadLeft));
+        assert_eq!(PostgresFunction::in_sql("nothing"), None);
+    }
+
+    #[test]
+    fn a_function_takes_so_many_arguments() {
+        for (function, least, most) in [
+            (PostgresFunction::Zipped, 0, 9),
+            (PostgresFunction::Greatest, 1, 9),
+            (PostgresFunction::ConcatBetween, 2, 9),
+            (PostgresFunction::Sign, 1, 1),
+            (PostgresFunction::Round, 1, 2),
+            (PostgresFunction::Left, 2, 2),
+            (PostgresFunction::Substring, 2, 3),
+            (PostgresFunction::Replace, 3, 3),
+            (PostgresFunction::ReplaceMatch, 3, 4),
+        ] {
+            for count in 0..=9 {
+                let may = (least..=most).contains(&count);
+                assert_eq!(function.takes(count), may, "{function:?} {count}");
+            }
+        }
     }
 }

@@ -6,7 +6,7 @@ use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
 use leaph_gql::type_check::types::is_integer_vt;
 
 use super::expr::Scope;
-use super::function::{call, texts};
+use super::function::{call, gives_one, texts};
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, SqlError};
 use crate::literal;
@@ -152,7 +152,7 @@ impl Scope<'_> {
                 self.widest(results.chain(otherwise.as_deref()))
             }
             sql::ExprKind::Function(function)
-                if matches!(function.name.as_str(), "coalesce" | "generate_series") =>
+                if function.name == "generate_series" || gives_one(&function.name) =>
             {
                 let values = function.args.iter().map(|argument| match argument {
                     sql::Argument::Value(value) => Some(value),
