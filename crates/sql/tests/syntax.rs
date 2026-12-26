@@ -149,7 +149,6 @@ fn unsupported_forms_are_refused_where_they_begin() {
             Construct::Clause,
             36,
         ),
-        ("SELECT x FROM t GROUP BY ROLLUP (x)", Construct::Clause, 26),
     ];
     for (sql, construct, column) in cases {
         let err = refused(sql);

@@ -725,7 +725,7 @@ impl Accumulator {
     /// # Errors
     ///
     /// Returns an [`AggregateError`] when what the two have come to cannot be added.
-    pub(crate) fn joined(&self, later: &Self) -> Result<Option<Self>, AggregateError> {
+    pub fn joined(&self, later: &Self) -> Result<Option<Self>, AggregateError> {
         let state = match (&self.0, &later.0) {
             (State::CountStar(count), State::CountStar(more)) => {
                 State::CountStar(count.joined(*more)?)

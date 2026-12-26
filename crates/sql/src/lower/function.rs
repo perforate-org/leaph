@@ -10,6 +10,7 @@ use leaph_gql::postgres::{CatalogFunction, PostgresFunction, PostgresResult};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_temporal_vt;
 
+use super::Kind;
 use super::expr::{Scope, entry};
 use super::shown::Shown;
 use super::window::Ranked;
@@ -29,6 +30,13 @@ impl Scope<'_> {
         let refused = || SqlError::unsupported(Construct::Function, call.at);
         let called = match Called::named(&function.name) {
             Some(called) => called,
+            None if function.name == GROUPING => {
+                if self.rows() == Kind::Rows {
+                    return Err(SqlError::Grouping);
+                }
+                let keys = self.values(function, call.at)?;
+                return Ok(self::call(GROUPING, keys));
+            }
             None if Ranked::named(&function.name).is_some() => {
                 let why = Miswindow::NoOver(function.name.clone());
                 return Err(SqlError::Window { at: call.at, why });
@@ -515,6 +523,9 @@ pub(super) fn type_given(name: &str) -> Option<ValueType> {
         _ => None,
     }
 }
+
+/// The name of what tells by which of its arguments the rows of a group were grouped.
+pub(super) const GROUPING: &str = "grouping";
 
 /// Whether the function called `name` (already folded) is an aggregate.
 pub(crate) fn is_aggregate(name: &str) -> bool {

@@ -82,6 +82,7 @@ fn first_unfused_gleaph_vector_expr_in_op(op: &PlanOp) -> Option<String> {
         PlanOp::Aggregate {
             group_by,
             aggregates,
+            ..
         } => first_unfused_gleaph_vector_expr_in_exprs(group_by).or_else(|| {
             aggregates.iter().find_map(|aggregate| {
                 aggregate

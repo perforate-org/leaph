@@ -197,10 +197,15 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
             (input_rows * stats::COST_PROJECT_PER_ROW, input_rows)
         }
 
-        PlanOp::Aggregate { group_by, .. } => {
+        PlanOp::Aggregate { group_by, sets, .. } => {
             let group_factor = if group_by.is_empty() { 1.0 } else { 0.1 };
             let output_rows = (input_rows * group_factor).max(1.0);
-            (input_rows * stats::COST_AGGREGATE_PER_ROW, output_rows)
+            // Each set makes groups of its own of the same rows.
+            let times = sets.iter().fold(0.0, |times, _| times + 1.0_f64).max(1.0);
+            (
+                input_rows * stats::COST_AGGREGATE_PER_ROW * times,
+                output_rows * times,
+            )
         }
 
         PlanOp::Project { .. } => (input_rows * stats::COST_PROJECT_PER_ROW, input_rows),

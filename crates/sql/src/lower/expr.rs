@@ -13,11 +13,11 @@ use super::function::{
     array_of, call, gives_array, gives_one, json, makes_array, result, text, texts, type_given,
     zoned_datetime,
 };
-use super::has_aggregate;
 use super::shown::is_written;
 use super::subquery::Subqueries;
 use super::table::{Column, Sight, Table};
 use super::window::{Carrying, Ranked, Windowing, Windows, reads};
+use super::{Kind, has_aggregate};
 use crate::catalog::ColumnType;
 use crate::error::{Construct, SqlError};
 use crate::literal;
@@ -44,6 +44,8 @@ pub(crate) struct Scope<'a> {
     joining: Option<usize>,
     /// What there is before the rows are made groups of, where the expression is read after.
     groups: Option<Before<'a>>,
+    /// What its rows are.
+    rows: Kind,
 }
 
 /// What an expression that is read of groups of rows has of what there is before.
@@ -70,6 +72,7 @@ impl<'a> Scope<'a> {
             windowing: Windowing::Nowhere,
             joining: None,
             groups: None,
+            rows: Kind::Rows,
         }
     }
 
@@ -109,7 +112,21 @@ impl<'a> Scope<'a> {
                 subqueries,
                 carrying,
             }),
+            rows: Kind::Groups,
             ..self
+        }
+    }
+
+    /// What its rows are.
+    pub(super) const fn rows(self) -> Kind {
+        self.rows
+    }
+
+    /// This scope, within what a window function is of: its rows are the same.
+    pub(super) const fn in_window(self) -> Self {
+        Self {
+            rows: self.rows,
+            ..self.inside()
         }
     }
 
@@ -122,6 +139,7 @@ impl<'a> Scope<'a> {
                 None => self.subqueries,
             },
             groups: None,
+            rows: Kind::Rows,
             ..self
         }
     }
@@ -711,7 +729,9 @@ impl<'a> Scope<'a> {
                 sql::Argument::Star => None,
             }),
             "unnest" => entry(&first()?),
-            "generate_subscripts" => Some(ColumnType::Int4.value_type()),
+            "generate_subscripts" | super::function::GROUPING => {
+                Some(ColumnType::Int4.value_type())
+            }
             "generate_series" => first().map(|of| {
                 if of == ValueType::Date {
                     return zoned_datetime();

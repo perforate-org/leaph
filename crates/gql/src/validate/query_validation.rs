@@ -311,6 +311,28 @@ fn validate_fixpoint(
     }
 }
 
+/// Checks what rows are grouped by. That which some sets lack is a variable, for it to be NULL
+/// there.
+fn validate_group_by(
+    group_by: &GroupByClause,
+    scope: &RapidHashSet<String>,
+    graph_scope: &RapidHashSet<String>,
+) -> VResult {
+    for expr in &group_by.items {
+        validate_expr(expr, scope, graph_scope)?;
+        if !group_by.sets.is_empty() && !matches!(expr.kind, ExprKind::Variable(_)) {
+            return Err(verr("grouping sets are of variables"));
+        }
+    }
+    let is_there = |place: &u32| (*place as usize) < group_by.items.len();
+    let mut places = group_by.sets.iter().flat_map(|set| &set.items);
+    if places.all(is_there) {
+        Ok(())
+    } else {
+        Err(verr("a grouping set is of an item that is not there"))
+    }
+}
+
 /// Checks the expressions of `window`, of which those that bound a frame read no variable.
 fn validate_window(
     window: &WindowStatement,
@@ -426,9 +448,7 @@ pub(super) fn validate_return(
                 }
             }
             if let Some(gb) = group_by {
-                for expr in &gb.items {
-                    validate_expr(expr, scope, graph_scope)?;
-                }
+                validate_group_by(gb, scope, graph_scope)?;
             }
             if let Some(expr) = having {
                 validate_expr(expr, &extended, graph_scope)?;
@@ -475,9 +495,7 @@ pub(super) fn validate_select(
             offset,
         } => {
             if let Some(gb) = group_by {
-                for expr in &gb.items {
-                    validate_expr(expr, &scope, &graph_scope)?;
-                }
+                validate_group_by(gb, &scope, &graph_scope)?;
             }
             if let Some(expr) = having {
                 if let Some(gb) = group_by
@@ -536,9 +554,7 @@ pub(super) fn validate_select(
                 }
             }
             if let Some(gb) = group_by {
-                for expr in &gb.items {
-                    validate_expr(expr, &scope, &graph_scope)?;
-                }
+                validate_group_by(gb, &scope, &graph_scope)?;
             }
             if let Some(expr) = having {
                 if let Some(gb) = group_by

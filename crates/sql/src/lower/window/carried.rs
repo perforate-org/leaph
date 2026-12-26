@@ -4,12 +4,11 @@
 use std::cell::{OnceCell, RefCell};
 
 use leaph_gql::Value;
-use leaph_gql::ast::{Expr, ExprKind, OrderByClause, ReturnItem, WindowFunction};
-use leaph_gql_planner::map_immediate_children_expr;
+use leaph_gql::ast::{Expr, ExprKind, OrderByClause, ReturnItem};
 
 use super::super::expr::EACH;
 use super::super::tally::Tally;
-use super::super::{Asked, Grouped, return_item, variable};
+use super::super::{Asked, Grouped, return_item, try_within, variable};
 use super::{Windows, is_own, reads};
 use crate::error::SqlError;
 
@@ -43,6 +42,17 @@ impl<'a> Carrying<'a> {
             values.len().saturating_sub(1)
         });
         variable(self.name(place))
+    }
+
+    /// Has it carry what `read` makes of each value.
+    pub(in crate::lower) fn try_map(
+        &mut self,
+        read: impl Fn(&Expr) -> Result<Expr, SqlError>,
+    ) -> Result<(), SqlError> {
+        for value in self.values.get_mut() {
+            *value = read(value)?;
+        }
+        Ok(())
     }
 
     /// What the call returns: each value that is carried, and one at least.
@@ -101,14 +111,7 @@ impl<'a> Carried<'a> {
 
     /// The same of what `expr` is made of.
     fn within(&self, expr: &Expr) -> Result<Expr, SqlError> {
-        let mut refused = None;
-        let made = map_immediate_children_expr(expr, |child| {
-            self.read(child).unwrap_or_else(|error| {
-                let _first = refused.get_or_insert(error);
-                child.clone()
-            })
-        });
-        refused.map_or(Ok(made), Err)
+        try_within(expr, |child| self.read(child))
     }
 
     /// Reads `items` and `order_by` after the call. A key that is the name of an item stays.
@@ -130,23 +133,6 @@ impl<'a> Carried<'a> {
 
     /// The same of what `windows` are of.
     pub(in crate::lower) fn windowed(&self, windows: &mut Windows<'_>) -> Result<(), SqlError> {
-        for statement in windows.statements.get_mut() {
-            for key in &mut statement.partition_by {
-                *key = self.read(key)?;
-            }
-            let order_by = statement.order_by.iter_mut();
-            for key in order_by.flat_map(|order| &mut order.items) {
-                key.expr = self.read(&key.expr)?;
-            }
-            for item in &mut statement.items {
-                item.function = if let WindowFunction::Aggregate(aggregate) = &item.function {
-                    WindowFunction::Aggregate(self.within(aggregate)?)
-                } else {
-                    let same = |aggregate: &Expr| Ok(aggregate.clone());
-                    item.function.try_map(|expr| self.read(expr), same)?
-                };
-            }
-        }
-        Ok(())
+        windows.try_map(|expr| self.read(expr), |aggregate| self.within(aggregate))
     }
 }

@@ -357,6 +357,7 @@ pub fn op_mentions_text_score(op: &PlanOp) -> bool {
         PlanOp::Aggregate {
             group_by,
             aggregates,
+            ..
         } => {
             group_by.iter().any(expr_mentions_text_score)
                 || aggregates.iter().any(|spec| {

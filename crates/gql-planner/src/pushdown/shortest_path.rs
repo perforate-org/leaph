@@ -202,6 +202,7 @@ fn update_live_before_op(op: &PlanOp, live: &mut LiveBindings) {
         PlanOp::Aggregate {
             group_by,
             aggregates,
+            ..
         } => {
             for expr in group_by {
                 add_expr_vars_to_live(expr, live);

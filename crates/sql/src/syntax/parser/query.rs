@@ -81,7 +81,7 @@ fn united(query: Query) -> Option<(Query, FixpointRows, Query)> {
     let [SelectItem::Star] = query.items.as_slice() else {
         return None;
     };
-    let is_whole = query.filter.is_none() && query.group_by.is_empty() && query.having.is_none();
+    let is_whole = query.filter.is_none() && query.group_by.is_none() && query.having.is_none();
     let [from] = <[FromItem; 1]>::try_from(query.from).ok()?;
     let TableSource::Derived { rows, .. } = from.first.source else {
         return None;
@@ -185,7 +185,7 @@ fn every_row_of(first: TableRef, at: Location) -> Box<Query> {
             joins: Vec::new(),
         }],
         filter: None,
-        group_by: Vec::new(),
+        group_by: None,
         having: None,
         windows: Vec::new(),
         order_by: Vec::new(),
@@ -563,15 +563,7 @@ impl Parser<'_> {
             Vec::new()
         };
         let filter = self.eat("where").then(|| self.expr()).transpose()?;
-        let group_by = if self.eat("group") {
-            self.expect("by")?;
-            if self.is_any(&["rollup", "cube", "grouping"]) && self.is_any_open_after() {
-                return Err(self.unsupported(Construct::Clause));
-            }
-            self.list(Self::expr)?
-        } else {
-            Vec::new()
-        };
+        let group_by = self.eat("group").then(|| self.group_by()).transpose()?;
         let having = self.eat("having").then(|| self.expr()).transpose()?;
         let windows = if self.eat("window") {
             self.list(Self::named_window)?
@@ -602,11 +594,6 @@ impl Parser<'_> {
         let query = self.query()?;
         self.expect_symbol(Symbol::Close, ")")?;
         Ok(query)
-    }
-
-    /// Whether `(` follows the next token, as after `ROLLUP` or `GROUPING SETS`.
-    fn is_any_open_after(&self) -> bool {
-        matches!(self.kind(1), Kind::Symbol(Symbol::Open)) || self.is_word(1, "sets")
     }
 
     /// One item of a select list.

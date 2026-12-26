@@ -67,6 +67,7 @@ pub(super) fn first_of_each(
         body: ReturnBody::Items {
             items: vec![return_item(first, row)],
             group_by: Some(GroupByClause {
+                sets: Vec::new(),
                 span: Span::DUMMY,
                 items: keys,
             }),

@@ -463,8 +463,10 @@ impl Encoder {
             },
             PlanOp::Aggregate {
                 group_by,
+                sets,
                 aggregates,
             } => PlanOpWire::Aggregate {
+                sets: sets.iter().map(|set| set.items.clone()).collect(),
                 group_by: self.intern_exprs(group_by)?,
                 aggregates: aggregates
                     .iter()

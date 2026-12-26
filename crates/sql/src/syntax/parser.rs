@@ -6,6 +6,7 @@
 //! [`SqlError::Syntax`] error.
 
 mod ddl;
+mod grouping;
 mod query;
 mod session;
 mod spoken;

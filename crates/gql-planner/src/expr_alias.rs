@@ -275,6 +275,130 @@ pub fn map_immediate_children_expr(expr: &Expr, mut map_child: impl FnMut(&Expr)
             expr: Box::new(map_child(e)),
             property: property.clone(),
         },
+        ExprKind::Upper(e) => ExprKind::Upper(Box::new(map_child(e))),
+        ExprKind::Lower(e) => ExprKind::Lower(Box::new(map_child(e))),
+        ExprKind::Abs(e) => ExprKind::Abs(Box::new(map_child(e))),
+        ExprKind::Floor(e) => ExprKind::Floor(Box::new(map_child(e))),
+        ExprKind::Ceil(e) => ExprKind::Ceil(Box::new(map_child(e))),
+        ExprKind::Sqrt(e) => ExprKind::Sqrt(Box::new(map_child(e))),
+        ExprKind::Exp(e) => ExprKind::Exp(Box::new(map_child(e))),
+        ExprKind::Ln(e) => ExprKind::Ln(Box::new(map_child(e))),
+        ExprKind::Log10(e) => ExprKind::Log10(Box::new(map_child(e))),
+        ExprKind::Sin(e) => ExprKind::Sin(Box::new(map_child(e))),
+        ExprKind::Cos(e) => ExprKind::Cos(Box::new(map_child(e))),
+        ExprKind::Tan(e) => ExprKind::Tan(Box::new(map_child(e))),
+        ExprKind::Asin(e) => ExprKind::Asin(Box::new(map_child(e))),
+        ExprKind::Acos(e) => ExprKind::Acos(Box::new(map_child(e))),
+        ExprKind::Atan(e) => ExprKind::Atan(Box::new(map_child(e))),
+        ExprKind::Degrees(e) => ExprKind::Degrees(Box::new(map_child(e))),
+        ExprKind::Radians(e) => ExprKind::Radians(Box::new(map_child(e))),
+        ExprKind::Cot(e) => ExprKind::Cot(Box::new(map_child(e))),
+        ExprKind::Sinh(e) => ExprKind::Sinh(Box::new(map_child(e))),
+        ExprKind::Cosh(e) => ExprKind::Cosh(Box::new(map_child(e))),
+        ExprKind::Tanh(e) => ExprKind::Tanh(Box::new(map_child(e))),
+        ExprKind::Elements(e) => ExprKind::Elements(Box::new(map_child(e))),
+        ExprKind::Mod(left, right) => {
+            ExprKind::Mod(Box::new(map_child(left)), Box::new(map_child(right)))
+        }
+        ExprKind::Log(left, right) => {
+            ExprKind::Log(Box::new(map_child(left)), Box::new(map_child(right)))
+        }
+        ExprKind::Power(left, right) => {
+            ExprKind::Power(Box::new(map_child(left)), Box::new(map_child(right)))
+        }
+        ExprKind::Left(left, right) => {
+            ExprKind::Left(Box::new(map_child(left)), Box::new(map_child(right)))
+        }
+        ExprKind::Right(left, right) => {
+            ExprKind::Right(Box::new(map_child(left)), Box::new(map_child(right)))
+        }
+        ExprKind::CharLength { keyword, expr: e } => ExprKind::CharLength {
+            keyword: keyword.clone(),
+            expr: Box::new(map_child(e)),
+        },
+        ExprKind::ByteLength { keyword, expr: e } => ExprKind::ByteLength {
+            keyword: keyword.clone(),
+            expr: Box::new(map_child(e)),
+        },
+        ExprKind::Cardinality { keyword, expr: e } => ExprKind::Cardinality {
+            keyword: keyword.clone(),
+            expr: Box::new(map_child(e)),
+        },
+        ExprKind::TimeFunction(args) => {
+            ExprKind::TimeFunction(args.iter().map(&mut map_child).collect())
+        }
+        ExprKind::InList {
+            expr: e,
+            list,
+            negated,
+        } => ExprKind::InList {
+            expr: Box::new(map_child(e)),
+            list: list.iter().map(&mut map_child).collect(),
+            negated: *negated,
+        },
+        ExprKind::DurationBetween {
+            left,
+            right,
+            qualifier,
+        } => ExprKind::DurationBetween {
+            left: Box::new(map_child(left)),
+            right: Box::new(map_child(right)),
+            qualifier: *qualifier,
+        },
+        ExprKind::Normalize { expr: e, form } => ExprKind::Normalize {
+            expr: Box::new(map_child(e)),
+            form: *form,
+        },
+        ExprKind::Trim {
+            spec,
+            trim_char,
+            expr: e,
+        } => ExprKind::Trim {
+            spec: *spec,
+            trim_char: trim_char.as_ref().map(|c| Box::new(map_child(c))),
+            expr: Box::new(map_child(e)),
+        },
+        ExprKind::TrimList { list, count } => ExprKind::TrimList {
+            list: Box::new(map_child(list)),
+            count: Box::new(map_child(count)),
+        },
+        ExprKind::FoldString {
+            kind,
+            expr: e,
+            chars,
+        } => ExprKind::FoldString {
+            kind: *kind,
+            expr: Box::new(map_child(e)),
+            chars: chars.as_ref().map(|c| Box::new(map_child(c))),
+        },
+        #[cfg(feature = "sql-compat")]
+        ExprKind::Sign(e) => ExprKind::Sign(Box::new(map_child(e))),
+        #[cfg(feature = "sql-compat")]
+        ExprKind::Atan2(left, right) => {
+            ExprKind::Atan2(Box::new(map_child(left)), Box::new(map_child(right)))
+        }
+        #[cfg(feature = "sql-compat")]
+        ExprKind::Truncate { expr: e, places } => ExprKind::Truncate {
+            expr: Box::new(map_child(e)),
+            places: places.as_ref().map(|p| Box::new(map_child(p))),
+        },
+        #[cfg(feature = "sql-compat")]
+        ExprKind::Round { expr: e, places } => ExprKind::Round {
+            expr: Box::new(map_child(e)),
+            places: places.as_ref().map(|p| Box::new(map_child(p))),
+        },
+        #[cfg(feature = "cypher")]
+        ExprKind::Nodes(e) => ExprKind::Nodes(Box::new(map_child(e))),
+        #[cfg(feature = "cypher")]
+        ExprKind::Edges(e) => ExprKind::Edges(Box::new(map_child(e))),
+        #[cfg(feature = "cypher")]
+        ExprKind::Labels(e) => ExprKind::Labels(Box::new(map_child(e))),
+        #[cfg(feature = "cypher")]
+        ExprKind::Label(e) => ExprKind::Label(Box::new(map_child(e))),
+        #[cfg(feature = "cypher")]
+        ExprKind::Source(e) => ExprKind::Source(Box::new(map_child(e))),
+        #[cfg(feature = "cypher")]
+        ExprKind::Destination(e) => ExprKind::Destination(Box::new(map_child(e))),
         #[cfg(feature = "cypher")]
         ExprKind::ListIndex { list, index } => ExprKind::ListIndex {
             list: Box::new(map_child(list)),
@@ -403,6 +527,98 @@ mod tests {
     use super::*;
     use leaph_gql::Value;
     use leaph_gql::ast::{Expr, ExprKind};
+
+    /// `text` read, whose immediate children are all `x`.
+    fn read(text: &str) -> Expr {
+        leaph_gql::parser::parse_expr(text).unwrap_or_else(|why| panic!("{text}: {why}"))
+    }
+
+    #[test]
+    fn every_child_is_put_in() {
+        let mut texts = vec![
+            "UPPER(x)",
+            "LOWER(x)",
+            "ABS(x)",
+            "FLOOR(x)",
+            "CEIL(x)",
+            "SQRT(x)",
+            "EXP(x)",
+            "LN(x)",
+            "LOG10(x)",
+            "SIN(x)",
+            "COS(x)",
+            "TAN(x)",
+            "ASIN(x)",
+            "ACOS(x)",
+            "ATAN(x)",
+            "DEGREES(x)",
+            "RADIANS(x)",
+            "COT(x)",
+            "SINH(x)",
+            "COSH(x)",
+            "TANH(x)",
+            "ELEMENTS(x)",
+            "MOD(x, x)",
+            "LOG(x, x)",
+            "POWER(x, x)",
+            "LEFT(x, x)",
+            "RIGHT(x, x)",
+            "CHAR_LENGTH(x)",
+            "BYTE_LENGTH(x)",
+            "CARDINALITY(x)",
+            "TIME(x)",
+            "x IN [x, x]",
+            "DURATION_BETWEEN(x, x)",
+            "NORMALIZE(x)",
+            "TRIM(LEADING x FROM x)",
+            "TRIM(x, x)",
+            "BTRIM(x, x)",
+            "x + x",
+            "x || x",
+            "NOT x",
+            "x IS NULL",
+            "x < x",
+            "COALESCE(x, x)",
+            "NULLIF(x, x)",
+            "CAST(x AS STRING)",
+            "[x, x]",
+            "f(x, x)",
+            "x.y",
+            "LOCAL_TIME(x)",
+            "CASE x WHEN x THEN x ELSE x END",
+            "CASE WHEN x THEN x ELSE x END",
+            "SUM(x)",
+        ];
+        if cfg!(feature = "sql-compat") {
+            texts.extend(["SIGN(x)", "ATAN2(x, x)", "ROUND(x, x)", "TRUNCATE(x, x)"]);
+        }
+        if cfg!(feature = "cypher") {
+            texts.extend([
+                "LABELS(x)",
+                "NODES(x)",
+                "EDGES(x)",
+                "SOURCE(x)",
+                "DESTINATION(x)",
+            ]);
+        }
+        for text in texts {
+            let children = text.matches('x').count();
+            let y = Expr::var("y");
+            let mut taken = 0;
+            let made = map_immediate_children_expr(&read(text), |child| {
+                assert_eq!(child.kind, Expr::var("x").kind, "{text}");
+                taken += 1;
+                y.clone()
+            });
+            assert_eq!(taken, children, "{text}");
+            let mut seen = 0;
+            crate::for_each_immediate_child_expr(&made, |child| {
+                assert_eq!(child.kind, y.kind, "{text}");
+                seen += 1;
+            });
+            assert_eq!(seen, children, "{text}");
+        }
+    }
 
     #[test]
     fn column_named_as_its_variable_is_put_in_once() {

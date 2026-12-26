@@ -230,8 +230,8 @@ pub(crate) struct Query {
     pub(crate) from: Vec<FromItem>,
     /// `WHERE`.
     pub(crate) filter: Option<Expr>,
-    /// The `GROUP BY` keys.
-    pub(crate) group_by: Vec<Expr>,
+    /// `GROUP BY`.
+    pub(crate) group_by: Option<GroupBy>,
     /// `HAVING`.
     pub(crate) having: Option<Expr>,
     /// `WINDOW name AS ( … ), …`
@@ -242,6 +242,17 @@ pub(crate) struct Query {
     pub(crate) limit: Option<Expr>,
     /// `OFFSET`.
     pub(crate) offset: Option<Expr>,
+}
+
+/// `GROUP BY [ALL | DISTINCT] …`
+#[derive(Debug)]
+pub(crate) struct GroupBy {
+    /// The keys that are written, one after another.
+    pub(crate) keys: Vec<Expr>,
+    /// The places of the keys of each grouping; `None` for the one by all of them.
+    pub(crate) sets: Option<Vec<Vec<usize>>>,
+    /// Whether two groupings by the same keys are both made.
+    pub(crate) duplicates: Duplicates,
 }
 
 /// One item of a select list.
