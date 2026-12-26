@@ -92,10 +92,10 @@ pub enum SqlError {
         /// The columns.
         columns: Vec<String>,
     },
-    /// An `INSERT` row with a different number of values than columns.
-    #[error("INSERT has {columns} columns but a row has {values} values")]
+    /// A row with a different number of values than the columns that it is for.
+    #[error("a row for {columns} columns has {values} values")]
     InsertArity {
-        /// How many columns the `INSERT` names or the label declares.
+        /// How many columns are named, or the label declares.
         columns: usize,
         /// How many values the row holds.
         values: usize,

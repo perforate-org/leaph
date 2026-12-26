@@ -79,6 +79,10 @@
 //! of their label ([`PropertySchema::node_key`]) or else by their `id`, and fails unless every
 //! row's endpoints exist. Each of the three may end in `RETURNING`, which reads the rows as
 //! `INSERT` and `UPDATE` leave them and as they were before `DELETE`.
+//! `UPDATE … FROM` and `DELETE … USING` join the label with other tables: a row is changed once,
+//! by the first of those beside it. `SET` gives a column a value or its `DEFAULT`, or several
+//! columns a row, `(a, b) = (SELECT …)`; its values, those of `VALUES` and the `WHERE` of a change
+//! may ask subqueries.
 //! `CREATE TABLE`, `CREATE EDGE TABLE`, `ALTER TABLE … ADD | DROP COLUMN` and `DROP TABLE` lower
 //! to a [`schema::SchemaChange`] for the host to apply (see [`lower`]).
 //! Everything else is refused with

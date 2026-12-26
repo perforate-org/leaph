@@ -1,0 +1,189 @@
+//! `INSERT`, `UPDATE` and `DELETE`.
+
+use super::Parser;
+use crate::error::{Construct, SqlError};
+use crate::syntax::ast::{
+    Assignment, Delete, Expr, FromItem, Insert, InsertRows, SelectItem, TableRef, TableSource,
+    Update,
+};
+#[cfg(feature = "cypher")]
+use crate::syntax::ast::{ConflictAction, OnConflict};
+use crate::syntax::lexer::Symbol;
+
+impl Parser<'_> {
+    /// `INSERT INTO [graph.]label [AS alias] [(columns)] VALUES (…), … | SELECT … [RETURNING …]`.
+    pub(super) fn insert(&mut self) -> Result<Insert, SqlError> {
+        self.expect("insert")?;
+        self.expect("into")?;
+        let at = self.at();
+        let first = self.catalog_name()?;
+        let (graph, label) = if self.eat_symbol(Symbol::Dot) {
+            (Some(first.folded), self.catalog_name()?)
+        } else {
+            (None, first)
+        };
+        let alias = self.eat("as").then(|| self.name()).transpose()?;
+        let table = TableRef {
+            at,
+            source: TableSource::Named { graph, label },
+            alias,
+        };
+        let is_query = self.is_symbol(Symbol::Open) && self.at_query();
+        let columns = if !is_query && self.eat_symbol(Symbol::Open) {
+            let columns = self.list(Self::catalog_name)?;
+            self.expect_symbol(Symbol::Close, ")")?;
+            columns
+        } else {
+            Vec::new()
+        };
+        let rows = if !self.is_word(0, "values") && self.at_query() {
+            InsertRows::Query(self.query()?)
+        } else if columns.is_empty() && self.eat("default") {
+            self.expect("values")?;
+            InsertRows::Values(vec![Vec::new()])
+        } else {
+            self.expect("values")?;
+            InsertRows::Values(self.rows(Self::or_default)?)
+        };
+        #[cfg(feature = "cypher")]
+        let conflict = self.is_word(0, "on").then(|| self.conflict()).transpose()?;
+        Ok(Insert {
+            table,
+            columns,
+            rows,
+            #[cfg(feature = "cypher")]
+            conflict,
+            returning: self.returning()?,
+        })
+    }
+
+    /// `UPDATE table SET column = value, … [FROM …] [WHERE …] [RETURNING …]`.
+    pub(super) fn update(&mut self) -> Result<Update, SqlError> {
+        self.expect("update")?;
+        let table = self.table_ref()?;
+        self.expect("set")?;
+        let assignments = self.list(Self::assignment)?;
+        let from = self.beside_target("from")?;
+        let filter = self.eat("where").then(|| self.expr()).transpose()?;
+        Ok(Update {
+            table,
+            assignments,
+            from,
+            filter,
+            returning: self.returning()?,
+        })
+    }
+
+    /// `word table, …`: what the rows of the table that is changed are joined with, if it comes next.
+    fn beside_target(&mut self, word: &str) -> Result<Vec<FromItem>, SqlError> {
+        if self.eat(word) {
+            self.list(Self::joined_tables)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// `column = {value | DEFAULT}`, or several columns by one row: `(column, …) = [ROW] (value,
+    /// …)` or `(column, …) = (SELECT …)`.
+    fn assignment(&mut self) -> Result<Assignment, SqlError> {
+        if self.is_symbol(Symbol::Open) {
+            return self.row_assignment();
+        }
+        let column = self.catalog_name()?;
+        if self.is_symbol(Symbol::Dot) {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        self.expect_symbol(Symbol::Eq, "=")?;
+        Ok(Assignment::Values(vec![(column, self.or_default()?)]))
+    }
+
+    /// `(column, …) = …`
+    fn row_assignment(&mut self) -> Result<Assignment, SqlError> {
+        self.expect_symbol(Symbol::Open, "(")?;
+        let columns = self.list(Self::catalog_name)?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        self.expect_symbol(Symbol::Eq, "=")?;
+        let at = self.at();
+        let is_row = self.eat("row");
+        self.expect_symbol(Symbol::Open, "(")?;
+        if !is_row && self.at_query() {
+            let query = self.deeper(Self::subquery)?;
+            return Ok(Assignment::Row(columns, query));
+        }
+        let values = self.list(Self::or_default)?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        if !is_row && values.len() == 1 {
+            // It is no row, but a value in parentheses.
+            return Err(SqlError::unsupported(Construct::Clause, at));
+        }
+        if values.len() != columns.len() {
+            return Err(SqlError::InsertArity {
+                columns: columns.len(),
+                values: values.len(),
+            });
+        }
+        Ok(Assignment::Values(
+            columns.into_iter().zip(values).collect(),
+        ))
+    }
+
+    /// `DEFAULT`, which is `None`, or a value.
+    fn or_default(&mut self) -> Result<Option<Expr>, SqlError> {
+        let is_given = !self.eat("default");
+        is_given.then(|| self.expr()).transpose()
+    }
+
+    /// `ON CONFLICT [(column, …)] DO {NOTHING | UPDATE SET column = value, … [WHERE …]}`. A
+    /// constraint by its name and a condition on the columns are not supported.
+    #[cfg(feature = "cypher")]
+    fn conflict(&mut self) -> Result<OnConflict, SqlError> {
+        let at = self.at();
+        self.expect("on")?;
+        self.expect("conflict")?;
+        let mut key = None;
+        if self.eat_symbol(Symbol::Open) {
+            key = Some(self.list(Self::catalog_name)?);
+            if !self.eat_symbol(Symbol::Close) {
+                return Err(self.unsupported(Construct::Clause));
+            }
+        }
+        if !self.eat("do") {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        let action = if self.eat("nothing") {
+            ConflictAction::Nothing
+        } else {
+            self.expect("update")?;
+            self.expect("set")?;
+            ConflictAction::Update {
+                assignments: self.list(Self::assignment)?,
+                filter: self.eat("where").then(|| self.expr()).transpose()?,
+            }
+        };
+        Ok(OnConflict { at, key, action })
+    }
+
+    /// `RETURNING item, …`, if it comes next.
+    fn returning(&mut self) -> Result<Vec<SelectItem>, SqlError> {
+        if self.eat("returning") {
+            self.list(Self::select_item)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// `DELETE FROM table [USING …] [WHERE …] [RETURNING …]`.
+    pub(super) fn delete(&mut self) -> Result<Delete, SqlError> {
+        self.expect("delete")?;
+        self.expect("from")?;
+        let table = self.table_ref()?;
+        let using = self.beside_target("using")?;
+        let filter = self.eat("where").then(|| self.expr()).transpose()?;
+        Ok(Delete {
+            table,
+            using,
+            filter,
+            returning: self.returning()?,
+        })
+    }
+}

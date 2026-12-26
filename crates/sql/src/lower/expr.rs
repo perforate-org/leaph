@@ -213,16 +213,26 @@ impl<'a> Scope<'a> {
         if let Some(table) = table {
             return self.table(table);
         }
-        let mut candidates = self
+        let candidates = self
             .tables
             .iter()
             .filter(|table| table.may_have(column) && !table.hides(column, self.tables));
-        match (candidates.next(), candidates.next()) {
-            (Some(table), None) => Ok(table),
-            (Some(_), Some(_)) => Err(SqlError::AmbiguousColumn(column.written.clone())),
-            (None, _) => {
-                let outer = self.outer.and_then(|outer| outer.owner(None, column).ok());
-                if let Some(table) = outer.filter(|table| table.may_have(column)) {
+        // An `id` that somebody declares, here or around, is meant before one that nobody does.
+        let (lent, own): (Vec<_>, Vec<_>) = candidates.partition(|table| table.lends(column));
+        let outer = || {
+            let outer = self.outer.and_then(|outer| outer.owner(None, column).ok());
+            outer.filter(|table| table.may_have(column))
+        };
+        match (own.as_slice(), lent.as_slice()) {
+            ([table], _) => Ok(table),
+            ([_, _, ..], _) => Err(SqlError::AmbiguousColumn(column.written.clone())),
+            ([], [first, others @ ..]) => match outer().filter(|table| !table.lends(column)) {
+                Some(table) => Ok(table),
+                None if others.is_empty() => Ok(first),
+                None => Err(SqlError::AmbiguousColumn(column.written.clone())),
+            },
+            ([], []) => {
+                if let Some(table) = outer() {
                     return Ok(table);
                 }
                 match self.tables {
@@ -281,6 +291,13 @@ impl<'a> Scope<'a> {
     pub(super) fn subqueries(self, at: &sql::Expr) -> Result<&'a Subqueries<'a>, SqlError> {
         self.subqueries
             .ok_or_else(|| SqlError::unsupported(Construct::Subquery, at.at))
+    }
+
+    /// The `width` values of the only row of `query`.
+    pub(super) fn only_row(self, query: &sql::Query, width: usize) -> Result<Vec<Expr>, SqlError> {
+        let refused = || SqlError::unsupported(Construct::Subquery, query.at);
+        let subqueries = self.subqueries.ok_or_else(refused)?;
+        subqueries.only_row(query, width, self)
     }
 
     /// `sql` as a condition that only needs to hold: as [`Scope::expr`], except that

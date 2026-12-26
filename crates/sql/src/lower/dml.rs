@@ -13,6 +13,8 @@
 //! their label or by their `id`; `UPDATE` sets the edges' properties; and `DELETE` deletes the
 //! edges.
 
+use std::slice::from_ref;
+
 use leaph_gql::ast::{
     DeleteDetach, DeleteStatement, Expr, ExprKind, FilterStatement, IsOrColon, LetBinding,
     LetStatement, PropertySetting, RemoveItem, RemoveStatement, SetItem, SetStatement,
@@ -22,9 +24,11 @@ use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::LabelExpr;
 
+use super::aim::Aim;
 use super::expr::Scope;
 use super::recursive::Around;
 use super::returning::{Returning, Rows};
+use super::subquery::Subqueries;
 use super::table::{EdgeRow, LabelRow, Naming, Table, Written};
 use super::tally::Tally;
 #[cfg(feature = "cypher")]
@@ -37,6 +41,17 @@ use crate::syntax::ast as sql;
 
 /// The statements that make a change, and what it returns.
 type Changed = (Vec<SimpleQueryStatement>, Returning);
+
+/// Where a statement that changes a table is lowered.
+const fn nest<'a>((schema, tally): (&'a dyn PropertySchema, &'a Tally)) -> Nest<'a> {
+    Nest {
+        schema,
+        tally,
+        outer: None,
+        naming: Naming::AsWritten,
+        around: &Around::Nothing,
+    }
+}
 
 /// The statements of `INSERT INTO label [(columns)] VALUES (…), …`.
 pub(crate) fn insert(
@@ -53,7 +68,7 @@ pub(crate) fn insert(
         }
         return edge_insert(insert, table, (schema, tally), rows);
     }
-    let returning = Returning::of(&insert.returning, rows, (&insert.table, &table))?;
+    let returning = Returning::of(&insert.returning, rows, (&insert.table, from_ref(&table)))?;
     let columns: Vec<Written> = if insert.columns.is_empty() {
         table
             .properties()?
@@ -145,7 +160,7 @@ fn edge_insert(
     };
     unique(&column_names(&columns))?;
     let (mut parts, given) = given(insert, &columns, (schema, tally))?;
-    let returning = Returning::of(&insert.returning, rows, (&insert.table, &table))?;
+    let returning = Returning::of(&insert.returning, rows, (&insert.table, from_ref(&table)))?;
     let rows = given
         .into_iter()
         .map(|row| {
@@ -185,45 +200,59 @@ fn edge_insert(
     Ok((parts, returning))
 }
 
-/// The statements of `UPDATE label SET column = value, … [WHERE …]`.
+/// The statements of `UPDATE label SET column = value, … [FROM …] [WHERE …]`.
 pub(crate) fn update(
     update: &sql::Update,
-    schema: &dyn PropertySchema,
+    (schema, tally): (&dyn PropertySchema, &Tally),
     rows: Rows,
 ) -> Result<Changed, SqlError> {
-    let tables = [Table::changed(&update.table, schema)?];
-    let scope = Scope::new(&tables);
-    let [table] = &tables;
-    let assignments = assigned(table, &update.assignments, &scope)?;
-    let filter = update
-        .filter
-        .as_ref()
-        .map(|filter| scope.expr(filter))
-        .transpose()?;
-    let [table] = tables;
-    let returning = Returning::of(&update.returning, rows, (&update.table, &table))?;
-    let parts = table.into_change(filter, |variable, _| set(&variable, assignments))?;
+    let table = Table::changed(&update.table, schema)?;
+    let _label = table.changed_label()?;
+    let variable = table.variable().to_owned();
+    let nest = nest((schema, tally));
+    let aim = Aim::at(table.clone(), &update.from, update.filter.as_ref(), nest)?;
+    let mut assignments = assigned(&table, &update.assignments, aim.scope(), schema)?;
+    let mut returning = Returning::of(&update.returning, rows, (&update.table, aim.tables()))?;
+    let values = assignments.iter_mut().map(|(_, value)| value);
+    let mut parts = aim.into_rows(&variable, values, returning.values())?;
+    parts.extend(set(&variable, assignments));
     Ok((parts, returning))
 }
 
 /// The properties of `table` that `assignments` set, each once, and their values in `scope`.
 pub(super) fn assigned(
     table: &Table,
-    assignments: &[(sql::Name, sql::Expr)],
-    scope: &Scope<'_>,
+    assignments: &[sql::Assignment],
+    scope: Scope<'_>,
+    schema: &dyn PropertySchema,
 ) -> Result<Vec<(String, Expr)>, SqlError> {
-    let assigned = assignments.iter().map(|(column, value)| {
-        let column = table.property(column)?;
-        let value = table.stored(&column, scope.expr(value)?);
-        Ok((column, value))
-    });
-    let assigned = assigned.collect::<Result<Vec<_>, SqlError>>()?;
+    let mut assigned = Vec::with_capacity(assignments.len());
+    for assignment in assignments {
+        match assignment {
+            sql::Assignment::Values(values) => {
+                for (column, value) in values {
+                    let column = table.property(column)?;
+                    let value = match value {
+                        Some(value) => table.stored(&column, scope.expr(value)?),
+                        None => table.default_of(&column, schema),
+                    };
+                    assigned.push((column, value));
+                }
+            }
+            sql::Assignment::Row(columns, query) => {
+                let values = scope.only_row(query, columns.len())?;
+                for (column, value) in columns.iter().zip(values) {
+                    assigned.push((table.property(column)?, value));
+                }
+            }
+        }
+    }
     let columns: Vec<String> = assigned.iter().map(|(column, _)| column.clone()).collect();
     unique(&columns)?;
     Ok(assigned)
 }
 
-/// The statements of `DELETE FROM label [WHERE …]`.
+/// The statements of `DELETE FROM label [USING …] [WHERE …]`.
 ///
 /// A row leaves the table, not the graph: each vertex loses the label, and only a vertex left
 /// with no label, which no table shows any more, is deleted, and that only when no edge touches
@@ -231,36 +260,29 @@ pub(super) fn assigned(
 /// label the vertex keeps declares the same column; properties no label declares stay.
 pub(crate) fn delete(
     delete: &sql::Delete,
-    schema: &dyn PropertySchema,
+    (schema, tally): (&dyn PropertySchema, &Tally),
     rows: Rows,
 ) -> Result<Changed, SqlError> {
-    let tables = [Table::changed(&delete.table, schema)?];
-    let filter = delete
-        .filter
-        .as_ref()
-        .map(|filter| Scope::new(&tables).expr(filter))
-        .transpose()?;
-    let [table] = tables;
-    let mut returning = Returning::of(&delete.returning, rows, (&delete.table, &table))?;
-    let kept = returning.kept();
-    let rows = returning.rows();
-    let parts = if table.is_edge() {
-        table.into_change(filter, |variable, _| {
-            let gone = Expr::new(ExprKind::Variable(variable));
-            kept.into_iter()
-                .chain([delete_of(gone, DeleteDetach::Unspecified)])
-                .collect()
-        })
+    let table = Table::changed(&delete.table, schema)?;
+    let label = table.changed_label()?.to_owned();
+    let variable = table.variable().to_owned();
+    let nest = nest((schema, tally));
+    let aim = Aim::at(table.clone(), &delete.using, delete.filter.as_ref(), nest)?;
+    let mut returning = Returning::of(&delete.returning, rows, (&delete.table, aim.tables()))?;
+    let mut parts = aim.into_rows(&variable, returning.values(), std::iter::empty())?;
+    parts.extend(returning.kept());
+    if table.is_edge() {
+        let gone = Expr::new(ExprKind::Variable(variable));
+        parts.push(delete_of(gone, DeleteDetach::Unspecified));
     } else {
-        let declared = table.declared_properties();
-        table.into_change(filter, |variable, label| {
-            let mut parts: Vec<_> = kept.into_iter().collect();
-            parts.extend(leave(schema, (&variable, label), declared));
-            parts.extend(delete_unlabelled(variable, rows));
-            parts
-        })
-    };
-    Ok((parts?, returning))
+        parts.extend(leave(
+            schema,
+            (&variable, label),
+            table.declared_properties(),
+        ));
+        parts.extend(delete_unlabelled(variable, returning.rows()));
+    }
+    Ok((parts, returning))
 }
 
 /// The statements that take `label` off the vertex bound to `variable`, and the values of
@@ -366,7 +388,7 @@ fn owned_values(
         .filter(|other| other != label)
         .map(|other| {
             let columns = schema
-                .node_property_types(std::slice::from_ref(&other))
+                .node_property_types(from_ref(&other))
                 .into_iter()
                 .map(|(column, _, _)| column)
                 .collect();
@@ -497,23 +519,18 @@ fn given(
 ) -> Result<(Vec<SimpleQueryStatement>, Vec<Given>), SqlError> {
     let (parts, rows): (_, Vec<Given>) = match &insert.rows {
         sql::InsertRows::Values(rows) => {
-            let scope = Scope::new(&[]);
+            let asking = Subqueries::new(nest((schema, tally)));
+            let scope = Scope::new(&[]).lowering(&asking);
             let value = |value: &Option<sql::Expr>| {
                 let value = value.as_ref();
                 value.map(|value| scope.expr(value)).transpose()
             };
             let rows = rows.iter().map(|row| row.iter().map(value).collect());
-            (Vec::new(), rows.collect::<Result<_, SqlError>>()?)
+            let rows = rows.collect::<Result<_, SqlError>>()?;
+            (asking.into_calls(), rows)
         }
         sql::InsertRows::Query(query) => {
-            let nest = Nest {
-                schema,
-                tally,
-                outer: None,
-                naming: Naming::AsWritten,
-                around: &Around::Nothing,
-            };
-            let (called, columns) = derived::of_insert(query, nest)?;
+            let (called, columns) = derived::of_insert(query, nest((schema, tally)))?;
             let row = columns.into_iter().map(|column| Some(column.read));
             (vec![called], vec![row.collect()])
         }

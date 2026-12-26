@@ -69,6 +69,14 @@ enum Rows {
     AtMostOne,
 }
 
+/// How the only row of a subquery is given.
+enum Only {
+    /// By a call that binds what it has.
+    Bound,
+    /// By these statements, which bind it and may bind another.
+    Collected(Vec<SimpleQueryStatement>),
+}
+
 /// What a filtering subquery reads besides its rows.
 enum Reads {
     /// Only whether rows exist (`EXISTS`).
@@ -226,14 +234,70 @@ impl<'a> Subqueries<'a> {
     }
 
     /// `(query)` as one value, inside `outer`; null when it returns no row.
-    ///
-    /// Where nothing says that it returns but one at most, all are collected, two of them being
-    /// enough to tell that it does not.
     pub(crate) fn scalar(
         &self,
         query: &sql::Query,
         outer: Scope<'_>,
     ) -> Result<ExprKind, SqlError> {
+        let named = |n| Called::Single(format!("__q{n}_0"));
+        let (n, bound, _) = self.only(query, &outer, named)?;
+        let value = format!("__q{n}_0");
+        Ok(match bound {
+            Only::Bound => ExprKind::Variable(value),
+            Only::Collected(rows) => {
+                self.collect(rows, n, variable(value));
+                call(
+                    PostgresFunction::Only.name(),
+                    vec![variable(format!("__q{n}"))],
+                )
+            }
+        })
+    }
+
+    /// The `width` values of the only row of `query`, inside `outer`; null when it returns none.
+    pub(super) fn only_row(
+        &self,
+        query: &sql::Query,
+        width: usize,
+        outer: Scope<'_>,
+    ) -> Result<Vec<Expr>, SqlError> {
+        let named = |n| Called::Numbered(format!("__q{n}_"));
+        let (n, bound, values) = self.only(query, &outer, named)?;
+        if values != width {
+            return Err(SqlError::InsertArity {
+                columns: width,
+                values,
+            });
+        }
+        let names = (0..width).map(|place| format!("__q{n}_{place}"));
+        let Only::Collected(rows) = bound else {
+            return Ok(names.map(variable).collect());
+        };
+        let fields = names.clone().map(|name| (name.clone(), variable(name)));
+        let row = Expr::new(ExprKind::RecordLiteral(fields.collect()));
+        self.collect(rows, n, row);
+        let only = PostgresFunction::Only.name();
+        let only = Expr::new(call(only, vec![variable(format!("__q{n}"))]));
+        let values = names.map(|property| {
+            Expr::new(ExprKind::PropertyAccess {
+                expr: Box::new(only.clone()),
+                property,
+            })
+        });
+        Ok(values.collect())
+    }
+
+    /// The only row of `query`, inside `outer`, whose columns are `called` by its number: that
+    /// number, how the row is given and how many columns it has.
+    ///
+    /// Where nothing says that it returns but one at most, all are to be collected, two of them
+    /// being enough to tell that it does not.
+    fn only(
+        &self,
+        query: &sql::Query,
+        outer: &Scope<'_>,
+        called: impl Fn(usize) -> Called,
+    ) -> Result<(usize, Only, usize), SqlError> {
         let is_whole = query.group_by.is_none()
             && query.items.iter().any(|item| match item {
                 sql::SelectItem::Expr { expr, .. } => expr.any(&is_aggregated),
@@ -242,47 +306,36 @@ impl<'a> Subqueries<'a> {
         let limit = query.limit.as_ref().map(|limit| &limit.kind);
         let is_limited = matches!(limit, Some(sql::ExprKind::Literal(Value::Int64(0 | 1))));
         let n = self.take();
-        let name = format!("__q{n}");
+        let (body, headings) = query_in(query, self.nest(outer, n), called(n))?;
         if is_whole || is_limited {
-            let (body, _) = query_in(query, self.nest(&outer, n), Called::Single(name.clone()))?;
             self.push(body, Rows::AtMostOne);
-            return Ok(ExprKind::Variable(name));
+            return Ok((n, Only::Bound, headings.len()));
         }
-        let mut all = self.collected(query, &outer, n)?;
+        let mut all = vec![super::call(body, Presence::Required)];
         if limit.is_none() {
             all.push(SimpleQueryStatement::Limit(LimitClause {
                 span: Span::DUMMY,
                 count: literal(Value::Int64(2)),
             }));
         }
-        self.collect(all, n);
-        Ok(call(PostgresFunction::Only.name(), vec![variable(name)]))
+        Ok((n, Only::Collected(all), headings.len()))
     }
 
     /// `ARRAY(query)`: the values of all its rows, in their order.
     pub(crate) fn array(&self, query: &sql::Query, outer: Scope<'_>) -> Result<ExprKind, SqlError> {
         let n = self.take();
-        let all = self.collected(query, &outer, n)?;
-        self.collect(all, n);
+        let value = format!("__q{n}_0");
+        let called = Called::Single(value.clone());
+        let (body, _) = query_in(query, self.nest(&outer, n), called)?;
+        let all = vec![super::call(body, Presence::Required)];
+        self.collect(all, n, variable(value));
         let none = Expr::new(ExprKind::ListLiteral(Vec::new()));
         Ok(ExprKind::Coalesce(vec![variable(format!("__q{n}")), none]))
     }
 
-    /// The statements that bind `__qN_0` to the value of each row of `query`, subquery `n`.
-    fn collected(
-        &self,
-        query: &sql::Query,
-        outer: &Scope<'_>,
-        n: usize,
-    ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
-        let called = Called::Single(format!("__q{n}_0"));
-        let (body, _) = query_in(query, self.nest(outer, n), called)?;
-        Ok(vec![super::call(body, Presence::Required)])
-    }
-
-    /// Adds the call that collects what `rows` bind `__qN_0` to.
-    fn collect(&self, rows: Vec<SimpleQueryStatement>, n: usize) {
-        let one = Expr::new(ExprKind::ListLiteral(vec![variable(format!("__q{n}_0"))]));
+    /// Adds the call that collects `value` of `rows`, for subquery `n`.
+    fn collect(&self, rows: Vec<SimpleQueryStatement>, n: usize, value: Expr) {
+        let one = Expr::new(ExprKind::ListLiteral(vec![value]));
         let all = Expr::new(ExprKind::Aggregate {
             func: AggregateFunc::Collect,
             expr: Some(Box::new(one)),

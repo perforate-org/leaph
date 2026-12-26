@@ -33,22 +33,34 @@ pub(crate) enum Returning {
 }
 
 impl Returning {
-    /// `items` of each row of `changed`, whose rows `table` reads; or `rows` when there are no
-    /// items.
+    /// `items` of each row of `changed`, read of it, the first of `tables`, and of the others; or
+    /// `rows` when there are no items.
     pub(crate) fn of(
         items: &[sql::SelectItem],
         rows: Rows,
-        (changed, table): (&sql::TableRef, &Table),
+        (changed, tables): (&sql::TableRef, &[Table]),
     ) -> Result<Self, SqlError> {
         if items.is_empty() {
             return Ok(Self::Nothing(rows));
         }
-        let mut selected = Selected::lower(items, |_| Scope::new(std::slice::from_ref(table)))?;
+        let mut selected = Selected::lower(items, |_| Scope::new(tables))?;
         if selected.has_aggregate() {
             return Err(SqlError::unsupported(Construct::Function, changed.at));
         }
         selected.show();
         Ok(Self::Columns(selected))
+    }
+
+    /// What it reads.
+    pub(crate) fn values(&mut self) -> impl Iterator<Item = &mut Expr> {
+        let selected = match self {
+            Self::Nothing(_) => None,
+            Self::Columns(selected) => Some(selected),
+        };
+        let items = selected
+            .into_iter()
+            .flat_map(|selected| &mut selected.items);
+        items.map(|item| &mut item.expr)
     }
 
     /// The rows that the change is to end in.

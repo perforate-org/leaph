@@ -670,7 +670,7 @@ impl Parser<'_> {
     }
 
     /// A `FROM` item and the tables joined to it.
-    fn joined_tables(&mut self) -> Result<FromItem, SqlError> {
+    pub(super) fn joined_tables(&mut self) -> Result<FromItem, SqlError> {
         let before = self.size.tables;
         let first = self.table_ref()?;
         let mut joins = Vec::new();

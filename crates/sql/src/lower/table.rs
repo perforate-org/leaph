@@ -545,7 +545,6 @@ impl Table {
     }
 
     /// The variable that each row is bound to.
-    #[cfg(feature = "cypher")]
     pub(crate) fn variable(&self) -> &str {
         &self.variable
     }
@@ -1001,20 +1000,14 @@ impl Table {
         Ok(parts)
     }
 
-    /// The `MATCH` that binds the rows an `UPDATE` or `DELETE` changes, followed by `change`,
-    /// which reads them by this table's variable and label.
-    pub(crate) fn into_change(
-        self,
-        filter: Option<Expr>,
-        change: impl FnOnce(String, String) -> Vec<SimpleQueryStatement>,
-    ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
-        let (Source::Label { label, .. } | Source::Edge { label, .. }) = &self.source else {
-            return Err(SqlError::NotLabel(self.name));
-        };
-        let changes = change(self.variable.clone(), label.clone());
-        let mut parts = self.into_match(filter, Presence::Required);
-        parts.extend(changes);
-        Ok(parts)
+    /// The label whose rows an `UPDATE` or `DELETE` of this table changes.
+    pub(crate) fn changed_label(&self) -> Result<&str, SqlError> {
+        match &self.source {
+            Source::Label { label, .. } | Source::Edge { label, .. } => Ok(label),
+            Source::Graph { .. } | Source::Derived { .. } => {
+                Err(SqlError::NotLabel(self.name.clone()))
+            }
+        }
     }
 
     /// The name the query reads this table by.
@@ -1052,6 +1045,13 @@ impl Table {
     fn plain(&self) -> impl Iterator<Item = Implicit> {
         let implicit = self.implicit().iter().copied();
         implicit.filter(|column| !self.has(|declared| declared.eq_ignore_ascii_case(column.name())))
+    }
+
+    /// Whether `column` is one of this table that it does not declare: the `id` of its element, by
+    /// another name than the system's own.
+    pub(super) fn lends(&self, column: &sql::Name) -> bool {
+        self.plain()
+            .any(|implicit| implicit == Implicit::Id && column.names(implicit.name()))
     }
 
     /// The implicit column `column` names, if any.
@@ -1467,6 +1467,22 @@ impl Table {
             Some(declared) => literal::said(value, declared),
             None => value,
         }
+    }
+
+    /// What the property `column` is where a row says nothing of it.
+    pub(crate) fn default_of(&self, column: &str, schema: &dyn PropertySchema) -> Expr {
+        let defaults = match &self.source {
+            Source::Label { label, .. } => {
+                schema.node_property_defaults(std::slice::from_ref(label))
+            }
+            Source::Edge { label, .. } => schema.edge_property_defaults(label),
+            Source::Graph { .. } | Source::Derived { .. } => Vec::new(),
+        };
+        let mut own = defaults.into_iter().filter(|(name, _)| name == column);
+        own.next().map_or_else(
+            || Expr::new(ExprKind::Literal(Value::Null)),
+            |(_, value)| value,
+        )
     }
 
     /// Every property a label declares, in the schema's order: what `INSERT` without a column
