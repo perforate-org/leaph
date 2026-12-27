@@ -82,7 +82,8 @@
 //! vertex label, where `DELETE` takes the label off and deletes only a vertex left with none, or
 //! on one edge label, where `INSERT` names each edge's endpoints in `src` and `dst` by the key
 //! of their label ([`PropertySchema::node_key`]) or else by their `id`, and fails unless every
-//! row's endpoints exist. Each of the three may end in `RETURNING`, which reads the rows as
+//! row's endpoints exist; `OVERRIDING` says what becomes of the value given to a column that the
+//! host numbers itself. Each of the three may end in `RETURNING`, which reads the rows as
 //! `INSERT` and `UPDATE` leave them and as they were before `DELETE`, while a subquery in it reads
 //! the tables as they were before the statement.
 //! `UPDATE … FROM` and `DELETE … USING` join the label with other tables: a row is changed once,

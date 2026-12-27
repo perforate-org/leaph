@@ -20,7 +20,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use leaph_gql::ast::{AggregateFunc, Expr, ExprKind, LetBinding, OrderByClause, PropertyMapWrite};
-pub use leaph_gql::ast::{CmpOp, FixpointRows, GroupingSet, Ranking, WindowStatement};
+pub use leaph_gql::ast::{CmpOp, FixpointRows, GroupingSet, Overriding, Ranking, WindowStatement};
 pub use leaph_gql::type_check::DmlDiagnostic as PlannerDiagnostic;
 pub use leaph_gql::type_check::TypeDiagnostic;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
@@ -1153,6 +1153,8 @@ pub enum PlanOp {
         labels: Vec<NodeLabelRef>,
         /// Properties set on the new vertex.
         properties: Vec<PropertyAssignment>,
+        /// What becomes of a value given to a property that the host numbers itself.
+        overriding: Overriding,
     },
 
     /// Insert a new edge between two vertices.
@@ -1169,6 +1171,8 @@ pub enum PlanOp {
         labels: Vec<EdgeLabelRef>,
         /// Properties set on the new edge.
         properties: Vec<PropertyAssignment>,
+        /// What becomes of a value given to a property that the host numbers itself.
+        overriding: Overriding,
     },
 
     /// Set properties or labels on bound variables.

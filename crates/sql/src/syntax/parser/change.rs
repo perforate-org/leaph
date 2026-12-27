@@ -1,6 +1,8 @@
 //! `INSERT`, `UPDATE` and `DELETE`.
 
 use super::Parser;
+use leaph_gql::ast::Overriding;
+
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast::{
     Assignment, Delete, Expr, FromItem, Insert, InsertRows, SelectItem, TableRef, TableSource,
@@ -11,7 +13,8 @@ use crate::syntax::ast::{ConflictAction, OnConflict};
 use crate::syntax::lexer::Symbol;
 
 impl Parser<'_> {
-    /// `INSERT INTO [graph.]label [AS alias] [(columns)] VALUES (…), … | SELECT … [RETURNING …]`.
+    /// `INSERT INTO [graph.]label [AS alias] [(columns)] [OVERRIDING {SYSTEM | USER} VALUE]
+    /// VALUES (…), … | SELECT … [RETURNING …]`.
     pub(super) fn insert(&mut self) -> Result<Insert, SqlError> {
         self.expect("insert")?;
         self.expect("into")?;
@@ -36,6 +39,7 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
+        let overriding = self.overriding()?;
         let rows = if !self.is_word(0, "values") && self.at_query() {
             InsertRows::Query(self.query()?)
         } else if columns.is_empty() && self.eat("default") {
@@ -50,11 +54,27 @@ impl Parser<'_> {
         Ok(Insert {
             table,
             columns,
+            overriding,
             rows,
             #[cfg(feature = "cypher")]
             conflict,
             returning: self.returning()?,
         })
+    }
+
+    /// `[OVERRIDING {SYSTEM | USER} VALUE]`.
+    fn overriding(&mut self) -> Result<Overriding, SqlError> {
+        if !self.eat("overriding") {
+            return Ok(Overriding::Unsaid);
+        }
+        let overriding = if self.eat("user") {
+            Overriding::User
+        } else {
+            self.expect("system")?;
+            Overriding::System
+        };
+        self.expect("value")?;
+        Ok(overriding)
     }
 
     /// `UPDATE table SET column = value, … [FROM …] [WHERE …] [RETURNING …]`.

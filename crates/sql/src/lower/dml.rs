@@ -84,6 +84,7 @@ fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
     let (mut parts, given) = given(insert, &columns, nest)?;
     #[cfg(feature = "cypher")]
     if let Some(conflict) = &insert.conflict {
+        let conflict = (conflict, insert.overriding);
         parts.extend(upsert::upsert(table, conflict, (&columns, given), nest)?);
         return Ok((parts, returning));
     }
@@ -121,7 +122,7 @@ fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
     parts.extend(if labelling {
         table.into_label_insert(labelled, returning.rows())?
     } else {
-        table.into_insert(vertices, returning.rows())?
+        table.into_insert(vertices, insert.overriding, returning.rows())?
     });
     Ok((parts, returning))
 }
@@ -196,7 +197,7 @@ fn edge_insert(
         })
         .collect::<Result<_, SqlError>>()?;
     parts.extend(nest.catching_up());
-    parts.extend(table.into_edge_insert(rows, nest.schema, returning.rows())?);
+    parts.extend(table.into_edge_insert(rows, insert.overriding, nest.schema, returning.rows())?);
     Ok((parts, returning))
 }
 

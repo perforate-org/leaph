@@ -4,7 +4,7 @@
 use crate::token::Span;
 use crate::types::LabelExpr;
 
-use super::catalog::{InsertElement, InsertPathPattern, SetItem};
+use super::catalog::{InsertElement, InsertPathPattern, Overriding, SetItem};
 use super::expr::Expr;
 use super::pattern::{
     EdgePattern, GraphPattern, MatchMode, MatchModeEdgeKeyword, NodePattern, PathFactor,
@@ -66,6 +66,8 @@ pub struct InsertConflict {
     pub key: Option<Vec<String>>,
     /// What becomes of a row that conflicts.
     pub action: ConflictAction,
+    /// What becomes of a value given to a property that the host numbers itself.
+    pub overriding: Overriding,
 }
 
 /// What becomes of a row that conflicts.
@@ -86,6 +88,16 @@ pub enum ConflictAction {
 }
 
 impl MergeStatement {
+    /// What becomes of a value given to a property that the host numbers itself, in what it
+    /// inserts.
+    #[must_use]
+    pub const fn overriding(&self) -> Overriding {
+        match &self.by {
+            MergeBy::Conflict(conflict) => conflict.overriding,
+            MergeBy::Pattern => Overriding::Unsaid,
+        }
+    }
+
     /// The condition on the rows that find a match, if there is one.
     #[must_use]
     pub const fn filter(&self) -> Option<&Expr> {

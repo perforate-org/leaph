@@ -81,12 +81,12 @@ fn the_rows_of_a_client_are_added() {
     for (sql, insert) in [
         (
             "COPY t FROM STDIN",
-            "INSERT INTO t (\"a\", \"b \"\"c\"\"\") \
+            "INSERT INTO t (\"a\", \"b \"\"c\"\"\") OVERRIDING SYSTEM VALUE \
              SELECT * FROM unnest($1, $2) AS \"t\"(\"a\", \"b \"\"c\"\"\")",
         ),
         (
             "COPY public.t (a) FROM STDIN CSV WHERE a > 3 AND t.a < 9;",
-            "INSERT INTO public.t (\"a\", \"b \"\"c\"\"\") \
+            "INSERT INTO public.t (\"a\", \"b \"\"c\"\"\") OVERRIDING SYSTEM VALUE \
              SELECT * FROM unnest($1, $2) AS \"t\"(\"a\", \"b \"\"c\"\"\") \
              WHERE a > 3 AND t.a < 9",
         ),
@@ -369,7 +369,7 @@ fn a_row_of_its_own_tells_the_types_of_the_values() {
     };
     assert_eq!(
         one("COPY s.t (a, \"B\") FROM STDIN WHERE a > 3").as_deref(),
-        Some("INSERT INTO s.t (\"a\", \"B\") VALUES ($1, $2)"),
+        Some("INSERT INTO s.t (\"a\", \"B\") OVERRIDING SYSTEM VALUE VALUES ($1, $2)"),
         "whatever is left out",
     );
     assert_eq!(one("COPY t TO STDOUT"), None);
