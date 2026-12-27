@@ -79,12 +79,7 @@ fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
     let (mut parts, given) = given(insert, &columns, nest)?;
     #[cfg(feature = "cypher")]
     if let Some(conflict) = &insert.conflict {
-        parts.extend(upsert::upsert(
-            table,
-            conflict,
-            (&columns, given),
-            nest.schema,
-        )?);
+        parts.extend(upsert::upsert(table, conflict, (&columns, given), nest)?);
         return Ok((parts, returning));
     }
     let labelling = columns.iter().any(|column| matches!(column, Written::Id));
