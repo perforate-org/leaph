@@ -9,6 +9,7 @@ use leaph_gql::json::{JsonFunction, JsonResult};
 use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction, PostgresResult};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_temporal_vt;
+use leaph_gql_planner::plan::TextMatch;
 
 use super::Kind;
 use super::expr::{Scope, entry};
@@ -569,6 +570,7 @@ pub(super) fn type_given(name: &str) -> Option<ValueType> {
             ExprKind::Cast { target, .. } => Some(target),
             _ => None,
         },
+        Called::Scalar(Scalar::Fit) => given(PostgresResult::Float),
         Called::Scalar(Scalar::Json(function)) | Called::Several(Several::Json(function)) => {
             result(function)
         }
@@ -668,6 +670,9 @@ enum Scalar {
     Unary(fn(Box<Expr>) -> ExprKind),
     /// `log(number)` to the base 10, or `log(base, number)`
     Log,
+    /// How well the text of a column goes with some words, `text_score(column, words)`, which a
+    /// host has an index for.
+    Fit,
     /// A function of two numbers.
     Binary(fn(Box<Expr>, Box<Expr>) -> ExprKind),
     /// A function of JSON documents.
@@ -759,6 +764,7 @@ impl Called {
                 let pi = Value::Float64(std::f64::consts::PI);
                 said(ExprKind::Literal(pi), float())
             })),
+            name if name == TextMatch::Terms.function_name() => Self::Scalar(Scalar::Fit),
             "mod" => Self::Scalar(Scalar::Binary(ExprKind::Mod)),
             "power" | "pow" => Self::Scalar(Scalar::Binary(ExprKind::Power)),
             "jsonb_agg" | "json_agg" => Self::Gathering(Gathering::Json),
@@ -824,6 +830,9 @@ impl Scalar {
             Self::Coalesce if !values.is_empty() => Some(ExprKind::Coalesce(values)),
             Self::Said(say) => values.is_empty().then(say),
             Self::Coalesce => None,
+            Self::Fit => {
+                (values.len() == 2).then(|| call(TextMatch::Terms.function_name(), values))
+            }
             Self::Json(function) => Some(json(function, values)),
             Self::Postgres(PostgresFunction::Age) if values.len() == 1 => {
                 // How long ago it was when the day began.
