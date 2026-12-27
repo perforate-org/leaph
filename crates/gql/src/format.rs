@@ -3444,13 +3444,13 @@ impl Formatter<'_> {
                         None => self.kw("TRAVERSE"),
                     },
                     GrantPrivilege::Read { .. } => self.kw("READ"),
-                    GrantPrivilege::Create => self.kw("CREATE"),
-                    GrantPrivilege::Update => self.kw("UPDATE"),
+                    GrantPrivilege::Create { .. } => self.kw("CREATE"),
+                    GrantPrivilege::Update { .. } => self.kw("UPDATE"),
                     GrantPrivilege::Delete => self.kw("DELETE"),
                 };
-                // The property list of `READ` follows the label it is of.
-                let properties_text = match privilege {
-                    GrantPrivilege::Read { properties } if !properties.is_empty() => {
+                // The property list of a privilege follows the label it is of.
+                let properties_text = match privilege.properties() {
+                    Some(properties) if !properties.is_empty() => {
                         let properties: Vec<_> =
                             properties.iter().map(|name| self.ident(name)).collect();
                         format!(" {{{}}}", properties.join(", "))
@@ -3531,15 +3531,40 @@ impl Formatter<'_> {
     }
 
     /// Renders a conditional selector in canonical form ([ADR 0075]): the vertex form
-    /// as `FOR (v:Label)`, the edge form undirected as `FOR ()-[e:Label]-()`.
+    /// as `FOR (v:Label)`, the edge form undirected as `FOR ()-[e:Label]-()` unless it names
+    /// an end: then as `FOR (a:From)-[e:Label]->(b:To)`.
     #[cfg(feature = "gleaph")]
     fn authorization_condition_selector(&self, selector: &GrantConditionSelector) -> String {
         match selector {
             GrantConditionSelector::Vertex { variable, label } => {
                 format!("{} ({}:{})", self.kw("FOR"), variable, label)
             }
-            GrantConditionSelector::Edge { variable, label } => {
+            GrantConditionSelector::Edge {
+                variable,
+                label,
+                ends: None,
+            } => {
                 format!("{} ()-[{}:{}]-()", self.kw("FOR"), variable, label)
+            }
+            GrantConditionSelector::Edge {
+                variable,
+                label,
+                ends: Some(ends),
+            } => {
+                let end = |end: &Option<GrantEdgeEnd>| match end {
+                    Some(GrantEdgeEnd {
+                        variable, label, ..
+                    }) => format!("({variable}:{label})"),
+                    None => "()".to_owned(),
+                };
+                format!(
+                    "{} {}-[{}:{}]->{}",
+                    self.kw("FOR"),
+                    end(&ends.source),
+                    variable,
+                    label,
+                    end(&ends.destination)
+                )
             }
         }
     }
@@ -3553,19 +3578,28 @@ impl Formatter<'_> {
         selector: &GrantConditionSelector,
         chain: Option<&GrantChain>,
     ) -> Result<String, FormatError> {
-        let variable = selector.variable().to_owned();
+        let own = predicate.conjuncts.iter();
+        let mut all: Vec<_> = own.map(|own| (selector.variable(), own)).collect();
+        if let GrantConditionSelector::Edge {
+            ends: Some(ends), ..
+        } = selector
+        {
+            for end in ends.named() {
+                all.extend(end.conjuncts.iter().map(|of| (end.variable.as_str(), of)));
+            }
+        }
         let mut out = self.kw("WHERE");
-        for (index, conjunct) in predicate.conjuncts.iter().enumerate() {
+        for (index, (variable, conjunct)) in all.iter().enumerate() {
             if index > 0 {
                 push_fmt(&mut out, format_args!(" {}", self.kw("AND")));
             }
             push_fmt(
                 &mut out,
-                format_args!(" {}", self.comparison_text(conjunct, &variable)?),
+                format_args!(" {}", self.comparison_text(conjunct, variable)?),
             );
         }
         if let Some(chain) = chain {
-            if !predicate.conjuncts.is_empty() {
+            if !all.is_empty() {
                 push_fmt(&mut out, format_args!(" {}", self.kw("AND")));
             }
             push_fmt(&mut out, format_args!(" {} {{ ", self.kw("EXISTS")));

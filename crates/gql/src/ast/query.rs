@@ -1076,8 +1076,14 @@ pub enum GrantPrivilege {
     Read {
         properties: Vec<String>,
     },
-    Create,
-    Update,
+    /// `CREATE`, optionally of nothing that has other properties than these.
+    Create {
+        properties: Vec<String>,
+    },
+    /// `UPDATE`, optionally of these properties alone.
+    Update {
+        properties: Vec<String>,
+    },
     Delete,
 }
 /// Directional modifier accessor.
@@ -1089,6 +1095,32 @@ impl GrantPrivilege {
         match self {
             GrantPrivilege::Traverse { direction } => *direction,
             _ => None,
+        }
+    }
+
+    /// The properties that the privilege is narrowed to, where it can be: none stands for all
+    /// of them.
+    #[must_use]
+    pub fn properties(&self) -> Option<&[String]> {
+        match self {
+            GrantPrivilege::Read { properties }
+            | GrantPrivilege::Create { properties }
+            | GrantPrivilege::Update { properties } => Some(properties),
+            GrantPrivilege::Match | GrantPrivilege::Traverse { .. } | GrantPrivilege::Delete => {
+                None
+            }
+        }
+    }
+
+    /// As [`Self::properties`], to narrow it.
+    pub(crate) fn properties_mut(&mut self) -> Option<&mut Vec<String>> {
+        match self {
+            GrantPrivilege::Read { properties }
+            | GrantPrivilege::Create { properties }
+            | GrantPrivilege::Update { properties } => Some(properties),
+            GrantPrivilege::Match | GrantPrivilege::Traverse { .. } | GrantPrivilege::Delete => {
+                None
+            }
         }
     }
 }
@@ -1221,7 +1253,7 @@ pub struct GrantCondition {
 /// bound variable and one label; the edge form is recognized syntactically but its
 /// lowering is a later phase (edge-property-scoped predicates are out of scope).
 #[cfg(feature = "gleaph")]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "ast-rkyv-no-span",
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
@@ -1229,8 +1261,51 @@ pub struct GrantCondition {
 pub enum GrantConditionSelector {
     /// `FOR (v:Label) WHERE …`
     Vertex { variable: String, label: String },
-    /// `FOR ()-[e:Label]->() WHERE …` (any direction spelling; canonicalized undirected)
-    Edge { variable: String, label: String },
+    /// `FOR ()-[e:Label]->() WHERE …` (any direction spelling; canonicalized undirected), or
+    /// `FOR (a:From)-[e:Label]->(b:To) WHERE …`, which says something of its ends too.
+    Edge {
+        variable: String,
+        label: String,
+        /// What is said of them; `None` when both are `()`.
+        ends: Option<Box<GrantEdgeEnds>>,
+    },
+}
+
+/// The ends of an edge that a conditional selector is of, at least one of which it names.
+/// `<-` is read as `->` the other way round.
+#[cfg(feature = "gleaph")]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub struct GrantEdgeEnds {
+    /// The one that the edge leaves; `None` for `()`.
+    pub source: Option<GrantEdgeEnd>,
+    /// The one that it leads to, likewise.
+    pub destination: Option<GrantEdgeEnd>,
+}
+
+#[cfg(feature = "gleaph")]
+impl GrantEdgeEnds {
+    /// Those that are named, the source first.
+    pub fn named(&self) -> impl Iterator<Item = &GrantEdgeEnd> {
+        self.source.iter().chain(&self.destination)
+    }
+}
+
+/// `(v:Label)` at an end of an edge, and the comparisons of the `WHERE` clause that are of it.
+/// The label is part of the condition, also without any.
+#[cfg(feature = "gleaph")]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub struct GrantEdgeEnd {
+    pub variable: String,
+    pub label: String,
+    pub conjuncts: Vec<GrantComparison>,
 }
 
 #[cfg(feature = "gleaph")]
@@ -1261,8 +1336,8 @@ impl GrantConditionSelector {
 }
 
 /// AND-normalized predicate body of a conditional selector ([ADR 0075]:
-/// `Comparison (AND Comparison)*`). An empty conjunction cannot be constructed —
-/// the parser requires at least one comparison after `WHERE`.
+/// `Comparison (AND Comparison)*`). It is empty only where the `WHERE` clause speaks of
+/// nothing but an `EXISTS` chain or the ends of an edge.
 #[cfg(feature = "gleaph")]
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
