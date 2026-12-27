@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 
 use leaph_decimal::Decimal;
 use leaph_gql::Value;
+use leaph_gql::value::json::Node;
 
 use super::INVALID;
 use crate::json::integer;
@@ -32,6 +33,28 @@ pub(super) fn whole(number: &Value, cut: Cut) -> Result<Value, ExprEvaluationErr
         Cut::Rounded => number.round_ties_even(),
         Cut::Dropped => number.trunc(),
     }))
+}
+
+/// `value` as it is before it becomes an integer: [`whole`], also of what is in a list or a
+/// document, if it is a number that has a fraction, and as it was if not.
+pub(super) fn nearest(value: &Value) -> Result<Value, ExprEvaluationError> {
+    match value {
+        Value::Decimal(_) | Value::Float32(_) | Value::Float64(_) => whole(value, Cut::Rounded),
+        Value::List(all) => all
+            .iter()
+            .map(nearest)
+            .collect::<Result<_, _>>()
+            .map(Value::List),
+        Value::Json(document) => {
+            let number = matches!(document.root().node(), Node::Number(_));
+            let number = number.then(|| document.to_string().parse().ok()).flatten();
+            number.map_or_else(
+                || Ok(value.clone()),
+                |number| whole(&Value::Decimal(number), Cut::Rounded),
+            )
+        }
+        value => Ok(value.clone()),
+    }
 }
 
 /// How many digits after the point say all of `number`.
@@ -201,6 +224,29 @@ mod tests {
         }
         let refused = of(sign, Value::Bool(true));
         assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
+    }
+
+    #[test]
+    fn what_becomes_an_integer_is_the_nearest() {
+        let of = |value| eval_postgres_function(PostgresFunction::Nearest, &[value]);
+        let document = |spelt: &str| Value::Json(spelt.parse().expect("a document"));
+        for (value, nearest) in [
+            (exact("2.5"), exact("3")),
+            (Value::Float64(2.5), Value::Float64(2.0)),
+            (Value::Float32(1.5), Value::Float64(2.0)),
+            (Value::Int64(5), Value::Int64(5)),
+            (Value::Text("1.5".to_owned()), Value::Text("1.5".to_owned())),
+            (Value::Null, Value::Null),
+            (
+                Value::List(vec![exact("1.5"), Value::Null]),
+                Value::List(vec![exact("2"), Value::Null]),
+            ),
+            (document("2.5"), exact("3")),
+            (document("\"2.5\""), document("\"2.5\"")),
+        ] {
+            let shown = format!("{value:?}");
+            assert_eq!(of(value), Ok(nearest), "{shown}");
+        }
     }
 
     #[test]

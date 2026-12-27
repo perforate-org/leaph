@@ -13,7 +13,7 @@ use leaph_gql::{Value, spelling};
 use super::zone::Zone;
 use super::{INVALID, eval_postgres_function, template};
 use crate::cast::eval_cast_expr;
-use crate::json::eval_json_function;
+use crate::json::{eval_asked, eval_json_function};
 use crate::scalar::{ExprEvaluationError, eval_binary_expr};
 use crate::temporal::Moment;
 
@@ -178,7 +178,11 @@ impl SessionZone {
         arguments: Vec<Value>,
     ) -> Result<Value, ExprEvaluationError> {
         let told = arguments.into_iter().map(|value| self.told(value));
-        eval_json_function(function, told.collect::<Result<_, _>>()?)
+        let told = told.collect::<Result<_, _>>()?;
+        if matches!(function, JsonFunction::Value | JsonFunction::Query) {
+            return eval_asked(function, told, &|value, target| self.cast(value, target));
+        }
+        eval_json_function(function, told)
     }
 
     /// What `function` makes of `arguments`.

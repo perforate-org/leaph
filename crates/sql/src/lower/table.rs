@@ -4,11 +4,11 @@ use std::ops::Range;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    CmpOp, EdgePattern, Expr, ExprKind, GraphPattern, GraphTable, InsertEdgePattern, InsertElement,
-    InsertNodePattern, InsertPathPattern, InsertStatement, IsOrColon, LetBinding, LetStatement,
-    MatchStatement, NodePattern, ObjectName, PathFactor, PathPattern, PathPatternExpr, PathPrimary,
-    PathTerm, PropertySetting, SearchStatement, SetItem, SetStatement, SimpleQueryStatement,
-    ValueType, WhenClause,
+    BinaryOp, CmpOp, EdgePattern, Expr, ExprKind, GraphPattern, GraphTable, InsertEdgePattern,
+    InsertElement, InsertNodePattern, InsertPathPattern, InsertStatement, IsOrColon, LetBinding,
+    LetStatement, MatchStatement, NodePattern, ObjectName, PathFactor, PathPattern,
+    PathPatternExpr, PathPrimary, PathTerm, PropertySetting, SearchStatement, SetItem,
+    SetStatement, SimpleQueryStatement, ValueType, WhenClause,
 };
 #[cfg(feature = "cypher")]
 use leaph_gql::ast::{InsertConflict, MergeBy, MergeStatement};
@@ -21,7 +21,7 @@ use leaph_gql_planner::collect_expr_variables;
 use super::derived::Bound;
 use super::expr::{entry, is_moment, nullable};
 use super::returning::{self, Added, Rows};
-use super::shown::{Look, Shown};
+use super::shown::{Look, Shown, is_of_integers, nearest};
 use super::system;
 use crate::catalog::{OWN_SCHEMA, SystemTable};
 use crate::error::{Construct, Location, SqlError};
@@ -1649,13 +1649,21 @@ impl Table {
 
     /// `value` as it is written to the property `column`: a quoted literal is what PostgreSQL
     /// reads in it for a column of that type, a date is a moment by the clocks of the session, and
-    /// a moment is the date and the time that they show.
+    /// a moment is the date and the time that they show. A number is the nearest one that the
+    /// column has.
     pub(crate) fn stored(&self, column: &str, value: Expr) -> Expr {
         let Some(declared) = self.type_of_property(column) else {
             return value;
         };
         let value = literal::said(value, declared);
         let declared = nullable(declared);
+        if is_of_integers(&declared) {
+            return if self.may_have_fraction(&value) {
+                nearest(value)
+            } else {
+                value
+            };
+        }
         let held = entry(&declared).unwrap_or_else(|| declared.clone());
         #[expect(
             clippy::wildcard_enum_match_arm,
@@ -1677,6 +1685,31 @@ impl Table {
             expr: Box::new(value),
             target: declared,
         })
+    }
+
+    /// Whether `value`, which is made for a row of this table, may be a number that is not an
+    /// integer.
+    fn may_have_fraction(&self, value: &Expr) -> bool {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "what is made of anything else may be a number of any type"
+        )]
+        match &value.kind {
+            ExprKind::Literal(Value::Decimal(_)) => true,
+            ExprKind::Literal(_) | ExprKind::Parameter(_) => false,
+            ExprKind::Cast { target, .. } => !is_of_integers(target),
+            ExprKind::BinaryOp {
+                left,
+                op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
+                right,
+            } => self.may_have_fraction(left) || self.may_have_fraction(right),
+            ExprKind::PropertyAccess { expr, property } => {
+                let is_own = matches!(&expr.kind, ExprKind::Variable(of) if *of == self.variable);
+                let declared = is_own.then(|| self.type_of_property(property)).flatten();
+                !declared.is_some_and(is_of_integers)
+            }
+            _ => true,
+        }
     }
 
     /// What the property `column` is where a row says nothing of it.

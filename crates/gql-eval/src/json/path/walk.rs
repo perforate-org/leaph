@@ -102,18 +102,32 @@ impl<'d> Walk<'d> {
 
     /// All that the path finds; under [`Faults::Silent`], all up to where it does not fit.
     pub(in crate::json) fn all(&self, faults: Faults) -> Result<Vec<Json>, ExprEvaluationError> {
+        match self.walked() {
+            (found, Ok(()) | Err(Stop::Enough)) => Ok(found),
+            (found, Err(Stop::Fault)) if faults == Faults::Silent => Ok(found),
+            (_, Err(Stop::Fault)) => Err(INVALID),
+            (_, Err(Stop::Broken(error))) => Err(error),
+        }
+    }
+
+    /// All that the path finds, if it fits.
+    pub(in crate::json) fn whole(&self) -> Result<Option<Vec<Json>>, ExprEvaluationError> {
+        match self.walked() {
+            (found, Ok(()) | Err(Stop::Enough)) => Ok(Some(found)),
+            (_, Err(Stop::Fault)) => Ok(None),
+            (_, Err(Stop::Broken(error))) => Err(error),
+        }
+    }
+
+    /// What the path finds, and whether it comes to its end.
+    fn walked(&self) -> (Vec<Json>, Result<(), Stop>) {
         let mut sink = Sink::All(Vec::new());
         let walked = self.chain(&self.path.chain, self.scope(), &mut sink);
         let found = match sink {
             Sink::All(found) => found,
             Sink::First => Vec::new(),
         };
-        match walked {
-            Ok(()) | Err(Stop::Enough) => Ok(found),
-            Err(Stop::Fault) if faults == Faults::Silent => Ok(found),
-            Err(Stop::Fault) => Err(INVALID),
-            Err(Stop::Broken(error)) => Err(error),
-        }
+        (found, walked)
     }
 
     /// Whether the path finds anything, if it fits.

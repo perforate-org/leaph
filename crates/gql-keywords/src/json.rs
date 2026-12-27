@@ -103,6 +103,18 @@ pub enum JsonFunction {
     /// `jsonb_path_query_first(document, path [, variables [, whether to pass over faults]])`: the
     /// first of it.
     PathFirst,
+    /// `JSON_EXISTS(document, path …)`, of the object of what `PASSING` names and a list of what
+    /// it is where the path does not fit the document. An empty list makes that an error.
+    Found,
+    /// `JSON_VALUE(document, path …)`: the scalar that a path finds, as a value of a type. Of the
+    /// object of what `PASSING` names, the type as GQL spells it, a list of what it is where the
+    /// path finds nothing and one of what it is where there is no such value, as in
+    /// [`Self::Found`].
+    Value,
+    /// `JSON_QUERY(document, path …)`: the document that a path finds, as a value of a type. Of
+    /// what [`Self::Value`] is and two texts: whether what is found is put in an array
+    /// (`always`, `several` or `never`) and whether a string keeps its quotes (`keep` or `omit`).
+    Query,
 }
 
 /// Each function with its names, the first of which it is called by. `json` is a synonym of
@@ -206,6 +218,9 @@ const NAMES: &[(JsonFunction, &[&str])] = &[
     (JsonFunction::PathQuery, &["jsonb_path_query"]),
     (JsonFunction::PathArray, &["jsonb_path_query_array"]),
     (JsonFunction::PathFirst, &["jsonb_path_query_first"]),
+    (JsonFunction::Found, &["json_exists"]),
+    (JsonFunction::Value, &["json_value"]),
+    (JsonFunction::Query, &["json_query"]),
 ];
 
 /// What a [`JsonFunction`] gives, but for NULL.
@@ -235,6 +250,8 @@ pub enum JsonResult {
     Records,
     /// A text, or a list of what is one of these.
     Entries,
+    /// A value of the type that an argument spells.
+    Stated,
 }
 
 impl JsonFunction {
@@ -272,7 +289,8 @@ impl JsonFunction {
             | Self::PathExists
             | Self::PathFinds
             | Self::PathMatch
-            | Self::PathSays => JsonResult::Truth,
+            | Self::PathSays
+            | Self::Found => JsonResult::Truth,
             Self::ArrayLength => JsonResult::Count,
             Self::Get
             | Self::Extract
@@ -299,6 +317,7 @@ impl JsonFunction {
             Self::FieldTexts => JsonResult::FieldTexts,
             Self::Record | Self::Records => JsonResult::Records,
             Self::FieldEntries => JsonResult::Entries,
+            Self::Value | Self::Query => JsonResult::Stated,
         }
     }
 }

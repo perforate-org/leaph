@@ -873,7 +873,7 @@ fn json_result(result: JsonResult) -> Type {
         JsonResult::Texts => Type::TypedList(Box::new(text())),
         JsonResult::Fields => fields(document()),
         JsonResult::FieldTexts => fields(text()),
-        JsonResult::Entries => Type::Unknown,
+        JsonResult::Entries | JsonResult::Stated => Type::Unknown,
     }
 }
 
