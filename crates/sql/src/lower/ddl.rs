@@ -17,9 +17,9 @@ use crate::error::{Construct, Location, SqlError};
 use crate::literal;
 use crate::schema::{
     AddColumn, AlterColumn, AlterSequence, AlterTable, Check, Column, ColumnChange, ColumnDefault,
-    Connection, Constraint, CreateIndex, CreateSequence, DropColumn, DropTable, EdgeShape,
-    Generated, Giving, IndexColumn, Nullability, Options, Owner, Reference, Rule, SchemaChange,
-    SequenceChange, Shape, Steps, Table, TableChange,
+    Comment, Commented, Connection, Constraint, CreateIndex, CreateSequence, DropColumn, DropTable,
+    EdgeShape, Generated, Giving, IndexColumn, Nullability, Options, Owner, Reference, Rule,
+    SchemaChange, SequenceChange, Shape, Steps, Table, TableChange,
 };
 use crate::syntax::ast as sql;
 
@@ -477,6 +477,29 @@ pub(crate) fn alter_sequence(
         missing: alter.missing,
         changes: changes.collect::<Result<_, SqlError>>()?,
     }))
+}
+
+/// The schema change `COMMENT ON` makes.
+pub(crate) fn comment(
+    comment: &sql::Comment,
+    schema: &dyn PropertySchema,
+) -> Result<SchemaChange, SqlError> {
+    let on = match &comment.on {
+        sql::Commented::Table(table) => Commented::Table(label(table, schema)?),
+        sql::Commented::Column(table, column) => {
+            let table = label(table, schema)?;
+            let column = declared(column, &table, schema)?;
+            Commented::Column { table, column }
+        }
+        sql::Commented::Constraint { table, name } => Commented::Constraint {
+            table: label(table, schema)?,
+            name: name.folded.clone(),
+        },
+        sql::Commented::Index(name) => Commented::Index(name.folded.clone()),
+        sql::Commented::Sequence(name) => Commented::Sequence(name.folded.clone()),
+    };
+    let text = comment.text.clone().filter(|text| !text.is_empty());
+    Ok(SchemaChange::Comment(Comment { on, text }))
 }
 
 /// The column that a sequence is said to belong to, if it is.

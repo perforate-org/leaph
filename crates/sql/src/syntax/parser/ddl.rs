@@ -4,9 +4,9 @@
 use leaph_gql::ast::{NullOrder, ValueType};
 
 use super::super::ast::{
-    AlterAction, AlterTable, CheckDef, ColumnAction, ColumnDef, ConstraintDef, CreateIndex,
-    CreateTable, DefaultDef, DropTable, ExprKind, Name, Numbered, ReferenceDef, RuleDef, Statement,
-    TableShape, Type,
+    AlterAction, AlterTable, CheckDef, ColumnAction, ColumnDef, Comment, Commented, ConstraintDef,
+    CreateIndex, CreateTable, DefaultDef, DropTable, ExprKind, Name, Numbered, ReferenceDef,
+    RuleDef, Statement, TableShape, Type,
 };
 use super::super::lexer::{Kind, Symbol};
 use super::{Level, Parser};
@@ -107,6 +107,53 @@ impl Parser<'_> {
         } else {
             Err(refused)
         }
+    }
+
+    /// The name of a column of a table: `[public.]table.column`.
+    pub(super) fn own_column(&mut self) -> Result<(Name, Name), SqlError> {
+        // The last is the column, so that a schema is there where there are three.
+        let has_schema = matches!(self.kind(3), Kind::Symbol(Symbol::Dot));
+        let table = if has_schema {
+            self.own_name()?
+        } else {
+            self.catalog_name()?
+        };
+        self.expect_symbol(Symbol::Dot, ".")?;
+        Ok((table, self.catalog_name()?))
+    }
+
+    /// `ON {TABLE | INDEX | SEQUENCE} name IS …`, `ON COLUMN table.column IS …` or `ON CONSTRAINT
+    /// name ON table IS …`, after `COMMENT`.
+    pub(super) fn comment(&mut self) -> Result<Comment, SqlError> {
+        self.expect("on")?;
+        let refused = self.unsupported(Construct::Statement);
+        let on = if self.eat("table") {
+            Commented::Table(self.own_name()?)
+        } else if self.eat("column") {
+            let (table, column) = self.own_column()?;
+            Commented::Column(table, column)
+        } else if self.eat("constraint") {
+            let name = self.catalog_name()?;
+            self.expect("on")?;
+            let table = self.own_name()?;
+            Commented::Constraint { table, name }
+        } else if self.eat("index") {
+            Commented::Index(self.own_name()?)
+        } else if self.eat("sequence") {
+            Commented::Sequence(self.own_name()?)
+        } else {
+            return Err(refused);
+        };
+        self.expect("is")?;
+        let text = if self.eat("null") {
+            None
+        } else if let Kind::Text(text) = self.kind(0).clone() {
+            self.bump();
+            Some(text)
+        } else {
+            return Err(self.error("a text or NULL"));
+        };
+        Ok(Comment { on, text })
     }
 
     /// `( name, … )`.

@@ -127,7 +127,8 @@ pub(crate) fn statement(
         | sql::Statement::DropIndex(_)
         | sql::Statement::CreateSequence(_)
         | sql::Statement::AlterSequence(_)
-        | sql::Statement::DropSequence(_) => return Err(SqlError::SchemaStatement),
+        | sql::Statement::DropSequence(_)
+        | sql::Statement::Comment(_) => return Err(SqlError::SchemaStatement),
         sql::Statement::Grant(_) => return Err(SqlError::GrantStatement),
     };
     query.left.parts.splice(..0, before);
@@ -165,6 +166,7 @@ fn schema_change(
         sql::Statement::CreateSequence(create) => ddl::create_sequence(create, schema).map(Some),
         sql::Statement::AlterSequence(alter) => ddl::alter_sequence(alter, schema).map(Some),
         sql::Statement::DropSequence(drop) => Ok(Some(SchemaChange::DropSequence(drop.clone()))),
+        sql::Statement::Comment(comment) => ddl::comment(comment, schema).map(Some),
         sql::Statement::Query(_) | sql::Statement::Change(_) | sql::Statement::Grant(_) => Ok(None),
     }
 }

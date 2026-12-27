@@ -12,6 +12,7 @@
 //! beside them.
 
 mod alter;
+mod comment;
 mod constraint;
 mod index;
 mod sequence;
@@ -28,6 +29,7 @@ pub use self::alter::{
     AddColumn, AlterColumn, AlterTable, ColumnChange, Dependents, DropColumn, DropConstraint,
     DropTable, Giving, TableChange,
 };
+pub use self::comment::{Comment, Commented};
 pub use self::constraint::{Action, Check, Checked, Constraint, Reference, Rule};
 pub use self::index::{CreateIndex, Direction, DropIndex, IndexColumn, Method};
 pub(crate) use self::sequence::Options;
@@ -56,6 +58,8 @@ pub enum SchemaChange {
     AlterSequence(AlterSequence),
     /// `DROP SEQUENCE`: count no more.
     DropSequence(DropSequence),
+    /// `COMMENT ON`: say something of what is declared.
+    Comment(Comment),
 }
 
 impl SchemaChange {
@@ -100,12 +104,13 @@ impl SchemaChange {
                 None if drop.missing == OnMissing::Ignore => Ok(Vec::new()),
                 None => Err(SqlError::UnknownTable(drop.table.clone())),
             },
-            // A graph type says nothing of indexes and of sequences.
+            // A graph type says nothing of indexes, of sequences and of comments.
             Self::CreateIndex(_)
             | Self::DropIndex(_)
             | Self::CreateSequence(_)
             | Self::AlterSequence(_)
-            | Self::DropSequence(_) => Ok(Vec::new()),
+            | Self::DropSequence(_)
+            | Self::Comment(_) => Ok(Vec::new()),
         }
     }
 }

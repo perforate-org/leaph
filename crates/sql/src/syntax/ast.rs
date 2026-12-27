@@ -65,8 +65,39 @@ pub(crate) enum Statement {
     AlterSequence(AlterSequence),
     /// `DROP SEQUENCE …`
     DropSequence(crate::schema::DropSequence),
+    /// `COMMENT ON …`
+    Comment(Comment),
     /// `GRANT …` or `REVOKE …`
     Grant(Grant),
+}
+
+/// `COMMENT ON … IS {'text' | NULL}`.
+#[derive(Debug)]
+pub(crate) struct Comment {
+    /// What it is said of.
+    pub(crate) on: Commented,
+    /// What is said, or that nothing is.
+    pub(crate) text: Option<String>,
+}
+
+/// What something is said of.
+#[derive(Debug)]
+pub(crate) enum Commented {
+    /// `TABLE name`
+    Table(Name),
+    /// `COLUMN table.column`
+    Column(Name, Name),
+    /// `CONSTRAINT name ON table`
+    Constraint {
+        /// The table.
+        table: Name,
+        /// Its constraint.
+        name: Name,
+    },
+    /// `INDEX name`
+    Index(Name),
+    /// `SEQUENCE name`
+    Sequence(Name),
 }
 
 /// `CREATE [EDGE] TABLE [IF NOT EXISTS] name ( … ) [ON DELETE …] [STRICT]`.

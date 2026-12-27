@@ -90,7 +90,8 @@
 //! by the first of those beside it. `SET` gives a column a value or its `DEFAULT`, or several
 //! columns a row, `(a, b) = (SELECT …)`; its values, those of `VALUES` and the `WHERE` of a change
 //! may ask subqueries.
-//! `CREATE TABLE`, `CREATE EDGE TABLE`, `ALTER TABLE … ADD | DROP COLUMN` and `DROP TABLE` lower
+//! `CREATE TABLE`, `CREATE EDGE TABLE`, `ALTER TABLE … ADD | DROP COLUMN`, `DROP TABLE`, the
+//! like for indexes and sequences and `COMMENT ON` those lower
 //! to a [`schema::SchemaChange`] for the host to apply (see [`lower`]), and `GRANT` and `REVOKE`
 //! of `SELECT`, `INSERT`, `UPDATE` and `DELETE` on tables, or on those of their rows that a
 //! `WHERE` tells, to a [`granting::Granting`].
@@ -263,6 +264,8 @@ pub enum Verb {
     AlterSequence,
     /// `DROP SEQUENCE`
     DropSequence,
+    /// `COMMENT ON`
+    Comment,
     /// `GRANT`
     Grant,
     /// `REVOKE`
@@ -284,6 +287,7 @@ impl fmt::Display for Verb {
             Self::CreateSequence => "CREATE SEQUENCE",
             Self::AlterSequence => "ALTER SEQUENCE",
             Self::DropSequence => "DROP SEQUENCE",
+            Self::Comment => "COMMENT",
             Self::Grant => "GRANT",
             Self::Revoke => "REVOKE",
         })
@@ -355,6 +359,7 @@ impl Parsed {
             syntax::ast::Statement::CreateSequence(_) => Verb::CreateSequence,
             syntax::ast::Statement::AlterSequence(_) => Verb::AlterSequence,
             syntax::ast::Statement::DropSequence(_) => Verb::DropSequence,
+            syntax::ast::Statement::Comment(_) => Verb::Comment,
             syntax::ast::Statement::Grant(grant) => match grant.action {
                 granting::Action::Grant => Verb::Grant,
                 granting::Action::Revoke => Verb::Revoke,
@@ -398,7 +403,8 @@ impl Parsed {
             | Verb::DropIndex
             | Verb::CreateSequence
             | Verb::AlterSequence
-            | Verb::DropSequence => Effect::Defines,
+            | Verb::DropSequence
+            | Verb::Comment => Effect::Defines,
             Verb::Grant | Verb::Revoke => Effect::Grants,
         }
     }
@@ -417,6 +423,7 @@ impl Parsed {
             | syntax::ast::Statement::CreateSequence(_)
             | syntax::ast::Statement::AlterSequence(_)
             | syntax::ast::Statement::DropSequence(_)
+            | syntax::ast::Statement::Comment(_)
             | syntax::ast::Statement::Grant(_) => false,
         }
     }

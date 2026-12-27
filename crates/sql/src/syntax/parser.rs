@@ -599,6 +599,8 @@ impl Parser<'_> {
             self.alters()
         } else if self.is_word(0, "drop") {
             self.drops()
+        } else if self.eat("comment") {
+            Ok(Statement::Comment(self.comment()?))
         } else if self.is_word(0, "grant") {
             Ok(Statement::Grant(self.grant()?))
         } else if self.is_word(0, "revoke") {
@@ -1768,7 +1770,6 @@ const STATEMENTS: &[&str] = &[
     "checkpoint",
     "close",
     "cluster",
-    "comment",
     "commit",
     "copy",
     "deallocate",
