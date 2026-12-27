@@ -761,6 +761,7 @@ fn build_plan_core(
     options: PlanBuildOptions<'_>,
     seeded: &SeededBindings,
 ) -> Result<PhysicalPlan, PlannerError> {
+    let query = &*sift::sifted(query);
     let stats = options.stats;
     // Phase 1: Semantic analysis.
     let semantic = semantic::analyze(query);
@@ -1250,6 +1251,7 @@ mod dml;
 mod join;
 mod match_plan;
 mod optimize;
+mod sift;
 
 use dml::plan_insert;
 use join::{detect_independent_match_groups, join_prefix_len, plan_bushy_join};
