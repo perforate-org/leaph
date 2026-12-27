@@ -134,8 +134,33 @@ pub struct ProcedureSignature {
 /// What every host knows: the values that are drawn for each row.
 impl From<Drawn> for ProcedureSignature {
     fn from(drawn: Drawn) -> Self {
+        // The name of the sequence, or of the table and of its column that it numbers.
+        let sequence = || {
+            let names = ValueType::List {
+                keyword: Keyword::new("LIST"),
+                element_type: Box::new(ValueType::String {
+                    min_length: None,
+                    max_length: None,
+                }),
+                max_length: None,
+            };
+            (String::from("sequence"), names)
+        };
+        let number = || (String::from("number"), drawn.into());
+        let is_given = || {
+            (
+                String::from("is_given"),
+                ValueType::Bool {
+                    keyword: Keyword::new("BOOL"),
+                },
+            )
+        };
         Self {
-            params: Vec::new(),
+            params: match drawn {
+                Drawn::RandomUuid | Drawn::TimelyUuid | Drawn::Random => Vec::new(),
+                Drawn::Next => vec![sequence()],
+                Drawn::Set => vec![sequence(), number(), is_given()],
+            },
             yields: vec![(Drawn::VALUE.to_owned(), drawn.into())],
         }
     }
@@ -148,6 +173,9 @@ impl From<Drawn> for ValueType {
             Drawn::RandomUuid | Drawn::TimelyUuid => Self::Uuid,
             Drawn::Random => Self::Float64 {
                 keyword: Keyword::new("FLOAT64"),
+            },
+            Drawn::Next | Drawn::Set => Self::Int64 {
+                keyword: Keyword::new("INT64"),
             },
         }
     }

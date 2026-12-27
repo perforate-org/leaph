@@ -1,10 +1,11 @@
-//! Statements that change the schema: `CREATE`, `ALTER` and `DROP` of tables and indexes.
+//! Statements that change the schema: `CREATE`, `ALTER` and `DROP`, of tables and indexes and, for
+//! the most part, of [sequences](super::numbering).
 
 use leaph_gql::ast::{NullOrder, ValueType};
 
 use super::super::ast::{
     AlterAction, AlterTable, CheckDef, ColumnAction, ColumnDef, ConstraintDef, CreateIndex,
-    CreateTable, DefaultDef, DropTable, ExprKind, Name, ReferenceDef, RuleDef, Statement,
+    CreateTable, DefaultDef, DropTable, ExprKind, Name, Numbered, ReferenceDef, RuleDef, Statement,
     TableShape, Type,
 };
 use super::super::lexer::{Kind, Symbol};
@@ -12,8 +13,8 @@ use super::{Level, Parser};
 use crate::catalog::OWN_SCHEMA;
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{
-    Action, Checked, Dependents, Direction, DropConstraint, DropIndex, Generated, Method, Mode,
-    Nullability, OnDelete, OnExisting, OnMissing, Storage, Uniqueness,
+    Action, Checked, Dependents, Direction, DropConstraint, DropIndex, Generated, Giving, Method,
+    Mode, Nullability, OnDelete, OnExisting, OnMissing, Options, Storage, Uniqueness,
 };
 
 /// Words after a column's type that end it: what may be said of the column.
@@ -64,6 +65,8 @@ impl Parser<'_> {
         self.expect("create")?;
         if self.is_word(0, "unique") || self.is_word(0, "index") {
             Ok(Statement::CreateIndex(self.create_index()?))
+        } else if self.eat("sequence") {
+            Ok(Statement::CreateSequence(self.create_sequence()?))
         } else if self.is_word(0, "policy") {
             Err(self.unsupported(Construct::Policy))
         } else {
@@ -76,13 +79,25 @@ impl Parser<'_> {
         self.expect("drop")?;
         if self.eat("index") {
             Ok(Statement::DropIndex(self.drop_index()?))
+        } else if self.eat("sequence") {
+            Ok(Statement::DropSequence(self.drop_sequence()?))
         } else {
             Ok(Statement::DropTable(self.drop_table()?))
         }
     }
 
-    /// The name of a table or an index: `[public.]name`.
-    fn own_name(&mut self) -> Result<Name, SqlError> {
+    /// `ALTER …`.
+    pub(super) fn alters(&mut self) -> Result<Statement, SqlError> {
+        self.expect("alter")?;
+        if self.eat("sequence") {
+            Ok(Statement::AlterSequence(self.alter_sequence()?))
+        } else {
+            Ok(Statement::AlterTable(self.alter_table()?))
+        }
+    }
+
+    /// The name of a table, an index or a sequence: `[public.]name`.
+    pub(super) fn own_name(&mut self) -> Result<Name, SqlError> {
         let refused = self.unsupported(Construct::Clause);
         let name = self.catalog_name()?;
         if !self.eat_symbol(Symbol::Dot) {
@@ -103,7 +118,7 @@ impl Parser<'_> {
     }
 
     /// `IF NOT EXISTS` or nothing.
-    fn if_not_exists(&mut self) -> Result<OnExisting, SqlError> {
+    pub(super) fn if_not_exists(&mut self) -> Result<OnExisting, SqlError> {
         if self.eat("if") {
             self.expect("not")?;
             self.expect("exists")?;
@@ -114,7 +129,7 @@ impl Parser<'_> {
     }
 
     /// `IF EXISTS` or nothing.
-    fn if_exists(&mut self) -> Result<OnMissing, SqlError> {
+    pub(super) fn if_exists(&mut self) -> Result<OnMissing, SqlError> {
         if self.eat("if") {
             self.expect("exists")?;
             Ok(OnMissing::Ignore)
@@ -124,7 +139,7 @@ impl Parser<'_> {
     }
 
     /// `CASCADE`, `RESTRICT` or nothing, at the end of what is dropped.
-    fn dependents(&mut self) -> Dependents {
+    pub(super) fn dependents(&mut self) -> Dependents {
         if self.eat("cascade") {
             Dependents::Drop
         } else {
@@ -219,7 +234,7 @@ impl Parser<'_> {
                 Some(_) => Nullability::NotNull,
                 None => Nullability::Nullable,
             },
-            default: generated.map(DefaultDef::Generated),
+            default: generated.map(|by| DefaultDef::Numbered(by, Options::default())),
             storage: Storage::Record,
         };
         loop {
@@ -245,7 +260,9 @@ impl Parser<'_> {
                 if column.default.is_some() {
                     return Err(self.unsupported(Construct::Constraint));
                 }
-                column.default = Some(DefaultDef::Generated(self.identity(&column.value_type)?));
+                let (giving, options) = self.identity()?;
+                let by = Numbered::Identity(giving);
+                column.default = Some(DefaultDef::Numbered(by, options));
                 column.nullability = Nullability::NotNull;
             } else if self.is_any(UNREAD) {
                 return Err(self.unsupported(Construct::Constraint));
@@ -426,75 +443,47 @@ impl Parser<'_> {
         Ok(action)
     }
 
-    /// `GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY [(option …)]` of a column of `value_type`. A
-    /// column computed from others is not supported.
-    fn identity(&mut self, value_type: &ValueType) -> Result<Generated, SqlError> {
-        self.expect("generated")?;
-        let generated = if self.eat("always") {
-            Generated::Always
-        } else {
-            self.expect("by")?;
-            self.expect("default")?;
-            Generated::Identity
-        };
+    /// `GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY [(option …)]`. A column computed from others is
+    /// not supported.
+    fn identity(&mut self) -> Result<(Giving, Options), SqlError> {
+        let giving = self.giving()?;
         self.expect("as")?;
         if self.is_symbol(Symbol::Open) || !self.eat("identity") {
             return Err(self.unsupported(Construct::Constraint));
         }
+        let mut options = Options::default();
         if self.eat_symbol(Symbol::Open) {
             while !self.eat_symbol(Symbol::Close) {
-                self.identity_option(value_type)?;
+                self.identity_option(&mut options)?;
             }
         }
-        Ok(generated)
+        Ok((giving, options))
     }
 
-    /// One option of the sequence of an identity column of `value_type`, as tools write them out:
-    /// what the sequence does anyway, or how it is kept, which is up to the host. Any other is not
-    /// supported.
-    fn identity_option(&mut self, value_type: &ValueType) -> Result<(), SqlError> {
-        let refused = self.unsupported(Construct::Constraint);
+    /// `GENERATED {ALWAYS | BY DEFAULT}`.
+    fn giving(&mut self) -> Result<Giving, SqlError> {
+        self.expect("generated")?;
+        if self.eat("always") {
+            return Ok(Giving::Always);
+        }
+        self.expect("by")?;
+        self.expect("default")?;
+        Ok(Giving::ByDefault)
+    }
+
+    /// One option of the sequence of an identity column. That is called by the names of the table
+    /// and the column, whatever `SEQUENCE NAME` says.
+    fn identity_option(&mut self, options: &mut Options) -> Result<(), SqlError> {
         if self.eat("sequence") {
             self.expect("name")?;
-            let _name = self.catalog_name()?;
-            if self.eat_symbol(Symbol::Dot) {
-                let _name = self.catalog_name()?;
-            }
-            return Ok(());
+            let _name = self.own_name()?;
+        } else if !self.sequence_option(options)? {
+            return Err(self.error("an option of the sequence"));
         }
-        if self.eat("no") {
-            let is_known = self.eat("minvalue") || self.eat("maxvalue") || self.eat("cycle");
-            return is_known.then_some(()).ok_or(refused);
-        }
-        let wanted = if self.eat("cache") {
-            None
-        } else if self.eat("increment") {
-            self.eat("by");
-            Some(1)
-        } else if self.eat("start") {
-            self.eat("with");
-            Some(1)
-        } else if self.eat("minvalue") {
-            Some(1)
-        } else if self.eat("maxvalue") {
-            Some(if matches!(value_type, ValueType::Int16 { .. }) {
-                i16::MAX.into()
-            } else if matches!(value_type, ValueType::Int32 { .. }) {
-                i32::MAX.into()
-            } else {
-                i64::MAX
-            })
-        } else {
-            return Err(refused);
-        };
-        let Kind::Number(number) = self.bump() else {
-            return Err(refused);
-        };
-        let is_so = wanted.is_none_or(|wanted| number.parse() == Ok(wanted));
-        is_so.then_some(()).ok_or(refused)
+        Ok(())
     }
 
-    /// The value after `DEFAULT`: a new UUID, which the host generates, or an expression.
+    /// The value after `DEFAULT`: a new UUID or number, which the host generates, or an expression.
     fn default_value(&mut self) -> Result<DefaultDef, SqlError> {
         let generated = if self.is_word(0, "gen_random_uuid") || self.is_word(0, "uuidv4") {
             Some(Generated::RandomUuid)
@@ -512,12 +501,19 @@ impl Parser<'_> {
             self.bump();
             return Ok(DefaultDef::Generated(generated));
         }
+        if let Some(sequence) = self.default_sequence()? {
+            // It says what it is already.
+            if self.eat_symbol(Symbol::Cast) {
+                let _type = self.postfix_type()?;
+            }
+            return Ok(DefaultDef::Next(sequence));
+        }
         Ok(DefaultDef::Value(self.operation(Level::Other)?))
     }
 
     /// A column's type: every token up to its first constraint or the `,` or `)` after it; a
     /// `serial` type is the integer type of its width, generated from a sequence.
-    fn column_type(&mut self) -> Result<(ValueType, Option<Generated>), SqlError> {
+    fn column_type(&mut self) -> Result<(ValueType, Option<Numbered>), SqlError> {
         let at = self.at();
         self.type_schema();
         let serial = match self.kind(0) {
@@ -539,7 +535,7 @@ impl Parser<'_> {
             self.bump();
             let value_type = leaph_gql::parser::parse_value_type(integer)
                 .map_err(|source| SqlError::Type { at, source })?;
-            return Ok((value_type, Some(Generated::Serial)));
+            return Ok((value_type, Some(Numbered::Serial)));
         }
         let first = self.next;
         let mut depth = 0_usize;
@@ -566,8 +562,7 @@ impl Parser<'_> {
     }
 
     /// `TABLE [ONLY] name action, …`, after `ALTER`.
-    pub(super) fn alter_table(&mut self) -> Result<AlterTable, SqlError> {
-        self.expect("alter")?;
+    fn alter_table(&mut self) -> Result<AlterTable, SqlError> {
         if !self.is_word(0, "table") {
             return Err(self.unsupported(Construct::Statement));
         }
@@ -619,9 +614,19 @@ impl Parser<'_> {
     /// What an `ALTER COLUMN` of `column` declares.
     fn column_action(&mut self, column: &Name) -> Result<ColumnAction, SqlError> {
         let refused = self.unsupported(Construct::Clause);
+        if self.eat("add") {
+            let (giving, options) = self.identity()?;
+            return Ok(ColumnAction::Identity(giving, options));
+        }
+        if self.eat("restart") {
+            return Ok(ColumnAction::Restart(self.restart()?));
+        }
         if self.eat("drop") {
             if self.eat("default") {
                 return Ok(ColumnAction::Default(None));
+            }
+            if self.eat("identity") {
+                return Ok(ColumnAction::NoIdentity(self.if_exists()?));
             }
             if !self.eat("not") {
                 return Err(refused);
@@ -632,6 +637,9 @@ impl Parser<'_> {
         if self.eat("set") {
             if self.eat("default") {
                 return Ok(ColumnAction::Default(Some(self.default_value()?)));
+            }
+            if self.is_word(0, "generated") {
+                return Ok(ColumnAction::Giving(self.giving()?));
             }
             if self.eat("not") {
                 self.expect("null")?;

@@ -1586,6 +1586,65 @@ fn what_nobody_can_tell_before_is_drawn_for_each_row() {
 }
 
 #[test]
+fn a_sequence_is_asked_once_for_each_row() {
+    same(
+        "SELECT nextval('s') AS a, pg_catalog.nextval('public.\"S\"'::regclass) AS b",
+        "CALL nextval(['s']) YIELD value AS __q0 \
+         CALL nextval(['public.\"S\"']) YIELD value AS __q1 RETURN __q0 AS a, __q1 AS b",
+    );
+    // What it is set to may be of the rows, or of a query that comes before.
+    same(
+        "SELECT setval('s', age, false) AS a FROM person",
+        "MATCH (person:person) CALL setval(['s'], person.age, FALSE) YIELD value AS __q0 \
+         RETURN __q0 AS a",
+    );
+    let query = does("SELECT setval('s', (SELECT max(age) FROM person))");
+    let at = |what: &str| {
+        query
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {query}"))
+    };
+    assert!(at("Aggregate") < at("CallProcedure"), "{query}");
+    let whole = "SELECT setval(pg_get_serial_sequence('\"person\"', 'age'), \
+                 coalesce(max(age), 1), max(age) IS NOT NULL) FROM person";
+    let query = does(whole);
+    let at = |what: &str| {
+        query
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {query}"))
+    };
+    assert!(at("Aggregate") < at("CallProcedure"), "{query}");
+    assert!(query.contains("setval"), "{query}");
+    same(
+        "SELECT name FROM person WHERE age = nextval('s')",
+        "MATCH (person:person) CALL nextval(['s']) YIELD value AS __q0 \
+         FILTER person.age = __q0 RETURN person.name AS name",
+    );
+    let asked = leaph_sql::plan("SELECT nextval($1)", &People, None).unwrap();
+    assert!(
+        format!("{asked:?}").contains("ListLiteral([Expr"),
+        "{asked:?}"
+    );
+    for sql in [
+        "SELECT nextval()",
+        "SELECT nextval('s', 2)",
+        "SELECT nextval(DISTINCT 's')",
+        "SELECT nextval(*)",
+        "SELECT setval('s')",
+        "SELECT setval('s', 1, true, 2)",
+        "SELECT nextval('s'::regtype)",
+        "SELECT nextval(pg_get_serial_sequence('person'))",
+        "SELECT age FROM person GROUP BY nextval('s')",
+        "SELECT currval(name) FROM person",
+        "SELECT currval()",
+        "SELECT lastval('s')",
+        "SELECT setval('s', age, true), max(age) FROM person",
+    ] {
+        assert!(leaph_sql::lower(sql, &People).is_err(), "{sql}");
+    }
+}
+
+#[test]
 fn values_ask_for_what_they_are_given() {
     same(
         "SELECT column1 FROM (VALUES (random()), (1)) v",

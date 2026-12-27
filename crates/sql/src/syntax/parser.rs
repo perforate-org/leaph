@@ -11,6 +11,7 @@ mod copying;
 mod ddl;
 mod grant;
 mod grouping;
+mod numbering;
 mod query;
 mod session;
 mod spoken;
@@ -31,11 +32,11 @@ use super::ast::{
     Ordering, Over, Qualifier, Quantity, Registry, Spelling, Statement, Symmetry, Type, Whole,
 };
 use super::lexer::{self, Kind, Symbol, Token};
-use crate::Source;
 use crate::copying::CopyStatement;
 use crate::error::{Construct, Location, SqlError};
 use crate::locks::{self, Lock, LockAct};
 use crate::session::Session;
+use crate::{Effect, Recall, Source};
 
 /// Functions that are called by their name alone, without `( )`.
 const CALLED: &[&str] = &[
@@ -206,6 +207,10 @@ pub(crate) struct Script {
     pub(crate) setters: Vec<Location>,
     /// What it does with locks, and where.
     pub(crate) locks: Vec<(Location, Lock)>,
+    /// What it asks of the numbers that sequences gave to the connection.
+    pub(crate) recalls: Vec<Recall>,
+    /// What the functions that it calls do.
+    pub(crate) effect: Effect,
 }
 
 /// What `sql` holds.
@@ -222,6 +227,8 @@ pub(crate) fn script(sql: &str) -> Result<Script, SqlError> {
                 source: parser.source,
                 setters: parser.setters,
                 locks: parser.locks,
+                recalls: parser.recalls,
+                effect: parser.effect,
             });
         }
         statements.push(parser.whole()?);
@@ -251,6 +258,10 @@ struct Parser<'s> {
     setters: Vec<Location>,
     /// What is done with locks, and where.
     locks: Vec<(Location, Lock)>,
+    /// What is asked of the numbers that sequences gave to the connection.
+    recalls: Vec<Recall>,
+    /// What the functions do that are called: one that asks a sequence for a number writes.
+    effect: Effect,
     /// The queries that `WITH` names, those of the innermost last.
     named: Vec<Common>,
     /// How many of them `RECURSIVE` lets read themselves.
@@ -271,6 +282,8 @@ impl<'s> Parser<'s> {
             source: None,
             setters: Vec::new(),
             locks: Vec::new(),
+            recalls: Vec::new(),
+            effect: Effect::Reads,
             size: Size::default(),
             named: Vec::new(),
             recursions: 0,
@@ -583,7 +596,7 @@ impl Parser<'_> {
         } else if self.is_word(0, "create") {
             self.create()
         } else if self.is_word(0, "alter") {
-            Ok(Statement::AlterTable(self.alter_table()?))
+            self.alters()
         } else if self.is_word(0, "drop") {
             self.drops()
         } else if self.is_word(0, "grant") {
@@ -1582,6 +1595,9 @@ impl Parser<'_> {
     /// The call of `name` with its arguments, whose `(` comes next.
     fn function(&mut self, name: String, at: Location) -> Result<Function, SqlError> {
         self.expect_symbol(Symbol::Open, "(")?;
+        if let Some(numbering) = self.numbering(&name, at)? {
+            return Ok(numbering);
+        }
         if Drawn::named(&name).is_some() {
             self.drawn = self.drawn.saturating_add(1);
         }

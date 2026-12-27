@@ -119,6 +119,7 @@ pub mod granting;
 mod literal;
 mod locks;
 mod lower;
+mod numbering;
 pub mod schema;
 mod session;
 mod sets;
@@ -129,6 +130,7 @@ pub use copying::{
 };
 pub use error::{Construct, Location, Misrecursion, Miswindow, SqlError};
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
+pub use numbering::Recall;
 pub use session::{Access, Session, Setting, split};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -191,6 +193,10 @@ pub struct Parsed {
     sets: Vec<Set>,
     /// The locks that it takes or gives back.
     locks: Vec<Lock>,
+    /// What it asks of the numbers that sequences gave to the connection.
+    recalls: Vec<Recall>,
+    /// What the functions that it calls do.
+    called: Effect,
 }
 
 /// What `set_config` in a statement sets of the connection that it is sent on.
@@ -221,7 +227,7 @@ pub enum SetTo {
 pub enum Effect {
     /// It reads.
     Reads,
-    /// It adds, changes or removes rows.
+    /// It adds, changes or removes rows, or takes a number of a sequence.
     Writes,
     /// It changes the schema.
     Defines,
@@ -251,6 +257,12 @@ pub enum Verb {
     CreateIndex,
     /// `DROP INDEX`
     DropIndex,
+    /// `CREATE SEQUENCE`
+    CreateSequence,
+    /// `ALTER SEQUENCE`
+    AlterSequence,
+    /// `DROP SEQUENCE`
+    DropSequence,
     /// `GRANT`
     Grant,
     /// `REVOKE`
@@ -269,6 +281,9 @@ impl fmt::Display for Verb {
             Self::DropTable => "DROP TABLE",
             Self::CreateIndex => "CREATE INDEX",
             Self::DropIndex => "DROP INDEX",
+            Self::CreateSequence => "CREATE SEQUENCE",
+            Self::AlterSequence => "ALTER SEQUENCE",
+            Self::DropSequence => "DROP SEQUENCE",
             Self::Grant => "GRANT",
             Self::Revoke => "REVOKE",
         })
@@ -299,6 +314,8 @@ impl Parsed {
             source: script.source,
             sets,
             locks,
+            recalls: script.recalls,
+            called: script.effect,
         })
     }
 
@@ -328,6 +345,9 @@ impl Parsed {
             syntax::ast::Statement::DropTable(_) => Verb::DropTable,
             syntax::ast::Statement::CreateIndex(_) => Verb::CreateIndex,
             syntax::ast::Statement::DropIndex(_) => Verb::DropIndex,
+            syntax::ast::Statement::CreateSequence(_) => Verb::CreateSequence,
+            syntax::ast::Statement::AlterSequence(_) => Verb::AlterSequence,
+            syntax::ast::Statement::DropSequence(_) => Verb::DropSequence,
             syntax::ast::Statement::Grant(grant) => match grant.action {
                 granting::Action::Grant => Verb::Grant,
                 granting::Action::Revoke => Verb::Revoke,
@@ -349,19 +369,29 @@ impl Parsed {
         &self.locks
     }
 
+    /// The numbers that it asks for of those that sequences gave to the connection, for a host that
+    /// holds one to give it.
+    #[must_use]
+    pub fn recalls(&self) -> &[Recall] {
+        &self.recalls
+    }
+
     /// What it is for.
     #[must_use]
     pub fn effect(&self) -> Effect {
         match self.verb() {
             Verb::Select if !self.whole.asides.iter().any(syntax::ast::Aside::changes) => {
-                Effect::Reads
+                self.called
             }
             Verb::Select | Verb::Insert | Verb::Update | Verb::Delete => Effect::Writes,
             Verb::CreateTable
             | Verb::AlterTable
             | Verb::DropTable
             | Verb::CreateIndex
-            | Verb::DropIndex => Effect::Defines,
+            | Verb::DropIndex
+            | Verb::CreateSequence
+            | Verb::AlterSequence
+            | Verb::DropSequence => Effect::Defines,
             Verb::Grant | Verb::Revoke => Effect::Grants,
         }
     }
@@ -377,6 +407,9 @@ impl Parsed {
             | syntax::ast::Statement::DropTable(_)
             | syntax::ast::Statement::CreateIndex(_)
             | syntax::ast::Statement::DropIndex(_)
+            | syntax::ast::Statement::CreateSequence(_)
+            | syntax::ast::Statement::AlterSequence(_)
+            | syntax::ast::Statement::DropSequence(_)
             | syntax::ast::Statement::Grant(_) => false,
         }
     }
