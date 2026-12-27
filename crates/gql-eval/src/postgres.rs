@@ -8,6 +8,7 @@
 mod array;
 mod bytes;
 mod digest;
+mod hash;
 mod math;
 mod number;
 mod ordered;
@@ -222,6 +223,25 @@ fn of_one(function: PostgresFunction, arguments: &[Value]) -> Result<Value, Expr
         (PostgresFunction::Nearest, [value]) => number::nearest(value),
         (PostgresFunction::Power, [number, exponent]) => number::power(number, exponent),
         (PostgresFunction::Sign, [number]) => number::sign(number),
+        (PostgresFunction::Ordered, [Value::List(all), rest @ ..]) => array::sorted(all, rest),
+        (PostgresFunction::Backward, [Value::List(all)]) => {
+            Ok(Value::List(all.iter().rev().cloned().collect()))
+        }
+        (PostgresFunction::Checksum, [Value::Bytes(bytes)]) => {
+            Ok(Value::Int64(i64::from(hash::ETHERNET.sum(bytes))))
+        }
+        (PostgresFunction::ChecksumCastagnoli, [Value::Bytes(bytes)]) => {
+            Ok(Value::Int64(i64::from(hash::CASTAGNOLI.sum(bytes))))
+        }
+        (PostgresFunction::Hash, [Value::Text(text)]) => {
+            let hash = hash::text(text.as_bytes(), 0);
+            Ok(Value::Int32(hash::lower(hash).cast_signed()))
+        }
+        (PostgresFunction::LongHash, [Value::Text(text), seed]) => {
+            let seed = integer(seed).ok_or(INVALID)?.cast_unsigned();
+            let hash = hash::text(text.as_bytes(), seed);
+            Ok(Value::Int64(hash.cast_signed()))
+        }
         (PostgresFunction::BeginningOf, [Value::Text(field), when]) => {
             when::beginning(TimeField::named(field).ok_or(INVALID)?, when)
         }

@@ -31,6 +31,7 @@ use super::ast::{
 use super::lexer::{self, Kind, Symbol, Token};
 use crate::Source;
 use crate::error::{Construct, Location, SqlError};
+use crate::locks::{self, Lock, LockAct};
 use crate::session::Session;
 
 /// Functions that are called by their name alone, without `( )`.
@@ -187,6 +188,8 @@ pub(crate) struct Script {
     pub(crate) source: Option<Source>,
     /// Where `set_config` is called.
     pub(crate) setters: Vec<Location>,
+    /// What it does with locks, and where.
+    pub(crate) locks: Vec<(Location, Lock)>,
 }
 
 /// What `sql` holds.
@@ -202,6 +205,7 @@ pub(crate) fn script(sql: &str) -> Result<Script, SqlError> {
                 parameters,
                 source: parser.source,
                 setters: parser.setters,
+                locks: parser.locks,
             });
         }
         statements.push(parser.whole()?);
@@ -229,6 +233,8 @@ struct Parser<'s> {
     source: Option<Source>,
     /// Where `set_config` is called.
     setters: Vec<Location>,
+    /// What is done with locks, and where.
+    locks: Vec<(Location, Lock)>,
     /// The queries that `WITH` names, those of the innermost last.
     named: Vec<Common>,
     /// How many of them `RECURSIVE` lets read themselves.
@@ -248,6 +254,7 @@ impl<'s> Parser<'s> {
             height: 0,
             source: None,
             setters: Vec::new(),
+            locks: Vec::new(),
             size: Size::default(),
             named: Vec::new(),
             recursions: 0,
@@ -1230,7 +1237,7 @@ impl Parser<'_> {
     ) -> Result<ExprKind, SqlError> {
         Ok(ExprKind::Quantified {
             left,
-            op,
+            test: super::ast::Test::Compare(op),
             quantity,
             array,
         })
@@ -1245,7 +1252,8 @@ impl Parser<'_> {
         Err(SqlError::unsupported(Construct::Expression, at))
     }
 
-    /// `[NOT] LIKE | ILIKE pattern [ESCAPE escape]` after `left`.
+    /// `[NOT] LIKE | ILIKE pattern [ESCAPE escape]` after `left`, or `ANY | SOME | ALL ( array |
+    /// SELECT … )` in the place of the pattern.
     #[cfg(feature = "cypher")]
     fn like(&mut self, left: Expr, negation: Negation) -> Result<ExprKind, SqlError> {
         let case = if self.eat("ilike") {
@@ -1254,6 +1262,24 @@ impl Parser<'_> {
             self.bump();
             LetterCase::Sensitive
         };
+        if let Some(quantity) = self.quantity() {
+            let at = self.at();
+            self.bump();
+            self.bump();
+            let kind = if self.at_query() {
+                ExprKind::Rows(self.subquery()?)
+            } else {
+                let array = self.expr()?;
+                self.expect_symbol(Symbol::Close, ")")?;
+                array.kind
+            };
+            return Ok(ExprKind::Quantified {
+                left: Box::new(left),
+                test: super::ast::Test::Like(case, negation),
+                quantity,
+                array: Box::new(Expr { kind, at }),
+            });
+        }
         let pattern = self.operation(Level::Other)?;
         let escape = self
             .eat("escape")
@@ -1499,6 +1525,37 @@ impl Parser<'_> {
         Ok(Expr { kind, at })
     }
 
+    /// What `act` comes to, by the parameter that says so. The names of its lock come next.
+    fn lock(&mut self, act: LockAct, at: Location) -> Result<Expr, SqlError> {
+        let mut keys = Vec::new();
+        if act != LockAct::ReleaseAll {
+            loop {
+                let from = self.begins();
+                let _read = self.expr()?;
+                keys.push(self.sql.get(from..self.begins()).unwrap_or_default());
+                if keys.len() == 2 || !self.eat_symbol(Symbol::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect_symbol(Symbol::Close, ")")?;
+        let keys = if keys.is_empty() {
+            String::new()
+        } else {
+            locks::query(&keys)
+        };
+        let number = self.locks.len().saturating_add(1);
+        let parameter = format!("session.lock.{number}");
+        let kind = ExprKind::Parameter(parameter.clone());
+        let lock = Lock {
+            parameter,
+            act,
+            keys,
+        };
+        self.locks.push((at, lock));
+        Ok(Expr { kind, at })
+    }
+
     /// The call of `name` with its arguments, whose `(` comes next.
     fn function(&mut self, name: String, at: Location) -> Result<Function, SqlError> {
         self.expect_symbol(Symbol::Open, "(")?;
@@ -1510,6 +1567,10 @@ impl Parser<'_> {
             if function == CatalogFunction::SetSetting {
                 self.setters.push(at);
             }
+        }
+        if let Some(act) = LockAct::named(&name) {
+            let done = self.lock(act, at)?;
+            return Ok(Function::plain(at, Spelling::Call, &name, vec![done]));
         }
         if let Some((name, args)) = self.spoken(&name)? {
             return Ok(Function::plain(at, Spelling::Call, name, args));

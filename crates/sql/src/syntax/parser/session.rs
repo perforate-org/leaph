@@ -22,6 +22,8 @@ impl Parser<'_> {
             "show" => Self::show,
             "discard" => Self::discard,
             "deallocate" => Self::deallocate,
+            "close" => Self::close,
+            "unlisten" => Self::unlisten,
             _ => return Ok(None),
         };
         self.bump();
@@ -197,6 +199,20 @@ impl Parser<'_> {
             return Ok(Session::Deallocate(None));
         }
         self.name().map(|name| Session::Deallocate(Some(name)))
+    }
+
+    fn close(&mut self) -> Result<Session, SqlError> {
+        if self.eat("all") {
+            return Ok(Session::Close(None));
+        }
+        self.name().map(|name| Session::Close(Some(name)))
+    }
+
+    fn unlisten(&mut self) -> Result<Session, SqlError> {
+        if self.eat_symbol(Symbol::Star) {
+            return Ok(Session::Unlisten(None));
+        }
+        self.name().map(|name| Session::Unlisten(Some(name)))
     }
 
     /// The name of a setting, `part.part` for one of an extension.

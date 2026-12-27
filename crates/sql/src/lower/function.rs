@@ -19,6 +19,7 @@ use super::window::Ranked;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, Miswindow, SqlError};
 use crate::literal;
+use crate::locks::LockAct;
 use crate::session::Setting;
 use crate::syntax::ast as sql;
 
@@ -595,7 +596,9 @@ fn wanted(function: &sql::Function, place: usize) -> Option<ValueType> {
             | PostgresFunction::Sha224
             | PostgresFunction::Sha256
             | PostgresFunction::Sha384
-            | PostgresFunction::Sha512,
+            | PostgresFunction::Sha512
+            | PostgresFunction::Checksum
+            | PostgresFunction::ChecksumCastagnoli,
             0,
         ) => Some(ColumnType::Bytes.value_type()),
         (PostgresFunction::Filled, 1) => Some(array_of(ColumnType::Int4.value_type())),
@@ -683,6 +686,7 @@ pub(super) fn type_given(name: &str) -> Option<ValueType> {
             ExprKind::Cast { target, .. } => Some(target),
             _ => None,
         },
+        Called::Scalar(Scalar::Locked(act)) => Some(come(act)),
         Called::Scalar(Scalar::Fit) => given(PostgresResult::Float),
         Called::Scalar(Scalar::Json(function)) | Called::Several(Several::Json(function)) => {
             result(function)
@@ -779,6 +783,8 @@ enum Scalar {
     Trimmed(StringFoldKind),
     /// What the session or the clock says.
     Said(fn() -> ExprKind),
+    /// What came of something done with a lock.
+    Locked(LockAct),
     /// A function of one value.
     Unary(fn(Box<Expr>) -> ExprKind),
     /// `log(number)` to the base 10, or `log(base, number)`
@@ -898,6 +904,9 @@ impl Called {
         if let Some(drawn) = Drawn::named(name) {
             return Some(Self::Drawn(drawn));
         }
+        if let Some(act) = LockAct::named(name) {
+            return Some(Self::Scalar(Scalar::Locked(act)));
+        }
         if let Some(func) = PairFunc::named(name) {
             return Some(Self::Aggregate(AggregateFunc::OfPairs(func)));
         }
@@ -961,6 +970,7 @@ impl Scalar {
             | Self::Lower
             | Self::NullIf
             | Self::Trimmed(_)
+            | Self::Locked(_)
             | Self::Unary(_)
             | Self::Log
             | Self::Binary(_) => {
@@ -977,6 +987,10 @@ impl Scalar {
                         kind,
                         expr: first,
                         chars: chars.map(Box::new),
+                    }),
+                    (Self::Locked(act), None, None) => Some(ExprKind::Cast {
+                        expr: first,
+                        target: come(act),
                     }),
                     (Self::Unary(make), None, None) => Some(make(first)),
                     (Self::Log, None, None) => Some(ExprKind::Log10(first)),
@@ -1186,6 +1200,17 @@ fn said(kind: ExprKind, target: ValueType) -> ExprKind {
 /// What the host says of `setting`.
 fn setting(setting: Setting) -> ExprKind {
     said(ExprKind::Parameter(setting.parameter().to_owned()), text())
+}
+
+/// What `act` on a lock comes to: whether it was done, or nothing, which is an empty text.
+fn come(act: LockAct) -> ValueType {
+    if act.tells() {
+        ValueType::Bool {
+            keyword: Keyword::new("BOOL"),
+        }
+    } else {
+        text()
+    }
 }
 
 /// `DOUBLE PRECISION`

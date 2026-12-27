@@ -1233,6 +1233,38 @@ fn a_quoted_array_has_entries_of_what_is_sought() {
     }
 }
 
+#[cfg(feature = "cypher")]
+#[test]
+fn a_text_may_be_like_any_of_some() {
+    for (sql, gql) in [
+        (
+            "name LIKE ANY (ARRAY['a%', 'b%'])",
+            "ANY(__each IN ['a%', 'b%'] WHERE person.name LIKE __each)",
+        ),
+        (
+            "name ILIKE SOME (tags)",
+            "ANY(__each IN person.tags WHERE person.name ILIKE __each)",
+        ),
+        (
+            "name NOT LIKE ALL (tags)",
+            "ALL(__each IN person.tags WHERE person.name NOT LIKE __each)",
+        ),
+    ] {
+        same(
+            &format!("SELECT age FROM person WHERE {sql}"),
+            &format!("MATCH (person:person) WHERE {gql} RETURN person.age AS age"),
+        );
+    }
+    alike(
+        "SELECT age FROM person WHERE name LIKE ANY ('{a%}')",
+        "SELECT age FROM person WHERE name LIKE ANY ('{a%}'::text[])",
+    );
+    alike(
+        "SELECT age FROM person WHERE name LIKE ANY (SELECT name || '%' FROM person)",
+        "SELECT age FROM person WHERE name LIKE ANY (ARRAY(SELECT name || '%' FROM person))",
+    );
+}
+
 #[test]
 fn what_is_collected_is_in_order() {
     let found = orders("SELECT array_agg(name ORDER BY age DESC) FROM person");
