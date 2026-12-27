@@ -190,7 +190,7 @@ pub(crate) fn add_produced_vars(op: &PlanOp, current: &mut RapidHashSet<String>)
                 }
             }
         }
-        PlanOp::Window { window } => {
+        PlanOp::Window { window, .. } => {
             current.extend(window.items.iter().map(|item| item.variable.clone()));
         }
         PlanOp::Aside { variable, .. } => {

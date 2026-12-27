@@ -667,6 +667,7 @@ fn plan_offset(offset: &OffsetClause, ops: &mut Vec<PlanOp>) {
 fn plan_window(window: &WindowStatement, ops: &mut Vec<PlanOp>) {
     ops.push(PlanOp::Window {
         window: Box::new(window.clone()),
+        first: None,
     });
 }
 

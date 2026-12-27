@@ -220,7 +220,7 @@ fn register_binding_kinds(op: &PlanOp, kinds: &mut HashMap<String, OutputBinding
                 kinds.insert(binding.variable.clone(), OutputBindingKind::Scalar);
             }
         }
-        PlanOp::Window { window } => {
+        PlanOp::Window { window, .. } => {
             let items = window.items.iter();
             kinds.extend(items.map(|item| (item.variable.clone(), OutputBindingKind::Scalar)));
         }

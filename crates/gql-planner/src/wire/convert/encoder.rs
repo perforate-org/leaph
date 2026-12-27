@@ -485,8 +485,12 @@ impl Encoder {
                     .collect::<Result<_, _>>()?,
                 distinct: *distinct,
             },
-            PlanOp::Window { window } => PlanOpWire::Window {
+            PlanOp::Window { window, first } => PlanOpWire::Window {
                 window: rkyv_encode_window(window)?,
+                first: match first {
+                    Some(first) => Some((first.by, self.intern_expr(&first.most)?)),
+                    None => None,
+                },
             },
             PlanOp::Sort { order_by } => PlanOpWire::Sort {
                 order_by: self.intern_order_by(order_by)?,

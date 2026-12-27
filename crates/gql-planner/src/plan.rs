@@ -20,7 +20,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use leaph_gql::ast::{AggregateFunc, Expr, ExprKind, LetBinding, OrderByClause, PropertyMapWrite};
-pub use leaph_gql::ast::{CmpOp, FixpointRows, GroupingSet, WindowStatement};
+pub use leaph_gql::ast::{CmpOp, FixpointRows, GroupingSet, Ranking, WindowStatement};
 pub use leaph_gql::type_check::DmlDiagnostic as PlannerDiagnostic;
 pub use leaph_gql::type_check::TypeDiagnostic;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
@@ -564,6 +564,19 @@ pub enum OnConflict {
     Update,
 }
 
+/// The rows of each part of a [`PlanOp::Window`] that a later filter may let through: those that
+/// `by` gives a number of at most `most`.
+///
+/// Who runs the plan may leave out any other, which changes nothing that is made of these. The
+/// filter is still there, so that it may keep them as well, and does where `most` is no integer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FirstRows {
+    /// How they are numbered.
+    pub by: Ranking,
+    /// The greatest number, which is the same for all rows.
+    pub most: Expr,
+}
+
 /// A single operator in the physical plan.
 #[derive(Clone, Debug)]
 pub enum PlanOp {
@@ -923,11 +936,13 @@ pub enum PlanOp {
     /// changed, though the operators around this have changed nothing yet.
     Current,
 
-    /// Binds variables to values made of each row and of the rows of its part around it. All rows
-    /// stay, those of a part together and in its order.
+    /// Binds variables to values made of each row and of the rows of its part around it. The rows
+    /// of a part stand together and in its order.
     Window {
         /// The parts, their order and what is made of them.
         window: Box<WindowStatement>,
+        /// The rows that are needed, or all of them.
+        first: Option<FirstRows>,
     },
 
     /// USE GRAPH: switch graph context for a sub-plan or scope the result.
@@ -1720,7 +1735,12 @@ fn for_each_row_expr(op: &PlanOp, mut visit: impl FnMut(&Expr)) {
                 }
             }
         }
-        PlanOp::Window { window } => window.for_each_expr(visit),
+        PlanOp::Window { window, first } => {
+            window.for_each_expr(&mut visit);
+            if let Some(first) = first {
+                visit(&first.most);
+            }
+        }
         PlanOp::For { list, .. } => visit(list),
         PlanOp::Let { bindings } => {
             for binding in bindings {

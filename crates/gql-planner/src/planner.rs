@@ -761,7 +761,7 @@ fn build_plan_core(
     options: PlanBuildOptions<'_>,
     seeded: &SeededBindings,
 ) -> Result<PhysicalPlan, PlannerError> {
-    let query = &*sift::sifted(query);
+    let query = &*first::only_first(sift::sifted(query));
     let stats = options.stats;
     // Phase 1: Semantic analysis.
     let semantic = semantic::analyze(query);
@@ -860,6 +860,7 @@ fn optimized(
     stats: Option<&dyn GraphStats>,
 ) -> PhysicalPlan {
     // Phase 2: Optimizations.
+    first::mark_first(&mut ops);
     pushdown::apply_filter_pushdown(&mut ops, &mut annotations);
     pushdown::apply_predicate_reordering(&mut ops, &mut annotations, stats);
     pushdown::apply_ev_fusion(&mut ops, &mut annotations);
@@ -1248,6 +1249,7 @@ fn index_for_next(nexts: &[NextStatement], current: &NextStatement) -> usize {
 }
 
 mod dml;
+mod first;
 mod join;
 mod match_plan;
 mod optimize;

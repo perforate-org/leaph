@@ -165,6 +165,7 @@ fn a_plan_of_each_function_is_carried_whole() {
     use leaph_gql_planner::wire::{decode_plan_bundle, encode_block_plans};
 
     for function in functions() {
+        let is_ranking = function.ranking().is_some();
         let plan = plan(windowed(
             NUMBERED,
             vec![item(function, expr("$k"))],
@@ -175,13 +176,14 @@ fn a_plan_of_each_function_is_carried_whole() {
         let window = |plan: &PhysicalPlan| {
             let mut ops = plan.ops().iter();
             let window = ops.find_map(|op| {
-                if let PlanOp::Window { window } = op {
-                    return Some(window.clone());
+                if let PlanOp::Window { window, first } = op {
+                    return Some((window.items.clone(), first.clone()));
                 }
                 None
             });
             window.unwrap()
         };
-        assert_eq!(window(&carried[0]).items, window(&plan).items);
+        assert_eq!(window(&carried[0]), window(&plan));
+        assert_eq!(window(&plan).1.is_some(), is_ranking);
     }
 }

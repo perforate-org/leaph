@@ -1,4 +1,4 @@
-use leaph_gql::ast::{AggregateFunc, CmpOp, FixpointRows, SetOp};
+use leaph_gql::ast::{AggregateFunc, CmpOp, FixpointRows, Ranking, SetOp};
 use leaph_gql::types::EdgeDirection;
 
 use crate::plan::{KeyOrder, MergeBy, OnConflict, Str};
@@ -174,6 +174,7 @@ pub enum PlanOpWire {
     Current,
     Window {
         window: Vec<u8>,
+        first: Option<(Ranking, u32)>,
     },
     UseGraph {
         graph_name: Vec<String>,

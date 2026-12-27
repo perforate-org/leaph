@@ -295,7 +295,7 @@ fn update_live_before_op(op: &PlanOp, live: &mut LiveBindings) {
         | PlanOp::IndexUnion { variable, .. } => {
             live.remove(variable.as_ref());
         }
-        PlanOp::Window { window } => {
+        PlanOp::Window { window, .. } => {
             for item in &window.items {
                 live.remove(item.variable.as_str());
             }
