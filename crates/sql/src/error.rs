@@ -158,6 +158,9 @@ pub enum SqlError {
     /// A number literal no GQL numeric value holds.
     #[error("number literal {0} is out of range")]
     Number(String),
+    /// `WITH TIES` where nothing says which rows are beside the last.
+    #[error("WITH TIES cannot be specified without ORDER BY clause")]
+    Ties,
     /// A column that may differ from row to row of a group, returned or sorted by for the group.
     #[error("{0} must appear in GROUP BY or be used in an aggregate function")]
     UngroupedColumn(String),

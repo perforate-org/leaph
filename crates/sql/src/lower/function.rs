@@ -27,6 +27,19 @@ impl Scope<'_> {
         function: &sql::Function,
         call: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
+        let outer = is_aggregate(&function.name).then(|| self.aggregating(function));
+        match outer.flatten() {
+            Some(outer) => outer.aggregated(function, call),
+            None => self.function_here(function, call),
+        }
+    }
+
+    /// The same of the rows here, where it is an aggregate.
+    pub(super) fn function_here(
+        self,
+        function: &sql::Function,
+        call: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
         let refused = || SqlError::unsupported(Construct::Function, call.at);
         let called = match Called::named(&function.name) {
             Some(called) => called,

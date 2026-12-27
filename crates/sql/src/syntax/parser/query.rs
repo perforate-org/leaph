@@ -9,8 +9,8 @@ use leaph_gql::json::{JsonFunction, JsonResult};
 
 use super::super::ast::{
     Argument, Change, DerivedRows, Expr, ExprKind, FromItem, Function, Itself, Join, JoinCondition,
-    JoinKind, Name, OrderKey, Ordinality, Qualifier, Query, Reach, Recursive, SelectItem, TableRef,
-    TableSource, Type,
+    JoinKind, Limit, Name, OrderKey, Ordinality, Qualifier, Query, Reach, Recursive, SelectItem,
+    TableRef, TableSource, Ties, Type,
 };
 use super::{Kind, Parser, SYSTEM, Symbol};
 use crate::error::{Construct, Location, Misrecursion, SqlError};
@@ -202,6 +202,13 @@ impl Query {
     /// Whether nothing says which of its rows to give in what order.
     const fn is_plain(&self) -> bool {
         self.order_by.is_empty() && self.limit.is_none() && self.offset.is_none()
+    }
+
+    /// Where it is written, unless it stands for rows that no `SELECT` alone gives: that is said
+    /// to be where the first of these is.
+    pub(crate) fn written_at(&self) -> Option<Location> {
+        let first = self.from.first().map(|item| item.first.at);
+        (first != Some(self.at)).then_some(self.at)
     }
 }
 
@@ -452,8 +459,19 @@ impl Parser<'_> {
         if order_by.is_empty() && limit.is_none() && offset.is_none() {
             return Ok(body.into_query(at));
         }
+        let ties = limit.as_ref().map(|limit| limit.ties);
+        if ties == Some(Ties::Kept) && order_by.is_empty() {
+            return Err(SqlError::Ties);
+        }
         let mut query = match body {
-            Body::One(query) if query.is_plain() => query,
+            // The rows beside the last are those that are left once each is given once.
+            Body::One(query)
+                if query.is_plain()
+                    && (ties != Some(Ties::Kept)
+                        || query.quantifier != SetQuantifier::Distinct) =>
+            {
+                query
+            }
             Body::One(query) => whole(DerivedRows::Query(Arc::from(query)), at),
             Body::Rows(rows) => whole(rows, at),
         };
@@ -528,7 +546,7 @@ impl Parser<'_> {
     }
 
     /// `[LIMIT count] [OFFSET count] [FETCH FIRST …] [FOR UPDATE …]`, in any order.
-    fn limits(&mut self) -> Result<(Option<Expr>, Option<Expr>), SqlError> {
+    fn limits(&mut self) -> Result<(Option<Limit>, Option<Expr>), SqlError> {
         let mut limit = None;
         let mut offset = None;
         loop {
@@ -536,7 +554,9 @@ impl Parser<'_> {
                 limit = Some(if self.eat("all") {
                     None
                 } else {
-                    Some(self.expr()?)
+                    let count = self.expr()?;
+                    let ties = Ties::Left;
+                    Some(Limit { count, ties })
                 });
             } else if offset.is_none() && self.eat("offset") {
                 offset = Some(self.expr()?);
@@ -553,8 +573,8 @@ impl Parser<'_> {
         }
     }
 
-    /// `{FIRST | NEXT} [count] {ROW | ROWS} ONLY` after `FETCH`: how many.
-    fn fetched(&mut self) -> Result<Expr, SqlError> {
+    /// `{FIRST | NEXT} [count] {ROW | ROWS} {ONLY | WITH TIES}` after `FETCH`: how many.
+    fn fetched(&mut self) -> Result<Limit, SqlError> {
         if !self.eat("next") {
             self.expect("first")?;
         }
@@ -568,11 +588,14 @@ impl Parser<'_> {
         if !self.eat("rows") {
             self.expect("row")?;
         }
-        if self.is_word(0, "with") {
-            return Err(self.unsupported(Construct::Clause));
-        }
-        self.expect("only")?;
-        Ok(count)
+        let ties = if self.eat("with") {
+            self.expect("ties")?;
+            Ties::Kept
+        } else {
+            self.expect("only")?;
+            Ties::Left
+        };
+        Ok(Limit { count, ties })
     }
 
     /// `{UPDATE | NO KEY UPDATE | SHARE | KEY SHARE} [OF table, …] [NOWAIT | SKIP LOCKED]` after

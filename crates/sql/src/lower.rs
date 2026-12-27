@@ -41,6 +41,7 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::{for_each_immediate_child_expr, map_immediate_children_expr};
 
 use self::aside::Held;
+use self::distinct::{Chosen, Part};
 use self::expr::Scope;
 use self::from::From;
 use self::function::text;
@@ -48,7 +49,7 @@ use self::grouping::Told;
 use self::recursive::Around;
 use self::returning::Rows;
 use self::shown::{Look, Shown};
-use self::subquery::{Subqueries, is_aggregated};
+use self::subquery::Subqueries;
 use self::table::{Naming, Presence};
 use self::tally::Tally;
 use self::window::{Carried, Carrying, Windows};
@@ -106,7 +107,10 @@ pub(crate) fn statement(
         ..nest
     };
     let (mut query, headings) = match &whole.statement {
-        sql::Statement::Query(query) => query_in(query, nest, Called::AsWritten)?,
+        sql::Statement::Query(query) => {
+            let Queried { body, headings, .. } = query_in(query, nest, Called::AsWritten)?;
+            (body, headings)
+        }
         sql::Statement::Change(change) => {
             tally.read(Source::Own)?;
             let (parts, returning) = dml::change(change, nest, rows)?;
@@ -192,7 +196,18 @@ pub(crate) struct Heading {
     look: Look,
 }
 
+/// A query, lowered.
+struct Queried {
+    /// What gives its rows.
+    body: CompositeQueryExpr,
+    /// What SQL calls each column.
+    headings: Vec<Heading>,
+    /// What its rows are.
+    rows: Kind,
+}
+
 /// The variables that the columns of a query are bound to where it is called.
+#[derive(Clone)]
 enum Called {
     /// What SQL calls them.
     AsWritten,
@@ -202,18 +217,33 @@ enum Called {
     Numbered(String),
 }
 
-/// `query` where `nest` says, its columns `called` so; and what SQL calls each column.
-fn query_in(
-    query: &sql::Query,
-    nest: Nest<'_>,
-    called: Called,
-) -> Result<(CompositeQueryExpr, Vec<Heading>), SqlError> {
+/// `query` where `nest` says, its columns `called` so.
+///
+/// That a subquery makes a value of all its rows is found when that is lowered, and then it is
+/// begun anew: once at most, as it is known from then on.
+fn query_in(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried, SqlError> {
+    let was_whole = is_whole(query, nest);
+    let tried = queried(query, nest, called.clone());
+    if tried.is_ok() || was_whole || !is_whole(query, nest) {
+        return tried;
+    }
+    nest.tally.look_anew();
+    queried(query, nest, called)
+}
+
+/// Whether a subquery is known to make a value of all rows of `query`.
+fn is_whole(query: &sql::Query, nest: Nest<'_>) -> bool {
+    query.written_at().is_some_and(|at| nest.tally.is_whole(at))
+}
+
+/// The same, by what is known of it so far.
+fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried, SqlError> {
     if query.items.is_empty() {
         return Err(SqlError::unsupported(Construct::Clause, query.at));
     }
     let from = From::lower(query, nest)?;
     let scope = Scope::nested(&from.tables, nest.outer);
-    let asked = Asked::of(query, nest);
+    let asked = Asked::of(query, scope, nest);
     let mut windows = Windows::of(query, scope, nest.tally)?;
     let computed = scope.windowed(&windows);
     let mut selected = Selected::lower(&query.items, |index| {
@@ -231,7 +261,7 @@ fn query_in(
     } else {
         Some(selected.order_by(&query.order_by, asked.of_groups(computed, &asked.after))?)
     };
-    let (limit, offset) = part_of(query)?;
+    let (limit, offset, part) = part_of(query)?;
     let mut group_by = selected.group_by(query.group_by.as_ref(), scope)?;
     let mut having = query
         .having
@@ -239,7 +269,7 @@ fn query_in(
         .map(|having| asked.of_groups(scope, &asked.having).expr(having))
         .transpose()?;
     let has_aggregate = selected.has_aggregate() || windows.has_aggregate();
-    if having.is_some() && !has_aggregate {
+    if asked.kind == Kind::Groups && !has_aggregate {
         // All rows are one group, though nothing may be reckoned of it.
         let _whole = group_by.get_or_insert(GroupByClause {
             span: Span::DUMMY,
@@ -248,37 +278,34 @@ fn query_in(
         });
     }
     if let Some(itself) = &from.itself
-        && (having.is_some() || has_aggregate)
+        && (having.is_some() || has_aggregate || is_whole(query, nest))
     {
         return Err(itself.refused(Misrecursion::Aggregate));
     }
-    let is_grouped = group_by.is_some() || having.is_some() || has_aggregate;
+    let rows = asked.kind;
+    let is_grouped = rows == Kind::Groups;
     let has_windows = !windows.is_empty();
-    if asked.has_rows() && (is_grouped || has_windows)
-        || is_grouped && !query.distinct_on.is_empty()
-    {
+    if asked.has_rows() && (is_grouped || has_windows) {
         return Err(SqlError::unsupported(Construct::Function, query.at));
     }
     let keys = query
         .distinct_on
         .iter()
         .map(|key| selected.key(key, computed));
-    let keys = keys.collect::<Result<Vec<_>, _>>()?;
+    let mut chosen = Chosen::new(keys.collect::<Result<_, _>>()?, part);
     let mut parts = if is_grouped {
-        let read = (&mut selected, order_by.as_mut(), &mut windows);
+        let read = Read {
+            selected: &mut selected,
+            order_by: order_by.as_mut(),
+            windows: &mut windows,
+            chosen: &mut chosen,
+        };
         groups_in((from, asked), nest, read, (&mut group_by, &mut having))?
     } else {
         from.into_parts(nest, asked.before.into_calls(), None)?
     };
     parts.extend(windows.into_statements());
-    if !keys.is_empty() {
-        parts.extend(distinct::first_of_each(
-            keys,
-            order_by.as_ref(),
-            &selected.items,
-            nest.tally.take(),
-        ));
-    }
+    parts.extend(chosen.into_statements(order_by.as_ref(), &selected.items, nest.tally));
     if is_shown {
         selected.show();
     }
@@ -290,7 +317,7 @@ fn query_in(
         limit,
         offset,
     };
-    let query = linear(
+    let body = linear(
         parts,
         Some(ResultStatement::Return(Box::new(ReturnStatement {
             span: Span::DUMMY,
@@ -298,15 +325,36 @@ fn query_in(
             body,
         }))),
     );
-    Ok((query, selected.names))
+    Ok(Queried {
+        body,
+        headings: selected.names,
+        rows,
+    })
 }
 
-/// What `read` reads of groups: what is returned, what that is sorted by and the windows.
-type Read<'r, 'w> = (
-    &'r mut Selected,
-    Option<&'r mut OrderByClause>,
-    &'r mut Windows<'w>,
-);
+/// What is read of groups.
+struct Read<'r, 'w> {
+    /// What is returned.
+    selected: &'r mut Selected,
+    /// What that is sorted by.
+    order_by: Option<&'r mut OrderByClause>,
+    /// The windows.
+    windows: &'r mut Windows<'w>,
+    /// Which of them are given.
+    chosen: &'r mut Chosen,
+}
+
+impl<'w> Read<'_, 'w> {
+    /// The same, for less long.
+    fn again(&mut self) -> Read<'_, 'w> {
+        Read {
+            selected: self.selected,
+            order_by: self.order_by.as_deref_mut(),
+            windows: self.windows,
+            chosen: self.chosen,
+        }
+    }
+}
 
 /// The statements that give the rows of `from` for what `read` has to be of the groups that
 /// `group_by` makes of them and `having` leaves; both are taken by a statement among them where
@@ -314,18 +362,17 @@ type Read<'r, 'w> = (
 fn groups_in(
     (from, mut asked): (From<'_>, Asked<'_>),
     nest: Nest<'_>,
-    (selected, mut order_by, windows): Read<'_, '_>,
+    mut read: Read<'_, '_>,
     (group_by, having): (&mut Option<GroupByClause>, &mut Option<Expr>),
 ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
     let told = Told::of(group_by.as_mut(), nest.tally);
-    let read = (&mut *selected, order_by.as_deref_mut(), &mut *windows);
-    told.read(read, having.as_mut(), &mut asked)?;
+    told.read(read.again(), having.as_mut(), &mut asked)?;
     let named = told.into_statement(group_by.as_mut());
     let grouped = Grouped {
         keys: group_by.as_ref().map_or(&[], |keys| keys.items.as_slice()),
         scope: Scope::nested(&from.tables, nest.outer),
     };
-    let groups = grouped.read((selected, order_by, windows), having, &asked)?;
+    let groups = grouped.read(read, having, &asked)?;
     let of_rows = |calls| {
         let mut parts = from.into_parts(nest, calls, None)?;
         parts.extend(named);
@@ -334,23 +381,35 @@ fn groups_in(
     asked.around(of_rows, groups, (group_by, having))
 }
 
-/// `LIMIT` and `OFFSET` of `query`.
-fn part_of(query: &sql::Query) -> Result<(Option<LimitClause>, Option<OffsetClause>), SqlError> {
+/// `LIMIT` and `OFFSET` of `query`, or what stands for both where the rows beside the last are kept.
+fn part_of(
+    query: &sql::Query,
+) -> Result<(Option<LimitClause>, Option<OffsetClause>, Option<Part>), SqlError> {
     let constant = Scope::new(&[]);
-    let count = |count: &Option<sql::Expr>| {
-        let count = count.as_ref();
-        count.map(|count| constant.expr(count)).transpose()
+    let count = |count: &sql::Expr| constant.expr(count);
+    let offset = query.offset.as_ref().map(count).transpose()?;
+    let limit = query.limit.as_ref();
+    let limit = limit.map(|limit| Ok::<_, SqlError>((count(&limit.count)?, limit.ties)));
+    let limit = match limit.transpose()? {
+        Some((count, sql::Ties::Kept)) => {
+            // Without a number none are left out.
+            let none = Expr::int(0);
+            let offset = offset.map_or(none.clone(), |offset| {
+                Expr::new(ExprKind::Coalesce(vec![offset, none]))
+            });
+            return Ok((None, None, Some(Part { count, offset })));
+        }
+        limit => limit.map(|(count, _)| LimitClause {
+            span: Span::DUMMY,
+            count,
+        }),
     };
-    let limit = count(&query.limit)?.map(|count| LimitClause {
-        span: Span::DUMMY,
-        count,
-    });
-    let offset = count(&query.offset)?.map(|count| OffsetClause {
+    let offset = offset.map(|count| OffsetClause {
         span: Span::DUMMY,
         skip_keyword: false,
         count,
     });
-    Ok((limit, offset))
+    Ok((limit, offset, None))
 }
 
 /// `CALL { body }`; `OPTIONAL` where its rows may be missing.
@@ -413,6 +472,8 @@ struct Asked<'a> {
     carrying: Carrying<'a>,
     /// Whether there are groups.
     kind: Kind,
+    /// Where the query is written.
+    at: Option<Location>,
 }
 
 /// What the rows of a query are.
@@ -425,8 +486,8 @@ enum Kind {
 }
 
 impl<'a> Asked<'a> {
-    /// None yet, of `query`, which is lowered where `nest` says.
-    fn of(query: &sql::Query, nest: Nest<'a>) -> Self {
+    /// None yet, of `query`, which is lowered where `nest` says and reads the tables in `scope`.
+    fn of(query: &sql::Query, scope: Scope<'_>, nest: Nest<'a>) -> Self {
         let selected = query.items.iter().filter_map(|item| match item {
             sql::SelectItem::Expr { expr, .. } => Some(expr),
             sql::SelectItem::Star | sql::SelectItem::TableStar(_) => None,
@@ -434,13 +495,17 @@ impl<'a> Asked<'a> {
         let sorted = query.order_by.iter().map(|key| &key.expr);
         let is_grouped = query.group_by.is_some()
             || query.having.is_some()
-            || selected.chain(sorted).any(|expr| expr.any(&is_aggregated));
+            || is_whole(query, nest)
+            || selected
+                .chain(sorted)
+                .any(|expr| expr.any(&|expr| scope.is_aggregated(expr)));
         Self {
             before: Subqueries::selecting(nest),
             having: Subqueries::new(nest),
             after: Subqueries::selecting(nest),
             carrying: Carrying::of(nest.tally),
             kind: if is_grouped { Kind::Groups } else { Kind::Rows },
+            at: query.written_at(),
         }
     }
 
@@ -448,7 +513,7 @@ impl<'a> Asked<'a> {
     /// are `later`.
     fn of_groups<'s>(&'s self, scope: Scope<'s>, later: &'s Subqueries<'s>) -> Scope<'s> {
         match self.kind {
-            Kind::Rows => scope.lowering(&self.before),
+            Kind::Rows => scope.lowering(&self.before).may_be_whole(self.at),
             Kind::Groups => scope.lowering(later).grouped(&self.before, &self.carrying),
         }
     }
@@ -505,12 +570,18 @@ impl Grouped<'_> {
     /// to be made before: gives what the call that makes them returns, and reads that from then on.
     fn read(
         &self,
-        (selected, order_by, windows): Read<'_, '_>,
+        read: Read<'_, '_>,
         having: &mut Option<Expr>,
         asked: &Asked<'_>,
     ) -> Result<Option<Vec<ReturnItem>>, SqlError> {
         having.iter().try_for_each(|expr| self.check(expr))?;
-        if !windows.is_empty() || asked.is_of_groups() {
+        let Read {
+            selected,
+            order_by,
+            windows,
+            chosen,
+        } = read;
+        if !windows.is_empty() || !chosen.is_empty() || asked.is_of_groups() {
             let carried = Carried::of(self, asked)?;
             if let Some(having) = having
                 && !asked.having.is_empty()
@@ -519,6 +590,7 @@ impl Grouped<'_> {
             }
             carried.returned(&mut selected.items, order_by)?;
             carried.windowed(windows)?;
+            chosen.try_map(|key| carried.read(key))?;
             return Ok(Some(asked.carrying.items()));
         }
         let returned = selected.items.iter().map(|item| &item.expr);

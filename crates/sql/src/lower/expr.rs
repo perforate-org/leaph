@@ -1,5 +1,6 @@
 //! SQL value expressions as GQL expressions.
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
 
 use leaph_gql::Value;
@@ -9,13 +10,13 @@ use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_string_vt;
 
-use super::function::{call, json, makes_array, text, texts};
+use super::function::{call, is_aggregate, json, makes_array, text, texts};
 use super::shown::is_written;
 use super::subquery::Subqueries;
 use super::table::{Column, Sight, Table};
 use super::window::{Carrying, Windowing, Windows, reads};
 use super::{Kind, has_aggregate};
-use crate::error::{Construct, SqlError};
+use crate::error::{Construct, Location, SqlError};
 use crate::literal;
 use crate::syntax::ast as sql;
 
@@ -42,6 +43,19 @@ pub(crate) struct Scope<'a> {
     groups: Option<Before<'a>>,
     /// What its rows are.
     rows: Kind,
+    /// Whether a subquery here may make a value of all its rows.
+    whole: Whole,
+}
+
+/// Whether a subquery may make a value of all rows of a query that has no groups yet.
+#[derive(Clone, Copy)]
+enum Whole {
+    /// Not where the expression is.
+    Never,
+    /// There, and the query is written here.
+    Of(Location),
+    /// There, for all that is known: it is but looked at.
+    Looked,
 }
 
 /// What an expression that is read of groups of rows has of what there is before.
@@ -69,6 +83,24 @@ impl<'a> Scope<'a> {
             joining: None,
             groups: None,
             rows: Kind::Rows,
+            whole: Whole::Never,
+        }
+    }
+
+    /// This scope, of the rows that the query written `at` selects: all of them are one group if a
+    /// subquery here makes a value of them.
+    pub(super) fn may_be_whole(self, at: Option<Location>) -> Self {
+        Self {
+            whole: at.map_or(Whole::Never, Whole::Of),
+            ..self
+        }
+    }
+
+    /// This scope, of rows whose values are but looked at.
+    pub(super) const fn looked(self) -> Self {
+        Self {
+            whole: Whole::Looked,
+            ..self
         }
     }
 
@@ -123,11 +155,12 @@ impl<'a> Scope<'a> {
         self.rows
     }
 
-    /// This scope, within what a window function is of: its rows are the same.
+    /// This scope, within what a window function is of: its rows are the same, and so is what is
+    /// asked of them.
     pub(super) const fn in_window(self) -> Self {
         Self {
-            rows: self.rows,
-            ..self.inside()
+            windowing: self.windowing.inside(),
+            ..self
         }
     }
 
@@ -141,8 +174,64 @@ impl<'a> Scope<'a> {
             },
             groups: None,
             rows: Kind::Rows,
+            whole: Whole::Never,
             ..self
         }
+    }
+
+    /// Whether `expr` calls an aggregate that is of the rows here.
+    pub(super) fn is_aggregated(self, expr: &sql::Expr) -> bool {
+        let sql::ExprKind::Function(function) = &expr.kind else {
+            return false;
+        };
+        is_aggregate(&function.name) && self.aggregating(function).is_none()
+    }
+
+    /// The enclosing query whose rows the aggregate `function` makes a value of, if it is not of
+    /// the rows here: the nearest that has a column which it reads.
+    pub(super) fn aggregating(self, function: &sql::Function) -> Option<&'a Scope<'a>> {
+        let read = RefCell::new(Vec::new());
+        for expr in function.exprs() {
+            let _none = expr.any(&|expr| {
+                let row = self.row_of(expr).ok().flatten();
+                let table = row.or_else(|| {
+                    let sql::ExprKind::Column { table, column } = &expr.kind else {
+                        return None;
+                    };
+                    self.owner(table.as_ref(), column).ok()
+                });
+                read.borrow_mut().extend(table);
+                false
+            });
+        }
+        let read = read.into_inner();
+        let has_one = |scope: &Scope<'_>| {
+            let mut read = read.iter();
+            read.any(|table| scope.tables.iter().any(|own| std::ptr::eq(own, *table)))
+        };
+        if has_one(&self) {
+            return None;
+        }
+        std::iter::successors(self.outer, |scope| scope.outer).find(|scope| has_one(scope))
+    }
+
+    /// The value that the aggregate `function` makes of a group of the rows here, as a subquery
+    /// reads it; `call` is all of it.
+    pub(super) fn aggregated(
+        self,
+        function: &sql::Function,
+        call: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
+        if let Some(groups) = self.groups {
+            let value = Expr::new(self.function_here(function, call)?);
+            return Ok(groups.carrying.read(&value).kind);
+        }
+        match (self.whole, self.subqueries) {
+            (Whole::Looked, _) => return self.function_here(function, call),
+            (Whole::Of(at), Some(asking)) => asking.make_whole(at),
+            (Whole::Of(_), None) | (Whole::Never, _) => {}
+        }
+        Err(SqlError::unsupported(Construct::Function, call.at))
     }
 
     /// Where window functions may be.

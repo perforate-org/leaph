@@ -604,6 +604,7 @@ impl Table {
     }
 
     /// The same table with its rows bound to `variable`.
+    #[cfg(feature = "cypher")]
     pub(crate) fn bound_to(&self, variable: String) -> Self {
         Self {
             variable,
