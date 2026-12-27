@@ -388,6 +388,22 @@ fn a_type_is_named_as_postgresql_does() {
         ("atan2(1, 2)", "double precision"),
         ("ceil(1::float8)", "double precision"),
         ("ceil(1.5)", "numeric"),
+        ("corr(1, 2)", "double precision"),
+        ("regr_count(1, 2)", "bigint"),
+        ("any_value(1)", "integer"),
+        (
+            "date '2020-01-01' + time '10:00'",
+            "timestamp without time zone",
+        ),
+        (
+            "time '10:00' + timestamp '2020-01-01'",
+            "timestamp without time zone",
+        ),
+        ("now() - time '10:00'", "timestamp with time zone"),
+        ("time '10:00' + interval '1 hour'", "time without time zone"),
+        ("time '10:00' - time '08:00'", "interval"),
+        ("time '10:00'", "time without time zone"),
+        ("timetz '10:00+02'", "time with time zone"),
         ("upper('a'::text)", "text"),
         ("substr('a'::text, 1)", "text"),
         ("substr('a'::bytea, 1)", "bytea"),
@@ -411,5 +427,20 @@ fn a_type_is_named_as_postgresql_does() {
             })
         );
         assert!(is_refused, "{unknown}: {refused:?}");
+    }
+}
+
+#[test]
+fn a_time_is_so_long_after_midnight_beside_a_day() {
+    for (written, is_after) in [
+        ("date '2020-01-01' + make_time(1, 2, 3)", true),
+        ("make_time(1, 2, 3) + now()", true),
+        ("now() - make_time(1, 2, 3)", true),
+        ("make_time(1, 2, 3) - now()", false),
+        ("make_time(1, 2, 3) + interval '1 day'", false),
+        ("make_time(1, 2, 3) - make_time(1, 2, 3)", false),
+    ] {
+        let has_midnight = gql(written).contains("LocalTime(0)");
+        assert_eq!(has_midnight, is_after, "{written}");
     }
 }

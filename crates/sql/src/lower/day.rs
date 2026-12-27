@@ -5,7 +5,7 @@ use leaph_gql::ast::{BinaryOp, Expr, ExprKind, ValueType};
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::type_check::types::is_temporal_vt;
 
-use super::expr::{Scope, is_quoted};
+use super::expr::{Scope, is_moment, is_quoted};
 use super::function::call;
 use super::known::Known;
 use crate::error::SqlError;
@@ -42,6 +42,53 @@ pub(super) fn dated(
     }
 }
 
+/// Which side of an operator is a time of day that is added to a date or a timestamp, or taken from
+/// one: it is then how long it is after midnight.
+#[derive(Clone, Copy)]
+pub(super) enum Clocked {
+    /// The one on the left.
+    Left,
+    /// The one on the right.
+    Right,
+}
+
+/// Which side of `left op right` is such a time, if one is.
+pub(super) fn clocked(left: &Known, op: BinaryOp, right: &Known) -> Option<Clocked> {
+    let is_clock = |of: &Known| {
+        matches!(
+            of.declared,
+            Some(ValueType::Time | ValueType::LocalTime { .. })
+        )
+    };
+    let is_day = |of: &Known| {
+        let is_day = |of: &ValueType| {
+            matches!(
+                of,
+                ValueType::Date | ValueType::Timestamp | ValueType::LocalDateTime { .. }
+            ) || is_moment(of)
+        };
+        of.declared.as_ref().is_some_and(is_day)
+    };
+    match op {
+        BinaryOp::Add | BinaryOp::Sub if is_clock(right) && is_day(left) => Some(Clocked::Right),
+        BinaryOp::Add if is_clock(left) && is_day(right) => Some(Clocked::Left),
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => None,
+    }
+}
+
+/// What is known of both sides once the one that is `clocked` is an interval.
+pub(super) fn lasting(clocked: Option<Clocked>, left: Known, right: Known) -> (Known, Known) {
+    let interval = Known {
+        declared: Some(ValueType::Duration),
+        width: None,
+    };
+    match clocked {
+        Some(Clocked::Left) => (interval, right),
+        Some(Clocked::Right) => (left, interval),
+        None => (left, right),
+    }
+}
+
 impl Scope<'_> {
     /// `left op right`, where a date that an interval is added to or taken from is the timestamp
     /// of its midnight, as PostgreSQL has it: GQL keeps it a date.
@@ -53,6 +100,13 @@ impl Scope<'_> {
     ) -> Result<ExprKind, SqlError> {
         let (of_left, of_right) = (self.known(left), self.known(right));
         let (mut from, mut to) = (self.expr(left)?, self.expr(right)?);
+        let clocked = clocked(&of_left, op, &of_right);
+        match clocked {
+            Some(Clocked::Left) => from = since_midnight(from),
+            Some(Clocked::Right) => to = since_midnight(to),
+            None => {}
+        }
+        let (of_left, of_right) = lasting(clocked, of_left, of_right);
         match dated((left, &of_left), op, (right, &of_right)) {
             Some(Dated::Between) => {
                 let ends = [from, to].map(|end| literal::beside(end, &ValueType::Date));
@@ -81,6 +135,16 @@ impl Scope<'_> {
             right: Box::new(to),
         })
     }
+}
+
+/// How long `time` is after midnight.
+fn since_midnight(time: Expr) -> Expr {
+    let midnight = Expr::new(ExprKind::Literal(Value::LocalTime(0)));
+    Expr::new(ExprKind::BinaryOp {
+        left: Box::new(time),
+        op: BinaryOp::Sub,
+        right: Box::new(midnight),
+    })
 }
 
 /// The interval of so many days as `count` says.

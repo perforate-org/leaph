@@ -885,10 +885,90 @@ pub enum AggregateFunc {
     BitOr,
     /// The bits that an odd number of the integers has.
     BitXor,
+    /// What is told of pairs of numbers.
+    OfPairs(PairFunc),
+}
+
+/// What an aggregate tells of pairs of numbers, `(y, x)`, of which neither is null. These are as in
+/// SQL, which ISO GQL does not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum PairFunc {
+    /// How many there are.
+    Count,
+    /// The mean of the `x`.
+    MeanX,
+    /// The mean of the `y`.
+    MeanY,
+    /// The sum of the squares of how far each `x` is from their mean.
+    SquaresX,
+    /// The same of the `y`.
+    SquaresY,
+    /// The sum of the products of how far the `x` and the `y` of each are from their means.
+    Products,
+    /// The mean of these products.
+    CovariancePop,
+    /// The same, where the pairs are a sample of all.
+    CovarianceSamp,
+    /// How well the one goes with the other, from -1 to 1.
+    Correlation,
+    /// How much of what sets the `y` apart the line explains: the square of the above.
+    Fit,
+    /// How steep the line is that lies closest to the pairs.
+    Slope,
+    /// The `y` of that line where `x` is 0.
+    Intercept,
+}
+
+impl PairFunc {
+    /// All of them.
+    pub const ALL: [Self; 12] = [
+        Self::Count,
+        Self::MeanX,
+        Self::MeanY,
+        Self::SquaresX,
+        Self::SquaresY,
+        Self::Products,
+        Self::CovariancePop,
+        Self::CovarianceSamp,
+        Self::Correlation,
+        Self::Fit,
+        Self::Slope,
+        Self::Intercept,
+    ];
+
+    /// What it is called.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Count => "REGR_COUNT",
+            Self::MeanX => "REGR_AVGX",
+            Self::MeanY => "REGR_AVGY",
+            Self::SquaresX => "REGR_SXX",
+            Self::SquaresY => "REGR_SYY",
+            Self::Products => "REGR_SXY",
+            Self::CovariancePop => "COVAR_POP",
+            Self::CovarianceSamp => "COVAR_SAMP",
+            Self::Correlation => "CORR",
+            Self::Fit => "REGR_R2",
+            Self::Slope => "REGR_SLOPE",
+            Self::Intercept => "REGR_INTERCEPT",
+        }
+    }
+
+    /// The one that is called `name`, in letters of either case.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        let mut all = Self::ALL.into_iter();
+        all.find(|func| func.name().eq_ignore_ascii_case(name))
+    }
 }
 
 impl AggregateFunc {
-    /// Those that take one or two values, not all of a row.
+    /// Those that take a value, not all of a row, nor pairs of them.
     const OF_VALUES: [Self; 15] = [
         Self::Count,
         Self::Sum,
@@ -926,7 +1006,17 @@ impl AggregateFunc {
             Self::BitAnd => "BIT_AND",
             Self::BitOr => "BIT_OR",
             Self::BitXor => "BIT_XOR",
+            Self::OfPairs(func) => func.name(),
         }
+    }
+
+    /// Whether it is of two values of each row.
+    #[must_use]
+    pub const fn takes_two(self) -> bool {
+        matches!(
+            self,
+            Self::PercentileCont | Self::PercentileDisc | Self::OfPairs(_)
+        )
     }
 
     /// The one of values that is called `name`, in letters of either case.
@@ -934,6 +1024,7 @@ impl AggregateFunc {
     pub fn named(name: &str) -> Option<Self> {
         let mut all = Self::OF_VALUES.into_iter();
         all.find(|func| func.name().eq_ignore_ascii_case(name))
+            .or_else(|| PairFunc::named(name).map(Self::OfPairs))
     }
 }
 

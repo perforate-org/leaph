@@ -600,7 +600,9 @@ fn infer_mul_div(lt: &Type, rt: &Type) -> Type {
 
 fn infer_aggregate(env: &TypeEnv<'_>, func: AggregateFunc, arg: Option<&Expr>) -> Type {
     match func {
-        AggregateFunc::Count | AggregateFunc::CountStar => Type::Scalar(ValueType::Int64 {
+        AggregateFunc::Count
+        | AggregateFunc::CountStar
+        | AggregateFunc::OfPairs(PairFunc::Count) => Type::Scalar(ValueType::Int64 {
             keyword: Keyword::new("INT64"),
         }),
         AggregateFunc::Sum => {
@@ -651,7 +653,8 @@ fn infer_aggregate(env: &TypeEnv<'_>, func: AggregateFunc, arg: Option<&Expr>) -
         AggregateFunc::StddevSamp
         | AggregateFunc::StddevPop
         | AggregateFunc::VarSamp
-        | AggregateFunc::VarPop => Type::Scalar(ValueType::Float64 {
+        | AggregateFunc::VarPop
+        | AggregateFunc::OfPairs(_) => Type::Scalar(ValueType::Float64 {
             keyword: Keyword::new("FLOAT64"),
         }),
     }

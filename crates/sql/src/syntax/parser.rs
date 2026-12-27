@@ -114,6 +114,7 @@ const RESERVED: &[&str] = &[
     "similar",
     "some",
     "table",
+    "tablesample",
     "then",
     "to",
     "trailing",

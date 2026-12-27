@@ -2,8 +2,8 @@
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    AggregateFunc, BinaryOp, Expr, ExprKind, Keyword, ObjectName, OrderByClause, SortItem,
-    StringFoldKind, ValueType,
+    AggregateFunc, BinaryOp, Expr, ExprKind, Keyword, ObjectName, OrderByClause, PairFunc,
+    SortItem, StringFoldKind, ValueType,
 };
 use leaph_gql::json::{JsonFunction, JsonResult};
 use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction, PostgresResult};
@@ -67,17 +67,21 @@ impl Scope<'_> {
                 if matches!(function.args.as_slice(), [sql::Argument::Star]) =>
             {
                 self.inside()
-                    .aggregate(function, AggregateFunc::CountStar, None)
+                    .aggregate(function, AggregateFunc::CountStar, Folded::Rows)
             }
             Called::Aggregate(func) => {
                 let inside = self.inside();
+                if func.takes_two() {
+                    let [value, second] = inside.arguments(function, call)?;
+                    return inside.aggregate(function, func, Folded::Two(value, second));
+                }
                 let value = if let Some(row) = inside.counted(func, function)? {
                     row
                 } else {
                     let [value] = inside.arguments(function, call)?;
                     value
                 };
-                inside.aggregate(function, func, Some(value))
+                inside.aggregate(function, func, Folded::One(value))
             }
             Called::Gathering(gathering) => self.inside().gathered(gathering, function, call),
             Called::Ordered(ordered) => self.ordered(ordered, function, call),
@@ -319,7 +323,7 @@ impl Scope<'_> {
         call: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
         let collected = |each: ExprKind| {
-            let each = Some(Expr::new(each));
+            let each = Folded::One(Expr::new(each));
             let all = self.aggregate(function, AggregateFunc::Collect, each)?;
             Ok::<_, SqlError>(Expr::new(all))
         };
@@ -364,7 +368,7 @@ impl Scope<'_> {
             return Err(refused());
         }
         let inside = self.inside();
-        let value = Some(inside.expr(&key.expr)?);
+        let value = Folded::One(inside.expr(&key.expr)?);
         let all = inside.aggregate(function, AggregateFunc::Collect, value)?;
         let values = std::iter::once(Expr::new(all)).chain(fraction).collect();
         Ok(super::function::call(ordered.name(), values))
@@ -375,7 +379,7 @@ impl Scope<'_> {
         self,
         function: &sql::Function,
         func: AggregateFunc,
-        value: Option<Expr>,
+        folded: Folded,
     ) -> Result<ExprKind, SqlError> {
         let filter = function.filter.as_deref();
         let filter = filter.map(|filter| self.expr(filter)).transpose()?;
@@ -390,10 +394,15 @@ impl Scope<'_> {
         let items = order.collect::<Result<Vec<_>, SqlError>>()?;
         // Nothing but what is collected is another by the order that it comes in.
         let is_ordered = func == AggregateFunc::Collect && !items.is_empty();
+        let (first, second) = match folded {
+            Folded::Rows => (None, None),
+            Folded::One(value) => (Some(value), None),
+            Folded::Two(value, second) => (Some(value), Some(second)),
+        };
         Ok(ExprKind::Aggregate {
             func,
-            expr: value.map(Box::new),
-            expr2: None,
+            expr: first.map(Box::new),
+            expr2: second.map(Box::new),
             distinct: matches!(function.duplicates, sql::Duplicates::Distinct),
             order_by: is_ordered.then_some(OrderByClause {
                 span: Span::DUMMY,
@@ -568,6 +577,10 @@ pub(super) fn type_given(name: &str) -> Option<ValueType> {
         Called::Gathering(Gathering::Json | Gathering::JsonObject) => Some(ValueType::Json),
         Called::Gathering(Gathering::Text) => Some(text()),
         Called::Drawn(drawn) => Some(drawn.into()),
+        Called::Aggregate(AggregateFunc::OfPairs(PairFunc::Count)) => {
+            Some(ColumnType::Int8.value_type())
+        }
+        Called::Aggregate(AggregateFunc::OfPairs(_)) => Some(float()),
         _ => None,
     }
 }
@@ -581,6 +594,16 @@ pub(crate) fn is_aggregate(name: &str) -> bool {
         Called::named(name),
         Some(Called::Aggregate(_) | Called::Gathering(_) | Called::Ordered(_))
     )
+}
+
+/// What an aggregate is of.
+enum Folded {
+    /// The rows themselves.
+    Rows,
+    /// A value of each.
+    One(Expr),
+    /// Two of each.
+    Two(Expr, Expr),
 }
 
 /// A function this front end lowers.
@@ -756,6 +779,9 @@ impl Called {
     fn of_value(name: &str) -> Option<Self> {
         if let Some(drawn) = Drawn::named(name) {
             return Some(Self::Drawn(drawn));
+        }
+        if let Some(func) = PairFunc::named(name) {
+            return Some(Self::Aggregate(AggregateFunc::OfPairs(func)));
         }
         if let Some(function) = JsonFunction::named(name) {
             return Some(match function.result() {

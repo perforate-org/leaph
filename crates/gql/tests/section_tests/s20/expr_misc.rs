@@ -90,6 +90,21 @@ fn aggregates_of_sql() {
 }
 
 #[test]
+fn aggregates_of_pairs() {
+    for wanted in PairFunc::ALL {
+        let name = wanted.name().to_lowercase();
+        let prog = p(&format!("MATCH (n) RETURN {name}(DISTINCT n.y, n.x)"));
+        let ExprKind::Aggregate { func, expr2, .. } = &ret_expr(&prog).kind else {
+            panic!("{name} is no aggregate");
+        };
+        assert_eq!(*func, AggregateFunc::OfPairs(wanted));
+        assert!(expr2.is_some());
+        let of_one = format!("MATCH (n) RETURN {name}(n.y)");
+        assert!(leaph_gql::parser::parse(&of_one).is_err(), "{of_one}");
+    }
+}
+
+#[test]
 fn percentile_cont() {
     // Lines 1122, 1140-1141
     let prog = p("MATCH (n) RETURN PERCENTILE_CONT(n.x, 0.5)");

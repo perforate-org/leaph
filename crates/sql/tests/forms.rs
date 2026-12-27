@@ -678,6 +678,13 @@ fn aggregates_collect() {
         "MATCH (person:person) RETURN bit_and(person.age) AS bit_and, \
          bit_or(person.age) AS bit_or, bit_xor(person.age) AS bit_xor",
     );
+    same(
+        "SELECT corr(age, age * 2), regr_count(DISTINCT age, age * 2) FROM person",
+        "MATCH (person:person) RETURN corr(person.age, person.age * 2) AS corr, \
+         regr_count(DISTINCT person.age, person.age * 2) AS regr_count",
+    );
+    unsupported("SELECT corr(age) FROM person", Construct::Function);
+    unsupported("SELECT corr(*) FROM person", Construct::Function);
     unsupported(
         "SELECT array_agg(name, age) FROM person",
         Construct::Function,
@@ -1049,5 +1056,31 @@ fn what_is_drawn_takes_nothing_and_is_no_group() {
         "SELECT random(*)",
     ] {
         assert!(leaph_sql::lower(sql, &People).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn a_sample_is_of_rows_that_are_drawn() {
+    for (from, name) in [
+        ("person TABLESAMPLE BERNOULLI (10)", "person"),
+        ("person p TABLESAMPLE SYSTEM (10)", "p"),
+        ("public.person AS p TABLESAMPLE bernoulli (5 * 2)", "p"),
+    ] {
+        let percentage = if from.contains('*') { "5 * 2" } else { "10" };
+        let sampled = format!("SELECT {name}.name FROM {from} WHERE {name}.age > 1");
+        let source = from.split(" TABLESAMPLE").next().unwrap();
+        let drawn = format!(
+            "SELECT {name}.name FROM (SELECT * FROM {source} \
+             WHERE random() * 100 < {percentage}) {name} WHERE {name}.age > 1"
+        );
+        let [sampled, drawn] =
+            [sampled, drawn].map(|sql| format!("{:?}", leaph_sql::to_gql(&sql, &People).unwrap()));
+        assert_eq!(sampled, drawn, "{from}");
+    }
+    for refused in [
+        "SELECT name FROM person TABLESAMPLE cubes (1)",
+        "SELECT name FROM person TABLESAMPLE system (1) REPEATABLE (2)",
+    ] {
+        unsupported(refused, Construct::TableFactor);
     }
 }
