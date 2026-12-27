@@ -158,7 +158,8 @@ fn windows_come_before_what_is_made_of_all_rows() {
          WHERE n <= 3 AND name = 'a'",
         &[
             "Window(",
-            "Filter(__d0_1 <= Int64(3) AND __d0_0 = Text(\"a\"))",
+            "Filter(__w1 <= Int64(3))",
+            "Filter(__t0_person.name = Text(\"a\"))",
         ],
     );
     has(

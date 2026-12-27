@@ -481,7 +481,7 @@ fn rewrite_having_with_return_aliases(items: &[ReturnItem], having: Option<&Expr
 /// column's expression, as nothing has bound the name yet when the rows are grouped.
 ///
 /// A column made of an aggregate is no key, and stays a name that nothing binds.
-fn grouping_keys(items: &[ReturnItem], keys: &[Expr]) -> Vec<Expr> {
+pub(in crate::planner) fn grouping_keys(items: &[ReturnItem], keys: &[Expr]) -> Vec<Expr> {
     let named = |key: &Expr| {
         let ExprKind::Variable(name) = &key.kind else {
             return None;
@@ -591,7 +591,7 @@ fn try_extract_aggregate(expr: &Expr) -> Option<AggregateSpec> {
 }
 
 /// Flatten AND chains into individual predicates.
-pub(super) fn flatten_conjunction(expr: &Expr) -> Vec<Expr> {
+pub(in crate::planner) fn flatten_conjunction(expr: &Expr) -> Vec<Expr> {
     match &expr.kind {
         ExprKind::And(left, right) => {
             let mut result = flatten_conjunction(left);

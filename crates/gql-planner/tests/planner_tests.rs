@@ -9780,7 +9780,7 @@ fn match_yield_projects_inside_a_graph_scope() {
 }
 
 /// An explicit `WHERE` on the select statement is the statement's own filter (14.12 Syntax Rule 9 a):
-/// it runs after the source and before any aggregation.
+/// it runs on the rows of the source, within it here, and before any aggregation.
 #[test]
 fn select_level_where_plans_like_the_iso_rewrite() {
     let select = plan_query("SELECT * FROM { MATCH (n) RETURN n AS x } WHERE x = 1");
@@ -9797,7 +9797,8 @@ fn select_level_where_plans_like_the_iso_rewrite() {
 /// The statement's filter orders before its aggregate.
 #[test]
 fn select_level_where_filters_before_aggregating() {
-    let plan = plan_query("SELECT COUNT(*) AS c FROM { MATCH (n) RETURN n AS x } WHERE x = 1");
+    let plan =
+        plan_query("SELECT COUNT(*) AS c FROM { MATCH (n) RETURN n AS x LIMIT 9 } WHERE x = 1");
     let filter = plan
         .ops()
         .iter()

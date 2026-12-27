@@ -442,7 +442,7 @@ fn flatten_search_filter(
         ))
     }
 
-    let leaves = result::flatten_conjunction(filter);
+    let leaves = flatten_conjunction(filter);
     let mut out = Vec::with_capacity(leaves.len());
     for leaf in &leaves {
         out.push(split_predicate(leaf, binding)?);
@@ -962,6 +962,7 @@ mod path;
 mod result;
 
 pub(crate) use result::plan_result_statement;
+pub(super) use result::{flatten_conjunction, grouping_keys};
 
 #[cfg(test)]
 mod tests {
