@@ -328,6 +328,15 @@ fn what_is_asked_of_groups_is_asked_after_they_are_made() {
 }
 
 #[test]
+fn an_aggregate_is_of_the_nearest_query_whose_columns_it_reads() {
+    same(
+        "SELECT (SELECT max(p.age)) AS most FROM person p",
+        "CALL { MATCH (p:person) RETURN max(p.age) AS __g2_0 } \
+         OPTIONAL CALL { RETURN __g2_0 AS __q1_0 } RETURN __q1_0 AS most",
+    );
+}
+
+#[test]
 fn rows_are_sorted_by_what_is_asked_of_each() {
     same(
         "SELECT p.age FROM person p ORDER BY (SELECT max(c.size) FROM city c WHERE c.name = p.name)",

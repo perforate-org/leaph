@@ -12,7 +12,7 @@ use super::function::{call, named_columns};
 use super::recursive::Around;
 use super::shown::{Look, Shown};
 use super::table::{Column, Naming, Presence, Row, Table};
-use super::{Called, Heading, Nest, query_in, recursive, returning, row, variable};
+use super::{Called, Heading, Nest, Queried, query_in, recursive, returning, row, variable};
 use crate::error::{Construct, Misrecursion, SqlError};
 use crate::syntax::ast as sql;
 
@@ -154,7 +154,11 @@ fn of_query(
         }
         _ => nest,
     };
-    let (first, headings) = query_in(first, of_first, Called::Numbered(prefix.clone()))?;
+    let Queried {
+        body: first,
+        headings,
+        ..
+    } = query_in(first, of_first, Called::Numbered(prefix.clone()))?;
     let mut all = CompositeQueryExpr {
         span: Span::DUMMY,
         left: first.left,
@@ -162,7 +166,11 @@ fn of_query(
     };
     for (operator, query) in rest {
         let nest = beside(*operator);
-        let (query, others) = query_in(query, nest, Called::Numbered(prefix.clone()))?;
+        let Queried {
+            body: query,
+            headings: others,
+            ..
+        } = query_in(query, nest, Called::Numbered(prefix.clone()))?;
         if others.len() != headings.len() {
             return Err(SqlError::InsertArity {
                 columns: headings.len(),

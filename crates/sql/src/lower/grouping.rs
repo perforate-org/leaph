@@ -122,10 +122,16 @@ impl Told {
     /// `asked` of them read the variables.
     pub(super) fn read(
         &self,
-        (selected, order_by, windows): Read<'_, '_>,
+        read: Read<'_, '_>,
         having: Option<&mut Expr>,
         asked: &mut Asked<'_>,
     ) -> Result<(), SqlError> {
+        let Read {
+            selected,
+            order_by,
+            windows,
+            chosen,
+        } = read;
         let items = selected.items.iter_mut().map(|item| &mut item.expr);
         let sorted = order_by.into_iter().flat_map(|order| &mut order.items);
         let sorted = sorted.map(|key| &mut key.expr);
@@ -134,6 +140,7 @@ impl Told {
         }
         let within = |aggregate: &Expr| try_within(aggregate, |expr| self.expr(expr));
         windows.try_map(|expr| self.expr(expr), within)?;
+        chosen.try_map(|key| self.expr(key))?;
         asked.carrying.try_map(|expr| self.expr(expr))
     }
 

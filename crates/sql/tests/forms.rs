@@ -7,7 +7,9 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
-use leaph_gql::ast::{AggregateFunc, Expr, ExprKind, Keyword, SortDirection, Statement, ValueType};
+use leaph_gql::ast::{
+    AggregateFunc, Expr, ExprKind, Keyword, SortDirection, Statement, ValueType, WindowFunction,
+};
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::plan::PlanOp;
 use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema};
@@ -741,10 +743,52 @@ fn the_first_of_each_is_kept() {
         does("SELECT DISTINCT ON (name) age FROM person"),
         (vec![read("name")], vec![])
     );
-    unsupported(
-        "SELECT DISTINCT ON (name) count(*) FROM person GROUP BY name",
-        Construct::Function,
+    // Of groups it is once they are made.
+    let (keys, order) = does(
+        "SELECT DISTINCT ON (name) name, count(*) AS n FROM person GROUP BY name, age \
+         ORDER BY name, n DESC",
     );
+    let carried = |place| Expr::new(ExprKind::Variable(format!("__g0_{place}")));
+    assert_eq!(keys, [carried(0)]);
+    assert_eq!(order, [(carried(0), None), (carried(1), descending)]);
+}
+
+#[test]
+fn the_rows_beside_the_last_are_kept() {
+    // The functions that number the rows, and what is asked of them.
+    let does = |sql: &str| {
+        let plan = build_statement_plan_with_schema(&lowered(sql).0, None, &People).unwrap();
+        let mut functions = Vec::new();
+        let mut asked = String::new();
+        for op in plan.ops() {
+            if let PlanOp::Window { window, .. } = op {
+                let items = window.items.iter().map(|item| item.function.clone());
+                functions.extend(items);
+            } else if let PlanOp::Filter { .. } = op {
+                asked = format!("{op:?}");
+            }
+            assert!(!matches!(op, PlanOp::Limit { .. }), "{sql}");
+        }
+        (functions, asked)
+    };
+    let (functions, asked) =
+        does("SELECT name FROM person ORDER BY age OFFSET 5 ROWS FETCH FIRST 3 ROWS WITH TIES");
+    assert_eq!(functions, [WindowFunction::RowNumber, WindowFunction::Rank]);
+    assert!(
+        asked.contains("Int64(3)") && asked.contains("Int64(5)"),
+        "{asked}"
+    );
+    // Each is given once before the last of them is found.
+    let distinct = "SELECT DISTINCT age FROM person ORDER BY age FETCH FIRST ROW WITH TIES";
+    let of_all = "SELECT * FROM (SELECT DISTINCT age FROM person) AS all_of \
+                  ORDER BY age FETCH FIRST ROW WITH TIES";
+    assert_eq!(does(distinct).0, does(of_all).0);
+    let error = refused("SELECT name FROM person FETCH FIRST ROW WITH TIES");
+    assert!(matches!(error, SqlError::Ties), "{error}");
+    assert!(matches!(
+        refused("SELECT name FROM person ORDER BY name FETCH FIRST ROW WITH ALL"),
+        SqlError::Syntax { .. }
+    ));
 }
 
 #[test]

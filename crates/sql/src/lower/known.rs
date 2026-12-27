@@ -344,7 +344,7 @@ impl Scope<'_> {
     /// What is known of the only column of `query`, which is asked within an expression.
     pub(super) fn look_in(self, query: &sql::Query) -> Look {
         // It is of the same type whether it is asked of each row or of each group of them.
-        let of_rows = self.inside();
+        let of_rows = self.inside().looked();
         let asking = of_rows.asking();
         asking.map_or(Look::PLAIN, |asking| asking.look(query, of_rows))
     }

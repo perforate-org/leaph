@@ -364,7 +364,7 @@ impl Scope<'_> {
         if !is_aggregate(&function.name) {
             return Err(refused(Miswindow::NoFunction(function.name.clone())));
         }
-        let made = Expr::new(inside.function(function, call)?);
+        let made = Expr::new(inside.function_here(function, call)?);
         let bind = |aggregate| windows.bind(window, WindowFunction::Aggregate(aggregate));
         aggregated(made, bind)
             .map(|made| made.kind)

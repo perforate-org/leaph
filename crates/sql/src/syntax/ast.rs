@@ -244,9 +244,27 @@ pub(crate) struct Query {
     /// The `ORDER BY` keys.
     pub(crate) order_by: Vec<OrderKey>,
     /// `LIMIT`.
-    pub(crate) limit: Option<Expr>,
+    pub(crate) limit: Option<Limit>,
     /// `OFFSET`.
     pub(crate) offset: Option<Expr>,
+}
+
+/// How many rows a query gives at most.
+#[derive(Debug)]
+pub(crate) struct Limit {
+    /// So many.
+    pub(crate) count: Expr,
+    /// Whether it also gives those that are sorted beside the last of them.
+    pub(crate) ties: Ties,
+}
+
+/// Whether the rows that are sorted beside the last that a query gives are given too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ties {
+    /// They are not (`LIMIT`, and `FETCH FIRST … ROWS ONLY`).
+    Left,
+    /// They are (`FETCH FIRST … ROWS WITH TIES`).
+    Kept,
 }
 
 /// `GROUP BY [ALL | DISTINCT] …`
@@ -815,7 +833,7 @@ impl Function {
     }
 
     /// The expressions that it is given.
-    fn exprs(&self) -> impl Iterator<Item = &Expr> {
+    pub(crate) fn exprs(&self) -> impl Iterator<Item = &Expr> {
         let args = self.args.iter().filter_map(|arg| match arg {
             Argument::Star => None,
             Argument::Value(value) => Some(value),

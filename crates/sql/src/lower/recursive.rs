@@ -6,7 +6,7 @@ use leaph_gql::token::Span;
 use super::aside::{Field, Held};
 use super::derived::Bound;
 use super::table::{Column, Naming};
-use super::{Called, Nest, query_in, variable};
+use super::{Called, Nest, Queried, query_in, variable};
 use crate::error::{Misrecursion, SqlError};
 use crate::syntax::ast as sql;
 
@@ -58,7 +58,11 @@ impl Around<'_> {
 pub(super) fn rows(query: &sql::Recursive, nest: Nest<'_>, n: usize) -> Result<Bound, SqlError> {
     let prefix = format!("__d{n}_");
     let numbered = || Called::Numbered(prefix.clone());
-    let (first, headings) = query_in(&query.first, nest, numbered())?;
+    let Queried {
+        body: first,
+        headings,
+        ..
+    } = query_in(&query.first, nest, numbered())?;
     let columns = headings.into_iter().enumerate().map(|(index, heading)| {
         let named = query.columns.get(index);
         let name = named.map_or(heading.name, |name| name.folded.clone());
@@ -80,7 +84,11 @@ pub(super) fn rows(query: &sql::Recursive, nest: Nest<'_>, n: usize) -> Result<B
         around: &Around::Step(&newest, nest.around),
         ..nest
     };
-    let (step, others) = query_in(&query.step, nest, numbered())?;
+    let Queried {
+        body: step,
+        headings: others,
+        ..
+    } = query_in(&query.step, nest, numbered())?;
     let Held {
         variable: held,
         columns,
