@@ -51,6 +51,9 @@ pub enum SqlError {
     /// A change that `WITH` names, read by its name though it returns nothing.
     #[error("WITH query \"{0}\" does not have a RETURNING clause")]
     NoReturning(String),
+    /// A change of a view, or of what `WITH` names.
+    #[error("\"{0}\" is a query by name, whose rows cannot be changed")]
+    IntoQuery(String),
     /// A window function, or a window, where or as it cannot be.
     #[error("{why} (at {at})")]
     Window {
@@ -446,6 +449,8 @@ pub enum Construct {
     EdgeKey,
     /// What a `GRANT` is of, when it is no privilege on the rows of tables.
     Privilege,
+    /// A view of a query with parameters, or that takes numbers or locks.
+    View,
     /// `CREATE POLICY`, as a `GRANT` says itself which rows it is on.
     Policy,
 }
@@ -469,6 +474,7 @@ impl fmt::Display for Construct {
             Self::Privilege => {
                 "a grant of anything but SELECT, INSERT, UPDATE and DELETE on tables"
             }
+            Self::View => "a view that asks for what differs from one client to the next",
             Self::Policy => "a policy, for which there is GRANT … ON table WHERE condition TO …,",
         })
     }

@@ -46,4 +46,6 @@ pub enum Commented {
     Index(String),
     /// `SEQUENCE name`
     Sequence(String),
+    /// `VIEW name`
+    View(String),
 }

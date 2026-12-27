@@ -557,9 +557,9 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         assert_eq!(refused(sql), Construct::Expression, "{sql}");
     }
     for sql in [
-        "CREATE VIEW v AS SELECT 1",
+        "CREATE MATERIALIZED VIEW v AS SELECT 1",
         "ALTER INDEX i RENAME TO j",
-        "DROP VIEW v",
+        "DROP MATERIALIZED VIEW v",
     ] {
         assert_eq!(refused(sql), Construct::Statement, "{sql}");
     }

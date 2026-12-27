@@ -703,15 +703,33 @@ impl Table {
             sql::TableSource::Derived { .. } | sql::TableSource::Joined(_) => {
                 Err(SqlError::unsupported(Construct::TableFactor, relation.at))
             }
-            sql::TableSource::Named { graph, label } => {
+            sql::TableSource::Named {
+                graph,
+                label,
+                known,
+            } => {
                 let alias = relation.alias.clone();
                 if let Some(table) = system::named(graph.as_deref(), label, schema)? {
                     return Ok(Self::system(table, alias, naming));
                 }
                 let graph = graph.clone().filter(|graph| graph != OWN_SCHEMA);
-                Self::label(graph, label, alias, schema, naming)
+                let table = Self::label(graph, label, alias, schema, naming)?;
+                Ok(match known {
+                    Some(known) => table.knowing(known),
+                    None => table,
+                })
             }
         }
+    }
+
+    /// The same, of whose columns only those that are called as in `known` are known.
+    fn knowing(mut self, known: &[String]) -> Self {
+        if let Source::Label { columns, .. } | Source::Edge { columns, .. } = &mut self.source
+            && let Columns::Declared(columns) = columns
+        {
+            columns.retain(|column| known.contains(&column.name));
+        }
+        self
     }
 
     /// The `table` of the system, read by `alias` or else by its name.

@@ -67,6 +67,8 @@ impl Parser<'_> {
             Ok(Statement::CreateIndex(self.create_index()?))
         } else if self.eat("sequence") {
             Ok(Statement::CreateSequence(self.create_sequence()?))
+        } else if self.at_view() {
+            Ok(Statement::CreateView(self.create_view()?))
         } else if self.is_word(0, "policy") {
             Err(self.unsupported(Construct::Policy))
         } else {
@@ -81,6 +83,8 @@ impl Parser<'_> {
             Ok(Statement::DropIndex(self.drop_index()?))
         } else if self.eat("sequence") {
             Ok(Statement::DropSequence(self.drop_sequence()?))
+        } else if self.eat("view") {
+            Ok(Statement::DropView(self.drop_view()?))
         } else {
             Ok(Statement::DropTable(self.drop_table()?))
         }
@@ -122,7 +126,7 @@ impl Parser<'_> {
         Ok((table, self.catalog_name()?))
     }
 
-    /// `ON {TABLE | INDEX | SEQUENCE} name IS …`, `ON COLUMN table.column IS …` or `ON CONSTRAINT
+    /// `ON {TABLE | INDEX | SEQUENCE | VIEW} name IS …`, `ON COLUMN table.column IS …` or `ON CONSTRAINT
     /// name ON table IS …`, after `COMMENT`.
     pub(super) fn comment(&mut self) -> Result<Comment, SqlError> {
         self.expect("on")?;
@@ -141,6 +145,8 @@ impl Parser<'_> {
             Commented::Index(self.own_name()?)
         } else if self.eat("sequence") {
             Commented::Sequence(self.own_name()?)
+        } else if self.eat("view") {
+            Commented::View(self.own_name()?)
         } else {
             return Err(refused);
         };

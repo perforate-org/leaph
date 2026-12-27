@@ -65,6 +65,10 @@ pub(crate) enum Statement {
     AlterSequence(AlterSequence),
     /// `DROP SEQUENCE …`
     DropSequence(crate::schema::DropSequence),
+    /// `CREATE VIEW …`
+    CreateView(crate::schema::CreateView),
+    /// `DROP VIEW …`
+    DropView(crate::schema::DropView),
     /// `COMMENT ON …`
     Comment(Comment),
     /// `GRANT …` or `REVOKE …`
@@ -98,6 +102,8 @@ pub(crate) enum Commented {
     Index(Name),
     /// `SEQUENCE name`
     Sequence(Name),
+    /// `VIEW name`
+    View(Name),
 }
 
 /// `CREATE [EDGE] TABLE [IF NOT EXISTS] name ( … ) [ON DELETE …] [STRICT]`.
@@ -485,6 +491,8 @@ pub(crate) enum TableSource {
         graph: Option<String>,
         /// The label.
         label: Name,
+        /// The only columns that are known of it, if not all are.
+        known: Option<Arc<[String]>>,
     },
     /// `GRAPH_TABLE ( … )`.
     Graph(Box<GraphTable>),

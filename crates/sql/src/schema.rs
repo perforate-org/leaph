@@ -16,6 +16,7 @@ mod comment;
 mod constraint;
 mod index;
 mod sequence;
+mod view;
 
 use leaph_gql::ast::{
     AlterGraphTypeStatement, AlteredType, EdgeEndpoint, EdgeTypeDef, ElementKind, ElementTypeRef,
@@ -36,6 +37,7 @@ pub(crate) use self::sequence::Options;
 pub use self::sequence::{
     AlterSequence, CreateSequence, DropSequence, Owner, SequenceChange, Steps,
 };
+pub use self::view::{CreateView, DropView, OnView};
 use crate::SqlError;
 
 /// One change to a graph's schema.
@@ -58,6 +60,10 @@ pub enum SchemaChange {
     AlterSequence(AlterSequence),
     /// `DROP SEQUENCE`: count no more.
     DropSequence(DropSequence),
+    /// `CREATE VIEW`: give a query a name.
+    CreateView(CreateView),
+    /// `DROP VIEW`: take it away.
+    DropView(DropView),
     /// `COMMENT ON`: say something of what is declared.
     Comment(Comment),
 }
@@ -104,12 +110,14 @@ impl SchemaChange {
                 None if drop.missing == OnMissing::Ignore => Ok(Vec::new()),
                 None => Err(SqlError::UnknownTable(drop.table.clone())),
             },
-            // A graph type says nothing of indexes, of sequences and of comments.
+            // A graph type says nothing of indexes, sequences, views and comments.
             Self::CreateIndex(_)
             | Self::DropIndex(_)
             | Self::CreateSequence(_)
             | Self::AlterSequence(_)
             | Self::DropSequence(_)
+            | Self::CreateView(_)
+            | Self::DropView(_)
             | Self::Comment(_) => Ok(Vec::new()),
         }
     }
