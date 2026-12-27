@@ -620,6 +620,9 @@ impl<'a> Scope<'a> {
             {
                 return self.arithmetic(left, op, right);
             }
+            if let sql::Operator::Compare(op) = op {
+                return self.compared(left, op, right);
+            }
             return self.unchained(left, op, right);
         };
         let mut links = vec![(make, right)];
