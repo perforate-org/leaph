@@ -10,7 +10,7 @@ use super::{Kind, Parser, Symbol};
 use crate::Effect;
 use crate::catalog::OWN_SCHEMA;
 use crate::error::{Construct, Location, SqlError};
-use crate::schema::{CreateView, DropView, OnView};
+use crate::schema::{CreateView, OnView};
 
 /// The option of a view that says what is so of every one: it reads what whoever asks it may.
 const INVOKER: &str = "security_invoker";
@@ -77,20 +77,6 @@ impl Parser<'_> {
             return Err(refused);
         }
         self.expect_symbol(Symbol::Close, ")")
-    }
-
-    /// `[IF EXISTS] name [CASCADE | RESTRICT]`, after `DROP VIEW`.
-    pub(super) fn drop_view(&mut self) -> Result<DropView, SqlError> {
-        let missing = self.if_exists()?;
-        let name = self.own_name()?.folded;
-        if self.is_symbol(Symbol::Comma) {
-            return Err(self.unsupported(Construct::Clause));
-        }
-        Ok(DropView {
-            name,
-            missing,
-            dependents: self.dependents(),
-        })
     }
 
     /// What is read by the `name` of a view of the host, read `at`; `None` when it is of none.

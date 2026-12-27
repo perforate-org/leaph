@@ -7,7 +7,7 @@ use leaph_gql::ast::{Enumeration, Keyword, ValueType};
 use super::{Kind, Parser, Symbol};
 use crate::catalog::OWN_SCHEMA;
 use crate::error::{Construct, SqlError};
-use crate::schema::{AlterType, CreateType, DropType, LabelPlace, TypeChange};
+use crate::schema::{AlterType, CreateType, LabelPlace, TypeChange};
 
 impl Parser<'_> {
     /// `name AS ENUM ( ['label', …] )`, after `CREATE TYPE`.
@@ -67,20 +67,6 @@ impl Parser<'_> {
             return Err(self.unsupported(Construct::Clause));
         };
         Ok(AlterType { name, change })
-    }
-
-    /// `[IF EXISTS] name [CASCADE | RESTRICT]`, after `DROP TYPE`.
-    pub(super) fn drop_type(&mut self) -> Result<DropType, SqlError> {
-        let missing = self.if_exists()?;
-        let name = self.own_name()?.folded;
-        if self.is_symbol(Symbol::Comma) {
-            return Err(self.unsupported(Construct::Clause));
-        }
-        Ok(DropType {
-            name,
-            missing,
-            dependents: self.dependents(),
-        })
     }
 
     /// A label of a type: a text in quotes.

@@ -3,8 +3,8 @@
 use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::type_check::PropertySchema;
 use leaph_sql::schema::{
-    AlterSequence, ColumnChange, ColumnDefault, CreateSequence, Dependents, DropSequence,
-    Generated, Giving, OnExisting, OnMissing, SchemaChange, SequenceChange, Steps, TableChange,
+    AlterSequence, ColumnChange, ColumnDefault, CreateSequence, Dependents, Dropped, Generated,
+    Giving, OnExisting, OnMissing, SchemaChange, SequenceChange, Steps, TableChange,
 };
 use leaph_sql::{Lowered, Missteps, Parsed, SqlError, Verb};
 
@@ -47,7 +47,7 @@ fn altered(sql: &str) -> AlterSequence {
     alter
 }
 
-fn dropped(sql: &str) -> DropSequence {
+fn dropped(sql: &str) -> Dropped {
     let SchemaChange::DropSequence(drop) = change(sql) else {
         panic!("{sql}");
     };
@@ -184,13 +184,15 @@ fn a_sequence_is_altered_and_dropped() {
         let _why = refused(&format!("ALTER SEQUENCE s {said}"));
     }
     let drop = dropped("DROP SEQUENCE IF EXISTS public.s CASCADE");
-    assert_eq!(drop.name(), "s");
+    assert_eq!(drop.names(), ["s"]);
     assert_eq!(drop.missing(), OnMissing::Ignore);
     assert_eq!(drop.dependents(), Dependents::Drop);
     let drop = dropped("DROP SEQUENCE s");
     assert_eq!(drop.missing(), OnMissing::Refuse);
     assert_eq!(drop.dependents(), Dependents::Refuse);
-    let _why = refused("DROP SEQUENCE s, t");
+    let drop = dropped("DROP SEQUENCE s, public.\"T\"");
+    assert_eq!(drop.names(), ["s", "T"]);
+    let _why = refused("DROP SEQUENCE s,");
 }
 
 #[test]

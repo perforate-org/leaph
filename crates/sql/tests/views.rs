@@ -118,16 +118,22 @@ fn a_view_is_declared_with_its_query_as_it_is_written() {
 
 #[test]
 fn a_view_is_dropped_by_its_name() {
-    for (sql, name, missing, dependents) in [
+    for (sql, names, missing, dependents) in [
+        (
+            "DROP VIEW a, public.b",
+            vec!["a", "b"],
+            OnMissing::Refuse,
+            Dependents::Refuse,
+        ),
         (
             "DROP VIEW Big",
-            "big",
+            vec!["big"],
             OnMissing::Refuse,
             Dependents::Refuse,
         ),
         (
             "DROP VIEW IF EXISTS public.\"Big\" CASCADE",
-            "Big",
+            vec!["Big"],
             OnMissing::Ignore,
             Dependents::Drop,
         ),
@@ -135,7 +141,7 @@ fn a_view_is_dropped_by_its_name() {
         let SchemaChange::DropView(drop) = change(sql) else {
             panic!("{sql}");
         };
-        assert_eq!(drop.name(), name);
+        assert_eq!(drop.names(), names, "{sql}");
         assert_eq!((drop.missing(), drop.dependents()), (missing, dependents));
         assert_eq!(Parsed::of(sql).unwrap().verb().to_string(), "DROP VIEW");
     }
@@ -167,7 +173,6 @@ fn no_view_is_of_what_one_connection_has() {
         "CREATE VIEW v WITH (security_barrier) AS SELECT 1",
         "CREATE VIEW v WITH (security_invoker = false) AS SELECT 1",
         "CREATE VIEW v AS DELETE FROM users",
-        "DROP VIEW a, b",
     ] {
         assert!(Parsed::of(sql).is_err(), "{sql}");
     }

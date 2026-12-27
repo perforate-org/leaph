@@ -167,17 +167,19 @@ fn schema_change(
     match statement {
         sql::Statement::CreateTable(create) => ddl::create_table(create, schema).map(Some),
         sql::Statement::AlterTable(alter) => ddl::alter_table(alter, schema).map(Some),
-        sql::Statement::DropTable(drop) => ddl::drop_table(drop, schema).map(Some),
+        sql::Statement::DropTable(drop) => ddl::drop_tables(drop, schema).map(Some),
         sql::Statement::CreateIndex(create) => ddl::create_index(create, schema).map(Some),
-        sql::Statement::DropIndex(drop) => Ok(Some(SchemaChange::DropIndex(drop.clone()))),
+        sql::Statement::DropIndex(drop) => Ok(Some(SchemaChange::DropIndex(ddl::dropped(drop)))),
         sql::Statement::CreateSequence(create) => ddl::create_sequence(create, schema).map(Some),
         sql::Statement::AlterSequence(alter) => ddl::alter_sequence(alter, schema).map(Some),
-        sql::Statement::DropSequence(drop) => Ok(Some(SchemaChange::DropSequence(drop.clone()))),
+        sql::Statement::DropSequence(drop) => {
+            Ok(Some(SchemaChange::DropSequence(ddl::dropped(drop))))
+        }
         sql::Statement::CreateView(create) => Ok(Some(SchemaChange::CreateView(create.clone()))),
-        sql::Statement::DropView(drop) => Ok(Some(SchemaChange::DropView(drop.clone()))),
+        sql::Statement::DropView(drop) => Ok(Some(SchemaChange::DropView(ddl::dropped(drop)))),
         sql::Statement::CreateType(create) => Ok(Some(SchemaChange::CreateType(create.clone()))),
         sql::Statement::AlterType(alter) => Ok(Some(SchemaChange::AlterType(alter.clone()))),
-        sql::Statement::DropType(drop) => Ok(Some(SchemaChange::DropType(drop.clone()))),
+        sql::Statement::DropType(drop) => Ok(Some(SchemaChange::DropType(ddl::dropped(drop)))),
         sql::Statement::Comment(comment) => ddl::comment(comment, schema).map(Some),
         sql::Statement::Query(_) | sql::Statement::Change(_) | sql::Statement::Grant(_) => Ok(None),
     }

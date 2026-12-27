@@ -14,6 +14,7 @@
 mod alter;
 mod comment;
 mod constraint;
+mod dropped;
 mod enumeration;
 mod index;
 mod sequence;
@@ -28,18 +29,17 @@ use leaph_gql::token::Span;
 use leaph_gql::types::EdgeDirection;
 
 pub use self::alter::{
-    AddColumn, AlterColumn, AlterTable, ColumnChange, Dependents, DropColumn, DropConstraint,
-    DropTable, Giving, TableChange,
+    AddColumn, AlterColumn, AlterTable, ColumnChange, DropColumn, DropConstraint, Giving,
+    TableChange,
 };
 pub use self::comment::{Comment, Commented};
 pub use self::constraint::{Action, Check, Checked, Constraint, Reference, Rule};
-pub use self::enumeration::{AlterType, CreateType, DropType, LabelPlace, TypeChange};
-pub use self::index::{CreateIndex, Direction, DropIndex, IndexColumn, Method};
+pub use self::dropped::{Dependents, Dropped, OnMissing};
+pub use self::enumeration::{AlterType, CreateType, LabelPlace, TypeChange};
+pub use self::index::{CreateIndex, Direction, IndexColumn, Method};
 pub(crate) use self::sequence::Options;
-pub use self::sequence::{
-    AlterSequence, CreateSequence, DropSequence, Owner, SequenceChange, Steps,
-};
-pub use self::view::{CreateView, DropView, OnView};
+pub use self::sequence::{AlterSequence, CreateSequence, Owner, SequenceChange, Steps};
+pub use self::view::{CreateView, OnView};
 use crate::SqlError;
 
 /// One change to a graph's schema.
@@ -51,27 +51,27 @@ pub enum SchemaChange {
     /// `ALTER TABLE`: declare something else of a label.
     AlterTable(AlterTable),
     /// `DROP TABLE`: stop declaring a label, which the host refuses while any element has it.
-    DropTable(DropTable),
+    DropTable(Dropped),
     /// `CREATE INDEX`: keep the elements of a label in an order.
     CreateIndex(CreateIndex),
     /// `DROP INDEX`: stop keeping them so.
-    DropIndex(DropIndex),
+    DropIndex(Dropped),
     /// `CREATE SEQUENCE`: count for whoever asks.
     CreateSequence(CreateSequence),
     /// `ALTER SEQUENCE`: count from elsewhere, or belong to another column.
     AlterSequence(AlterSequence),
     /// `DROP SEQUENCE`: count no more.
-    DropSequence(DropSequence),
+    DropSequence(Dropped),
     /// `CREATE VIEW`: give a query a name.
     CreateView(CreateView),
     /// `DROP VIEW`: take it away.
-    DropView(DropView),
+    DropView(Dropped),
     /// `CREATE TYPE … AS ENUM`: declare a type by its labels.
     CreateType(CreateType),
     /// `ALTER TYPE`: give it another label or another name.
     AlterType(AlterType),
     /// `DROP TYPE`: stop declaring it.
-    DropType(DropType),
+    DropType(Dropped),
     /// `COMMENT ON`: say something of what is declared.
     Comment(Comment),
 }
@@ -113,11 +113,19 @@ impl SchemaChange {
                 }
                 Ok(alterations)
             }
-            Self::DropTable(drop) => match declared(definition, &drop.table)? {
-                Some(element) => Ok(vec![GraphTypeAlteration::DropElement(element)]),
-                None if drop.missing == OnMissing::Ignore => Ok(Vec::new()),
-                None => Err(SqlError::UnknownTable(drop.table.clone())),
-            },
+            Self::DropTable(dropped) => {
+                let mut alterations = Vec::new();
+                for name in dropped.names() {
+                    match declared(definition, name)? {
+                        Some(element) => {
+                            alterations.push(GraphTypeAlteration::DropElement(element));
+                        }
+                        None if dropped.missing() == OnMissing::Ignore => {}
+                        None => return Err(SqlError::UnknownTable(name.clone())),
+                    }
+                }
+                Ok(alterations)
+            }
             // A graph type says nothing of indexes, sequences, views, types and comments.
             Self::CreateIndex(_)
             | Self::DropIndex(_)
@@ -409,16 +417,6 @@ pub enum OnExisting {
     Refuse,
     /// Do nothing (`IF NOT EXISTS`).
     Keep,
-}
-
-/// What a `DROP` does when what it names is not declared.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum OnMissing {
-    /// Refuse the statement.
-    Refuse,
-    /// Do nothing (`IF EXISTS`).
-    Ignore,
 }
 
 /// Whether a table holds vertices or edges.

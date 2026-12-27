@@ -17,7 +17,7 @@ use crate::error::{Construct, Location, SqlError};
 use crate::literal;
 use crate::schema::{
     AddColumn, AlterColumn, AlterSequence, AlterTable, Check, Column, ColumnChange, ColumnDefault,
-    Comment, Commented, Connection, Constraint, CreateIndex, CreateSequence, DropColumn, DropTable,
+    Comment, Commented, Connection, Constraint, CreateIndex, CreateSequence, DropColumn, Dropped,
     EdgeShape, Generated, Giving, IndexColumn, Nullability, Options, Owner, Reference, Rule,
     SchemaChange, SequenceChange, Shape, Steps, Table, TableChange,
 };
@@ -360,15 +360,24 @@ fn column_change(
 }
 
 /// The schema change `DROP TABLE` makes.
-pub(crate) fn drop_table(
-    drop: &sql::DropTable,
+pub(crate) fn drop_tables(
+    drop: &sql::Dropped,
     schema: &dyn PropertySchema,
 ) -> Result<SchemaChange, SqlError> {
-    Ok(SchemaChange::DropTable(DropTable {
-        table: label(&drop.name, schema)?,
+    let labels = drop.names.iter().map(|name| label(name, schema));
+    Ok(SchemaChange::DropTable(Dropped {
+        names: labels.collect::<Result<_, _>>()?,
+        ..dropped(drop)
+    }))
+}
+
+/// What a `DROP` of what goes by names of its own takes away.
+pub(crate) fn dropped(drop: &sql::Dropped) -> Dropped {
+    Dropped {
+        names: drop.names.iter().map(|name| name.folded.clone()).collect(),
         missing: drop.missing,
         dependents: drop.dependents,
-    }))
+    }
 }
 
 /// The schema change `CREATE INDEX` makes.

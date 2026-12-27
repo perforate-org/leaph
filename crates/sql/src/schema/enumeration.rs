@@ -2,7 +2,7 @@
 
 use leaph_gql::ast::Enumeration;
 
-use super::{Dependents, OnExisting, OnMissing};
+use super::OnExisting;
 
 /// `CREATE TYPE name AS ENUM ('label', …)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,32 +73,4 @@ pub enum LabelPlace {
     Before(String),
     /// Right after one.
     After(String),
-}
-
-/// `DROP TYPE name`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DropType {
-    pub(crate) name: String,
-    pub(crate) missing: OnMissing,
-    pub(crate) dependents: Dependents,
-}
-
-impl DropType {
-    /// The name of the type.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// What to do when there is none of that name.
-    #[must_use]
-    pub const fn missing(&self) -> OnMissing {
-        self.missing
-    }
-
-    /// What to do when columns are of it.
-    #[must_use]
-    pub const fn dependents(&self) -> Dependents {
-        self.dependents
-    }
 }

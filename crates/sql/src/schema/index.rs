@@ -2,7 +2,7 @@
 
 use leaph_gql::ast::NullOrder;
 
-use super::{OnExisting, OnMissing, Uniqueness};
+use super::{OnExisting, Uniqueness};
 
 /// `CREATE [UNIQUE] INDEX [name] ON table [USING method] (column, …) [INCLUDE (column, …)]`.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,25 +109,4 @@ pub enum Direction {
     Ascending,
     /// The greatest first (`DESC`).
     Descending,
-}
-
-/// `DROP INDEX name`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DropIndex {
-    pub(crate) name: String,
-    pub(crate) missing: OnMissing,
-}
-
-impl DropIndex {
-    /// The name of the index.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// What to do when there is none of that name.
-    #[must_use]
-    pub const fn missing(&self) -> OnMissing {
-        self.missing
-    }
 }

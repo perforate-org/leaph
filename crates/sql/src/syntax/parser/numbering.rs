@@ -14,7 +14,7 @@ use crate::Effect;
 use crate::catalog::own_name;
 use crate::error::{Construct, Location, SqlError};
 use crate::numbering::{Asked, Recall};
-use crate::schema::{DropSequence, Options};
+use crate::schema::Options;
 
 /// What may be said of a sequence that this front end does not read.
 const UNREAD: &[&str] = &["cycle", "logged", "owner", "rename", "set"];
@@ -79,20 +79,6 @@ impl Parser<'_> {
             name,
             missing,
             actions,
-        })
-    }
-
-    /// `[IF EXISTS] name [CASCADE | RESTRICT]`, after `DROP SEQUENCE`.
-    pub(super) fn drop_sequence(&mut self) -> Result<DropSequence, SqlError> {
-        let missing = self.if_exists()?;
-        let name = self.own_name()?.folded;
-        if self.is_symbol(Symbol::Comma) {
-            return Err(self.unsupported(Construct::Clause));
-        }
-        Ok(DropSequence {
-            name,
-            missing,
-            dependents: self.dependents(),
         })
     }
 

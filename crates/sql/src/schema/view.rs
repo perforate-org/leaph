@@ -1,7 +1,5 @@
 //! Queries that are read by a name.
 
-use super::{Dependents, OnMissing};
-
 /// `CREATE [OR REPLACE] VIEW name [(column, …)] AS query`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreateView {
@@ -45,32 +43,4 @@ pub enum OnView {
     Refuse,
     /// Have it be this one from now on (`OR REPLACE`).
     Replace,
-}
-
-/// `DROP VIEW name`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DropView {
-    pub(crate) name: String,
-    pub(crate) missing: OnMissing,
-    pub(crate) dependents: Dependents,
-}
-
-impl DropView {
-    /// The name of the view.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// What to do when there is none of that name.
-    #[must_use]
-    pub const fn missing(&self) -> OnMissing {
-        self.missing
-    }
-
-    /// What to do when other views read it.
-    #[must_use]
-    pub const fn dependents(&self) -> Dependents {
-        self.dependents
-    }
 }
