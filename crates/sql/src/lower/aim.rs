@@ -7,13 +7,13 @@
 use leaph_gql::ast::{Expr, SimpleQueryStatement};
 use leaph_gql_planner::map_immediate_children_expr;
 
+use super::Nest;
 use super::distinct::Firsts;
 use super::expr::{EACH, Scope};
 use super::from::From;
 use super::subquery::Subqueries;
 use super::table::Table;
 use super::window::reads;
-use super::{Nest, variable};
 use crate::error::SqlError;
 use crate::syntax::ast as sql;
 
@@ -80,7 +80,7 @@ impl<'q, 'n> Aim<'q, 'n> {
         for value in after {
             *value = of_others(value, own, &mut firsts);
         }
-        Ok(vec![firsts.into_call(parts, variable(own.to_owned()), own)])
+        Ok(firsts.into_statements(parts, own))
     }
 }
 

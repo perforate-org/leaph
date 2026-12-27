@@ -11,9 +11,6 @@ use leaph_gql::ast::Ranking;
 
 use crate::sort_order::{Incomparable, SortKey, compare_sort_keys, try_sort_by};
 
-/// The fewest rows that are worth a look at which of them to keep.
-const FEW: usize = 32;
-
 /// A row, and what it is ordered by.
 pub(crate) type Keyed<T> = (T, Vec<Value>);
 
@@ -63,12 +60,12 @@ pub(crate) struct Kept<T> {
 
 impl<T> Kept<T> {
     /// No rows yet of those that `first` asks for, or of all.
-    pub(crate) const fn none(first: Option<First>) -> Self {
+    pub(crate) fn none(first: Option<First>) -> Self {
         Self {
+            room: first.map_or(usize::MAX, |first| room(first.most)),
             first,
             rows: Vec::new(),
             last: None,
-            room: FEW,
         }
     }
 
@@ -105,7 +102,7 @@ impl<T> Kept<T> {
         let (asked, is_all) = asked(&self.rows, first, order)?;
         self.last = asked.checked_sub(1).filter(|_| is_all);
         self.rows.truncate(asked);
-        self.room = asked.saturating_mul(2).max(FEW);
+        self.room = room(asked);
         Ok(())
     }
 
@@ -117,6 +114,12 @@ impl<T> Kept<T> {
         }
         Ok(self.rows)
     }
+}
+
+/// How many rows are held at once where `most` are asked for: so many more that to put them in order
+/// takes few comparisons for each of the others.
+const fn room(most: usize) -> usize {
+    most.saturating_mul(2).saturating_add(1)
 }
 
 fn in_order<T>(rows: Vec<Keyed<T>>, order: &[SortKey]) -> Result<Vec<Keyed<T>>, Incomparable> {

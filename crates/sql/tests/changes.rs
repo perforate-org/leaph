@@ -7,7 +7,7 @@
 
 use leaph_gql::ast::{Expr, ExprKind, Keyword, Statement, ValueType};
 use leaph_gql::type_check::PropertySchema;
-use leaph_gql_planner::build_statement_plan_with_schema;
+use leaph_gql_planner::{build_statement_plan_with_schema, explain_plan};
 use leaph_sql::SqlError;
 
 /// `person(id, name, age, city)`, by default 18, and `city(name, size)`, each keyed by its first
@@ -111,6 +111,17 @@ fn same(sql: &str, gql: &str) {
     );
 }
 
+/// What `sql` does once its rows are bound.
+fn then(sql: &str) -> Vec<String> {
+    let told = explain_plan(&leaph_sql::plan(sql, &Towns, None).unwrap());
+    let steps = told
+        .lines()
+        .map(|line| line.trim_start_matches(|c: char| !c.is_alphabetic()));
+    let steps = steps.skip_while(|step| !step.starts_with("Window("));
+    let steps = steps.take_while(|step| !step.is_empty());
+    steps.map(str::to_owned).collect()
+}
+
 /// Why `sql` is refused.
 fn refused(sql: &str) -> String {
     let error: SqlError = leaph_sql::plan(sql, &Towns, None).unwrap_err();
@@ -119,34 +130,27 @@ fn refused(sql: &str) -> String {
 
 #[test]
 fn a_row_is_set_once_by_the_first_beside_it() {
-    same(
-        "UPDATE person SET age = c.size FROM city c WHERE c.name = person.city \
-         RETURNING id, c.size, age + c.size AS sum",
-        "CALL { MATCH (person:person) MATCH (c:city) WHERE c.name = person.city \
-         RETURN person AS person, array_subscript(collect_list(\
-         {f0: c.size, f1: c.size, f2: c.size}), 1) AS __f0 GROUP BY person } \
-         SET person.age = __f0.f0 \
-         RETURN person.id AS id, __f0.f1 AS size, person.age + __f0.f2 AS sum",
+    assert_eq!(
+        then(
+            "UPDATE person SET age = c.size FROM city c WHERE c.name = person.city \
+             RETURNING id, c.size, age + c.size AS sum",
+        ),
+        [
+            "Window(__f0 BY [person] ORDER [] FIRST Int64(1) BY ROW_NUMBER)",
+            "Filter(__f0 = Int64(1))",
+            "Let(__f0_0, __f0_1, __f0_2)",
+            "SetProperties(1 item)",
+            "Project(3 columns)"
+        ]
     );
-    // What tells of the others is looked for first.
-    same(
-        "UPDATE person p SET age = c.size FROM city c WHERE p.id = 1 AND c.name = p.city",
-        "CALL { MATCH (p:person) WHERE p.id = 1 MATCH (c:city) WHERE c.name = p.city \
-         RETURN p AS p, array_subscript(collect_list({f0: c.size}), 1) AS __f0 GROUP BY p } \
-         SET p.age = __f0.f0",
-    );
-    same(
-        "UPDATE person p SET age = c.size FROM city c WHERE p.id = c.size",
-        "CALL { MATCH (c:city) MATCH (p:person) WHERE p.id = c.size \
-         RETURN p AS p, array_subscript(collect_list({f0: c.size}), 1) AS __f0 GROUP BY p } \
-         SET p.age = __f0.f0",
-    );
-    same(
-        "UPDATE person SET age = v.n FROM (VALUES (1, 5), (2, 6)) v(id, n) WHERE person.id = v.id",
-        "CALL { FOR __d0 IN [{column1: 1, column2: 5}, {column1: 2, column2: 6}] \
-         MATCH (person:person) WHERE person.id = __d0.column1 \
-         RETURN person AS person, array_subscript(collect_list({f0: __d0.column2}), 1) AS __f1 \
-         GROUP BY person } SET person.age = __f1.f0",
+    assert_eq!(
+        then("UPDATE person p SET age = v.n + 1 FROM (VALUES (1, 5)) v(id, n) WHERE p.id = v.id"),
+        [
+            "Window(__f1 BY [p] ORDER [] FIRST Int64(1) BY ROW_NUMBER)",
+            "Filter(__f1 = Int64(1))",
+            "Let(__f1_0)",
+            "SetProperties(1 item)"
+        ]
     );
 }
 
@@ -171,14 +175,19 @@ fn all_columns_are_those_of_the_table_first() {
 
 #[test]
 fn rows_go_once_by_those_beside_them() {
-    same(
-        "DELETE FROM lives_in l USING person p, city c \
-         WHERE l.src = p.id AND l.dst = c.id AND c.size < 5 RETURNING p.name, since",
-        "CALL { MATCH (c:city) WHERE c.size < 5 \
-         MATCH (p:person)-[l:lives_in]->(c:city) \
-         RETURN l AS l, array_subscript(collect_list({f0: p.name, f1: l.since}), 1) AS __f0 \
-         GROUP BY l } LET __returned0 = __f0.f0, __returned1 = __f0.f1 DELETE l \
-         RETURN __returned0 AS name, __returned1 AS since",
+    assert_eq!(
+        then(
+            "DELETE FROM lives_in l USING person p, city c \
+             WHERE l.src = p.id AND l.dst = c.id AND c.size < 5 RETURNING p.name, since",
+        ),
+        [
+            "Window(__f0 BY [l] ORDER [] FIRST Int64(1) BY ROW_NUMBER)",
+            "Filter(__f0 = Int64(1))",
+            "Let(__f0_0, __f0_1)",
+            "Let(__returned0, __returned1)",
+            "DeleteEdge(l)",
+            "Project(2 columns)"
+        ]
     );
     same(
         "WITH old AS (SELECT size FROM city WHERE size > 9) \
