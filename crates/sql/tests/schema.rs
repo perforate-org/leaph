@@ -440,7 +440,7 @@ fn a_condition_of_a_row_reads_its_columns() {
         kept(&table),
         [
             "-: check a > 0 is a > 0 of a Each",
-            "-: check A < 9 -- not more\n              is a < 9 of a Each",
+            "-: check A < 9 is a < 9 of a Each",
             "named: check length(\"firstName\") <= 3 is CHAR_LENGTH(firstName) <= 3 of firstName Each",
             "-: check p.a <> 5 OR born > '2020-01-02' is a <> 5 OR born > CAST('2020-01-02' AS DATE) of a born Each",
             "-: check true is TRUE of  Each",

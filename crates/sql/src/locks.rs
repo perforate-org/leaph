@@ -99,7 +99,7 @@ impl LockAct {
 }
 
 /// The query of a lock that is named by `keys`, each as it is written.
-pub(crate) fn query(keys: &[&str]) -> String {
+pub(crate) fn query(keys: &[String]) -> String {
     let value_type = if keys.len() == 1 { "BIGINT" } else { "INTEGER" };
     let columns = keys
         .iter()

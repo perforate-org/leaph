@@ -24,6 +24,8 @@ pub(crate) struct Token {
     pub(crate) at: Location,
     /// The byte offset at which it begins.
     pub(crate) start: usize,
+    /// The byte offset at which it ends.
+    pub(crate) end: usize,
 }
 
 /// What a token is.
@@ -284,6 +286,7 @@ impl Lexer<'_> {
                 kind: Kind::End,
                 at,
                 start,
+                end: start,
             });
         };
         let kind = match c {
@@ -312,7 +315,12 @@ impl Lexer<'_> {
             c if c.is_alphabetic() || c == '_' => Kind::Word(self.word(c)),
             c => self.symbol(c),
         };
-        Ok(Token { kind, at, start })
+        Ok(Token {
+            kind,
+            at,
+            start,
+            end: self.offset(),
+        })
     }
 
     /// The rest of a name beginning with `first`, folded to lower case.

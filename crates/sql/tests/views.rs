@@ -80,7 +80,7 @@ fn columns(sql: &str) -> Vec<String> {
 fn a_view_is_declared_with_its_query_as_it_is_written() {
     let cases = [
         (
-            "CREATE VIEW big AS SELECT id\n FROM users ;",
+            "CREATE VIEW big AS SELECT id\n FROM users -- all\n ; -- of them",
             ("big", &[][..], "SELECT id\n FROM users"),
             OnView::Refuse,
         ),

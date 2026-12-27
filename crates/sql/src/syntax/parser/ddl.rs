@@ -383,14 +383,11 @@ impl Parser<'_> {
     /// `(condition)` after `CHECK`.
     fn check(&mut self) -> Result<CheckDef, SqlError> {
         self.expect_symbol(Symbol::Open, "(")?;
-        let from = self.begins();
+        let first = self.next;
         let condition = self.expr()?;
-        let to = self.begins();
+        let written = self.written_since(first).unwrap_or_default().to_owned();
         self.expect_symbol(Symbol::Close, ")")?;
-        Ok(CheckDef {
-            condition,
-            written: self.sql.get(from..to).unwrap_or_default().to_owned(),
-        })
+        Ok(CheckDef { condition, written })
     }
 
     /// Refuses `NULLS NOT DISTINCT` after `UNIQUE`; `NULLS DISTINCT` is what holds anyway.

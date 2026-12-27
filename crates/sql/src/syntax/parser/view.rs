@@ -41,7 +41,7 @@ impl Parser<'_> {
             self.view_option()?;
         }
         self.expect("as")?;
-        let begins = self.begins();
+        let first = self.next;
         // It is read for what is wrong with it: whoever reads the view reads it again.
         let refused = self.unsupported(Construct::View);
         let is_given = !self.parameters().is_empty();
@@ -57,11 +57,11 @@ impl Parser<'_> {
         if self.is_word(0, "with") {
             return Err(self.unsupported(Construct::Clause));
         }
-        let query = self.sql.get(begins..self.begins()).unwrap_or_default();
+        let query = self.written_since(first).unwrap_or_default().to_owned();
         Ok(CreateView {
             name,
             columns: columns.into_iter().map(|column| column.folded).collect(),
-            query: query.trim_end().to_owned(),
+            query,
             there,
         })
     }

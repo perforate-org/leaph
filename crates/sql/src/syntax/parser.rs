@@ -420,12 +420,6 @@ impl Parser<'_> {
             .map_or(Location::START, |token| token.at)
     }
 
-    /// The byte offset at which the next token begins.
-    fn begins(&self) -> usize {
-        let next = self.tokens.get(self.next);
-        next.map_or(self.sql.len(), |token| token.start)
-    }
-
     /// Moves past the next token, returning its kind.
     fn bump(&mut self) -> Kind {
         let kind = self.tokens.get_mut(self.next).map_or(Kind::End, |token| {
@@ -1511,8 +1505,8 @@ impl Parser<'_> {
 
     /// What is written in the tokens from index `first` up to the next token.
     fn written_since(&self, first: usize) -> Option<&str> {
-        let start = |index: usize| self.tokens.get(index).map(|token| token.start);
-        let text = self.sql.get(start(first)?..start(self.next)?)?.trim();
+        let last = self.tokens.get(self.next.checked_sub(1)?)?;
+        let text = self.sql.get(self.tokens.get(first)?.start..last.end)?;
         (!text.is_empty()).then_some(text)
     }
 
@@ -1596,9 +1590,9 @@ impl Parser<'_> {
         let mut keys = Vec::new();
         if act != LockAct::ReleaseAll {
             loop {
-                let from = self.begins();
+                let first = self.next;
                 let _read = self.expr()?;
-                keys.push(self.sql.get(from..self.begins()).unwrap_or_default());
+                keys.push(self.written_since(first).unwrap_or_default().to_owned());
                 if keys.len() == 2 || !self.eat_symbol(Symbol::Comma) {
                     break;
                 }
