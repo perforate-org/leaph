@@ -2192,3 +2192,31 @@ fn conflicts_that_no_column_tells_of_are_refused() {
         assert!(err.contains(why), "{rest}: {err}");
     }
 }
+
+#[test]
+fn a_type_may_be_called_as_postgresql_keeps_it() {
+    let read = |target: &str| {
+        let sql = format!("SELECT CAST($1 AS {target}) AS a, $2::{target} AS b FROM person");
+        leaph_sql::to_gql(&sql, &People)
+            .map(|gql| format!("{gql:?}"))
+            .map_err(|why| why.to_string())
+    };
+    for (kept, plain) in [
+        ("\"int4\"", "int"),
+        ("pg_catalog.int4", "int"),
+        ("\"pg_catalog\".\"int4\"", "int"),
+        ("\"pg_catalog\".\"int4\"[]", "int[]"),
+        ("\"pg_catalog\".\"_int8\"", "bigint[]"),
+        ("_text", "text[]"),
+        ("\"varchar\"(3)", "varchar(3)"),
+        ("pg_catalog.\"numeric\"(9, 2)", "numeric(9, 2)"),
+        ("\"timestamptz\"", "timestamp with time zone"),
+        ("\"char\"", "text"),
+    ] {
+        assert_eq!(read(kept).unwrap(), read(plain).unwrap(), "{kept}");
+    }
+    // PostgreSQL has no types of these names.
+    for unknown in ["\"integer\"", "\"INT4\"", "_integer", "_", "public.int4"] {
+        assert!(read(unknown).is_err(), "{unknown}");
+    }
+}

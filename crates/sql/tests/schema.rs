@@ -204,6 +204,15 @@ fn a_column_may_be_an_array_or_an_interval() {
 }
 
 #[test]
+fn the_type_of_a_column_may_be_called_as_postgresql_keeps_it() {
+    let kept = created(
+        "CREATE TABLE t (id pg_catalog.int8 PRIMARY KEY, a \"varchar\"(3), b \"pg_catalog\".\"_text\")",
+    );
+    let plain = created("CREATE TABLE t (id bigint PRIMARY KEY, a varchar(3), b text[])");
+    assert_eq!(kept, plain);
+}
+
+#[test]
 fn a_table_level_primary_key_names_one_of_the_columns() {
     let table = created(r#"CREATE TABLE IF NOT EXISTS "Tag" (name text, PRIMARY KEY (NAME))"#);
     assert_eq!(table.name(), "Tag", "a quoted name keeps its case");
