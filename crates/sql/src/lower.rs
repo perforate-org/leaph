@@ -92,14 +92,14 @@ pub(crate) fn statement(
         asides: &[],
     };
     for one in &whole.asides {
-        let (statement, returned) = aside::of(
+        let (statements, returned) = aside::of(
             one,
             Nest {
                 asides: &asides,
                 ..nest
             },
         )?;
-        before.push(statement);
+        before.extend(statements);
         asides.push(returned);
     }
     let nest = Nest {
@@ -114,8 +114,9 @@ pub(crate) fn statement(
         sql::Statement::Change(change) => {
             tally.read(Source::Own)?;
             let (parts, returning) = dml::change(change, nest, rows)?;
-            let (result, headings) = returning.into_result();
-            (linear(parts, result), headings)
+            let ended = returning.ending(parts, Selected::show);
+            before.extend(ended.aside);
+            (ended.body, ended.headings)
         }
         sql::Statement::CreateTable(_)
         | sql::Statement::AlterTable(_)

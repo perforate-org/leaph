@@ -207,9 +207,52 @@ enum Source {
         /// The columns, each with its name and the expression over what `rows` binds that
         /// reads it.
         columns: Vec<Column>,
+        /// The columns that `*` leaves out.
+        hidden: Vec<Column>,
         /// What its rows are.
         row: Row,
     },
+}
+
+/// What is kept of the rows of tables, for what reads them later: variables, and the value of each.
+pub(crate) struct Kept {
+    /// What their names begin with.
+    prefix: String,
+    /// The variables, and what each is made of.
+    values: Vec<(String, Expr)>,
+}
+
+impl Kept {
+    /// Nothing yet, in variables whose names are to begin with `prefix`.
+    pub(crate) const fn by(prefix: String) -> Self {
+        Self {
+            prefix,
+            values: Vec::new(),
+        }
+    }
+
+    /// The variable that `value` is kept in.
+    fn keep(&mut self, value: Expr) -> String {
+        let mut values = self.values.iter();
+        if let Some((name, _)) = values.find(|(_, kept)| *kept == value) {
+            return name.clone();
+        }
+        let name = format!("{}_{}", self.prefix, self.values.len());
+        self.values.push((name.clone(), value));
+        name
+    }
+
+    /// The variables that `is_read` accepts, with what each is made of: one at least, so that
+    /// there is something of each row.
+    pub(crate) fn read(self, is_read: impl Fn(&String) -> bool) -> Vec<(String, Expr)> {
+        let mut values = self.values;
+        values.retain(|(name, _)| is_read(name));
+        if values.is_empty() {
+            let there = Expr::new(ExprKind::Literal(Value::Bool(true)));
+            values.push((format!("{}_", self.prefix), there));
+        }
+        values
+    }
 }
 
 /// What a row of a table that the statement makes for itself is.
@@ -482,9 +525,18 @@ impl Table {
         known: &'a [Column],
         column: &sql::Name,
     ) -> Result<Option<&'a Column>, SqlError> {
-        let named = known.iter().filter(|known| column.names(&known.name));
+        let known = known.iter().chain(self.hidden());
+        let named = known.filter(|known| column.names(&known.name));
         let itself = || self.itself().filter(|_| column.names(&self.name));
         Ok(one_of(named, column)?.or_else(itself))
+    }
+
+    /// The columns that `*` leaves out, where the statement says what computes them.
+    fn hidden(&self) -> &[Column] {
+        match &self.source {
+            Source::Derived { hidden, .. } => hidden,
+            Source::Label { .. } | Source::Edge { .. } | Source::Graph { .. } => &[],
+        }
     }
 
     /// It where the statement writes it after `place` others.
@@ -511,6 +563,7 @@ impl Table {
                 rows: Some(Box::new(rows)),
                 columns,
                 row,
+                hidden: Vec::new(),
             },
         }
     }
@@ -538,6 +591,7 @@ impl Table {
                 rows: None,
                 row: Row::Whole,
                 columns,
+                hidden: Vec::new(),
             },
         }
     }
@@ -563,6 +617,7 @@ impl Table {
                 rows: None,
                 row: Row::Whole,
                 columns,
+                hidden: Vec::new(),
             },
         }
     }
@@ -1090,26 +1145,32 @@ impl Table {
     /// Whether `column` is one of this table that it does not declare: the `id` of its element, by
     /// another name than the system's own.
     pub(super) fn lends(&self, column: &sql::Name) -> bool {
-        self.plain()
-            .any(|implicit| implicit == Implicit::Id && column.names(implicit.name()))
+        let is_kept = |id: &str| self.hidden().iter().any(|kept| kept.name == id);
+        let mut plain = self.plain();
+        let id = Implicit::Id.name();
+        column.names(id) && (plain.any(|implicit| implicit == Implicit::Id) || is_kept(id))
     }
 
     /// The implicit column `column` names, if any.
     fn implicit_named(&self, column: &sql::Name) -> Option<Named> {
+        let mut names = self.implicit_names();
+        names.find(|named| column.names(named.name))
+    }
+
+    /// The names of the columns that every table of this kind has, those of the system first.
+    fn implicit_names(&self) -> impl Iterator<Item = Named> {
         let all = match &self.source {
             _ if self.system.is_some() => &[],
             Source::Label { .. } => Implicit::VERTEX,
             Source::Edge { .. } => Implicit::EDGE,
             Source::Graph { .. } | Source::Derived { .. } => &[],
         };
-        let mut systems = all.iter().map(|implicit| Named {
+        let systems = all.iter().map(|implicit| Named {
             column: *implicit,
             name: implicit.system_name(),
             by: By::Element,
         });
-        let mut plain = self.plain().map(Named::plain);
-        let is_it = |named: &Named| column.names(named.name);
-        systems.find(is_it).or_else(|| plain.find(is_it))
+        systems.chain(self.plain().map(Named::plain))
     }
 
     /// The value of an implicit column: the `ELEMENT_ID` of the element it reads, or its key.
@@ -1290,7 +1351,8 @@ impl Table {
             || match &self.source {
                 Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
                     let is_itself = self.itself().is_some() && column.names(&self.name);
-                    is_itself || columns.iter().any(|known| column.names(&known.name))
+                    let mut known = columns.iter().chain(self.hidden());
+                    is_itself || known.any(|known| column.names(&known.name))
                 }
                 Source::Label { .. } | Source::Edge { .. } => {
                     self.has(|declared| column.names(declared))
@@ -1402,6 +1464,40 @@ impl Table {
             )),
         });
         ends.collect()
+    }
+
+    /// The table as it is read once its rows are gone, of what is `kept` of them.
+    pub(crate) fn kept(&self, kept: &mut Kept) -> Result<Self, SqlError> {
+        let mut columns = self.all_columns()?;
+        let mut hidden = Vec::new();
+        for named in self.implicit_names() {
+            if columns.iter().all(|column| column.name != named.name) {
+                hidden.push(Column {
+                    name: named.name.to_owned(),
+                    read: self.implicit_value(named, Sight::Joined),
+                    look: Look::PLAIN,
+                });
+            }
+        }
+        for column in columns.iter_mut().chain(&mut hidden) {
+            column.read = super::variable(kept.keep(column.read.clone()));
+        }
+        let found = self.where_found(Expr::new(ExprKind::Literal(Value::Bool(true))));
+        let row = match &self.source {
+            Source::Derived { row, .. } => *row,
+            Source::Label { .. } | Source::Edge { .. } | Source::Graph { .. } => Row::Whole,
+        };
+        Ok(Self {
+            variable: kept.keep(found),
+            source: Source::Derived {
+                rows: None,
+                columns,
+                hidden,
+                row,
+            },
+            system: None,
+            ..self.clone()
+        })
     }
 
     /// `value`, or null where a join has found no row of it.

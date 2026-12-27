@@ -695,8 +695,6 @@ fn scalar_subqueries_are_optional_calls() {
 fn subqueries_this_front_end_does_not_lower_are_refused() {
     for sql in [
         "SELECT (SELECT city, count(*) FROM person GROUP BY city) FROM person",
-        // Of a row that is changed.
-        "UPDATE person SET age = 1 RETURNING (SELECT max(size) FROM city)",
         // A graph table inside a subquery.
         "SELECT name FROM person WHERE EXISTS (SELECT 1 FROM GRAPH_TABLE (MATCH (n) COLUMNS (n.x)))",
         "SELECT name FROM person WHERE age IN (SELECT * FROM person)",

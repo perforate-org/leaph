@@ -279,10 +279,6 @@ fn what_sets_no_row_is_refused() {
         ("DELETE FROM person USING city, person", "person"),
         ("UPDATE person SET age = size FROM city, city c", "size"),
         ("UPDATE person SET height = 1 FROM city", "height"),
-        (
-            "UPDATE person SET age = 1 RETURNING (SELECT 1)",
-            "a subquery",
-        ),
         // A table that is changed is not there for those that it is joined with.
         (
             "UPDATE person SET age = 1 FROM LATERAL (SELECT person.age) x",
@@ -290,6 +286,105 @@ fn what_sets_no_row_is_refused() {
         ),
     ] {
         let error = refused(sql);
+        assert!(error.contains(why), "{sql}: {error}");
+    }
+}
+
+/// The steps of the plan of `sql`, each without its number.
+fn steps(sql: &str) -> Vec<String> {
+    let told = explain_plan(&leaph_sql::plan(sql, &Towns, None).unwrap());
+    let steps = told.lines().filter_map(|line| line.trim().split_once(". "));
+    steps.map(|(_, step)| step.to_owned()).collect()
+}
+
+#[test]
+fn what_is_asked_beside_the_rows_is_asked_of_what_the_change_returned() {
+    let asked = steps(
+        "UPDATE person SET age = 1 \
+         RETURNING age, (SELECT size FROM city WHERE city.name = person.city)",
+    );
+    let [change, each, bound, ask, answer] = asked.as_slice() else {
+        panic!("{asked:?}");
+    };
+    // Only what is read of a row is returned of it.
+    assert_eq!(
+        change,
+        "Aside __w0 [NodeScan(person, label=person) -> SetProperties(1 item) -> \
+         Project(2 columns)]"
+    );
+    assert_eq!(
+        (each.as_str(), bound.as_str()),
+        ("For(__d0)", "Let(__k0_2, __k0_3)")
+    );
+    assert!(
+        ask.contains("InlineProcedureCall [NodeScan(__t1_city"),
+        "{ask}"
+    );
+    assert_eq!(answer, "Project(2 columns)");
+}
+
+#[test]
+fn a_row_of_which_nothing_is_read_is_still_one() {
+    for change in [
+        "INSERT INTO city (name) VALUES ('Bern')",
+        "UPDATE city SET size = 1",
+        "DELETE FROM city",
+    ] {
+        let drawn = steps(&format!("{change} RETURNING random()"));
+        assert!(drawn[0].ends_with("Project(1 column)]"), "{drawn:?}");
+        assert_eq!(drawn[1..3], ["For(__d0)", "Let(__k0_)"], "{change}");
+    }
+}
+
+#[test]
+fn a_change_that_asks_nothing_is_not_done_aside() {
+    let plain = steps("UPDATE city SET size = 1 RETURNING size + 1");
+    assert!(plain[0].starts_with("NodeScan("), "{plain:?}");
+}
+
+#[test]
+fn a_change_that_with_names_asks_before_what_reads_it() {
+    let asides = steps(
+        "WITH gone AS (DELETE FROM lives_in RETURNING since, (SELECT count(*) FROM city) AS n) \
+         SELECT since + n AS both FROM gone",
+    );
+    assert!(asides[0].contains("DeleteEdge(lives_in)"), "{asides:?}");
+    assert!(asides[1].starts_with("Aside __w0 [For("), "{asides:?}");
+    assert_eq!(asides[2..], ["For(__d3)", "Project(1 column)"]);
+}
+
+#[test]
+fn the_columns_that_no_table_declares_are_read_of_what_was_returned() {
+    for returned in [
+        "_id, id, _src, src, _dst, dst, since",
+        "lives_in.id, p._id, p.id AS person, _src, c.size, to_jsonb(c) AS town, p.name",
+    ] {
+        let from = "DELETE FROM lives_in USING person p LEFT JOIN city c ON c.name = p.city";
+        let from = if returned.contains("p.") {
+            from
+        } else {
+            "DELETE FROM lives_in"
+        };
+        let _plan = steps(&format!("{from} RETURNING {returned}, (SELECT 1) AS one"));
+    }
+    // The `id` that a table declares is meant before one that none does.
+    let own = steps("UPDATE city SET size = 1 FROM person RETURNING id, (SELECT 1) AS one");
+    assert!(own[0].contains("props=[id]"), "{own:?}");
+    // `*` leaves the others out.
+    let all = steps("UPDATE city SET size = 1 RETURNING *, (SELECT 1) AS one");
+    assert_eq!(all.last().unwrap(), "Project(3 columns)");
+}
+
+#[test]
+fn what_is_asked_beside_the_rows_is_refused_as_what_is_read_of_them_is() {
+    for (returned, why) in [
+        ("count(*), (SELECT 1)", "not supported"),
+        ("height, (SELECT 1)", "height"),
+        ("(SELECT height)", "height"),
+        ("name, (SELECT 1)", "ambiguous"),
+    ] {
+        let sql = format!("UPDATE person SET age = 1 FROM city RETURNING {returned}");
+        let error = refused(&sql);
         assert!(error.contains(why), "{sql}: {error}");
     }
 }
