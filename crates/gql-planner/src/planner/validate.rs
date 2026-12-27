@@ -113,7 +113,7 @@ fn first_unfused_gleaph_vector_expr_in_op(op: &PlanOp) -> Option<String> {
             .iter()
             .find_map(|column| first_unfused_gleaph_vector_expr_in_expr(&column.expr)),
         PlanOp::Sort { order_by } => first_unfused_gleaph_vector_expr_in_order_by(order_by),
-        PlanOp::Window { window } => {
+        PlanOp::Window { window, .. } => {
             let mut exprs = Vec::new();
             window.for_each_expr(|expr| exprs.push(expr));
             let mut exprs = exprs.into_iter();

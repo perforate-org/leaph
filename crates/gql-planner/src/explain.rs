@@ -772,7 +772,7 @@ fn format_op(op: &PlanOp) -> String {
             )
         }
 
-        PlanOp::Window { window } => {
+        PlanOp::Window { window, first } => {
             let items = window.items.iter();
             let items: Vec<_> = items.map(|item| item.variable.as_str()).collect();
             let list = |exprs: Vec<&leaph_gql::ast::Expr>| {
@@ -782,7 +782,19 @@ fn format_op(op: &PlanOp) -> String {
             let by = list(window.partition_by.iter().collect());
             let order = window.order_by.iter().flat_map(|order| &order.items);
             let order = list(order.map(|key| &key.expr).collect());
-            format!("Window({} BY [{by}] ORDER [{order}])", items.join(", "))
+            let first = first.as_ref().map(|first| {
+                let by = match first.by {
+                    Ranking::RowNumber => "ROW_NUMBER",
+                    Ranking::Rank => "RANK",
+                    Ranking::DenseRank => "DENSE_RANK",
+                };
+                format!(" FIRST {} BY {by}", format_expr(&first.most))
+            });
+            format!(
+                "Window({} BY [{by}] ORDER [{order}]{})",
+                items.join(", "),
+                first.unwrap_or_default()
+            )
         }
 
         PlanOp::Limit { count, offset } => {

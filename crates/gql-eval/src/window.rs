@@ -19,7 +19,8 @@ use leaph_gql::value::cmp::compare_values;
 use leaph_gql::value::group_key::GroupKey;
 
 use crate::aggregate::{Accumulator, AggregateError};
-use crate::sort_order::{Incomparable, SortKey, compare_sort_keys, try_sort_by};
+use crate::first::{First, Kept, Keyed};
+use crate::sort_order::{Incomparable, SortKey, compare_sort_keys};
 
 use self::frame::{Around, Frames};
 use self::slide::Slide;
@@ -111,35 +112,43 @@ pub struct Part {
 }
 
 /// The parts of rows, of each of which this is what it is parted by and what it is ordered by:
-/// each part by the order, and the parts in the order that the first row of each came.
+/// each part by the order, and the parts in the order that the first row of each came. Of each
+/// part only the rows that `first` asks for, if it does: no more than about twice as many are held
+/// on the way, but for peers.
 ///
 /// # Errors
 ///
-/// Returns [`Incomparable`] for two rows of a part that `order` cannot tell the order of.
-pub fn parts(
-    rows: impl IntoIterator<Item = (Vec<Value>, Vec<Value>)>,
+/// Returns the error of the first row that is one, and [`Incomparable`] for two rows of a part that
+/// `order` cannot tell the order of.
+pub fn parts<E: From<Incomparable>>(
+    rows: impl IntoIterator<Item = Result<(Vec<Value>, Vec<Value>), E>>,
     order: &[SortKey],
-) -> Result<Vec<Part>, Incomparable> {
+    first: Option<First>,
+) -> Result<Vec<Part>, E> {
     let mut places: HashMap<Vec<GroupKey>, usize> = HashMap::new();
-    let mut parts: Vec<Vec<(usize, Vec<Value>)>> = Vec::new();
-    for (row, (by, keys)) in rows.into_iter().enumerate() {
+    let mut parts: Vec<Kept<usize>> = Vec::new();
+    for (row, keyed) in rows.into_iter().enumerate() {
+        let (by, keys) = keyed?;
         let next = parts.len();
         let by = by.into_iter().map(GroupKey::new).collect();
         let place = *places.entry(by).or_insert(next);
-        match parts.get_mut(place) {
-            Some(part) => part.push((row, keys)),
-            None => parts.push(vec![(row, keys)]),
+        if place == next {
+            parts.push(Kept::none(first));
+        }
+        if let Some(part) = parts.get_mut(place) {
+            part.add((row, keys), order)?;
         }
     }
-    let parts = parts.into_iter().map(|part| Part::new(part, order));
-    parts.collect()
+    let mut made = Vec::with_capacity(parts.len());
+    for part in parts {
+        made.push(Part::new(part.sorted(order)?, order)?);
+    }
+    Ok(made)
 }
 
 impl Part {
-    fn new(rows: Vec<(usize, Vec<Value>)>, order: &[SortKey]) -> Result<Self, Incomparable> {
-        let sorted = try_sort_by(rows, |(_, left), (_, right)| {
-            compare_sort_keys(left, right, order)
-        })?;
+    /// The part of `sorted`, which are in `order`.
+    fn new(sorted: Vec<Keyed<usize>>, order: &[SortKey]) -> Result<Self, Incomparable> {
         let mut part = Self {
             rows: Vec::with_capacity(sorted.len()),
             peers: Vec::new(),

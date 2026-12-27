@@ -56,6 +56,21 @@ pub struct WindowItem {
     pub frame: WindowFrame,
 }
 
+/// How the rows of a part are numbered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum Ranking {
+    /// Each by its own number, from 1.
+    RowNumber,
+    /// Each by the number of the first of its peers.
+    Rank,
+    /// Each by the number of its peers among the groups of peers.
+    DenseRank,
+}
+
 /// What makes the value of a row of the rows of its part. A host that has expressions `E` and
 /// aggregates `A` of its own has it of those ([`Self::try_map`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +124,24 @@ impl WindowFunction {
 }
 
 impl<E, A> WindowFunction<E, A> {
+    /// How it numbers the rows, if that is what it does.
+    pub const fn ranking(&self) -> Option<Ranking> {
+        match self {
+            Self::RowNumber => Some(Ranking::RowNumber),
+            Self::Rank => Some(Ranking::Rank),
+            Self::DenseRank => Some(Ranking::DenseRank),
+            Self::PercentRank
+            | Self::CumeDist
+            | Self::Ntile(_)
+            | Self::Lag { .. }
+            | Self::Lead { .. }
+            | Self::FirstValue(_)
+            | Self::LastValue(_)
+            | Self::NthValue { .. }
+            | Self::Aggregate(_) => None,
+        }
+    }
+
     /// Calls `visit` with each expression, but for the aggregate.
     pub fn for_each<'a>(&'a self, mut visit: impl FnMut(&'a E)) {
         match self {

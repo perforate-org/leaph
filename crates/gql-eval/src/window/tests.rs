@@ -2,12 +2,13 @@
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    AggregateFunc, FrameBound, FrameExclusion, FrameUnit, NullOrder, SortDirection, WindowFrame,
-    WindowFunction,
+    AggregateFunc, FrameBound, FrameExclusion, FrameUnit, NullOrder, Ranking, SortDirection,
+    WindowFrame, WindowFunction,
 };
 
 use super::{Part, Rows, WindowError, parts};
 use crate::aggregate::{Accumulator, AggregateError, Duplicates, Operands};
+use crate::first::First;
 use crate::sort_order::SortKey;
 
 /// Rows of a key and a value; an expression is a column or a constant.
@@ -107,9 +108,9 @@ fn table(rows: i64) -> Table {
 fn whole(table: &Table, order: &[SortKey]) -> Part {
     let rows = table.0.iter().map(|[key, _]| {
         let keys = order.iter().map(|_| key.clone()).collect();
-        (Vec::new(), keys)
+        Ok::<_, WindowError>((Vec::new(), keys))
     });
-    let mut parts = parts(rows, order).unwrap();
+    let mut parts = parts(rows, order, None).unwrap();
     assert_eq!(parts.len(), 1);
     parts.remove(0)
 }
@@ -514,8 +515,72 @@ fn rows_are_parted_by_what_is_equal() {
         Value::Null,
         int(2),
     ];
-    let rows = by.into_iter().map(|by| (vec![by], Vec::new()));
-    let parts = parts(rows, &[]).unwrap();
+    let rows = by
+        .into_iter()
+        .map(|by| Ok::<_, WindowError>((vec![by], Vec::new())));
+    let parts = parts(rows, &[], None).unwrap();
     let rows: Vec<_> = parts.iter().map(Part::rows).collect();
     assert_eq!(rows, [&[0, 2][..], &[1, 3], &[4]]);
+}
+
+/// The numbers of the rows of each part of `keys`, a part and a key each, that `first` asks for.
+fn firsts(keys: &[[i64; 2]], order: SortKey, first: Option<First>) -> Vec<Vec<usize>> {
+    let rows = keys.iter().map(|[by, key]| {
+        let key = if *key == 0 { Value::Null } else { int(*key) };
+        Ok::<_, WindowError>((vec![int(*by)], vec![key]))
+    });
+    let parts = parts(rows, &[order], first).unwrap();
+    parts.iter().map(|part| part.rows().to_vec()).collect()
+}
+
+#[test]
+fn the_first_rows_are_those_that_have_the_first_numbers() {
+    // Many parts of a few rows and few of many, with peers and without.
+    for (parts_of, keys_of) in [(1, 7), (1, 900), (3, 40), (200, 5)] {
+        let mut seed = 11_i64;
+        let mut next = |of: i64| {
+            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+            seed / 65_536 % of
+        };
+        let keys: Vec<_> = (0..900).map(|_| [next(parts_of), next(keys_of)]).collect();
+        for order in [ASCENDING, DESCENDING] {
+            let all = firsts(&keys, order, None);
+            for most in [0, 1, 2, 10, 33, 1000] {
+                for by in [Ranking::RowNumber, Ranking::Rank, Ranking::DenseRank] {
+                    let wanted = all.iter().map(|part| {
+                        let numbers = numbers(part.iter().map(|row| keys[*row][1]), by);
+                        let rows = part.iter().zip(numbers);
+                        let rows = rows.filter(|(_, number)| *number <= most);
+                        rows.map(|(row, _)| *row).collect::<Vec<_>>()
+                    });
+                    let wanted: Vec<_> = wanted.collect();
+                    let first = Some(First { by, most });
+                    assert_eq!(firsts(&keys, order, first), wanted, "{by:?} {most}");
+                }
+            }
+        }
+    }
+}
+
+/// What `by` numbers rows of these `keys`, by definition.
+fn numbers(keys: impl Iterator<Item = i64>, by: Ranking) -> Vec<usize> {
+    let mut starts: Vec<usize> = Vec::new();
+    let mut last = None;
+    let rows = keys.enumerate().map(|(place, key)| {
+        if last.replace(key) != Some(key) {
+            starts.push(place + 1);
+        }
+        match by {
+            Ranking::RowNumber => place + 1,
+            Ranking::Rank => starts[starts.len() - 1],
+            Ranking::DenseRank => starts.len(),
+        }
+    });
+    rows.collect()
+}
+
+#[test]
+fn an_error_of_a_row_is_the_error_of_the_parts() {
+    let rows = [Ok((Vec::new(), Vec::new())), Err(WindowError::Nth)];
+    assert_eq!(parts(rows, &[], None).unwrap_err(), WindowError::Nth);
 }

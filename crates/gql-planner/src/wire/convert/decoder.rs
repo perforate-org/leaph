@@ -2,8 +2,8 @@ use leaph_gql::ast::{Expr, OrderByClause};
 use leaph_gql::types::LabelExpr;
 
 use crate::plan::{
-    AggregateSpec, Delivery, EdgeLabelRef, GroupingSet, InlineProcedureScope, NodeLabelRef, PlanOp,
-    ProjectColumn, PropertyAssignment, SemiHop, SetPlanItem, Str, WcojEdge,
+    AggregateSpec, Delivery, EdgeLabelRef, FirstRows, GroupingSet, InlineProcedureScope,
+    NodeLabelRef, PlanOp, ProjectColumn, PropertyAssignment, SemiHop, SetPlanItem, Str, WcojEdge,
 };
 use leaph_gql::ast::LetBinding;
 use leaph_gql::token::Span;
@@ -511,8 +511,15 @@ impl<'a> Decoder<'a> {
                     .collect::<Result<_, _>>()?,
                 distinct: *distinct,
             },
-            PlanOpWire::Window { window } => PlanOp::Window {
+            PlanOpWire::Window { window, first } => PlanOp::Window {
                 window: Box::new(rkyv_decode_window(window)?),
+                first: match first {
+                    Some((by, most)) => Some(FirstRows {
+                        by: *by,
+                        most: self.expr(*most)?,
+                    }),
+                    None => None,
+                },
             },
             PlanOpWire::Sort { order_by } => PlanOp::Sort {
                 order_by: self.order_by(*order_by)?,
