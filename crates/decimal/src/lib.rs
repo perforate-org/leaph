@@ -28,7 +28,7 @@ mod text;
 mod wide;
 
 pub use bytes::ValueBytes;
-pub use key::{Key, Sign, write_number_key};
+pub use key::{Key, Sign, read_number_key, write_number_key};
 pub use sum::Sum;
 pub use text::{ParseError, Shown};
 
