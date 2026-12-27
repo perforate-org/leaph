@@ -80,7 +80,8 @@
 //! on one edge label, where `INSERT` names each edge's endpoints in `src` and `dst` by the key
 //! of their label ([`PropertySchema::node_key`]) or else by their `id`, and fails unless every
 //! row's endpoints exist. Each of the three may end in `RETURNING`, which reads the rows as
-//! `INSERT` and `UPDATE` leave them and as they were before `DELETE`.
+//! `INSERT` and `UPDATE` leave them and as they were before `DELETE`, while a subquery in it reads
+//! the tables as they were before the statement.
 //! `UPDATE … FROM` and `DELETE … USING` join the label with other tables: a row is changed once,
 //! by the first of those beside it. `SET` gives a column a value or its `DEFAULT`, or several
 //! columns a row, `(a, b) = (SELECT …)`; its values, those of `VALUES` and the `WHERE` of a change

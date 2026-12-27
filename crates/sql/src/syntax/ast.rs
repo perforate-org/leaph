@@ -30,7 +30,7 @@ pub(crate) struct Whole {
 #[derive(Debug)]
 pub(crate) enum Aside {
     /// A change.
-    Change(Change),
+    Change(Box<Change>),
     /// A query.
     Query(Box<Query>),
 }
@@ -312,6 +312,13 @@ pub(crate) enum SelectItem {
     Star,
     /// `table.*`
     TableStar(Qualifier),
+}
+
+impl SelectItem {
+    /// Whether it [has a call](Expr::has_call).
+    pub(crate) fn has_call(&self) -> bool {
+        matches!(self, Self::Expr { expr, .. } if expr.has_call())
+    }
 }
 
 /// A `FROM` item and the tables joined to it.

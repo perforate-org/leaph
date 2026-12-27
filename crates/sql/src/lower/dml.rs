@@ -61,7 +61,12 @@ fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
         }
         return edge_insert(insert, table, nest, rows);
     }
-    let returning = Returning::of(&insert.returning, rows, (&insert.table, from_ref(&table)))?;
+    let returning = Returning::of(
+        &insert.returning,
+        rows,
+        (&insert.table, from_ref(&table)),
+        nest,
+    )?;
     let columns: Vec<Written> = if insert.columns.is_empty() {
         table
             .properties()?
@@ -149,7 +154,12 @@ fn edge_insert(
     };
     unique(&column_names(&columns))?;
     let (mut parts, given) = given(insert, &columns, nest)?;
-    let returning = Returning::of(&insert.returning, rows, (&insert.table, from_ref(&table)))?;
+    let returning = Returning::of(
+        &insert.returning,
+        rows,
+        (&insert.table, from_ref(&table)),
+        nest,
+    )?;
     let rows = given
         .into_iter()
         .map(|row| {
@@ -197,7 +207,8 @@ fn update(update: &sql::Update, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
     let variable = table.variable().to_owned();
     let aim = Aim::at(table.clone(), &update.from, update.filter.as_ref(), nest)?;
     let mut assignments = assigned(&table, &update.assignments, aim.scope(), nest.schema)?;
-    let mut returning = Returning::of(&update.returning, rows, (&update.table, aim.tables()))?;
+    let mut returning =
+        Returning::of(&update.returning, rows, (&update.table, aim.tables()), nest)?;
     let values = assignments.iter_mut().map(|(_, value)| value);
     let mut parts = aim.into_rows(&variable, values, returning.values())?;
     parts.extend(set(&variable, assignments));
@@ -248,7 +259,8 @@ fn delete(delete: &sql::Delete, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
     let label = table.changed_label()?.to_owned();
     let variable = table.variable().to_owned();
     let aim = Aim::at(table.clone(), &delete.using, delete.filter.as_ref(), nest)?;
-    let mut returning = Returning::of(&delete.returning, rows, (&delete.table, aim.tables()))?;
+    let mut returning =
+        Returning::of(&delete.returning, rows, (&delete.table, aim.tables()), nest)?;
     let mut parts = aim.into_rows(&variable, returning.values(), std::iter::empty())?;
     parts.extend(returning.kept());
     if table.is_edge() {

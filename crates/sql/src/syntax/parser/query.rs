@@ -405,7 +405,7 @@ impl Parser<'_> {
         } else {
             Named::Returned(place)
         };
-        asides.push(Aside::Change(change));
+        asides.push(Aside::Change(Box::new(change)));
         Ok(rows)
     }
 
