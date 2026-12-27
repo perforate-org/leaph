@@ -293,6 +293,14 @@ pub enum PostgresFunction {
     AreaCosine,
     /// `atanh(number)`
     AreaTangent,
+    /// The place of a label among those that an enumerated type has, from 1 on: they are in the
+    /// order of the type, and not in that of their letters.
+    LabelPlace,
+    /// A text, or each of an array, that is among the labels of an enumerated type. Any other is
+    /// refused.
+    Labelled,
+    /// The label at a [place](Self::LabelPlace).
+    LabelAt,
 }
 
 /// As many arguments as there are.
@@ -1076,6 +1084,24 @@ const FUNCTIONS: &[(
         "atanh",
         1..=1,
         PostgresResult::Float,
+    ),
+    (
+        PostgresFunction::LabelPlace,
+        "enum_place",
+        2..=2,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::Labelled,
+        "enum_in",
+        2..=2,
+        PostgresResult::Common,
+    ),
+    (
+        PostgresFunction::LabelAt,
+        "enum_out",
+        2..=2,
+        PostgresResult::Text,
     ),
 ];
 

@@ -137,6 +137,43 @@ pub struct PropertyDef {
     pub default_value: Option<Expr>,
 }
 
+/// A type whose values are texts among those that it has, in an order of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub struct Enumeration {
+    name: String,
+    labels: Vec<String>,
+}
+
+impl Enumeration {
+    /// The one called `name` that has `labels`, the least of them first.
+    #[must_use]
+    pub const fn new(name: String, labels: Vec<String>) -> Self {
+        Self { name, labels }
+    }
+
+    /// What it is called.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Its labels, the least of them first.
+    #[must_use]
+    pub fn labels(&self) -> &[String] {
+        &self.labels
+    }
+
+    /// Whether `text` is one of them.
+    #[must_use]
+    pub fn has(&self, text: &str) -> bool {
+        self.labels.iter().any(|label| label == text)
+    }
+}
+
 // ──── Value types (§18.9) ────
 
 /// GQL value type covering all types defined in GQL §18.9.
@@ -198,6 +235,9 @@ pub enum ValueType {
         keyword: Keyword,
         max_length: Option<u64>,
     },
+    /// One of the labels of an enumerated type, which ISO GQL does not have: the host declares it,
+    /// so that GQL has no spelling of it.
+    Enumerated(Box<Enumeration>),
     /// UUID, which ISO GQL does not have
     Uuid,
     /// JSON, a document, which ISO GQL does not have

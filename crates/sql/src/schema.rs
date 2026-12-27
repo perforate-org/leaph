@@ -14,6 +14,7 @@
 mod alter;
 mod comment;
 mod constraint;
+mod enumeration;
 mod index;
 mod sequence;
 mod view;
@@ -32,6 +33,7 @@ pub use self::alter::{
 };
 pub use self::comment::{Comment, Commented};
 pub use self::constraint::{Action, Check, Checked, Constraint, Reference, Rule};
+pub use self::enumeration::{AlterType, CreateType, DropType, LabelPlace, TypeChange};
 pub use self::index::{CreateIndex, Direction, DropIndex, IndexColumn, Method};
 pub(crate) use self::sequence::Options;
 pub use self::sequence::{
@@ -64,6 +66,12 @@ pub enum SchemaChange {
     CreateView(CreateView),
     /// `DROP VIEW`: take it away.
     DropView(DropView),
+    /// `CREATE TYPE … AS ENUM`: declare a type by its labels.
+    CreateType(CreateType),
+    /// `ALTER TYPE`: give it another label or another name.
+    AlterType(AlterType),
+    /// `DROP TYPE`: stop declaring it.
+    DropType(DropType),
     /// `COMMENT ON`: say something of what is declared.
     Comment(Comment),
 }
@@ -110,7 +118,7 @@ impl SchemaChange {
                 None if drop.missing == OnMissing::Ignore => Ok(Vec::new()),
                 None => Err(SqlError::UnknownTable(drop.table.clone())),
             },
-            // A graph type says nothing of indexes, sequences, views and comments.
+            // A graph type says nothing of indexes, sequences, views, types and comments.
             Self::CreateIndex(_)
             | Self::DropIndex(_)
             | Self::CreateSequence(_)
@@ -118,6 +126,9 @@ impl SchemaChange {
             | Self::DropSequence(_)
             | Self::CreateView(_)
             | Self::DropView(_)
+            | Self::CreateType(_)
+            | Self::AlterType(_)
+            | Self::DropType(_)
             | Self::Comment(_) => Ok(Vec::new()),
         }
     }

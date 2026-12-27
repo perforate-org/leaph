@@ -69,6 +69,12 @@ pub(crate) enum Statement {
     CreateView(crate::schema::CreateView),
     /// `DROP VIEW …`
     DropView(crate::schema::DropView),
+    /// `CREATE TYPE …`
+    CreateType(crate::schema::CreateType),
+    /// `ALTER TYPE …`
+    AlterType(crate::schema::AlterType),
+    /// `DROP TYPE …`
+    DropType(crate::schema::DropType),
     /// `COMMENT ON …`
     Comment(Comment),
     /// `GRANT …` or `REVOKE …`
@@ -104,6 +110,8 @@ pub(crate) enum Commented {
     Sequence(Name),
     /// `VIEW name`
     View(Name),
+    /// `TYPE name`
+    Type(Name),
 }
 
 /// `CREATE [EDGE] TABLE [IF NOT EXISTS] name ( … ) [ON DELETE …] [STRICT]`.

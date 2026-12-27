@@ -13,6 +13,7 @@ use super::function::{
     Bits, GROUPING, array_of, float, gives_array, gives_one, of_bits, result, text, type_given,
     zoned_datetime,
 };
+use super::label::OfType;
 use super::shown::{Look, wider};
 use super::window::Ranked;
 use crate::catalog::ColumnType;
@@ -133,7 +134,7 @@ pub(super) fn common_type(types: impl IntoIterator<Item = Option<ValueType>>) ->
 }
 
 /// The value that `argument` is.
-const fn value(argument: &sql::Argument) -> Option<&sql::Expr> {
+pub(super) const fn value(argument: &sql::Argument) -> Option<&sql::Expr> {
     match argument {
         sql::Argument::Value(value) => Some(value),
         sql::Argument::Star => None,
@@ -255,13 +256,17 @@ impl Scope<'_> {
         })
     }
 
-    /// The type that `all` have in common, which the quoted literals among them are of too.
+    /// The type that `all` have in common, which the quoted literals and parameters among them are
+    /// of too.
     pub(super) fn common_of<'a>(
         self,
         all: impl IntoIterator<Item = &'a sql::Expr>,
     ) -> Option<ValueType> {
         let all = all.into_iter();
-        let said = all.filter(|one| !is_null(one) && !is_quoted(one));
+        let is_open = |one: &sql::Expr| {
+            is_null(one) || is_quoted(one) || matches!(one.kind, sql::ExprKind::Parameter(_))
+        };
+        let said = all.filter(|one| !is_open(one));
         common_type(said.map(|one| self.look(one).value_type))
     }
 
@@ -297,6 +302,10 @@ impl Scope<'_> {
             let first = function.args.first().and_then(value);
             first.map_or_else(Known::default, |first| self.known(first))
         };
+        if let Some(of_type) = OfType::named(name) {
+            let declared = values().find_map(|value| self.type_of(value));
+            return Known::said(declared.map(|declared| of_type.given(declared)));
+        }
         match name {
             "min" | "max" | "any_value" | "abs" => first(),
             "nullif" => self.known_of_any(values()),

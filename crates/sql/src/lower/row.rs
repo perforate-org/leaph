@@ -14,6 +14,7 @@ use super::shown::{Look, Shown};
 use super::subquery::Given;
 use super::table::{Column, Table};
 use crate::error::{Construct, SqlError};
+use crate::label::ranked;
 use crate::syntax::ast as sql;
 
 impl<'a> Scope<'a> {
@@ -205,7 +206,9 @@ impl<'a> Scope<'a> {
             };
             for by in each {
                 self.refuse_row(by)?;
-                items.push(sort_item(self.expr(by)?, key));
+                let value = self.expr(by)?;
+                let value = ranked(value, self.type_of(by).as_ref());
+                items.push(sort_item(value, key));
             }
         }
         Ok(items)

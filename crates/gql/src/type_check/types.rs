@@ -447,7 +447,10 @@ pub fn is_float_vt(vt: &ValueType) -> bool {
 pub fn is_string_vt(vt: &ValueType) -> bool {
     matches!(
         vt,
-        ValueType::String { .. } | ValueType::Char { .. } | ValueType::Varchar { .. }
+        ValueType::String { .. }
+            | ValueType::Char { .. }
+            | ValueType::Varchar { .. }
+            | ValueType::Enumerated(_)
     )
 }
 

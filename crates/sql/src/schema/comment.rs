@@ -48,4 +48,6 @@ pub enum Commented {
     Sequence(String),
     /// `VIEW name`
     View(String),
+    /// `TYPE name`
+    Type(String),
 }

@@ -3,6 +3,7 @@
 
 use std::cell::{OnceCell, RefCell};
 
+use crate::label::change_ranked;
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ExprKind, OrderByClause, ReturnItem};
 
@@ -121,9 +122,13 @@ impl<'a> Carried<'a> {
         order_by: Option<&mut OrderByClause>,
     ) -> Result<(), SqlError> {
         for key in order_by.into_iter().flat_map(|order| &mut order.items) {
-            if !super::super::names_one(items, &key.expr) {
-                key.expr = self.read(&key.expr)?;
-            }
+            let mut read = Ok(());
+            change_ranked(&mut key.expr, |key| {
+                if !super::super::names_one(items, key) {
+                    read = self.read(key).map(|value| *key = value);
+                }
+            });
+            read?;
         }
         for item in items {
             item.expr = self.read(&item.expr)?;

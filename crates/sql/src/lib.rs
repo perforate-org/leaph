@@ -91,12 +91,16 @@
 //! columns a row, `(a, b) = (SELECT …)`; its values, those of `VALUES` and the `WHERE` of a change
 //! may ask subqueries.
 //! `CREATE TABLE`, `CREATE EDGE TABLE`, `ALTER TABLE … ADD | DROP COLUMN`, `DROP TABLE`, the
-//! like for indexes, sequences and views and `COMMENT ON` those lower
-//! to a [`schema::SchemaChange`] for the host to apply (see [`lower`]), and `GRANT` and `REVOKE`
-//! of `SELECT`, `INSERT`, `UPDATE` and `DELETE` on tables, or on those of their rows that a
+//! like for indexes, sequences, views and the types of `CREATE TYPE … AS ENUM`, and `COMMENT ON`
+//! those lower to a [`schema::SchemaChange`] for the host to apply (see [`lower`]), and `GRANT`
+//! and `REVOKE` of `SELECT`, `INSERT`, `UPDATE` and `DELETE` on tables, or on those of their rows that a
 //! `WHERE` tells, to a [`granting::Granting`].
 //! Everything else is refused with
 //! [`SqlError::Unsupported`] rather than planned with a meaning SQL does not give it.
+//!
+//! A value of an enumerated type ([`Views::enumeration`]) is the text of its label. What goes by
+//! which is less reads the place of that among the labels, and no more is known of the type in
+//! what a statement lowers to.
 //!
 //! Joined tables bind one after another, in the order that seems to read the fewest rows and not
 //! always the one written, by one `MATCH` each (`OPTIONAL MATCH` for a `LEFT JOIN`, an
@@ -117,6 +121,7 @@ pub mod catalog;
 mod copying;
 mod error;
 pub mod granting;
+mod label;
 mod literal;
 mod locks;
 mod lower;
@@ -272,6 +277,12 @@ pub enum Verb {
     CreateView,
     /// `DROP VIEW`
     DropView,
+    /// `CREATE TYPE`
+    CreateType,
+    /// `ALTER TYPE`
+    AlterType,
+    /// `DROP TYPE`
+    DropType,
     /// `COMMENT ON`
     Comment,
     /// `GRANT`
@@ -297,6 +308,9 @@ impl fmt::Display for Verb {
             Self::DropSequence => "DROP SEQUENCE",
             Self::CreateView => "CREATE VIEW",
             Self::DropView => "DROP VIEW",
+            Self::CreateType => "CREATE TYPE",
+            Self::AlterType => "ALTER TYPE",
+            Self::DropType => "DROP TYPE",
             Self::Comment => "COMMENT",
             Self::Grant => "GRANT",
             Self::Revoke => "REVOKE",
@@ -382,6 +396,9 @@ impl Parsed {
             syntax::ast::Statement::DropSequence(_) => Verb::DropSequence,
             syntax::ast::Statement::CreateView(_) => Verb::CreateView,
             syntax::ast::Statement::DropView(_) => Verb::DropView,
+            syntax::ast::Statement::CreateType(_) => Verb::CreateType,
+            syntax::ast::Statement::AlterType(_) => Verb::AlterType,
+            syntax::ast::Statement::DropType(_) => Verb::DropType,
             syntax::ast::Statement::Comment(_) => Verb::Comment,
             syntax::ast::Statement::Grant(grant) => match grant.action {
                 granting::Action::Grant => Verb::Grant,
@@ -435,6 +452,9 @@ impl Parsed {
             | Verb::DropSequence
             | Verb::CreateView
             | Verb::DropView
+            | Verb::CreateType
+            | Verb::AlterType
+            | Verb::DropType
             | Verb::Comment => Effect::Defines,
             Verb::Grant | Verb::Revoke => Effect::Grants,
         }
@@ -456,6 +476,9 @@ impl Parsed {
             | syntax::ast::Statement::DropSequence(_)
             | syntax::ast::Statement::CreateView(_)
             | syntax::ast::Statement::DropView(_)
+            | syntax::ast::Statement::CreateType(_)
+            | syntax::ast::Statement::AlterType(_)
+            | syntax::ast::Statement::DropType(_)
             | syntax::ast::Statement::Comment(_)
             | syntax::ast::Statement::Grant(_) => false,
         }

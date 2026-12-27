@@ -3147,6 +3147,7 @@ impl Formatter<'_> {
             ValueType::Binary { length } => {
                 format!("{}{}", self.kw("BINARY"), length_suffix(*length))
             }
+            ValueType::Enumerated(_) => return self.unsupported("enumerated type"),
             ValueType::Uuid => self.kw("UUID"),
             ValueType::Json => self.kw("JSON"),
             ValueType::Float128 => self.kw("FLOAT128"),

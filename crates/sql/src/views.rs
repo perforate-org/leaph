@@ -3,11 +3,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// The views of a host.
+use leaph_gql::ast::Enumeration;
+
+/// The views and the enumerated types of a host.
 pub trait Views {
     /// The one that an unquoted or quoted name reads as `name`, the case of whose ASCII letters
     /// makes no difference.
     fn view(&self, name: &str) -> Option<View>;
+
+    /// The enumerated type that a name reads as `name`, in the same way.
+    fn enumeration(&self, name: &str) -> Option<Enumeration>;
 }
 
 /// The query that is read by the name of a view.
@@ -55,6 +60,10 @@ impl Views for NoViews {
     fn view(&self, _: &str) -> Option<View> {
         None
     }
+
+    fn enumeration(&self, _: &str) -> Option<Enumeration> {
+        None
+    }
 }
 
 /// What a statement says of tables and columns, before anything is known of either.
@@ -62,6 +71,8 @@ impl Views for NoViews {
 pub struct Mentions {
     /// The tables of the host that it reads or changes.
     pub(crate) tables: BTreeSet<String>,
+    /// The enumerated types of the host that it names.
+    pub(crate) types: BTreeSet<String>,
     /// All its words, some of which are columns.
     pub(crate) words: BTreeSet<String>,
     /// That it reads all the columns of something, if it does.
@@ -73,6 +84,11 @@ impl Mentions {
     /// was not quoted is in lower case.
     pub fn tables(&self) -> impl Iterator<Item = &str> {
         self.tables.iter().map(String::as_str)
+    }
+
+    /// The names of the enumerated types of the host that it is read by.
+    pub fn types(&self) -> impl Iterator<Item = &str> {
+        self.types.iter().map(String::as_str)
     }
 
     /// Whether it may be that it reads the column called `column` of one of them. Where it does

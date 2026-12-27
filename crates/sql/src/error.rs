@@ -54,6 +54,12 @@ pub enum SqlError {
     /// A change of a view, or of what `WITH` names.
     #[error("\"{0}\" is a query by name, whose rows cannot be changed")]
     IntoQuery(String),
+    /// A type that neither SQL nor the host has.
+    #[error("type \"{0}\" does not exist")]
+    NoType(String),
+    /// A label that a type is to have more than once.
+    #[error("enum label \"{0}\" used more than once")]
+    LabelTwice(String),
     /// A window function, or a window, where or as it cannot be.
     #[error("{why} (at {at})")]
     Window {
@@ -451,6 +457,8 @@ pub enum Construct {
     Privilege,
     /// A view of a query with parameters, or that takes numbers or locks.
     View,
+    /// A type that is not enumerated.
+    Type,
     /// `CREATE POLICY`, as a `GRANT` says itself which rows it is on.
     Policy,
 }
@@ -475,6 +483,7 @@ impl fmt::Display for Construct {
                 "a grant of anything but SELECT, INSERT, UPDATE and DELETE on tables"
             }
             Self::View => "a view that asks for what differs from one client to the next",
+            Self::Type => "a type that is no ENUM",
             Self::Policy => "a policy, for which there is GRANT … ON table WHERE condition TO …,",
         })
     }

@@ -5,6 +5,8 @@ use leaph_gql::ast::{Expr, ExprKind, ValueType};
 use leaph_gql::spelling::read;
 use leaph_gql::type_check::types::{is_decimal_vt, is_float_vt, is_integer_vt};
 
+use crate::label::{labelled, within};
+
 /// `value`, or what it says as a `declared` if it is a quoted literal, as [`read`] has it.
 pub(crate) fn said(value: Expr, declared: &ValueType) -> Expr {
     if let ExprKind::Literal(Value::Text(spelt)) = &value.kind
@@ -25,10 +27,45 @@ pub(crate) fn beside(value: Expr, other: &ValueType) -> Expr {
     if matches!(target, ValueType::String { .. }) {
         return value;
     }
-    Expr::new(ExprKind::Cast {
-        expr: Box::new(said(value, &target)),
-        target,
-    })
+    cast(said(value, &target), target)
+}
+
+/// `value` as a `target`. That of an enumerated type is a text that is one of its labels.
+pub(crate) fn cast(value: Expr, target: ValueType) -> Expr {
+    let Some(of) = within(&target) else {
+        return Expr::new(ExprKind::Cast {
+            expr: Box::new(value),
+            target,
+        });
+    };
+    let is_text = matches!(target, ValueType::Enumerated(_));
+    if is_text && matches!(value.kind, ExprKind::Literal(Value::Text(_))) {
+        return labelled(value, of);
+    }
+    labelled(cast(said(value, &spelt(&target)), spelt(&target)), of)
+}
+
+/// `declared` with texts in place of labels.
+fn spelt(declared: &ValueType) -> ValueType {
+    if let ValueType::NotNull(inner) = declared {
+        return spelt(inner);
+    }
+    if let ValueType::List {
+        keyword,
+        element_type,
+        max_length,
+    } = declared
+    {
+        return ValueType::List {
+            keyword: keyword.clone(),
+            element_type: Box::new(spelt(element_type)),
+            max_length: *max_length,
+        };
+    }
+    ValueType::String {
+        min_length: None,
+        max_length: None,
+    }
 }
 
 /// `value`, which is of the type `own` where it says one, as one of some values that have the type
