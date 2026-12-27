@@ -13,9 +13,9 @@
 //! column called `id`, which is then a property like any other, in GQL too, where
 //! `ELEMENT_ID(v)` reads what `_id` does. In a declared vertex table that does not, and in an
 //! edge table, `id` is another name of `_id`. A vertex label with no declared columns reads `id`
-//! as a property. The columns `src` and `dst` of an edge table read the `id` of the endpoints,
-//! so that `p.id = l.src` joins either kind: it is the declared one where that is the primary
-//! key of the one label the endpoint may have, and the element id otherwise.
+//! as a property. The columns `src` and `dst` of an edge table read what a new edge names its
+//! endpoints by: the primary key of the one label the endpoint may have, whatever it is called,
+//! and the element id where there is none or there are several labels.
 //!
 //! The host describes its labels through [`PropertySchema`], the same trait the GQL type checker
 //! reads.

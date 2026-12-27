@@ -37,9 +37,9 @@ A table may declare a column called `id`, usually as its key. What each name rea
 | GQL `ELEMENT_ID(p)` | the element id | the element id |
 
 `_id` cannot be declared or changed, and neither can `_src` and `_dst`, the element ids of an edge's
-ends. The columns `src` and `dst` of an edge table read the declared `id` of the ends where that is
-the primary key of the one table they may be rows of, and their element ids otherwise. A table that
-declares no columns at all reads `id` as a property.
+ends. The columns `src` and `dst` of an edge table read the primary key of the one table that the
+ends may be rows of, as `INSERT` takes it, and their element ids where there is no such key. A table
+that declares no columns at all reads `id` as a property.
 
 Cypher is a third entry point. With the `opencypher` feature, `leaph_gql::parser::parse_cypher`
 reads an openCypher query into the GQL AST that means the same, so it plans exactly as that GQL

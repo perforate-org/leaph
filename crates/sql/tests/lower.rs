@@ -730,13 +730,13 @@ fn an_edge_label_reads_as_a_table_of_its_edges() {
     same_plan_in_places(
         "SELECT * FROM lives_in WHERE since > 2020",
         "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) WHERE lives_in.since > 2020 \
-         RETURN ELEMENT_ID(__src_lives_in) AS src, ELEMENT_ID(__dst_lives_in) AS dst, \
+         RETURN __src_lives_in.name AS src, ELEMENT_ID(__dst_lives_in) AS dst, \
          lives_in.since AS since",
     );
     // The implicit columns join an edge table to its endpoints' tables.
     same_plan_in_places(
         "SELECT p.name, c.name AS city FROM lives_in l \
-         JOIN person p ON p.id = l.src JOIN city c ON c.id = l.dst",
+         JOIN person p ON p.name = l.src JOIN city c ON c.id = l.dst",
         "MATCH (p:person)-[l:lives_in]->(c:city) RETURN p.name AS name, c.name AS city",
     );
 }
@@ -745,35 +745,35 @@ fn an_edge_label_reads_as_a_table_of_its_edges() {
 fn joined_endpoints_bind_the_vertices_they_equal() {
     // The edge starts from the vertex bound before it.
     same_plan_in_places(
-        "SELECT l.since FROM person p JOIN lives_in l ON l.src = p.id WHERE p.name = 'ann'",
+        "SELECT l.since FROM person p JOIN lives_in l ON l.src = p.name WHERE p.name = 'ann'",
         "MATCH (p:person) WHERE p.name = 'ann' \
          MATCH (p:person)-[l:lives_in]->(__dst_l) RETURN l.since AS since",
     );
     // A vertex table after the edge keeps its own conditions, checked on the vertex the edge
     // bound.
     same_plan_in_places(
-        "SELECT l.since FROM lives_in l, person p WHERE p.id = l.src AND p.name = 'ann'",
+        "SELECT l.since FROM lives_in l, person p WHERE p.name = l.src AND p.name = 'ann'",
         "MATCH (p:person)-[l:lives_in]->(__dst_l) FILTER WHERE p.name = 'ann' \
          RETURN l.since AS since",
     );
     // A `LEFT JOIN`ed edge table expands from the vertex before it.
     same_plan_in_places(
-        "SELECT p.name, l.since FROM person p LEFT JOIN lives_in l ON l.src = p.id",
+        "SELECT p.name, l.since FROM person p LEFT JOIN lives_in l ON l.src = p.name",
         "MATCH (p:person) OPTIONAL MATCH (p:person)-[l:lives_in]->(__dst_l) \
          RETURN p.name AS name, l.since AS since",
     );
     // Where there is no edge, there is no endpoint of it.
     same_plan_in_places(
-        "SELECT l.src, l.dst FROM person p LEFT JOIN lives_in l ON l.src = p.id WHERE l.src IS NULL",
+        "SELECT l.src, l.dst FROM person p LEFT JOIN lives_in l ON l.src = p.name WHERE l.src IS NULL",
         "MATCH (p:person) OPTIONAL MATCH (p:person)-[l:lives_in]->(__dst_l) \
-         FILTER WHERE CASE WHEN l IS NOT NULL THEN ELEMENT_ID(p) END IS NULL \
-         RETURN CASE WHEN l IS NOT NULL THEN ELEMENT_ID(p) END AS src, ELEMENT_ID(__dst_l) AS dst",
+         FILTER WHERE CASE WHEN l IS NOT NULL THEN p.name END IS NULL \
+         RETURN CASE WHEN l IS NOT NULL THEN p.name END AS src, ELEMENT_ID(__dst_l) AS dst",
     );
     // A `LEFT JOIN`ed vertex table may be missing, so the edge does not bind it.
     same_plan_in_places(
-        "SELECT p.name FROM lives_in l LEFT JOIN person p ON p.id = l.src",
+        "SELECT p.name FROM lives_in l LEFT JOIN person p ON p.name = l.src",
         "MATCH (__src_l)-[l:lives_in]->(__dst_l) \
-         OPTIONAL MATCH (p:person) WHERE ELEMENT_ID(p) = ELEMENT_ID(__src_l) \
+         OPTIONAL MATCH (p:person) WHERE p.name = __src_l.name \
          RETURN p.name AS name",
     );
     // Endpoints equated with each other share a vertex, and move together when it joins a
@@ -784,7 +784,12 @@ fn joined_endpoints_bind_the_vertices_they_equal() {
         "MATCH (__src_a)-[a:lives_in]->(c:city) MATCH (__src_b)-[b:lives_in]->(c:city) \
          RETURN c.name AS name, ELEMENT_ID(c) AS dst",
     );
-    // Two vertex tables stay two tables compared by id.
+    // The database's ids join them too.
+    same_plan_in_places(
+        "SELECT l.since FROM person p JOIN lives_in l ON l._src = p._id",
+        "MATCH (p:person) MATCH (p:person)-[l:lives_in]->(__dst_l) RETURN l.since AS since",
+    );
+    // Two vertex tables stay two tables compared by id, and an id is no key.
     same_plan_in_places(
         "SELECT p.name FROM person p JOIN person q ON q.id = p.id",
         "MATCH (p:person) MATCH (q:person) WHERE ELEMENT_ID(q) = ELEMENT_ID(p) \
@@ -1077,18 +1082,18 @@ fn a_declared_id_is_a_column_and_the_element_id_is_read_beside_it() {
 }
 
 #[test]
-fn an_edges_ends_read_the_id_its_tables_declare_as_their_key() {
+fn an_edges_ends_read_the_keys_of_its_tables() {
     same_plan_with_ids(
         "SELECT src, _src, dst FROM follows",
         "MATCH (__src_follows)-[follows:follows]->(__dst_follows) \
          RETURN __src_follows.id AS src, ELEMENT_ID(__src_follows) AS _src, \
          __dst_follows.id AS dst",
     );
-    // A key by another name is not what `id` reads, nor is one of several labels.
+    // Whatever the key is called, but not where the end may be of several labels.
     same_plan_with_ids(
         "SELECT src, dst FROM lives_in",
         "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) \
-         RETURN __src_lives_in.id AS src, ELEMENT_ID(__dst_lives_in) AS dst",
+         RETURN __src_lives_in.id AS src, __dst_lives_in.name AS dst",
     );
     same_plan_with_ids(
         "SELECT src, dst FROM likes",
