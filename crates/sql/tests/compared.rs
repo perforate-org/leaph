@@ -194,7 +194,6 @@ fn a_tuple_is_compared_with_one_like_it() {
         "(age, 1) = (1, 2, 3)",
         "(age, 1) IN (1, 2)",
         "(age, 1) IS DISTINCT FROM 1",
-        "(age, 1)",
         // What is written twice, within what is.
         "((age, 1) < (1, 2), 1) < (true, 1)",
         "(true, 1) < ((age, 1) < (1, 2), 1)",
@@ -245,6 +244,41 @@ fn nulls_are_the_same_where_it_is_asked_what_is_distinct() {
         );
     }
     assert_eq!(columns("SELECT 1 IS DISTINCT FROM 2"), ["?column?"]);
+}
+
+#[test]
+fn the_rows_of_two_tables_are_compared_by_their_columns() {
+    let distinct = "(p.name, p.age) IS DISTINCT FROM (q.name, q.age)";
+    for (rows, columns) in [
+        ("p IS DISTINCT FROM q", distinct),
+        ("p <> q", distinct),
+        ("p.* = (q)", &format!("NOT ({distinct})")),
+        ("p = (q.name, q.age)", &format!("NOT ({distinct})")),
+        ("array_agg(p)", "array_agg(row(p.name, p.age))"),
+        (
+            "array_agg(p.age ORDER BY p DESC)",
+            "array_agg(p.age ORDER BY p.name DESC, p.age DESC)",
+        ),
+        (
+            "rank() OVER (ORDER BY (p.age, q.age))",
+            "rank() OVER (ORDER BY p.age, q.age)",
+        ),
+        ("(p.age)::bool", "(p.age)::bool"),
+        ("(p.age::int)::bool", "p.age::int <> 0"),
+        ("1::bool", "1 <> 0"),
+    ] {
+        alike(
+            &format!("SELECT {rows} AS it FROM person p, person q"),
+            &format!("SELECT {columns} AS it FROM person p, person q"),
+        );
+    }
+    // Nothing is known of a row that a join has not found.
+    same(
+        "SELECT p = q AS it FROM person p LEFT JOIN person q ON p.age = q.age",
+        "MATCH (p:person) OPTIONAL MATCH (q:person) WHERE p.age = q.age \
+         RETURN CASE WHEN q IS NOT NULL \
+         THEN NOT (is_distinct(p.name, q.name) OR is_distinct(p.age, q.age)) END AS it",
+    );
 }
 
 #[test]

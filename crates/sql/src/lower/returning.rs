@@ -18,7 +18,7 @@ use leaph_gql_planner::linear_query_referenced_variables;
 use super::expr::Scope;
 use super::subquery::Subqueries;
 use super::table::{Kept, Table};
-use super::{Heading, Nest, Selected, linear, return_item, returning_items, variable};
+use super::{Called, Heading, Nest, Selected, linear, return_item, returning_items, variable};
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast as sql;
 
@@ -76,7 +76,9 @@ impl Returning {
         let returning = if items.iter().any(sql::SelectItem::has_call) {
             Self::asked(items, tables, nest)?
         } else {
-            Self::Columns(Selected::lower(items, |_| Scope::new(tables))?)
+            Self::Columns(Selected::lower(items, &Called::AsWritten, |_| {
+                Scope::new(tables)
+            })?)
         };
         let (Self::Columns(selected) | Self::Asked(_, Query { selected, .. })) = &returning else {
             return Ok(returning);
@@ -98,7 +100,9 @@ impl Returning {
         let tables = tables.iter().map(|table| table.kept(&mut kept));
         let tables: Vec<Table> = tables.collect::<Result<_, _>>()?;
         let asking = Subqueries::new(nest);
-        let selected = Selected::lower(items, |_| Scope::new(&tables).lowering(&asking))?;
+        let selected = Selected::lower(items, &Called::AsWritten, |_| {
+            Scope::new(&tables).lowering(&asking)
+        })?;
         let asks = linear(
             asking.into_calls(),
             Some(returning_items(selected.items.clone())),

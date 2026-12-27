@@ -258,6 +258,7 @@ impl SessionZone {
                 PostgresFunction::Written
                 | PostgresFunction::Concat
                 | PostgresFunction::ConcatBetween
+                | PostgresFunction::Record
                 | PostgresFunction::Format
                 | PostgresFunction::QuoteLiteral
                 | PostgresFunction::QuoteNullable
@@ -605,6 +606,13 @@ mod tests {
         let json = session().json(JsonFunction::ToJson, vec![night()]);
         let wanted = Json::text("2026-03-31T22:00:00-04:00");
         assert_eq!(json, Ok(Value::Json(wanted)));
+    }
+
+    #[test]
+    fn a_row_tells_its_moments_by_the_clock_of_the_session() {
+        let row = [Value::Int64(1), at("2026-04-01 02:00Z")];
+        let wanted = "(1,\"2026-03-31 22:00:00-04\")";
+        assert_eq!(made(F::Record, &row), wanted);
     }
 
     #[test]

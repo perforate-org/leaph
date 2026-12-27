@@ -292,6 +292,14 @@ impl Lexer<'_> {
                 self.bump();
                 Kind::Text(self.string(at, Escapes::Backslash)?)
             }
+            'u' | 'U' if self.peek() == Some('&') && self.peek_second() == Some('\'') => {
+                self.bump();
+                self.bump();
+                let text = self.string(at, Escapes::Standard)?;
+                let letters = leaph_gql::spelling::unescape(&text);
+                let letters = letters.ok_or_else(|| Self::error(at, "the code of a letter", &text));
+                Kind::Text(letters?)
+            }
             '"' => Kind::Quoted(self.quoted(at)?),
             '$' => match self.tag() {
                 Some(tag) => Kind::Text(self.between(at, &tag)?),

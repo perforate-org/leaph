@@ -155,7 +155,8 @@ impl Scope<'_> {
             sql::ExprKind::Cast(_, target) => Known::of(nullable(&Self::cast_type(target))),
             sql::ExprKind::Column { table, column } => {
                 let owner = self.owner(table.as_ref(), column).ok();
-                Known::said(owner.and_then(|owner| owner.type_of(column).map(nullable)))
+                let declared = owner.and_then(|owner| owner.type_of(column).map(nullable));
+                Known::said(declared.or_else(|| self.is_row(sql).then(text)))
             }
             sql::ExprKind::Binary(left, op, right) => self.known_by(left, *op, right),
             sql::ExprKind::Array(entries) => {
@@ -195,10 +196,8 @@ impl Scope<'_> {
             | sql::ExprKind::InQuery(..) => Known::truth(),
             #[cfg(feature = "cypher")]
             sql::ExprKind::Quantified { .. } | sql::ExprKind::Like { .. } => Known::truth(),
-            sql::ExprKind::Row(_)
-            | sql::ExprKind::Literal(_)
-            | sql::ExprKind::Parameter(_)
-            | sql::ExprKind::Tuple(_) => Known::default(),
+            sql::ExprKind::Row(_) | sql::ExprKind::Tuple(_) => Known::of(text()),
+            sql::ExprKind::Literal(_) | sql::ExprKind::Parameter(_) => Known::default(),
         }
     }
 

@@ -12,7 +12,7 @@ use leaph_gql::type_check::types::is_string_vt;
 
 use super::function::{call, is_aggregate, json, makes_array, text, texts};
 use super::shown::is_written;
-use super::subquery::Subqueries;
+use super::subquery::{Given, Subqueries};
 use super::table::{Column, Sight, Table};
 use super::window::{Carrying, Windowing, Windows, reads};
 use super::{Kind, has_aggregate};
@@ -427,7 +427,10 @@ impl<'a> Scope<'a> {
     /// the stack.
     pub(crate) fn expr(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
         if let sql::ExprKind::Column { table, column } = &sql.kind {
-            return self.column(table.as_ref(), column).map(|(expr, _)| expr);
+            return match self.column(table.as_ref(), column) {
+                Ok((expr, _)) => Ok(expr),
+                Err(error) => self.record(sql)?.ok_or(error),
+            };
         }
         if let Some(kind) = self.operated(sql)? {
             return Ok(Expr::new(kind));
@@ -455,12 +458,7 @@ impl<'a> Scope<'a> {
                 expr: self.boxed(inner)?,
             },
             sql::ExprKind::Binary(left, op, right) => self.binary(left, *op, right)?,
-            sql::ExprKind::IsNull(inner, sql::Negation::Plain) => {
-                ExprKind::IsNull(self.boxed(inner)?)
-            }
-            sql::ExprKind::IsNull(inner, sql::Negation::Negated) => {
-                ExprKind::IsNotNull(self.boxed(inner)?)
-            }
+            sql::ExprKind::IsNull(inner, negation) => self.is_null(inner, *negation)?,
             sql::ExprKind::IsTruth(inner, value, negation) => ExprKind::IsTruth {
                 expr: self.boxed(inner)?,
                 value: *value,
@@ -516,6 +514,9 @@ impl<'a> Scope<'a> {
                 {
                     return Err(SqlError::unsupported(Construct::Expression, sql.at));
                 }
+                for each in [expr, low, high] {
+                    self.refuse_row(each)?;
+                }
                 let ends = (self.beside(low, expr)?, self.beside(high, expr)?);
                 // Without a list to hold it, what is computed is written twice.
                 #[cfg(not(feature = "cypher"))]
@@ -541,7 +542,9 @@ impl<'a> Scope<'a> {
                 operand,
                 whens,
                 otherwise,
-            } => self.case(operand.as_deref(), whens, otherwise.as_deref())?,
+            } => self.case(operand.as_deref(), whens, otherwise.as_deref(), |result| {
+                self.expr(result)
+            })?,
             sql::ExprKind::Cast(inner, target) => self.cast(inner, target, sql.at)?,
             sql::ExprKind::Element(array, place) => self.element(array, place)?,
             sql::ExprKind::Exists(query) => self.subqueries(sql)?.exists(query, self)?,
@@ -550,8 +553,12 @@ impl<'a> Scope<'a> {
                 self.subqueries(sql)?
                     .in_query(&sought, query, *negation, self)?
             }
-            sql::ExprKind::Subquery(query) => self.subqueries(sql)?.scalar(query, self)?,
-            sql::ExprKind::Rows(query) => self.subqueries(sql)?.array(query, self)?,
+            sql::ExprKind::Subquery(query) => {
+                self.subqueries(sql)?.scalar(query, self, Given::Values)?
+            }
+            sql::ExprKind::Rows(query) => {
+                self.subqueries(sql)?.array(query, self, Given::Values)?
+            }
             #[cfg(feature = "cypher")]
             sql::ExprKind::Quantified {
                 left,
@@ -567,7 +574,11 @@ impl<'a> Scope<'a> {
                 case,
                 negation,
             } => self.like(expr, pattern, escape.as_deref(), *case, *negation)?,
-            _ => return Err(SqlError::unsupported(Construct::Expression, sql.at)),
+            _ => {
+                let record = self.record(sql)?;
+                let refused = || SqlError::unsupported(Construct::Expression, sql.at);
+                record.ok_or_else(refused)?.kind
+            }
         })
     }
 
@@ -579,23 +590,16 @@ impl<'a> Scope<'a> {
         right: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
         let both = || Ok((self.boxed(left)?, self.boxed(right)?));
+        if matches!(op, sql::Operator::Arithmetic(_) | sql::Operator::Modulo) {
+            self.refuse_row(left)?;
+            self.refuse_row(right)?;
+        }
         match op {
             sql::Operator::Arithmetic(BinaryOp::Div) => {
                 self.postgres(PostgresFunction::Quotient, left, right)
             }
             sql::Operator::Arithmetic(op) => self.arithmetic(left, op, right),
-            sql::Operator::Compare(op)
-                if [left, right]
-                    .iter()
-                    .any(|side| matches!(side.kind, sql::ExprKind::Tuple(_))) =>
-            {
-                self.tuples(left, op, right)
-            }
-            sql::Operator::Compare(op) => Ok(ExprKind::Compare {
-                left: Box::new(self.beside(left, right)?),
-                op,
-                right: Box::new(self.beside(right, left)?),
-            }),
+            sql::Operator::Compare(op) => self.compared(left, op, right),
             sql::Operator::Modulo => both().map(|(left, right)| ExprKind::Mod(left, right)),
             sql::Operator::And => both().map(|(left, right)| ExprKind::And(left, right)),
             sql::Operator::Or => both().map(|(left, right)| ExprKind::Or(left, right)),
@@ -641,11 +645,12 @@ impl<'a> Scope<'a> {
     }
 
     /// `CASE [operand] WHEN … THEN … [ELSE …] END`.
-    fn case(
+    pub(super) fn case(
         self,
         operand: Option<&sql::Expr>,
         whens: &[(sql::Expr, sql::Expr)],
         otherwise: Option<&sql::Expr>,
+        lowered: impl Fn(&sql::Expr) -> Result<Expr, SqlError>,
     ) -> Result<ExprKind, SqlError> {
         let when_clauses = whens
             .iter()
@@ -656,11 +661,11 @@ impl<'a> Scope<'a> {
                         Some(operand) => self.beside(condition, operand)?,
                         None => self.expr(condition)?,
                     },
-                    result: self.expr(result)?,
+                    result: lowered(result)?,
                 })
             })
             .collect::<Result<_, SqlError>>()?;
-        let else_clause = otherwise.map(|e| self.boxed(e)).transpose()?;
+        let else_clause = otherwise.map(lowered).transpose()?.map(Box::new);
         Ok(match operand {
             Some(operand) => ExprKind::CaseSimple {
                 operand: self.boxed(operand)?,

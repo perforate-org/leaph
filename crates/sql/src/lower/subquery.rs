@@ -75,6 +75,25 @@ enum Rows {
     AtMostOne,
 }
 
+/// What a subquery that gives rows as values gives for each.
+#[derive(Clone, Copy)]
+pub(super) enum Given {
+    /// Its text.
+    Values,
+    /// The object of its columns.
+    Documents,
+}
+
+impl Given {
+    /// How the only column of the subquery is called: `name`.
+    const fn called(self, name: String) -> Called {
+        match self {
+            Self::Values => Called::Single(name),
+            Self::Documents => Called::Document(name),
+        }
+    }
+}
+
 /// How the only row of a subquery is given.
 enum Only {
     /// By a call that binds what it has.
@@ -276,8 +295,9 @@ impl<'a> Subqueries<'a> {
         &self,
         query: &sql::Query,
         outer: Scope<'_>,
+        given: Given,
     ) -> Result<ExprKind, SqlError> {
-        let named = |n| Called::Single(format!("__q{n}_0"));
+        let named = |n| given.called(format!("__q{n}_0"));
         let (n, bound, _) = self.only(query, &outer, named)?;
         let value = format!("__q{n}_0");
         Ok(match bound {
@@ -390,10 +410,15 @@ impl<'a> Subqueries<'a> {
     }
 
     /// `ARRAY(query)`: the values of all its rows, in their order.
-    pub(crate) fn array(&self, query: &sql::Query, outer: Scope<'_>) -> Result<ExprKind, SqlError> {
+    pub(crate) fn array(
+        &self,
+        query: &sql::Query,
+        outer: Scope<'_>,
+        given: Given,
+    ) -> Result<ExprKind, SqlError> {
         let n = self.take();
         let value = format!("__q{n}_0");
-        let called = Called::Single(value.clone());
+        let called = given.called(value.clone());
         let Queried { body, .. } = query_in(query, self.nest(&outer, n), called)?;
         let all = vec![super::call(body, Presence::Required)];
         self.collect(all, n, variable(value));

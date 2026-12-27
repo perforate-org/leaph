@@ -124,6 +124,9 @@ pub fn eval_postgres_function(
             };
             pattern::matches(text, pattern, case).map(Value::Bool)
         }
+        (PostgresFunction::Unescaped, [Value::Text(text)]) => leaph_gql::spelling::unescape(text)
+            .map(Value::Text)
+            .ok_or(INVALID),
         (PostgresFunction::QuoteIdent, [Value::Text(name)]) => Ok(Value::Text(quoted(name))),
         (PostgresFunction::BitAnd, [one, other]) => bits(one, other, |one, other| one & other),
         (PostgresFunction::BitOr, [one, other]) => bits(one, other, |one, other| one | other),
@@ -200,6 +203,7 @@ fn of_null(
         (PostgresFunction::ConcatBetween, [Value::Text(between), values @ ..]) => {
             text::concat(values, between)
         }
+        (PostgresFunction::Record, values) => text::record(values),
         _ => return None,
     })
 }
