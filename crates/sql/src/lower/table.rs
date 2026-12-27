@@ -603,6 +603,14 @@ impl Table {
         Ok(in_graph(graph, SimpleQueryStatement::Merge(merge)))
     }
 
+    /// The same table with its rows bound to `variable`.
+    pub(crate) fn bound_to(&self, variable: String) -> Self {
+        Self {
+            variable,
+            ..self.clone()
+        }
+    }
+
     /// The table that `relation` names.
     ///
     /// A graph table binds the variables its pattern names, so a subquery cannot read one yet.

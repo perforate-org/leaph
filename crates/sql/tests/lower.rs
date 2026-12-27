@@ -1938,6 +1938,25 @@ fn a_row_that_may_be_there_is_gone_by_a_unique_column() {
 
 #[cfg(feature = "cypher")]
 #[test]
+fn what_is_asked_of_a_row_that_is_there_is_asked_before_it_is_changed() {
+    same_plan(
+        "INSERT INTO person AS p (city, age) VALUES ('Oslo', 31) ON CONFLICT (city, age) \
+         DO UPDATE SET email = (SELECT max(q.name) FROM person q WHERE q.age = p.age) \
+         WHERE p.name > excluded.city",
+        "OPTIONAL MATCH (__there:person) WHERE __there.age = 31 AND __there.city = 'Oslo' \
+         OPTIONAL CALL { MATCH (__t1_q:person) WHERE __t1_q.age = __there.age \
+                RETURN max(__t1_q.name) AS __q1 } \
+         INSERT (p:person {city: 'Oslo', age: 31}) ON CONFLICT (age, city) \
+         DO UPDATE SET p.email = __q1 WHERE __there.name > 'Oslo'",
+    );
+    let left = "INSERT INTO person (city) VALUES ('Oslo') ON CONFLICT (city, age) \
+                DO UPDATE SET email = (SELECT 'a')";
+    let err = leaph_sql::plan(left, &People, None).unwrap_err();
+    assert!(matches!(err, SqlError::Unsupported { .. }), "{err}");
+}
+
+#[cfg(feature = "cypher")]
+#[test]
 fn a_new_edge_never_conflicts() {
     let plan = |rest: &str| {
         let edge = "INSERT INTO lives_in (src, dst) VALUES ('Ann', 'Oslo')";
