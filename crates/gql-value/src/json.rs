@@ -377,6 +377,15 @@ impl<'a> JsonRef<'a> {
         items.nth(place)
     }
 
+    /// How many bytes into `whole` it begins, if it is a part of that.
+    #[must_use]
+    pub fn offset_in(self, whole: Self) -> Option<i64> {
+        let whole = whole.0.as_ptr_range();
+        let part = self.0.as_ptr();
+        let offset = part.addr().checked_sub(whole.start.addr())?;
+        whole.contains(&part).then_some(offset)?.try_into().ok()
+    }
+
     /// It as a document of its own.
     #[must_use]
     pub fn to_json(self) -> Json {

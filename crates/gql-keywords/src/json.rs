@@ -84,6 +84,25 @@ pub enum JsonFunction {
     /// `value IS JSON [VALUE | SCALAR | ARRAY | OBJECT]`: whether a text spells a document, or one
     /// of the kind that a second argument names.
     IsDocument,
+    /// `jsonb_path_exists(document, path [, variables [, whether to pass over faults]])`: whether
+    /// a path finds anything in it.
+    PathExists,
+    /// `document @? path`: the same, passing over faults.
+    PathFinds,
+    /// `jsonb_path_match(document, path [, variables [, whether to pass over faults]])`: whether
+    /// what a path says of it is so.
+    PathMatch,
+    /// `document @@ path`: the same, passing over faults.
+    PathSays,
+    /// `jsonb_path_query(document, path [, variables [, whether to pass over faults]])`: all that
+    /// a path finds in it.
+    PathQuery,
+    /// `jsonb_path_query_array(document, path [, variables [, whether to pass over faults]])`: the
+    /// array of it.
+    PathArray,
+    /// `jsonb_path_query_first(document, path [, variables [, whether to pass over faults]])`: the
+    /// first of it.
+    PathFirst,
 }
 
 /// Each function with its names, the first of which it is called by. `json` is a synonym of
@@ -180,6 +199,13 @@ const NAMES: &[(JsonFunction, &[&str])] = &[
         &["jsonb_build_object_absent_on_null"],
     ),
     (JsonFunction::IsDocument, &["is_json"]),
+    (JsonFunction::PathExists, &["jsonb_path_exists"]),
+    (JsonFunction::PathFinds, &["jsonb_path_exists_opr"]),
+    (JsonFunction::PathMatch, &["jsonb_path_match"]),
+    (JsonFunction::PathSays, &["jsonb_path_match_opr"]),
+    (JsonFunction::PathQuery, &["jsonb_path_query"]),
+    (JsonFunction::PathArray, &["jsonb_path_query_array"]),
+    (JsonFunction::PathFirst, &["jsonb_path_query_first"]),
 ];
 
 /// What a [`JsonFunction`] gives, but for NULL.
@@ -242,7 +268,11 @@ impl JsonFunction {
             | Self::Exists
             | Self::ExistsAny
             | Self::ExistsAll
-            | Self::IsDocument => JsonResult::Truth,
+            | Self::IsDocument
+            | Self::PathExists
+            | Self::PathFinds
+            | Self::PathMatch
+            | Self::PathSays => JsonResult::Truth,
             Self::ArrayLength => JsonResult::Count,
             Self::Get
             | Self::Extract
@@ -260,8 +290,10 @@ impl JsonFunction {
             | Self::WithoutNulls
             | Self::OfTexts
             | Self::BuildFullArray
-            | Self::BuildFullObject => JsonResult::Document,
-            Self::Elements => JsonResult::Documents,
+            | Self::BuildFullObject
+            | Self::PathArray
+            | Self::PathFirst => JsonResult::Document,
+            Self::Elements | Self::PathQuery => JsonResult::Documents,
             Self::ElementTexts | Self::Keys => JsonResult::Texts,
             Self::Fields => JsonResult::Fields,
             Self::FieldTexts => JsonResult::FieldTexts,

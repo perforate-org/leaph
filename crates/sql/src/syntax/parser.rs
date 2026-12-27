@@ -1501,6 +1501,12 @@ impl Parser<'_> {
         let mut order_by = Vec::new();
         if !self.eat_symbol(Symbol::Close) {
             loop {
+                if self.is_given_by_name() {
+                    let rest = self.by_name(&name, args.len())?;
+                    args.extend(rest.into_iter().map(Argument::Value));
+                    self.expect_symbol(Symbol::Close, ")")?;
+                    break;
+                }
                 if self.eat_symbol(Symbol::Star) {
                     args.push(Argument::Star);
                 } else {
@@ -1705,7 +1711,8 @@ fn gql_type(text: &str) -> &str {
         "float4" | "real" => "FLOAT32",
         "float" | "float8" | "double precision" => "FLOAT64",
         // PostgreSQL keeps names, and one letter of `"char"`, in types of their own.
-        "text" | "name" | "\"char\"" | "bpchar" => "STRING",
+        // A path is the text that spells it.
+        "text" | "name" | "\"char\"" | "bpchar" | "jsonpath" => "STRING",
         "oid" => "UINT32",
         "bytea" => "BYTES",
         "jsonb" => "JSON",

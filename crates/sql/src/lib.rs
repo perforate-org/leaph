@@ -63,7 +63,8 @@
 //! window, which `WINDOW` may name, with frames of `ROWS`, `RANGE` and `GROUPS`; `CASE`, `CAST`, `LIKE` and comparisons with `ANY`
 //! or `ALL` of an array (both with the `cypher` feature), `IS [NOT] DISTINCT FROM`, comparisons of
 //! tuples such as `(a, b) > (1, 2)`, `BETWEEN [SYMMETRIC]`, `SIMILAR TO`, `OVERLAPS`, the slices
-//! `a[1:2]` of arrays and their `&&`, `@>` and `<@`, the operators of the bits of integers, `^`,
+//! `a[1:2]` of arrays and their `&&`, `@>` and `<@`, the paths of `doc @? '$.a'`, `doc @@ '$.a > 1'`
+//! and `jsonb_path_query(…)`, the operators of the bits of integers, `^`,
 //! `date - date` and `date + 7`, strings between `$$`, and `EXISTS`, `IN`, `ANY`, `ALL`, `ARRAY` and scalar
 //! subqueries, which `HAVING`, `ORDER BY` and the select list may ask of each group too. `FETCH
 //! FIRST n ROWS ONLY` is `LIMIT n`, `TABLE t` is `SELECT * FROM t`, and `FOR UPDATE` and its like

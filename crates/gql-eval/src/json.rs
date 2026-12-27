@@ -5,10 +5,13 @@
     reason = "a value of any kind that a rule does not name is refused or made a document"
 )]
 
+mod path;
+
 use leaph_gql::Value;
 use leaph_gql::json::JsonFunction;
 use leaph_gql::value::json::{Absent, Beside, Json, JsonRef, Node};
 
+use self::path::{Faults, Path, Walk};
 use crate::scalar::ExprEvaluationError;
 
 /// An operand of a kind that the function does not take.
@@ -142,6 +145,13 @@ fn of_document(
             Value::List(rows(function, whole)?)
         }
         JsonFunction::FieldEntries => part(whole, other()?)?.map_or(Value::Null, entries),
+        JsonFunction::PathExists
+        | JsonFunction::PathFinds
+        | JsonFunction::PathMatch
+        | JsonFunction::PathSays
+        | JsonFunction::PathQuery
+        | JsonFunction::PathArray
+        | JsonFunction::PathFirst => walked(function, whole, others)?,
         JsonFunction::TypeOf
         | JsonFunction::Elements
         | JsonFunction::ElementTexts
@@ -163,6 +173,55 @@ fn of_document(
         | JsonFunction::BuildFullArray
         | JsonFunction::BuildFullObject
         | JsonFunction::IsDocument => return Err(INVALID),
+    })
+}
+
+/// What `function` makes of what a path finds in `whole`. `others` are the path, the object of the
+/// values that its names stand for, and whether to pass over that it does not fit.
+fn walked(
+    function: JsonFunction,
+    whole: JsonRef<'_>,
+    others: &[Value],
+) -> Result<Value, ExprEvaluationError> {
+    let is_operator = matches!(function, JsonFunction::PathFinds | JsonFunction::PathSays);
+    let (path, variables, faults) = match others {
+        [Value::Text(path)] if is_operator => (path, None, Faults::Silent),
+        [Value::Text(path)] => (path, None, Faults::Told),
+        [Value::Text(path), variables] => (path, Some(variables), Faults::Told),
+        [Value::Text(path), variables, Value::Bool(is_silent)] => {
+            let faults = if *is_silent {
+                Faults::Silent
+            } else {
+                Faults::Told
+            };
+            (path, Some(variables), faults)
+        }
+        _ => return Err(INVALID),
+    };
+    let variables = variables.cloned().map(document).transpose()?;
+    let variables = variables.as_ref().map(Json::root);
+    if variables.is_some_and(|all| !matches!(all.node(), Node::Object(_))) {
+        return Err(INVALID);
+    }
+    let path = Path::of(path)?;
+    let walk = Walk::new(&path, whole, variables);
+    if matches!(function, JsonFunction::PathExists | JsonFunction::PathFinds) {
+        return Ok(walk.any(faults)?.map_or(Value::Null, Value::Bool));
+    }
+    let found = walk.all(faults)?;
+    Ok(match function {
+        JsonFunction::PathQuery => Value::List(found.into_iter().map(Value::Json).collect()),
+        JsonFunction::PathFirst => found.into_iter().next().map_or(Value::Null, Value::Json),
+        JsonFunction::PathArray => {
+            let array = Json::array(found.iter().map(Json::root));
+            Value::Json(array.map_err(|_| INVALID)?)
+        }
+        _ => match found.as_slice() {
+            [one] if matches!(one.root().node(), Node::Null) => Value::Null,
+            [one] if let Node::Bool(is_so) = one.root().node() => Value::Bool(is_so),
+            _ if faults == Faults::Silent => Value::Null,
+            _ => return Err(INVALID),
+        },
     })
 }
 
