@@ -381,6 +381,7 @@ pub(crate) fn create_index(
     Ok(SchemaChange::CreateIndex(CreateIndex {
         name: create.name.clone(),
         table,
+        method: create.method,
         columns,
         uniqueness: create.uniqueness,
         existing: create.existing,

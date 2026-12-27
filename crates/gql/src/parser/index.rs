@@ -23,7 +23,8 @@ impl Parser<'_> {
     pub(super) fn at_index_statement(&self) -> bool {
         let is_change = self.at_keyword("CREATE") || self.at_keyword("DROP");
         let of_index = self.at_keyword_ahead(1, "INDEX") || self.at_keyword_ahead(1, "CONSTRAINT");
-        is_change && of_index
+        let of_text = self.at_keyword_ahead(1, "TEXT") && self.at_keyword_ahead(2, "INDEX");
+        is_change && (of_index || of_text)
     }
 
     /// Parses such a statement.
@@ -36,8 +37,13 @@ impl Parser<'_> {
         let kind = if self.eat_keyword("CONSTRAINT") {
             IndexKind::Unique
         } else {
+            let is_text = self.eat_keyword("TEXT");
             self.expect_keyword("INDEX")?;
-            IndexKind::Index
+            if is_text {
+                IndexKind::Text
+            } else {
+                IndexKind::Index
+            }
         };
         let name = self.expect_ident_non_reserved()?;
         Ok(if is_new {
@@ -46,6 +52,10 @@ impl Parser<'_> {
             let bound = self.parse_indexed_pattern()?;
             let property = match kind {
                 IndexKind::Index => self.parse_index_target(&bound)?,
+                IndexKind::Text => {
+                    self.refuse_edges(&bound, "a text index is of nodes")?;
+                    self.parse_index_target(&bound)?
+                }
                 IndexKind::Unique => self.parse_unique_target(&bound)?,
             };
             IndexStatement::Create(CreateIndex {
@@ -137,11 +147,19 @@ impl Parser<'_> {
         Ok(property)
     }
 
+    /// Fails with `reason` unless `bound` is of nodes.
+    fn refuse_edges(&self, bound: &Bound, reason: &str) -> Result<(), GqlError> {
+        match bound.elements {
+            IndexedElements::Nodes { .. } => Ok(()),
+            IndexedElements::Edges { .. } | IndexedElements::EdgesOfNode { .. } => {
+                Err(self.error(reason))
+            }
+        }
+    }
+
     /// Parses `REQUIRE n.property IS UNIQUE`.
     fn parse_unique_target(&mut self, bound: &Bound) -> Result<Vec<String>, GqlError> {
-        if !matches!(bound.elements, IndexedElements::Nodes { .. }) {
-            return Err(self.error("a uniqueness constraint is of nodes"));
-        }
+        self.refuse_edges(bound, "a uniqueness constraint is of nodes")?;
         self.expect_keyword("REQUIRE")?;
         let property = self.parse_indexed_property(bound)?;
         self.expect_keyword("IS")?;
@@ -263,11 +281,23 @@ mod tests {
     }
 
     #[test]
+    fn a_text_index_is_of_nodes() {
+        let create = created("create text index t if not exists for (n:L) on (n.p)");
+        assert_eq!((create.kind, create.name.as_str()), (IndexKind::Text, "t"));
+        assert!(create.if_not_exists);
+        let label = "L".to_owned();
+        assert_eq!(create.elements, IndexedElements::Nodes { label });
+        assert_eq!(create.property, ["p"]);
+        assert_eq!(created("CREATE INDEX text FOR (n:L) ON (n.p)").name, "text");
+    }
+
+    #[test]
     fn one_goes_by_its_name() {
         for (text, kind, if_exists) in [
             ("DROP INDEX i", IndexKind::Index, false),
             ("DROP INDEX i IF EXISTS", IndexKind::Index, true),
             ("DROP CONSTRAINT i", IndexKind::Unique, false),
+            ("DROP TEXT INDEX i IF EXISTS", IndexKind::Text, true),
         ] {
             let IndexStatement::Drop(drop) = one(text) else {
                 panic!("{text}")
@@ -289,6 +319,9 @@ mod tests {
             "MATCH (n) RETURN n",
             "CREATE GRAPH g ANY",
             "DROP GRAPH index",
+            "CREATE TEXT",
+            "DROP GRAPH text",
+            "TEXT INDEX i",
             "CREATE",
             "",
             "'",
@@ -321,6 +354,10 @@ mod tests {
             "CREATE CONSTRAINT c FOR (n:L) ON (n.p)",
             "DROP INDEX i NEXT MATCH (n) RETURN n",
             "DROP INDEX",
+            "DROP TEXT INDEX",
+            "CREATE TEXT INDEX t FOR ()-[e:L]->() ON (e.p)",
+            "CREATE TEXT INDEX t FOR (u)-[e:L]->() ON (u, e.p)",
+            "CREATE TEXT INDEX t FOR (n:L) REQUIRE n.p IS UNIQUE",
         ] {
             let parsed = parse_index_statements(text);
             assert!(matches!(parsed, Some(Err(_))), "{text}: {parsed:?}");

@@ -4,11 +4,12 @@ use leaph_gql::ast::NullOrder;
 
 use super::{OnExisting, OnMissing, Uniqueness};
 
-/// `CREATE [UNIQUE] INDEX [name] ON table (column, …)`.
+/// `CREATE [UNIQUE] INDEX [name] ON table [USING method] (column, …)`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CreateIndex {
     pub(crate) name: Option<String>,
     pub(crate) table: String,
+    pub(crate) method: Method,
     pub(crate) columns: Vec<IndexColumn>,
     pub(crate) uniqueness: Uniqueness,
     pub(crate) existing: OnExisting,
@@ -27,7 +28,13 @@ impl CreateIndex {
         &self.table
     }
 
-    /// What the index is in the order of, the first column first.
+    /// How it finds rows.
+    #[must_use]
+    pub const fn method(&self) -> Method {
+        self.method
+    }
+
+    /// What the index is in the order of, the first column first; or the one whose words it has.
     #[must_use]
     pub fn columns(&self) -> &[IndexColumn] {
         &self.columns
@@ -44,6 +51,17 @@ impl CreateIndex {
     pub const fn existing(&self) -> OnExisting {
         self.existing
     }
+}
+
+/// How an index finds rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Method {
+    /// By the order of its columns (`btree` or `hash`, the default).
+    #[default]
+    Ordered,
+    /// By the words in its one column (`bm25`).
+    Words,
 }
 
 /// A column that an index is in the order of.
