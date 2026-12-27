@@ -128,7 +128,7 @@ mod syntax;
 pub use copying::{
     CopyColumns, CopyHeader, CopyLayout, CopyMarks, CopyQuotes, CopyStatement, CopyWay,
 };
-pub use error::{Construct, Location, Misrecursion, Miswindow, SqlError};
+pub use error::{Construct, Location, Misrecursion, Missteps, Miswindow, SqlError};
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use numbering::Recall;
 pub use session::{Access, Session, Setting, split};
@@ -304,6 +304,13 @@ impl Parsed {
         let Ok([whole]) = <[_; 1]>::try_from(script.statements) else {
             return Err(SqlError::StatementCount { found });
         };
+        // What the host knows of the numbers is from before: none that the statement itself draws.
+        let draws =
+            script.effect == Effect::Writes || whole.asides.iter().any(syntax::ast::Aside::changes);
+        let (at, recalls): (Vec<_>, Vec<_>) = script.recalls.into_iter().unzip();
+        if let (true, Some(at)) = (draws, at.first()) {
+            return Err(SqlError::unsupported(Construct::Function, *at));
+        }
         let sets = sets::of(&whole, &script.setters)?;
         let (at, locks): (Vec<_>, Vec<_>) = script.locks.into_iter().unzip();
         let _each_once = sets::once(&whole, &at)?;
@@ -314,7 +321,7 @@ impl Parsed {
             source: script.source,
             sets,
             locks,
-            recalls: script.recalls,
+            recalls,
             called: script.effect,
         })
     }

@@ -423,6 +423,30 @@ fn a_query_may_ask_for_the_numbers_that_sequences_gave_before() {
 }
 
 #[test]
+fn a_statement_that_takes_numbers_does_not_ask_for_those_from_before() {
+    for (sql, at) in [
+        ("SELECT nextval('s'), currval('s')", 22),
+        ("SELECT currval('s') + setval('s', 3)", 8),
+        ("INSERT INTO t (a) VALUES (1) RETURNING currval('s')", 40),
+        (
+            "WITH n AS (INSERT INTO t (a) VALUES (1) RETURNING a) SELECT lastval() FROM n",
+            61,
+        ),
+    ] {
+        let Err(SqlError::Unsupported { at: found, .. }) = Parsed::of(sql) else {
+            panic!("{sql} is read");
+        };
+        assert_eq!(found.column(), at, "{sql}");
+    }
+    for sql in [
+        "INSERT INTO t (a) VALUES (currval('s'))",
+        "UPDATE t SET a = 1 WHERE id = lastval() RETURNING a",
+    ] {
+        assert_eq!(Parsed::of(sql).unwrap().recalls().len(), 1, "{sql}");
+    }
+}
+
+#[test]
 fn a_query_that_takes_a_number_writes() {
     for (sql, effect) in [
         ("SELECT nextval('s')", Effect::Writes),

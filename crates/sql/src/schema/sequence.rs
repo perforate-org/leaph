@@ -6,7 +6,7 @@ use super::{Dependents, OnExisting, OnMissing};
 use crate::error::{Missteps, SqlError};
 
 /// How a sequence counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Steps {
     start: i64,
     by: i64,
@@ -23,6 +23,65 @@ impl Steps {
             by: 1,
             least: 1,
             most: Self::ends(value_type).1,
+        }
+    }
+
+    /// Those that begin with `start` and go `by` that much each time, from `least` to `most`:
+    /// what a host kept of others.
+    ///
+    /// # Errors
+    ///
+    /// [`Missteps`] when no sequence counts so.
+    pub const fn new(start: i64, by: i64, least: i64, most: i64) -> Result<Self, Missteps> {
+        if by == 0 {
+            return Err(Missteps::Nowhere);
+        }
+        if least >= most {
+            return Err(Missteps::Ends { least, most });
+        }
+        if !within(start, (least, most)) {
+            return Err(Missteps::Start { start, least, most });
+        }
+        Ok(Self {
+            start,
+            by,
+            least,
+            most,
+        })
+    }
+
+    /// They, once the numbers are of the type `now` that were of another `before`: an end that was
+    /// that of the type is that of the other.
+    ///
+    /// # Errors
+    ///
+    /// [`Missteps`] when they do not fit the type.
+    pub fn retyped(self, before: &ValueType, now: &ValueType) -> Result<Self, Missteps> {
+        let (ends, new) = (Self::ends(before), Self::ends(now));
+        let least = if self.least == ends.0 {
+            new.0
+        } else {
+            self.least
+        };
+        let most = if self.most == ends.1 {
+            new.1
+        } else {
+            self.most
+        };
+        Self::fitting(self.start, self.by, (least, most), new)
+    }
+
+    /// As [`Self::new`], of a type whose least and greatest number are `ends`.
+    fn fitting(
+        start: i64,
+        by: i64,
+        (least, most): (i64, i64),
+        ends: (i64, i64),
+    ) -> Result<Self, Missteps> {
+        let beyond = [least, most].into_iter().find(|end| !within(*end, ends));
+        match beyond {
+            Some(end) if by != 0 => Err(Missteps::Type(end)),
+            _ => Self::new(start, by, least, most),
         }
     }
 
@@ -80,23 +139,7 @@ impl Options {
         let least = self.least.unwrap_or(first);
         let most = self.most.unwrap_or(last);
         let start = self.start.unwrap_or(if by < 0 { most } else { least });
-        let wrong = if by == 0 {
-            Missteps::Nowhere
-        } else if let Some(end) = [least, most].into_iter().find(|end| !within(*end, ends)) {
-            Missteps::Type(end)
-        } else if least >= most {
-            Missteps::Ends { least, most }
-        } else if !within(start, (least, most)) {
-            Missteps::Start { start, least, most }
-        } else {
-            return Ok(Steps {
-                start,
-                by,
-                least,
-                most,
-            });
-        };
-        Err(SqlError::Sequence(wrong))
+        Steps::fitting(start, by, (least, most), ends).map_err(SqlError::Sequence)
     }
 }
 

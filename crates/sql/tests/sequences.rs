@@ -6,7 +6,7 @@ use leaph_sql::schema::{
     AlterSequence, ColumnChange, ColumnDefault, CreateSequence, Dependents, DropSequence,
     Generated, Giving, OnExisting, OnMissing, SchemaChange, SequenceChange, Steps, TableChange,
 };
-use leaph_sql::{Lowered, Parsed, SqlError, Verb};
+use leaph_sql::{Lowered, Missteps, Parsed, SqlError, Verb};
 
 /// `Person(Id)`, a table whose names are not in lower case.
 struct People;
@@ -294,4 +294,36 @@ fn a_new_column_may_count_by_a_sequence_that_is_there() {
     };
     assert_eq!((*a, *b), (Some(&folded), Some(&quoted)));
     assert_eq!(told(*steps), [5, 5, 1, i32::MAX.into()]);
+}
+
+#[test]
+fn a_host_keeps_how_a_sequence_counts() {
+    let steps = created("CREATE SEQUENCE s AS int START 5 INCREMENT 2 MINVALUE 3").steps();
+    let [start, by, least, most] = told(steps);
+    assert_eq!(Steps::new(start, by, least, most), Ok(steps));
+    assert_eq!(Steps::new(1, 0, 1, 9), Err(Missteps::Nowhere));
+    let ends = Missteps::Ends { least: 9, most: 9 };
+    assert_eq!(Steps::new(9, 1, 9, 9), Err(ends));
+    let start = Missteps::Start {
+        start: 10,
+        least: 1,
+        most: 9,
+    };
+    assert_eq!(Steps::new(10, 1, 1, 9), Err(start));
+}
+
+#[test]
+fn a_sequence_of_another_type_ends_where_that_does() {
+    let [small, int, big] = ["smallint", "int", "bigint"].map(|name| {
+        let sql = format!("CREATE SEQUENCE s AS {name}");
+        created(&sql).value_type().clone()
+    });
+    let wider = Steps::of(&int).retyped(&int, &big).unwrap();
+    assert_eq!(wider, Steps::of(&big));
+    let some = Steps::new(1, 1, 1, 40_000).unwrap();
+    assert_eq!(some.retyped(&int, &big), Ok(some), "it says so itself");
+    assert_eq!(some.retyped(&int, &small), Err(Missteps::Type(40_000)));
+    let down = Steps::new(-1, -1, i32::MIN.into(), -1).unwrap();
+    let narrower = Steps::new(-1, -1, i16::MIN.into(), -1);
+    assert_eq!(down.retyped(&int, &small), narrower);
 }
