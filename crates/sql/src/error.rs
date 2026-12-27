@@ -191,6 +191,9 @@ pub enum SqlError {
     /// Two columns of one graph table, or of one select list, with the same name.
     #[error("two columns are named {0}: name one with AS")]
     DuplicateColumn(String),
+    /// A `COPY` whose options do not go together, or say what there is not.
+    #[error("{0}")]
+    Copy(String),
     /// The GQL planner rejected the lowered statement.
     #[error(transparent)]
     Plan(#[from] PlannerError),

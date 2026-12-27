@@ -108,9 +108,11 @@
 //! What a client that holds a connection says of its session, such as `BEGIN` and `SET`, means
 //! nothing to a planner: [`Session`] reads it, and [`split`] takes a text of several statements
 //! apart. What a statement asks of the session, such as `current_database()`, the host gives as
-//! the parameter of a [`Setting`].
+//! the parameter of a [`Setting`]. `COPY` between a table and what a client sends or is sent is a
+//! [`CopyStatement`], which gives the statements that find and add the rows.
 
 pub mod catalog;
+mod copying;
 mod error;
 pub mod granting;
 mod literal;
@@ -121,6 +123,9 @@ mod session;
 mod sets;
 mod syntax;
 
+pub use copying::{
+    CopyColumns, CopyHeader, CopyLayout, CopyMarks, CopyQuotes, CopyStatement, CopyWay,
+};
 pub use error::{Construct, Location, Misrecursion, Miswindow, SqlError};
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use session::{Access, Session, Setting, split};

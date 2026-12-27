@@ -7,6 +7,7 @@
 
 mod asked;
 mod change;
+mod copying;
 mod ddl;
 mod grant;
 mod grouping;
@@ -30,6 +31,7 @@ use super::ast::{
 };
 use super::lexer::{self, Kind, Symbol, Token};
 use crate::Source;
+use crate::copying::CopyStatement;
 use crate::error::{Construct, Location, SqlError};
 use crate::locks::{self, Lock, LockAct};
 use crate::session::Session;
@@ -152,9 +154,22 @@ static END: Kind = Kind::End;
 
 /// The statement about a session that `sql` is, if it is one.
 pub(crate) fn session(sql: &str) -> Result<Option<Session>, SqlError> {
+    alone(sql, Parser::session)
+}
+
+/// The `COPY` that `sql` is, if it is one.
+pub(crate) fn copy(sql: &str) -> Result<Option<CopyStatement>, SqlError> {
+    alone(sql, Parser::copy)
+}
+
+/// What `read` finds in `sql`, which then holds nothing else.
+fn alone<'s, T>(
+    sql: &'s str,
+    read: impl FnOnce(&mut Parser<'s>) -> Result<Option<T>, SqlError>,
+) -> Result<Option<T>, SqlError> {
     let mut parser = Parser::new(sql)?;
     while parser.eat_symbol(Symbol::Semicolon) {}
-    let found = parser.session()?;
+    let found = read(&mut parser)?;
     while parser.eat_symbol(Symbol::Semicolon) {}
     if found.is_some() && !matches!(parser.kind(0), Kind::End) {
         return Err(parser.trailing());
