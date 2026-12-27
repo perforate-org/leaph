@@ -97,7 +97,7 @@ impl Scope<'_> {
         let any = either(any);
         Ok(match negation {
             sql::Negation::Plain => any.kind,
-            sql::Negation::Negated => negated(any),
+            sql::Negation::Negated => ExprKind::Not(Box::new(any)),
         })
     }
 
@@ -119,7 +119,7 @@ impl Scope<'_> {
         };
         Ok(match negation {
             sql::Negation::Plain => any.kind,
-            sql::Negation::Negated => negated(any),
+            sql::Negation::Negated => ExprKind::Not(Box::new(any)),
         })
     }
 }
@@ -184,13 +184,7 @@ fn compared(mut pairs: impl DoubleEndedIterator<Item = (Expr, Expr)>, op: CmpOp)
 
 /// Whether any of `parts` holds.
 fn either(parts: Vec<Expr>) -> Expr {
-    let is_one = parts.len() == 1;
-    let any = joined(parts, ExprKind::Or);
-    if is_one {
-        any
-    } else {
-        Expr::new(ExprKind::Paren(Box::new(any)))
-    }
+    joined(parts, ExprKind::Or)
 }
 
 /// `parts` with `by` between each two.
@@ -198,17 +192,4 @@ fn joined(parts: Vec<Expr>, by: fn(Box<Expr>, Box<Expr>) -> ExprKind) -> Expr {
     let both = |left, right| Expr::new(by(Box::new(left), Box::new(right)));
     let nothing = || Expr::new(ExprKind::Literal(Value::Bool(true)));
     balanced(parts, both).unwrap_or_else(nothing)
-}
-
-/// `NOT (condition)`
-fn negated(condition: Expr) -> ExprKind {
-    let is_one = matches!(
-        condition.kind,
-        ExprKind::Paren(_) | ExprKind::FunctionCall { .. }
-    );
-    ExprKind::Not(Box::new(if is_one {
-        condition
-    } else {
-        Expr::new(ExprKind::Paren(Box::new(condition)))
-    }))
 }

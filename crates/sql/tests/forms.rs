@@ -559,7 +559,7 @@ fn an_array_is_put_together_with_entries_and_others() {
         ("name || tags", "array_prepend(p.name, p.tags)"),
         ("tags || tags", "array_cat(p.tags, p.tags)"),
         ("tags || NULL", "array_cat(p.tags, NULL)"),
-        ("NULL || (tags)", "array_cat(NULL, (p.tags))"),
+        ("NULL || (tags)", "array_cat(NULL, p.tags)"),
         ("ARRAY[age] || age", "array_append([p.age], p.age)"),
         ("array_append(tags, 'x')", "array_append(p.tags, 'x')"),
         (

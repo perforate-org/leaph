@@ -1958,27 +1958,26 @@ fn names_vertex(
         several => several
             .iter()
             .map(|label| {
-                Expr::new(ExprKind::Paren(Box::new(Expr::new(ExprKind::And(
+                Expr::new(ExprKind::And(
                     Box::new(Expr::new(ExprKind::IsLabeled {
                         expr: vertex(),
                         label: LabelExpr::Name(label.clone()),
                         negated: false,
                     })),
                     Box::new(by(Some(label))),
-                )))))
+                ))
             })
             .reduce(|all, next| Expr::new(ExprKind::Or(Box::new(all), Box::new(next))))
             .unwrap_or_else(|| by(None)),
     }
 }
 
-/// `inner AND outer`, each parenthesised, or whichever of them there is.
+/// `inner AND outer`, or whichever of them there is.
 fn both(inner: Option<Expr>, outer: Option<Expr>) -> Option<Expr> {
     match (inner, outer) {
-        (Some(inner), Some(outer)) => Some(Expr::new(ExprKind::And(
-            Box::new(Expr::new(ExprKind::Paren(Box::new(inner)))),
-            Box::new(Expr::new(ExprKind::Paren(Box::new(outer)))),
-        ))),
+        (Some(inner), Some(outer)) => {
+            Some(Expr::new(ExprKind::And(Box::new(inner), Box::new(outer))))
+        }
         (Some(only), None) | (None, Some(only)) => Some(only),
         (None, None) => None,
     }

@@ -17,12 +17,6 @@ pub(crate) fn said(value: Expr, declared: &ValueType) -> Expr {
 /// `value`, which is compared with one of the type `other`: of that type too if it is a quoted
 /// literal, whatever its length or number of digits.
 pub(crate) fn beside(value: Expr, other: &ValueType) -> Expr {
-    if let ExprKind::Paren(inner) = value.kind {
-        return Expr {
-            kind: ExprKind::Paren(Box::new(beside(*inner, other))),
-            ..value
-        };
-    }
     if !matches!(value.kind, ExprKind::Literal(Value::Text(_))) {
         return value;
     }

@@ -357,7 +357,8 @@ impl<'a> Scope<'a> {
         Ok(Some(match &sql.kind {
             sql::ExprKind::Literal(value) => ExprKind::Literal(value.clone()),
             sql::ExprKind::Parameter(name) => ExprKind::Parameter(name.clone()),
-            sql::ExprKind::Paren(inner) => ExprKind::Paren(self.boxed(inner)?),
+            // The tree says it without them, and `GROUP BY (a + 1)` is by `a + 1`.
+            sql::ExprKind::Paren(inner) => self.expr(inner)?.kind,
             sql::ExprKind::Not(inner) => ExprKind::Not(self.boxed(inner)?),
             sql::ExprKind::Unary(op, inner) => ExprKind::UnaryOp {
                 op: *op,
@@ -434,9 +435,7 @@ impl<'a> Scope<'a> {
                 let within = between(self.expr(expr)?, ends, *symmetry);
                 match negation {
                     sql::Negation::Plain => within,
-                    sql::Negation::Negated => ExprKind::Not(Box::new(Expr::new(ExprKind::Paren(
-                        Box::new(Expr::new(within)),
-                    )))),
+                    sql::Negation::Negated => ExprKind::Not(Box::new(Expr::new(within))),
                 }
             }
             _ => return Ok(None),
@@ -839,7 +838,7 @@ impl<'a> Scope<'a> {
 
 /// Whether `value` is read and not computed.
 pub(super) fn is_read(value: &Expr) -> bool {
-    if let ExprKind::Paren(inner) | ExprKind::PropertyAccess { expr: inner, .. } = &value.kind {
+    if let ExprKind::PropertyAccess { expr: inner, .. } = &value.kind {
         return is_read(inner);
     }
     matches!(
