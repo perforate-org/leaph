@@ -25,7 +25,7 @@ use leaph_gql::parser::is_reserved_keyword;
 use leaph_gql::postgres::{PostgresFunction, TimeField};
 
 use crate::json::integer;
-use crate::scalar::{ExprEvaluationError, eval_quotient_expr};
+use crate::scalar::{ExprEvaluationError, cast_to_decimal, eval_quotient_expr};
 use number::Cut;
 use pattern::Case;
 use zone::Zone;
@@ -183,6 +183,8 @@ fn of_null(
         (PostgresFunction::Format, [Value::Text(template), values @ ..]) => {
             text::format(template, values).map(Value::Text)
         }
+        // Unlike what it fills an array with, its lengths are no NULL.
+        (PostgresFunction::Filled, [value, Value::List(lengths)]) => array::filled(value, lengths),
         (PostgresFunction::NullCount, values) => array::null_count(values),
         (PostgresFunction::ValueCount, values) => array::value_count(values),
         (PostgresFunction::Overlaps, [start, end, other, last]) => {
@@ -242,6 +244,14 @@ fn of_one(function: PostgresFunction, arguments: &[Value]) -> Result<Value, Expr
         (PostgresFunction::MomentOf, [year, month, day, hour, minute, second]) => {
             when::moment([year, month, day], [hour, minute], second)
         }
+        (PostgresFunction::TimeOf, [hour, minute, second]) => {
+            when::time([hour, minute], second).map(Value::LocalTime)
+        }
+        (PostgresFunction::IsFinite, [when]) => when::is_finite(when),
+        (PostgresFunction::PlaceCount, [number]) => number::place_count(number),
+        (PostgresFunction::Unpadded, [number]) if number.is_numeric() => {
+            cast_to_decimal(number).map(Value::Decimal)
+        }
         (PostgresFunction::MomentRead, [seconds]) => when::since_1970(seconds),
         (PostgresFunction::Age, [end, start]) => when::age(end, start),
         (PostgresFunction::QuoteLiteral | PostgresFunction::QuoteNullable, [value]) => {
@@ -292,6 +302,9 @@ fn of_text(
         }
         (PostgresFunction::MomentRead, [Value::Text(template)]) => {
             return template::read(text, template)?.zoned().ok_or(INVALID);
+        }
+        (PostgresFunction::NumberRead, [Value::Text(template)]) => {
+            return template::number::read(text, template).map(Value::Decimal);
         }
         (PostgresFunction::Digest, []) => bytes::hexadecimal(&digest::md5(text.as_bytes())),
         (PostgresFunction::Overlaid, [Value::Text(by), first, count @ ..]) => {

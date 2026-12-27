@@ -3,7 +3,7 @@
 use leaph_gql::Value;
 use leaph_gql::postgres::PostgresFunction;
 
-use super::INVALID;
+use super::{INVALID, LONGEST};
 use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, compare_property_values};
 
@@ -109,8 +109,82 @@ pub(super) fn made(
             [Value::List(all), first, last] => slice(all, first, last),
             _ => Err(INVALID),
         },
+        PostgresFunction::Dimensions => match arguments {
+            [Value::List(all)] => Ok(dimensions(all)),
+            _ => Err(INVALID),
+        },
+        PostgresFunction::DimensionCount => match arguments {
+            [Value::List(all)] => dimension_count(all),
+            _ => Err(INVALID),
+        },
+        PostgresFunction::Shortened => match arguments {
+            [Value::List(all), count] => shortened(all, count),
+            _ => Err(INVALID),
+        },
         _ => return None,
     })
+}
+
+/// How many entries `all` has, then those of the first of the arrays that these are, and so on.
+/// An array of nothing has none.
+fn lengths(all: &[Value]) -> impl Iterator<Item = usize> + '_ {
+    let each = std::iter::successors(Some(all), |all| match all.first() {
+        Some(Value::List(inner)) => Some(inner.as_slice()),
+        _ => None,
+    });
+    each.map(<[Value]>::len).filter(|length| *length > 0)
+}
+
+/// The first and the last place in each dimension of `all`, `[1:2][1:3]`; NULL of none.
+fn dimensions(all: &[Value]) -> Value {
+    let each = lengths(all).flat_map(|last| ["[1:".to_owned(), last.to_string(), "]".to_owned()]);
+    let each: String = each.collect();
+    if each.is_empty() {
+        return Value::Null;
+    }
+    Value::Text(each)
+}
+
+/// How many dimensions `all` has; NULL for none.
+fn dimension_count(all: &[Value]) -> Result<Value, ExprEvaluationError> {
+    let count = i32::try_from(lengths(all).count());
+    let count = count.map_err(|_| ExprEvaluationError::NumericOverflow)?;
+    Ok(if count == 0 {
+        Value::Null
+    } else {
+        Value::Int32(count)
+    })
+}
+
+/// `all` without the last `count` entries.
+fn shortened(all: &[Value], count: &Value) -> Result<Value, ExprEvaluationError> {
+    let count = integer(count).and_then(|count| usize::try_from(count).ok());
+    let kept = count.and_then(|count| all.len().checked_sub(count));
+    let part = kept.and_then(|kept| all.get(..kept)).ok_or(INVALID)?;
+    Ok(Value::List(part.to_vec()))
+}
+
+/// Arrays in each other with so many entries as `lengths` says, of which the innermost are
+/// `value`. Nothing is in one that would have none somewhere.
+pub(super) fn filled(value: &Value, lengths: &[Value]) -> Result<Value, ExprEvaluationError> {
+    let lengths = lengths.iter().map(|length| {
+        let length = integer(length).and_then(|length| usize::try_from(length).ok());
+        length.ok_or(INVALID)
+    });
+    let lengths = lengths.collect::<Result<Vec<_>, _>>()?;
+    let count = lengths
+        .iter()
+        .try_fold(1_usize, |all, length| all.checked_mul(*length));
+    if lengths.is_empty() || count == Some(0) {
+        return Ok(Value::List(Vec::new()));
+    }
+    count
+        .filter(|count| *count <= LONGEST)
+        .ok_or(ExprEvaluationError::NumericOverflow)?;
+    let inner = lengths.iter().rev().fold(value.clone(), |entry, length| {
+        Value::List(vec![entry; *length])
+    });
+    Ok(inner)
 }
 
 /// The entries that are no array: those of `all`, or of the arrays that are its entries.
@@ -332,5 +406,64 @@ mod tests {
         let count = |function| eval_postgres_function(function, &given);
         assert_eq!(count(F::NullCount), Ok(Value::Int32(1)));
         assert_eq!(count(F::ValueCount), Ok(Value::Int32(3)));
+    }
+
+    #[test]
+    fn an_array_has_dimensions() {
+        let nested = Value::List(vec![list(&[1, 2, 3]), list(&[4, 5, 6])]);
+        for (array, dimensions, count) in [
+            (
+                nested,
+                Value::Text("[1:2][1:3]".to_owned()),
+                Value::Int32(2),
+            ),
+            (list(&[7]), Value::Text("[1:1]".to_owned()), Value::Int32(1)),
+            (list(&[]), Value::Null, Value::Null),
+        ] {
+            let of = |function| eval_postgres_function(function, std::slice::from_ref(&array));
+            assert_eq!(of(F::Dimensions), Ok(dimensions), "{array:?}");
+            assert_eq!(of(F::DimensionCount), Ok(count), "{array:?}");
+        }
+        for function in [F::Dimensions, F::DimensionCount] {
+            let none = eval_postgres_function(function, &[Value::Int64(1)]);
+            assert_eq!(none, Err(ExprEvaluationError::InvalidValue));
+        }
+    }
+
+    #[test]
+    fn an_array_loses_its_end() {
+        let shortened = |count| {
+            let given = [list(&[1, 2, 3]), Value::Int64(count)];
+            eval_postgres_function(F::Shortened, &given)
+        };
+        assert_eq!(shortened(0), Ok(list(&[1, 2, 3])));
+        assert_eq!(shortened(1), Ok(list(&[1, 2])));
+        assert_eq!(shortened(3), Ok(list(&[])));
+        assert_eq!(shortened(4), Err(ExprEvaluationError::InvalidValue));
+        assert_eq!(shortened(-1), Err(ExprEvaluationError::InvalidValue));
+    }
+
+    #[test]
+    fn an_array_is_filled_with_a_value() {
+        let filled = |value: Value, lengths| eval_postgres_function(F::Filled, &[value, lengths]);
+        let seven = Value::Int64(7);
+        assert_eq!(filled(seven.clone(), list(&[2])), Ok(list(&[7, 7])));
+        let nested = Value::List(vec![list(&[7, 7, 7]), list(&[7, 7, 7])]);
+        assert_eq!(filled(seven.clone(), list(&[2, 3])), Ok(nested));
+        let nulls = Value::List(vec![Value::Null; 2]);
+        assert_eq!(filled(Value::Null, list(&[2])), Ok(nulls));
+        for none in [&[][..], &[0], &[2, 0]] {
+            assert_eq!(filled(seven.clone(), list(none)), Ok(list(&[])), "{none:?}");
+        }
+        let invalid = Err(ExprEvaluationError::InvalidValue);
+        assert_eq!(filled(seven.clone(), list(&[-1])), invalid);
+        let unknown = Value::List(vec![Value::Null]);
+        assert_eq!(filled(seven.clone(), unknown), invalid);
+        let whole = filled(Value::Null, list(&[1_000_000]));
+        assert!(matches!(whole, Ok(Value::List(all)) if all.len() == 1_000_000));
+        for long in [&[1_000_001][..], &[1_001, 1_000], &[i64::MAX, 3]] {
+            let found = filled(seven.clone(), list(long));
+            assert_eq!(found, Err(ExprEvaluationError::NumericOverflow), "{long:?}");
+        }
     }
 }

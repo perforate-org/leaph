@@ -179,6 +179,20 @@ fn functions_give_rows() {
          RETURN array_subscript(__d0, 1) AS a, array_subscript(__d0, 2) AS b, __o0 AS n",
     );
     same(
+        "SELECT a, b, n FROM ROWS FROM (unnest(ARRAY['x', 'y']), unnest(ARRAY[1])) \
+         WITH ORDINALITY AS t (a, b, n)",
+        "FOR __d0 IN array_zipped(['x', 'y'], [1]) WITH ORDINALITY __o0 \
+         RETURN array_subscript(__d0, 1) AS a, array_subscript(__d0, 2) AS b, __o0 AS n",
+    );
+    same(
+        "SELECT n FROM string_to_table('a,b', ',') AS n",
+        "FOR __d0 IN text_to_array('a,b', ',') RETURN __d0 AS n",
+    );
+    same(
+        "SELECT n FROM regexp_split_to_table('a,b', ',') AS n",
+        "FOR __d0 IN regexp_split_to_array('a,b', ',') RETURN __d0 AS n",
+    );
+    same(
         "SELECT n FROM generate_series(1, 3) AS n WHERE n > 1",
         "FOR __d0 IN generate_series(1, 3) FILTER WHERE __d0 > 1 RETURN __d0 AS n",
     );

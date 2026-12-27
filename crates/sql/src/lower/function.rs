@@ -13,6 +13,7 @@ use leaph_gql::type_check::types::is_temporal_vt;
 use super::Kind;
 use super::expr::{Scope, entry};
 use super::shown::Shown;
+use super::type_name::TYPE_OF;
 use super::window::Ranked;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, Miswindow, SqlError};
@@ -50,6 +51,7 @@ impl Scope<'_> {
                 let keys = self.values(function, call.at)?;
                 return Ok(self::call(GROUPING, keys));
             }
+            None if function.name == TYPE_OF => return self.type_name(function, call),
             None if Ranked::named(&function.name).is_some() => {
                 let why = Miswindow::NoOver(function.name.clone());
                 return Err(SqlError::Window { at: call.at, why });
@@ -473,6 +475,7 @@ fn wanted(function: &sql::Function, place: usize) -> Option<ValueType> {
             | PostgresFunction::Sha512,
             0,
         ) => Some(ColumnType::Bytes.value_type()),
+        (PostgresFunction::Filled, 1) => Some(array_of(ColumnType::Int4.value_type())),
         _ => None,
     }
 }
@@ -659,7 +662,8 @@ impl Called {
             "count" => Self::Aggregate(AggregateFunc::Count),
             "sum" => Self::Aggregate(AggregateFunc::Sum),
             "avg" => Self::Aggregate(AggregateFunc::Avg),
-            "min" | "bool_and" | "every" => Self::Aggregate(AggregateFunc::Min),
+            // Any of the values may be the one, and the least is what two shards agree on.
+            "min" | "bool_and" | "every" | "any_value" => Self::Aggregate(AggregateFunc::Min),
             "max" | "bool_or" => Self::Aggregate(AggregateFunc::Max),
             "stddev" | "stddev_samp" => Self::Aggregate(AggregateFunc::StddevSamp),
             "stddev_pop" => Self::Aggregate(AggregateFunc::StddevPop),
@@ -681,11 +685,13 @@ impl Called {
             "current_user" | "current_role" | "session_user" | "user" => {
                 Self::Scalar(Scalar::Said(|| ExprKind::SessionUser))
             }
-            "now" | "current_timestamp" | "transaction_timestamp" => {
-                Self::Scalar(Scalar::Said(|| {
-                    said(ExprKind::CurrentTimestamp, zoned_datetime())
-                }))
-            }
+            "now"
+            | "current_timestamp"
+            | "transaction_timestamp"
+            | "statement_timestamp"
+            | "clock_timestamp" => Self::Scalar(Scalar::Said(|| {
+                said(ExprKind::CurrentTimestamp, zoned_datetime())
+            })),
             "localtimestamp" => Self::Scalar(Scalar::Said(|| {
                 said(ExprKind::CurrentLocalTimestamp, ValueType::Timestamp)
             })),
@@ -702,6 +708,7 @@ impl Called {
                 Self::Scalar(Scalar::Unary(char_length))
             }
             "octet_length" => Self::Scalar(Scalar::Unary(byte_length)),
+            "bit_length" => Self::Scalar(Scalar::Unary(bit_length)),
             "btrim" => Self::Scalar(Scalar::Trimmed(StringFoldKind::BTrim)),
             "ltrim" => Self::Scalar(Scalar::Trimmed(StringFoldKind::LTrim)),
             "rtrim" => Self::Scalar(Scalar::Trimmed(StringFoldKind::RTrim)),
@@ -727,10 +734,7 @@ impl Called {
             "radians" => Self::Scalar(Scalar::Unary(ExprKind::Radians)),
             "pi" => Self::Scalar(Scalar::Said(|| {
                 let pi = Value::Float64(std::f64::consts::PI);
-                let target = ValueType::Float64 {
-                    keyword: Keyword::new("FLOAT64"),
-                };
-                said(ExprKind::Literal(pi), target)
+                said(ExprKind::Literal(pi), float())
             })),
             "mod" => Self::Scalar(Scalar::Binary(ExprKind::Mod)),
             "power" | "pow" => Self::Scalar(Scalar::Binary(ExprKind::Power)),
@@ -742,6 +746,8 @@ impl Called {
             "percentile_cont" => Self::Ordered(PostgresFunction::PercentileContinuous),
             "percentile_disc" => Self::Ordered(PostgresFunction::PercentileDiscrete),
             "unnest" => Self::Several(Several::Entries),
+            "string_to_table" => Self::Several(Several::Made(PostgresFunction::Split)),
+            "regexp_split_to_table" => Self::Several(Several::Made(PostgresFunction::SplitByMatch)),
             name => return Self::of_value(name),
         })
     }
@@ -838,22 +844,39 @@ impl Scalar {
 /// `function` of `arguments`, of which a quoted literal is a list of texts, `{a,b}`, where only
 /// that is wanted.
 pub(super) fn json(function: JsonFunction, arguments: Vec<Expr>) -> ExprKind {
-    let takes_texts = matches!(
+    let has_path = matches!(
         function,
         JsonFunction::ExistsAny
             | JsonFunction::ExistsAll
             | JsonFunction::DeletePath
             | JsonFunction::Set
+            | JsonFunction::Insert
     );
+    let is_of_texts = function == JsonFunction::OfTexts;
     let arguments = arguments.into_iter().enumerate();
     let args = arguments.map(|(place, argument)| {
-        if place == 1 && takes_texts {
-            literal::said(argument, &texts())
+        if is_of_texts || has_path && place == 1 {
+            let is_of_lists = is_of_texts && is_of_lists(&argument);
+            let lists = if is_of_lists {
+                array_of(texts())
+            } else {
+                texts()
+            };
+            literal::said(argument, &lists)
         } else {
             argument
         }
     });
     call(function.name(), args.collect())
+}
+
+/// Whether `argument` is a quoted literal of an array of arrays, `{{a,b},{c,d}}`.
+fn is_of_lists(argument: &Expr) -> bool {
+    let ExprKind::Literal(Value::Text(written)) = &argument.kind else {
+        return false;
+    };
+    let entries = written.trim_start().strip_prefix('{');
+    entries.is_some_and(|entries| entries.trim_start().starts_with('{'))
 }
 
 /// How many characters `text` has.
@@ -870,6 +893,16 @@ fn byte_length(text: Box<Expr>) -> ExprKind {
         keyword: Keyword::new("OCTET_LENGTH"),
         expr: text,
     }
+}
+
+/// How many bits `text` has.
+fn bit_length(text: Box<Expr>) -> ExprKind {
+    let bits = ExprKind::BinaryOp {
+        left: Box::new(Expr::new(byte_length(text))),
+        op: BinaryOp::Mul,
+        right: Box::new(Expr::new(ExprKind::Literal(Value::Int64(8)))),
+    };
+    said(bits, ColumnType::Int4.value_type())
 }
 
 /// The function called `name` of `arguments`.
@@ -930,6 +963,15 @@ pub(super) fn given(result: PostgresResult) -> Option<ValueType> {
         PostgresResult::Object => ColumnType::Object,
         PostgresResult::Objects => ColumnType::Objects,
         PostgresResult::Date => return Some(ValueType::Date),
+        PostgresResult::Time => return Some(local_time()),
+        PostgresResult::Float => return Some(float()),
+        PostgresResult::Decimal => {
+            return Some(ValueType::Decimal {
+                keyword: Keyword::new("DECIMAL"),
+                precision: None,
+                scale: None,
+            });
+        }
         PostgresResult::Timestamp => return Some(ValueType::Timestamp),
         PostgresResult::Interval => return Some(ValueType::Duration),
         PostgresResult::Moment => return Some(zoned_datetime()),
@@ -946,9 +988,9 @@ pub(super) fn given(result: PostgresResult) -> Option<ValueType> {
         PostgresResult::Integers
         | PostgresResult::Steps
         | PostgresResult::Array
+        | PostgresResult::Filled
         | PostgresResult::Element
         | PostgresResult::Quotient
-        | PostgresResult::Float
         | PostgresResult::Rounded
         | PostgresResult::Common
         | PostgresResult::Beginning
@@ -992,6 +1034,13 @@ fn said(kind: ExprKind, target: ValueType) -> ExprKind {
 /// What the host says of `setting`.
 fn setting(setting: Setting) -> ExprKind {
     said(ExprKind::Parameter(setting.parameter().to_owned()), text())
+}
+
+/// `DOUBLE PRECISION`
+pub(super) fn float() -> ValueType {
+    ValueType::Float64 {
+        keyword: Keyword::new("FLOAT64"),
+    }
 }
 
 /// `TIMESTAMP WITH TIME ZONE`

@@ -639,11 +639,13 @@ impl Parser<'_> {
                 ExprKind::IsTruth(inner, TruthValue::False, negation)
             } else if self.eat("unknown") {
                 ExprKind::IsTruth(inner, TruthValue::Unknown, negation)
+            } else if self.eat("json") {
+                self.is_json(*inner, negation)?
             } else if self.eat("distinct") {
                 self.expect("from")?;
                 ExprKind::IsDistinct(inner, Box::new(self.comparison()?), negation)
             } else {
-                return Err(self.error("NULL, TRUE, FALSE, UNKNOWN or DISTINCT FROM"));
+                return Err(self.error("NULL, TRUE, FALSE, UNKNOWN, JSON or DISTINCT FROM"));
             };
             left = Expr { kind, at };
         }

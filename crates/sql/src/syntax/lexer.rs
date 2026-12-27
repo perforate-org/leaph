@@ -130,6 +130,7 @@ const INFIX: &[(&str, &str)] = &[
     ("#", "int8xor"),
     ("<<", "int8shl"),
     (">>", "int8shr"),
+    ("^@", "starts_with"),
 ];
 
 /// The operators before a number and the functions that they are.

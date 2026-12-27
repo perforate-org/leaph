@@ -94,8 +94,68 @@ fn signs_bind_as_tight_as_in_postgresql() {
         ("1 << 2 + 1", "int8shl(1, 2 + 1)"),
         ("5 & 3 # 1", "int8xor(int8and(5, 3), 1)"),
         ("1 << 2 = 4", "int8shl(1, 2) = 4"),
+        ("'a' || 'b' ^@ 'a'", "starts_with('a' || 'b', 'a')"),
     ] {
         same(written, called);
+    }
+}
+
+#[test]
+fn a_document_is_built_with_words() {
+    let sparse = "jsonb_build_object_absent_on_null";
+    for (written, called) in [
+        (
+            "json_object('a': 1, 'b' VALUE 2)",
+            "jsonb_build_object('a', 1, 'b', 2)".to_owned(),
+        ),
+        ("json_object()", "jsonb_build_object()".to_owned()),
+        (
+            "json_object(RETURNING jsonb)",
+            "jsonb_build_object()".to_owned(),
+        ),
+        (
+            "json_object('a': 1 NULL ON NULL)",
+            "jsonb_build_object('a', 1)".to_owned(),
+        ),
+        (
+            "json_object('a': 1 ABSENT ON NULL)",
+            format!("{sparse}('a', 1)"),
+        ),
+        (
+            "json_object('a': 1 ABSENT ON NULL WITHOUT UNIQUE KEYS RETURNING json)",
+            format!("{sparse}('a', 1)"),
+        ),
+        (
+            "json_array(1, 2 NULL ON NULL)",
+            "jsonb_build_array(1, 2)".to_owned(),
+        ),
+        ("json_array(1 ABSENT ON NULL)", "json_array(1)".to_owned()),
+        ("json_array(RETURNING json)", "json_array()".to_owned()),
+        ("'1' IS JSON", "is_json('1')".to_owned()),
+        ("'1' IS JSON VALUE", "is_json('1')".to_owned()),
+        ("'1' IS NOT JSON", "NOT is_json('1')".to_owned()),
+        ("'1' IS JSON SCALAR", "is_json('1', 'scalar')".to_owned()),
+        ("'1' IS JSON ARRAY", "is_json('1', 'array')".to_owned()),
+        (
+            "'1' IS JSON OBJECT WITHOUT UNIQUE",
+            "is_json('1', 'object')".to_owned(),
+        ),
+    ] {
+        same(written, &called);
+    }
+    for wrong in [
+        "json_object('a': 1, 'b')",
+        "json_object('a': 1 NULL ON)",
+        "json_object('a': 1 RETURNING text)",
+        "json_object('a': 1 WITH UNIQUE)",
+        "json_array(1, )",
+        "'1' IS JSON WITH UNIQUE",
+    ] {
+        let read = Parsed::of(&format!("SELECT {wrong}"));
+        assert!(
+            matches!(read, Err(SqlError::Syntax { .. })),
+            "{wrong}: {read:?}"
+        );
     }
 }
 
@@ -257,8 +317,21 @@ fn quoted_literals_are_of_what_a_function_takes() {
         ("'{2}' <@ ARRAY[1]", "'{2}'::int[] <@ ARRAY[1]"),
         ("gcd('4', 6::bigint)", "gcd('4'::bigint, 6::bigint)"),
         ("log(100)", "log10(100)"),
+        ("bit_length('a')", "(octet_length('a') * 8)::int"),
+        ("clock_timestamp()", "now()"),
+        ("statement_timestamp()", "now()"),
+        ("any_value(1)", "min(1)"),
+        ("array_to_json(ARRAY[1])", "to_jsonb(ARRAY[1])"),
     ] {
         same(written, called);
+    }
+    for (items, count) in [
+        ("json_object('{a,1}')", 1),
+        ("jsonb_object('{a}', '{1}')", 2),
+        ("jsonb_insert('{}', '{a}', '{1}')", 1),
+    ] {
+        let read = gql(items);
+        assert_eq!(read.matches("Literal(List(").count(), count, "{read}");
     }
     for (items, days) in [
         ("justify_days('35 days')", 35),
@@ -271,5 +344,72 @@ fn quoted_literals_are_of_what_a_function_takes() {
         assert!(read.contains(&format!("Duration(0, {nanos})")), "{read}");
         let times = read.matches("target: ZonedDateTime").count();
         assert_eq!(times, if days == 2 { 2 } else { 0 }, "{read}");
+    }
+}
+
+#[test]
+fn a_type_is_named_as_postgresql_does() {
+    let named = |value: &str, name: &str| {
+        let written = format!("pg_typeof({value})");
+        same(
+            &written,
+            &format!("CASE WHEN {value} IS NULL THEN '{name}' ELSE '{name}' END"),
+        );
+    };
+    for (value, name) in [
+        ("1", "integer"),
+        ("3000000000", "bigint"),
+        ("1::smallint", "smallint"),
+        ("1.5", "numeric"),
+        ("1::real", "real"),
+        ("1::float8", "double precision"),
+        ("true", "boolean"),
+        ("'a'", "unknown"),
+        ("NULL", "unknown"),
+        ("'a'::text", "text"),
+        ("'a'::varchar(3)", "character varying"),
+        ("'a'::char(3)", "character"),
+        ("'a'::bytea", "bytea"),
+        ("'{}'::json", "jsonb"),
+        ("gen_random_uuid()::uuid", "uuid"),
+        ("1::oid", "oid"),
+        ("current_date", "date"),
+        ("localtime", "time without time zone"),
+        ("current_time", "time with time zone"),
+        ("localtimestamp", "timestamp without time zone"),
+        ("now()", "timestamp with time zone"),
+        ("INTERVAL '1 day'", "interval"),
+        ("'{1}'::int[]", "integer[]"),
+        ("'{{1}}'::int[][]", "integer[]"),
+        ("extract(year FROM current_date)", "numeric"),
+        ("date_part('year', current_date)", "double precision"),
+        ("1::float8 / 2", "double precision"),
+        ("sqrt(2)", "double precision"),
+        ("atan2(1, 2)", "double precision"),
+        ("ceil(1::float8)", "double precision"),
+        ("ceil(1.5)", "numeric"),
+        ("upper('a'::text)", "text"),
+        ("substr('a'::text, 1)", "text"),
+        ("substr('a'::bytea, 1)", "bytea"),
+        ("bit_length('a'::text)", "integer"),
+    ] {
+        named(value, name);
+    }
+    for unknown in [
+        "pg_typeof()",
+        "pg_typeof(1, 2)",
+        "pg_typeof(*)",
+        "pg_typeof(sqrt(1.5))",
+        "pg_typeof(ceil(2))",
+    ] {
+        let refused = leaph_sql::to_gql(&format!("SELECT {unknown}"), &NoSchema);
+        let is_refused = matches!(
+            refused,
+            Err(SqlError::Unsupported {
+                construct: Construct::Function,
+                ..
+            })
+        );
+        assert!(is_refused, "{unknown}: {refused:?}");
     }
 }

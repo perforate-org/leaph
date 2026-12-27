@@ -21,11 +21,13 @@ mod number;
 mod order;
 mod plain;
 mod read;
+mod write;
 
 use std::fmt;
 
-pub use edit::Absent;
+pub use edit::{Absent, Beside};
 pub use number::Number;
+pub use write::Pretty;
 
 /// How deep arrays and objects can lie in each other.
 const MAX_DEPTH: usize = 128;
@@ -40,6 +42,9 @@ pub enum NotJson {
     /// Arrays and objects lie in each other more than 128 deep.
     #[error("a JSON document nested too deeply")]
     TooDeep,
+    /// What a value is to be put beside is a field, of which there is one.
+    #[error("a JSON object that has the field already")]
+    Taken,
 }
 
 /// A JSON document: `null`, a truth value, a number, a string, an array or an object.
@@ -433,81 +438,6 @@ impl fmt::Debug for Fields<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_map().entries(self.clone()).finish()
     }
-}
-
-impl fmt::Debug for Json {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Json({self})")
-    }
-}
-
-impl fmt::Debug for JsonRef<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Json({self})")
-    }
-}
-
-/// As `PostgreSQL` writes a `jsonb`: with one space after each `:` and `,`.
-impl fmt::Display for Json {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.root().fmt(f)
-    }
-}
-
-/// As [`Json`] is written.
-impl fmt::Display for JsonRef<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.node() {
-            Node::Null => f.write_str("null"),
-            Node::Bool(value) => write!(f, "{value}"),
-            Node::Number(number) => write!(f, "{number}"),
-            Node::Text(text) => quote(text, f),
-            Node::Array(items) => {
-                f.write_str("[")?;
-                for (place, item) in items.enumerate() {
-                    f.write_str(if place == 0 { "" } else { ", " })?;
-                    write!(f, "{item}")?;
-                }
-                f.write_str("]")
-            }
-            Node::Object(fields) => {
-                f.write_str("{")?;
-                for (place, (key, value)) in fields.enumerate() {
-                    f.write_str(if place == 0 { "" } else { ", " })?;
-                    quote(key, f)?;
-                    write!(f, ": {value}")?;
-                }
-                f.write_str("}")
-            }
-        }
-    }
-}
-
-/// Writes `text` as a string of JSON.
-fn quote(text: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.write_str("\"")?;
-    for part in text.split_inclusive(|letter| matches!(letter, '"' | '\\' | '\0'..='\x1f')) {
-        let mut letters = part.chars();
-        let escaped = match letters.next_back() {
-            Some('"') => "\\\"",
-            Some('\\') => "\\\\",
-            Some('\n') => "\\n",
-            Some('\r') => "\\r",
-            Some('\t') => "\\t",
-            Some('\x08') => "\\b",
-            Some('\x0c') => "\\f",
-            Some(letter @ '\0'..='\x1f') => {
-                write!(f, "{}\\u{:04x}", letters.as_str(), u32::from(letter))?;
-                continue;
-            }
-            _ => {
-                f.write_str(part)?;
-                continue;
-            }
-        };
-        write!(f, "{}{escaped}", letters.as_str())?;
-    }
-    f.write_str("\"")
 }
 
 #[cfg(test)]

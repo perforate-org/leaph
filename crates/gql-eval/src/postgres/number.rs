@@ -34,6 +34,16 @@ pub(super) fn whole(number: &Value, cut: Cut) -> Result<Value, ExprEvaluationErr
     }))
 }
 
+/// How many digits after the point say all of `number`.
+pub(super) fn place_count(number: &Value) -> Result<Value, ExprEvaluationError> {
+    if !number.is_numeric() {
+        return Err(INVALID);
+    }
+    let places = i32::try_from(cast_to_decimal(number)?.scale());
+    let places = places.map_err(|_| ExprEvaluationError::NumericOverflow)?;
+    Ok(Value::Int32(places))
+}
+
 /// `number` with `places` digits after the point, or with as many zeros before it where that is
 /// below zero.
 pub(super) fn to_places(

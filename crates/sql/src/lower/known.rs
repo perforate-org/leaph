@@ -10,7 +10,7 @@ use leaph_gql::type_check::types::{
 use super::day::{Dated, dated, later};
 use super::expr::{Scope, entry, is_moment, is_quoted, is_whole, nullable};
 use super::function::{
-    Bits, GROUPING, array_of, given, gives_array, gives_one, of_bits, result, text, type_given,
+    Bits, GROUPING, array_of, float, gives_array, gives_one, of_bits, result, text, type_given,
     zoned_datetime,
 };
 use super::shown::{Look, wider};
@@ -94,7 +94,7 @@ impl Known {
         let both = self.number_type().zip(other.number_type());
         Self::said(both.and_then(|(one, other)| {
             if is_float_vt(&one) || is_float_vt(&other) {
-                return given(PostgresResult::Float);
+                return Some(float());
             }
             Some(decimal_vt(None))
         }))
@@ -270,16 +270,32 @@ impl Scope<'_> {
             "bool_and" | "bool_or" | "every" => Known::truth(),
             "sum" => summed(&first()),
             "avg" => averaged(&first()),
+            "extract" => Known::of(decimal_vt(None)),
+            "upper" | "lower" | "trim" | "btrim" | "ltrim" | "rtrim" | "substr" | "substring" => {
+                let bytes = |of: &ValueType| matches!(of, ValueType::Bytes { .. });
+                Known::of(first().declared.filter(bytes).unwrap_or_else(text))
+            }
+            "date_part" | "sin" | "cos" | "tan" | "cot" | "asin" | "acos" | "atan" | "atan2"
+            | "sinh" | "cosh" | "tanh" | "degrees" | "radians" => Known::of(float()),
+            // Of a decimal they are one, with the digits that a float does not have.
+            "sqrt" | "exp" | "ln" | "log" | "log10" | "power" | "pow" => {
+                let is_exact = values().any(|value| self.known(value).is_exact());
+                Known::said((!is_exact).then(float))
+            }
             "round" | "trunc" if function.args.len() > 1 => Known::of(decimal_vt(None)),
             "ceil" | "ceiling" | "floor" | "round" | "trunc" => {
-                let is_exact = first().is_exact();
-                Known::said(is_exact.then(|| decimal_vt(None)))
+                let of = first();
+                Known::said(if of.is_exact() {
+                    Some(decimal_vt(None))
+                } else {
+                    of.declared.filter(is_float_vt).map(|_| float())
+                })
             }
             "mod" => match values().collect::<Vec<_>>().as_slice() {
                 [left, right] => of_numbers((left, self.known(left)), (right, self.known(right))),
                 _ => Known::default(),
             },
-            "length" | "char_length" | "character_length" | "octet_length" => {
+            "length" | "char_length" | "character_length" | "octet_length" | "bit_length" => {
                 Known::integer(ColumnType::Int4)
             }
             "array_agg" => Known::said(first().declared.map(array_of)),
@@ -325,8 +341,7 @@ impl Scope<'_> {
         let key = function.order_by.first();
         let of = key.and_then(|key| self.type_of(&key.expr));
         let of = if function.name == "percentile_cont" {
-            of.filter(is_interval)
-                .or_else(|| given(PostgresResult::Float))?
+            of.filter(is_interval).unwrap_or_else(float)
         } else {
             of?
         };
@@ -401,6 +416,9 @@ fn summed(of: &Known) -> Known {
 
 /// The same of their mean, which is no integer.
 fn averaged(of: &Known) -> Known {
+    if of.declared.as_ref().is_some_and(is_float_vt) {
+        return Known::of(float());
+    }
     if of.width.is_some() {
         return Known::of(decimal_vt(None));
     }

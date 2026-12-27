@@ -803,6 +803,21 @@ fn infer_steps(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     }
 }
 
+/// The type of the arrays in each other of the first of `args`, of which the second tells how many
+/// there are.
+fn infer_filled(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
+    let Some([value, lengths]) = args.first_chunk() else {
+        return Type::Unknown;
+    };
+    let ExprKind::ListLiteral(lengths) = &lengths.kind else {
+        return Type::Unknown;
+    };
+    let value = strip_nonnull(infer_expr(env, value));
+    lengths
+        .iter()
+        .fold(value, |entry, _| Type::TypedList(Box::new(entry)))
+}
+
 /// The type of an array that is made of one among `args`. One of nothing has no type of its own.
 fn infer_array(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     let arrays = args.iter().map(|arg| strip_nonnull(infer_expr(env, arg)));
@@ -891,6 +906,11 @@ fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &[Expr]) -> 
         }))),
         PostgresResult::Array => infer_array(env, args),
         PostgresResult::Date => Type::Scalar(ValueType::Date),
+        PostgresResult::Time => Type::Scalar(ValueType::LocalTime {
+            keyword: Keyword::new("LOCAL TIME"),
+        }),
+        PostgresResult::Decimal => Type::Scalar(decimal_vt(None)),
+        PostgresResult::Filled => infer_filled(env, args),
         PostgresResult::Timestamp => Type::Scalar(ValueType::Timestamp),
         PostgresResult::Moment => Type::Scalar(ValueType::ZonedDateTime {
             keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),

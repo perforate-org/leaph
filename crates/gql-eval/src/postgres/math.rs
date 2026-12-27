@@ -1,5 +1,7 @@
 //! Roots, quotients, divisors and shares of numbers, and the bits of integers.
 
+use std::ops::RangeInclusive;
+
 use leaph_decimal::Decimal;
 use leaph_gql::Value;
 use leaph_gql::postgres::PostgresFunction;
@@ -22,6 +24,11 @@ pub(super) fn made(
         (PostgresFunction::Angle, [y, x]) => float(y)
             .and_then(|y| Ok(y.atan2(float(x)?)))
             .map(Value::Float64),
+        (PostgresFunction::AreaSine, [number]) => {
+            float(number).map(|number| Value::Float64(number.asinh()))
+        }
+        (PostgresFunction::AreaCosine, [number]) => area(number, 1.0..=f64::INFINITY, f64::acosh),
+        (PostgresFunction::AreaTangent, [number]) => area(number, -1.0..=1.0, f64::atanh),
         (PostgresFunction::WholeQuotient, [left, right]) => quotient(left, right),
         (PostgresFunction::CommonDivisor, [one, other]) => divisor(one, other).and_then(narrow),
         (PostgresFunction::CommonMultiple, [one, other]) => multiple(one, other).and_then(narrow),
@@ -41,6 +48,17 @@ pub(super) fn made(
 fn float(number: &Value) -> Result<f64, ExprEvaluationError> {
     let number = Some(number).filter(|number| number.is_numeric());
     number.and_then(Value::as_f64).ok_or(INVALID)
+}
+
+/// What `of` makes of a number that is `within` those that it is of.
+fn area(
+    number: &Value,
+    within: RangeInclusive<f64>,
+    of: fn(f64) -> f64,
+) -> Result<Value, ExprEvaluationError> {
+    let number = float(number)?;
+    let is_within = within.contains(&number);
+    is_within.then(|| Value::Float64(of(number))).ok_or(INVALID)
 }
 
 fn whole(number: &Value) -> Result<i64, ExprEvaluationError> {
@@ -337,5 +355,56 @@ mod tests {
         assert_eq!(root, Ok(Value::Float64(3.0)));
         let angle = eval_postgres_function(F::Angle, &[INT(1), INT(0)]);
         assert_eq!(angle, Ok(Value::Float64(std::f64::consts::FRAC_PI_2)));
+    }
+
+    #[test]
+    fn the_area_functions_are_of_what_they_have() {
+        let near = |function, number: f64, wanted: f64| {
+            let found = eval_postgres_function(function, &[Value::Float64(number)]);
+            let Ok(Value::Float64(found)) = found else {
+                panic!("{function:?} {number}: {found:?}");
+            };
+            assert!((found - wanted).abs() < 1e-14, "{function:?} {number}");
+        };
+        near(F::AreaSine, 1.0, 0.881_373_587_019_543);
+        near(F::AreaCosine, 2.0, 1.316_957_896_924_816_6);
+        near(F::AreaCosine, 1.0, 0.0);
+        near(F::AreaTangent, 0.5, 0.549_306_144_334_054_8);
+        for (function, number) in [
+            (F::AreaCosine, 0.5),
+            (F::AreaTangent, 2.0),
+            (F::AreaTangent, -1.5),
+        ] {
+            let found = eval_postgres_function(function, &[Value::Float64(number)]);
+            assert_eq!(
+                found,
+                Err(ExprEvaluationError::InvalidValue),
+                "{function:?}"
+            );
+        }
+        let text = Value::Text("1".to_owned());
+        let found = eval_postgres_function(F::AreaSine, &[text]);
+        assert_eq!(found, Err(ExprEvaluationError::InvalidValue));
+    }
+
+    #[test]
+    fn a_number_has_as_many_places_as_it_needs() {
+        for (number, places) in [("1.500", 1), ("1200", 0), ("0.00", 0), ("-0.125", 3)] {
+            let found = eval_postgres_function(F::PlaceCount, &[exact(number)]);
+            assert_eq!(found, Ok(Value::Int32(places)), "{number}");
+            let found = eval_postgres_function(F::Unpadded, &[exact(number)]);
+            assert_eq!(found, Ok(exact(number)), "{number}");
+        }
+        let whole = eval_postgres_function(F::Unpadded, &[INT(3)]);
+        assert_eq!(whole, Ok(exact("3")));
+        for function in [F::PlaceCount, F::Unpadded] {
+            let text = Value::Text("1".to_owned());
+            let found = eval_postgres_function(function, &[text]);
+            assert_eq!(
+                found,
+                Err(ExprEvaluationError::InvalidValue),
+                "{function:?}"
+            );
+        }
     }
 }
