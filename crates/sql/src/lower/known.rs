@@ -117,6 +117,21 @@ impl Known {
     }
 }
 
+/// The type that values of `types` have in common, if each of them says one: of numbers that are not
+/// of one, what an operator makes of them, and of others the first.
+pub(super) fn common_type(types: impl IntoIterator<Item = Option<ValueType>>) -> Option<ValueType> {
+    let mut types = types.into_iter();
+    let first = types.next()??;
+    types.try_fold(first, |one, other| {
+        let other = other?;
+        if one == other {
+            return Some(one);
+        }
+        let both = Known::of(one.clone()).reckoned(&Known::of(other));
+        Some(both.beside().unwrap_or(one))
+    })
+}
+
 /// The value that `argument` is.
 const fn value(argument: &sql::Argument) -> Option<&sql::Expr> {
     match argument {
@@ -242,19 +257,37 @@ impl Scope<'_> {
         Known::said(later((left, of_left), op, (right, of_right)))
     }
 
+    /// The type that `all` have in common, which the quoted literals among them are of too.
+    pub(super) fn common_of<'a>(
+        self,
+        all: impl IntoIterator<Item = &'a sql::Expr>,
+    ) -> Option<ValueType> {
+        let all = all.into_iter();
+        let said = all.filter(|one| !is_null(one) && !is_quoted(one));
+        common_type(said.map(|one| self.look(one).value_type))
+    }
+
     /// What is known of the type of what is one of `all`.
     fn known_of_any<'a>(self, all: impl IntoIterator<Item = &'a sql::Expr>) -> Known {
-        let all = all.into_iter().filter(|one| !is_null(one));
+        let is_open = |one: &sql::Expr| is_null(one) || is_quoted(one);
+        let all = all.into_iter().filter(|one| !is_open(one));
         let mut all = all.map(|one| self.known(one));
         let Some(first) = all.next() else {
             return Known::default();
         };
-        all.fold(first, |known, one| Known {
-            declared: known.declared.or(one.declared),
-            width: known
-                .width
-                .zip(one.width)
-                .and_then(|(widest, one)| wider(widest, one)),
+        all.fold(first, |known, one| {
+            let is_integer = known.width.is_some() && one.width.is_some();
+            let is_number = known.number_type().is_some() && one.number_type().is_some();
+            if is_number && !is_integer && known.declared != one.declared {
+                return known.reckoned(&one);
+            }
+            Known {
+                declared: known.declared.or(one.declared),
+                width: known
+                    .width
+                    .zip(one.width)
+                    .and_then(|(widest, one)| wider(widest, one)),
+            }
         })
     }
 
@@ -267,7 +300,8 @@ impl Scope<'_> {
             first.map_or_else(Known::default, |first| self.known(first))
         };
         match name {
-            "min" | "max" | "any_value" | "nullif" | "abs" => first(),
+            "min" | "max" | "any_value" | "abs" => first(),
+            "nullif" => self.known_of_any(values()),
             "count" => Known::integer(ColumnType::Int8),
             "bool_and" | "bool_or" | "every" => Known::truth(),
             "sum" => summed(&first()),

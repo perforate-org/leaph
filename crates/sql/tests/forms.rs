@@ -1049,9 +1049,9 @@ fn aggregates_of_an_order_collect_their_values_in_it() {
 #[test]
 fn aggregates_collect() {
     same(
-        "SELECT array_agg(name), string_agg(DISTINCT name, ',') FROM person",
+        "SELECT array_agg(name), string_agg(name, ',') FROM person",
         "MATCH (person:person) RETURN array_agg_finalfn(collect_list([person.name])) AS array_agg, \
-         string_agg_finalfn(collect_list(DISTINCT person.name), ',') AS string_agg",
+         string_agg_finalfn(collect_list(person.name), ',') AS string_agg",
     );
     same(
         "SELECT bool_and(age > 1), every(age > 2), bool_or(age > 3) FROM person",
@@ -1105,6 +1105,132 @@ fn orders(sql: &str) -> Vec<Vec<(ExprKind, Option<SortDirection>)>> {
     let mut found = Vec::new();
     within(plan.ops(), &mut found);
     found
+}
+
+#[test]
+fn distinct_values_are_collected_in_their_own_order() {
+    for (own, stated) in [
+        (
+            "array_agg(DISTINCT age)",
+            "array_agg(DISTINCT age ORDER BY age)",
+        ),
+        (
+            "jsonb_agg(DISTINCT age)",
+            "jsonb_agg(DISTINCT age ORDER BY age)",
+        ),
+        (
+            "string_agg(DISTINCT name, ',')",
+            "string_agg(DISTINCT name, ',' ORDER BY name)",
+        ),
+        (
+            "jsonb_object_agg(DISTINCT name, age)",
+            "jsonb_object_agg(DISTINCT name, age ORDER BY name, age)",
+        ),
+    ] {
+        alike(
+            &format!("SELECT {own} AS it FROM person"),
+            &format!("SELECT {stated} AS it FROM person"),
+        );
+    }
+    // One that is stated is kept, and nothing sorts what need not be distinct.
+    let stated = orders("SELECT array_agg(DISTINCT age ORDER BY age DESC) FROM person");
+    let descending = Some(SortDirection::Desc);
+    assert!(
+        matches!(stated.as_slice(), [keys] if matches!(keys.as_slice(), [(_, by)] if *by == descending)),
+        "{stated:?}"
+    );
+    assert_eq!(orders("SELECT array_agg(age) FROM person"), [Vec::new()]);
+}
+
+#[test]
+fn a_quoted_literal_is_of_the_type_of_the_values_that_it_is_among() {
+    let of = |values: &str| format!("SELECT {values} AS it FROM person");
+    let from = |rows: &str| format!("SELECT x AS it FROM ({rows}) v(x)");
+    let day = "date '2026-01-02'";
+    for (quoted, stated) in [
+        (
+            "CASE WHEN age > 1 THEN '3' ELSE age::int END",
+            "CASE WHEN age > 1 THEN '3'::int ELSE age::int END",
+        ),
+        ("nullif(age::int, '2')", "nullif(age::int, '2'::int)"),
+        ("ARRAY[age::int, '2']", "ARRAY[age::int, '2'::int]"),
+        ("'2' IN (age::int, 3)", "'2'::int IN (age::int, 3)"),
+        ("7 / '2'", "7 / '2'::int"),
+        ("7 % '2'", "7 % '2'::int"),
+        ("interval '1 day' / '2'", "interval '1 day' / '2'::float8"),
+    ] {
+        alike(&of(quoted), &of(stated));
+    }
+    for (quoted, stated) in [
+        (
+            "VALUES (date '2026-01-01'), ('2026-01-02')".to_owned(),
+            format!("VALUES (date '2026-01-01'), ({day})"),
+        ),
+        (
+            "SELECT date '2026-01-01' UNION SELECT '2026-01-02' UNION SELECT NULL".to_owned(),
+            format!("SELECT date '2026-01-01' UNION SELECT {day} UNION SELECT NULL"),
+        ),
+    ] {
+        alike(&from(&quoted), &from(&stated));
+    }
+}
+
+#[test]
+fn an_integer_among_decimals_is_one() {
+    // Were it not, half of it would be an integer.
+    for (mixed, stated) in [
+        ("coalesce(age, 0.5) / 2", "coalesce(age::decimal, 0.5) / 2"),
+        ("greatest(0.5, age) / 2", "greatest(0.5, age::decimal) / 2"),
+        (
+            "CASE WHEN age > 1 THEN age ELSE 0.5 END / 2",
+            "CASE WHEN age > 1 THEN age::decimal ELSE 0.5 END / 2",
+        ),
+        ("ARRAY[age, 0.5]", "ARRAY[age::decimal, 0.5]"),
+    ] {
+        alike(
+            &format!("SELECT {mixed} AS it FROM person"),
+            &format!("SELECT {stated} AS it FROM person"),
+        );
+    }
+    for (mixed, stated) in [
+        ("VALUES (1), (2.5)", "VALUES (1::decimal), (2.5)"),
+        (
+            "SELECT 1 UNION ALL SELECT 2.5",
+            "SELECT 1::decimal UNION ALL SELECT 2.5",
+        ),
+        (
+            "SELECT 2.5 UNION ALL SELECT 1",
+            "SELECT 2.5 UNION ALL SELECT 1::decimal",
+        ),
+    ] {
+        alike(
+            &format!("SELECT x / 2 AS it FROM ({mixed}) v(x)"),
+            &format!("SELECT x / 2 AS it FROM ({stated}) v(x)"),
+        );
+    }
+    // Those of integers only stay as they are, and so do those of which one is not known.
+    same(
+        "SELECT coalesce(age, 0) AS it FROM person",
+        "MATCH (person:person) RETURN coalesce(person.age, 0) AS it",
+    );
+}
+
+#[cfg(feature = "cypher")]
+#[test]
+fn a_quoted_array_has_entries_of_what_is_sought() {
+    for (quoted, stated) in [
+        ("age::int = ANY('{1,2}')", "age::int = ANY('{1,2}'::int[])"),
+        ("name <> ALL('{a,b}')", "name <> ALL('{a,b}'::text[])"),
+        (
+            "'1' = ANY(ARRAY[age::int])",
+            "'1'::int = ANY(ARRAY[age::int])",
+        ),
+    ] {
+        alike(
+            &format!("SELECT name FROM person WHERE {quoted}"),
+            &format!("SELECT name FROM person WHERE {stated}"),
+        );
+    }
 }
 
 #[test]
@@ -1432,7 +1558,7 @@ fn values_ask_for_what_they_are_given() {
     same(
         "SELECT column1 FROM (VALUES (random()), (1)) v",
         "CALL { CALL random() YIELD value AS __q1 \
-         FOR __d0 IN [{column1: __q1}, {column1: 1}] RETURN __d0 AS __d0 } \
+         FOR __d0 IN [{column1: __q1}, {column1: CAST(1 AS FLOAT64)}] RETURN __d0 AS __d0 } \
          RETURN __d0.column1 AS column1",
     );
 }

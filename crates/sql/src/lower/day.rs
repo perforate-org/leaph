@@ -6,7 +6,7 @@ use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::type_check::types::is_temporal_vt;
 
 use super::expr::{Scope, is_moment, is_quoted};
-use super::function::call;
+use super::function::{call, float};
 use super::known::Known;
 use crate::error::SqlError;
 use crate::literal;
@@ -190,8 +190,8 @@ pub(super) fn later(
 }
 
 /// The type that `sql` is of beside what `other` is known of, if it is a quoted literal: that of
-/// the other, or an interval where nothing else is added to it.
-fn quoted(sql: &sql::Expr, op: BinaryOp, other: &Known) -> Option<ValueType> {
+/// the other, or an interval where nothing else is added to it, or how many times as long one is.
+pub(super) fn quoted(sql: &sql::Expr, op: BinaryOp, other: &Known) -> Option<ValueType> {
     if !is_quoted(sql) {
         return None;
     }
@@ -204,6 +204,7 @@ fn quoted(sql: &sql::Expr, op: BinaryOp, other: &Known) -> Option<ValueType> {
         BinaryOp::Add | BinaryOp::Sub if *other == ValueType::Duration => Some(other.clone()),
         BinaryOp::Sub if is_time => Some(other.clone()),
         BinaryOp::Add if is_time => Some(ValueType::Duration),
+        BinaryOp::Mul | BinaryOp::Div if *other == ValueType::Duration => Some(float()),
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => None,
     }
 }

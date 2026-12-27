@@ -1,14 +1,17 @@
 //! The tables that a statement makes for itself: queries, `VALUES` and functions in its `FROM`.
 
+use leaph_gql::Value;
 use leaph_gql::ast::{
     CompositeQueryExpr, Expr, ExprKind, ForOrdinality, ForStatement, LetBinding, LetStatement,
-    SetOp, SetQuantifier, SimpleQueryStatement, ValueType,
+    LinearQueryStatement, ResultStatement, ReturnBody, ReturnItem, SetOp, SetQuantifier,
+    SimpleQueryStatement, ValueType,
 };
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 
 use super::expr::Scope;
 use super::function::{call, named_columns};
+use super::known::common_type;
 use super::recursive::Around;
 use super::shown::Look;
 use super::subquery::Subqueries;
@@ -18,6 +21,7 @@ use super::{
     returning_items, row, variable,
 };
 use crate::error::{Construct, Misrecursion, SqlError};
+use crate::literal;
 use crate::syntax::ast as sql;
 
 /// The rows of a table, by the statement that binds each, and what reads its columns.
@@ -160,7 +164,7 @@ fn of_query(
     };
     let Queried {
         body: first,
-        headings,
+        mut headings,
         ..
     } = query_in(first, of_first, Called::Numbered(prefix.clone()))?;
     let mut all = CompositeQueryExpr {
@@ -168,6 +172,7 @@ fn of_query(
         left: first.left,
         rest: Vec::with_capacity(rest.len()),
     };
+    let mut looks = Vec::with_capacity(rest.len());
     for (operator, query) in rest {
         let nest = beside(*operator);
         let Queried {
@@ -182,6 +187,10 @@ fn of_query(
             });
         }
         all.rest.push((*operator, query.left));
+        looks.push(others);
+    }
+    if !looks.is_empty() {
+        alike(&mut all, &mut headings, &looks);
     }
     let columns = headings.into_iter().enumerate();
     let columns = columns.map(|(index, Heading { name, look })| Column {
@@ -192,6 +201,57 @@ fn of_query(
     Ok((super::call(all, Presence::Required), columns.collect()))
 }
 
+/// Has each column of the queries of `all` be of one type: that which those of them that say one
+/// have in common, which the quoted literals and the other numbers in it are of too. The columns of the first are
+/// `headings`, and those of the others `rest`.
+fn alike(all: &mut CompositeQueryExpr, headings: &mut [Heading], rest: &[Vec<Heading>]) {
+    let others = all.rest.iter_mut().map(|(_, query)| query);
+    let queries = std::iter::once(&mut all.left).chain(others);
+    let mut returned: Vec<_> = queries.map(returned).collect();
+    for (index, heading) in headings.iter_mut().enumerate() {
+        let others = rest.iter().map(|others| others.get(index));
+        let looks = others.map(|other| other.and_then(|other| other.look.value_type.clone()));
+        let types = std::iter::once(heading.look.value_type.clone()).chain(looks);
+        let values = returned.iter_mut().map(|items| items.get_mut(index));
+        let mut items = Vec::new();
+        let mut said = Vec::new();
+        for (value, own) in values.zip(types) {
+            match value {
+                Some(item) => {
+                    if !is_open(&item.expr) {
+                        said.push(own.clone());
+                    }
+                    items.push((&mut item.expr, own));
+                }
+                None => said.push(own),
+            }
+        }
+        heading.look.value_type = common_type(said);
+        let Some(common) = &heading.look.value_type else {
+            continue;
+        };
+        for (item, own) in items {
+            let value = std::mem::replace(item, Expr::new(ExprKind::Literal(Value::Null)));
+            *item = literal::alike(value, own.as_ref(), common);
+        }
+    }
+}
+
+/// What `query` returns.
+fn returned(query: &mut LinearQueryStatement) -> &mut [ReturnItem] {
+    if let Some(ResultStatement::Return(returned)) = &mut query.result
+        && let ReturnBody::Items { items, .. } = &mut returned.body
+    {
+        return items;
+    }
+    &mut []
+}
+
+/// Whether `value` is of the type of what it is used with.
+const fn is_open(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Literal(Value::Text(_) | Value::Null))
+}
+
 /// The statement that binds each of `rows` of `VALUES`, number `n` of the subqueries, and their
 /// columns.
 fn of_values(rows: &[Vec<sql::Expr>], nest: Nest<'_>, n: usize) -> Result<Bound, SqlError> {
@@ -200,6 +260,14 @@ fn of_values(rows: &[Vec<sql::Expr>], nest: Nest<'_>, n: usize) -> Result<Bound,
     let width = rows.first().map_or(0, Vec::len);
     let row = format!("__d{n}");
     let field = |index: usize| format!("column{}", index.saturating_add(1));
+    let looks = (0..width).map(|index| {
+        let column = || rows.iter().filter_map(|row| row.get(index));
+        Look {
+            shown: scope.shown_of_rows(column()),
+            value_type: scope.common_of(column()),
+        }
+    });
+    let looks: Vec<_> = looks.collect();
     let mut entries = Vec::with_capacity(rows.len());
     for values in rows {
         if values.len() != width {
@@ -208,21 +276,21 @@ fn of_values(rows: &[Vec<sql::Expr>], nest: Nest<'_>, n: usize) -> Result<Bound,
                 values: values.len(),
             });
         }
-        let values = values.iter().enumerate();
-        let fields = values.map(|(index, value)| Ok((field(index), scope.expr(value)?)));
+        let values = values.iter().zip(&looks).enumerate();
+        let fields = values.map(|(index, (value, look))| {
+            let value = scope.of_common(value, look.value_type.as_ref())?;
+            Ok((field(index), value))
+        });
         let fields = fields.collect::<Result<_, SqlError>>()?;
         entries.push(Expr::new(ExprKind::RecordLiteral(fields)));
     }
-    let columns = (0..width).map(|index| Column {
+    let columns = looks.into_iter().enumerate().map(|(index, look)| Column {
         name: field(index),
         read: Expr::new(ExprKind::PropertyAccess {
             expr: Box::new(variable(row.clone())),
             property: field(index),
         }),
-        look: Look {
-            shown: scope.shown_of_rows(rows.iter().filter_map(|row| row.get(index))),
-            value_type: None,
-        },
+        look,
     });
     let columns = columns.collect();
     let each = returning::each(row.clone(), entries);
