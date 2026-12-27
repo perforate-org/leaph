@@ -8,7 +8,7 @@ use crate::numeric_order::{NumericOrderError, normalized_numeric_parts, small_in
 use crate::types::PathElement;
 use crate::value::moment::Moment;
 use crate::value::uuid::Uuid;
-use leaph_decimal::{Decimal, Key, Sign, write_number_key};
+use leaph_decimal::{Decimal, Key, Sign, read_number_key, write_number_key};
 use std::fmt;
 
 /// Error returned when a [`Value`] cannot be encoded as an order-preserving
@@ -358,6 +358,39 @@ pub fn index_key_bytes_to_integer(bytes: &[u8]) -> Option<i64> {
         return None;
     };
     i64::try_from(number).ok()
+}
+
+/// The number that has the index key `bytes`, whose type stays open: an integer of 64 bits where it
+/// is one, and otherwise the nearest float, which for the key of a float is that float.
+#[must_use]
+pub fn index_key_bytes_to_number(bytes: &[u8]) -> Option<Value> {
+    let (&INDEX_KEY_NUMERIC, rest) = bytes.split_first()? else {
+        return None;
+    };
+    let mut digits = Vec::new();
+    let (sign, point, []) = read_number_key(rest, &mut digits)? else {
+        return None;
+    };
+    let digits = String::from_utf8(digits).ok()?;
+    let minus = match sign {
+        Sign::Plus => "",
+        Sign::Minus => "-",
+    };
+    let zeros = usize::try_from(point)
+        .ok()
+        .and_then(|point| point.checked_sub(digits.len()));
+    // `u64::MAX` has 20 digits.
+    if let Some(zeros) = zeros.filter(|&zeros| zeros <= 20) {
+        let whole = format!("{minus}0{digits}{:0<zeros$}", "");
+        if let Ok(integer) = whole.parse() {
+            return Some(Value::Int64(integer));
+        }
+        if let Ok(integer) = whole.parse() {
+            return Some(Value::Uint64(integer));
+        }
+    }
+    let float: f64 = format!("{minus}0.{digits}e{point}").parse().ok()?;
+    float.is_finite().then_some(Value::Float64(float))
 }
 
 fn encode_path_key(elements: &[PathElement], out: &mut Vec<u8>) -> Result<(), ValueIndexKeyError> {
@@ -1756,5 +1789,42 @@ mod tests {
             assert_eq!(index_key_bytes_to_integer(&key(value)), None);
         }
         assert_eq!(index_key_bytes_to_integer(&[]), None);
+    }
+
+    #[test]
+    fn the_key_of_a_number_gives_it_back() {
+        for integer in [0, 1, -1, 10, -300, 1_000_000, i64::MIN, i64::MAX] {
+            let bytes = key(Value::Int64(integer));
+            assert_eq!(
+                index_key_bytes_to_number(&bytes),
+                Some(Value::Int64(integer))
+            );
+            assert_eq!(index_key_bytes_to_number(&bytes[..bytes.len() - 1]), None);
+            assert_eq!(
+                index_key_bytes_to_number(&[&bytes[..], &[0]].concat()),
+                None
+            );
+        }
+        for value in [
+            Value::Uint64(u64::MAX),
+            Value::Float64(0.1),
+            Value::Float64(-19.99),
+            Value::Float64(1e300),
+            Value::Float64(-5e-324),
+            Value::Float64(f64::MAX),
+        ] {
+            assert_eq!(index_key_bytes_to_number(&key(value.clone())), Some(value));
+        }
+        assert_eq!(
+            index_key_bytes_to_number(&key(Value::Float64(5.0))),
+            Some(Value::Int64(5))
+        );
+        assert_eq!(
+            index_key_bytes_to_number(&key(Value::Uint128(1 << 100))),
+            Some(Value::Float64(2_f64.powi(100)))
+        );
+        for bytes in [vec![], key(Value::Text("5".into())), key(Value::Bool(true))] {
+            assert_eq!(index_key_bytes_to_number(&bytes), None);
+        }
     }
 }

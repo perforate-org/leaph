@@ -243,3 +243,64 @@ pub fn write_number_key(sign: Sign, digits: &[u8], point: i32, out: &mut impl Ex
         out.extend([(2 * pair + more) ^ mask]);
     }
 }
+
+/// Reads the key at the front of `bytes` that [`write_number_key`] wrote: gives `digits` the digits
+/// of `0.digits * 10^point`, and returns the sign, the point and what follows the key. `None` for
+/// bytes that are no number's key, when `digits` may have been given some.
+pub fn read_number_key<'a>(
+    bytes: &'a [u8],
+    digits: &mut impl Extend<u8>,
+) -> Option<(Sign, i32, &'a [u8])> {
+    let (&first, mut rest) = bytes.split_first()?;
+    if first == ZERO {
+        return Some((Sign::Plus, 0, rest));
+    }
+    let sign = if first < ZERO {
+        Sign::Minus
+    } else {
+        Sign::Plus
+    };
+    let mask = sign.mask();
+    let marker = first ^ mask;
+    let (power, is_canonical) = if matches!(marker, FAR_ABOVE | FAR_BELOW) {
+        let (far, after) = rest.split_first_chunk::<3>()?;
+        rest = after;
+        let [high, middle, low] = far.map(|byte| byte ^ mask);
+        let power = i32::from_be_bytes([0, high, middle, low]) - FAR_BIAS;
+        (
+            power,
+            power.abs() > NEAR && (power > 0) == (marker == FAR_ABOVE),
+        )
+    } else {
+        let power = i32::from(marker) - MIDDLE;
+        (power, power.abs() <= NEAR)
+    };
+    if !is_canonical {
+        return None;
+    }
+    let mut point = 2 * power;
+    let mut is_first = true;
+    loop {
+        let (&byte, after) = rest.split_first()?;
+        rest = after;
+        let byte = byte ^ mask;
+        let (pair, is_last) = (byte >> 1, byte & 1 == 0);
+        if pair > 99 || (pair == 0 && (is_first || is_last)) {
+            return None;
+        }
+        let (tens, ones) = (pair / 10, pair % 10);
+        // A zero ahead of the first digit, or after the last, is none of the number's.
+        if tens == 0 && is_first {
+            point -= 1;
+        } else {
+            digits.extend([b'0' + tens]);
+        }
+        if ones != 0 || !is_last {
+            digits.extend([b'0' + ones]);
+        }
+        if is_last {
+            return Some((sign, point, rest));
+        }
+        is_first = false;
+    }
+}

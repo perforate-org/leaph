@@ -9,7 +9,9 @@
 use std::cmp::Ordering;
 use std::str::FromStr;
 
-use leaph_decimal::{ArithmeticError, Decimal, ParseError, Sign, Sum, write_number_key};
+use leaph_decimal::{
+    ArithmeticError, Decimal, ParseError, Sign, Sum, read_number_key, write_number_key,
+};
 use num_bigint::Sign as BigSign;
 use num_bigint::{BigInt, BigUint};
 use proptest::prelude::*;
@@ -283,6 +285,37 @@ proptest! {
         let number = Number { mantissa: a.mantissa().into(), scale: a.scale() };
         let key = a.to_key();
         prop_assert_eq!(key.as_slice(), number.key());
+    }
+
+    #[test]
+    fn a_key_reads_back_as_its_number(a in number(), after in proptest::collection::vec(any::<u8>(), 0..3)) {
+        let key = a.key();
+        let bytes = [&key[..], &after].concat();
+        let mut digits = Vec::new();
+        let (sign, point, rest) = read_number_key(&bytes, &mut digits).unwrap();
+        prop_assert_eq!(rest, &after[..]);
+        prop_assert!(digits.first() != Some(&b'0') && digits.last() != Some(&b'0'));
+        let mut again = Vec::new();
+        write_number_key(sign, &digits, point, &mut again);
+        prop_assert_eq!(&again, &key);
+        for cut in 0..key.len() {
+            prop_assert_eq!(read_number_key(&key[..cut], &mut Vec::new()), None);
+        }
+    }
+
+    /// What reads as a key is what its number writes.
+    #[test]
+    fn each_number_has_one_key(
+        first in prop_oneof![any::<u8>(), Just(0xFFu8), Just(0x81u8), Just(0x7Eu8), Just(0u8)],
+        rest in proptest::collection::vec(prop_oneof![0..3u8, 125..131u8, 250..=255u8, any::<u8>()], 0..12),
+    ) {
+        let bytes: Vec<u8> = std::iter::once(first).chain(rest).collect();
+        let mut digits = Vec::new();
+        if let Some((sign, point, after)) = read_number_key(&bytes, &mut digits) {
+            let mut key = Vec::new();
+            write_number_key(sign, &digits, point, &mut key);
+            prop_assert_eq!([&key[..], after].concat(), bytes);
+        }
     }
 
     /// What reads as a number is what that number writes, so equal bytes and equal numbers are one.
