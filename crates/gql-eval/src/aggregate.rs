@@ -5,6 +5,8 @@
 //! `COUNT(*)` and `COLLECT_LIST`, and a group with nothing left to fold is `NULL` (`0` for the
 //! counts, an empty list for `COLLECT_LIST`).
 
+mod pairs;
+
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt;
@@ -13,10 +15,11 @@ use std::ops::{BitAnd, BitOr, BitXor};
 
 use leaph_decimal::{ArithmeticError, Decimal, Sum};
 use leaph_gql::Value;
-use leaph_gql::ast::{AggregateFunc, BinaryOp};
+use leaph_gql::ast::{AggregateFunc, BinaryOp, PairFunc};
 use leaph_gql::value::cmp::compare_values;
 use leaph_gql::value::group_key::GroupKey;
 
+use self::pairs::Pairs;
 use crate::scalar::{ExprEvaluationError, cast_to_decimal, eval_binary_expr};
 use crate::sort_order::{Incomparable, SortKey, compare_sort_keys, try_sort_by};
 
@@ -103,12 +106,13 @@ pub trait Operands {
     /// Returns the host's error when the expression cannot be evaluated.
     fn value(&self) -> Result<Value, Self::Error>;
 
-    /// The fraction `PERCENTILE_CONT` and `PERCENTILE_DISC` read beside the value.
+    /// What is read beside the value: the fraction of `PERCENTILE_CONT` and `PERCENTILE_DISC`, and
+    /// the `x` of a pair.
     ///
     /// # Errors
     ///
     /// Returns the host's error when the expression cannot be evaluated.
-    fn fraction(&self) -> Result<Value, Self::Error>;
+    fn second(&self) -> Result<Value, Self::Error>;
 
     /// The keys of the aggregate's own `ORDER BY`, in its order.
     ///
@@ -502,6 +506,11 @@ enum State {
         seen: Seen,
         kept: Option<Value>,
     },
+    Pairs {
+        func: PairFunc,
+        seen: Seen,
+        pairs: Pairs,
+    },
     Percentile {
         kind: Percentile,
         seen: Seen,
@@ -509,6 +518,23 @@ enum State {
         fraction: Option<f64>,
         samples: Vec<Sample<(Value, f64)>>,
     },
+}
+
+impl State {
+    /// Whether each value counts once, however often it comes.
+    const fn counts_once(&self) -> bool {
+        match self {
+            Self::CountStar(_) | Self::Extreme { .. } => false,
+            Self::Count { seen, .. }
+            | Self::Sum { seen, .. }
+            | Self::Average { seen, .. }
+            | Self::Collect { seen, .. }
+            | Self::Spread { seen, .. }
+            | Self::Bits { seen, .. }
+            | Self::Pairs { seen, .. }
+            | Self::Percentile { seen, .. } => matches!(seen, Seen::Values(_)),
+        }
+    }
 }
 
 /// The running value of one aggregate over one group.
@@ -582,6 +608,11 @@ impl Accumulator {
             AggregateFunc::BitAnd => bits(Bits::And, seen),
             AggregateFunc::BitOr => bits(Bits::Or, seen),
             AggregateFunc::BitXor => bits(Bits::Xor, seen),
+            AggregateFunc::OfPairs(func) => State::Pairs {
+                func,
+                seen,
+                pairs: Pairs::default(),
+            },
             AggregateFunc::PercentileCont => percentile(Percentile::Continuous, seen, order),
             AggregateFunc::PercentileDisc => percentile(Percentile::Discrete, seen, order),
         }))
@@ -693,6 +724,15 @@ impl Accumulator {
                     }
                 }
             }
+            State::Pairs { seen, pairs, .. } => {
+                if let Some((y, x)) = read_pair(row)? {
+                    let numbers = y.as_f64().zip(x.as_f64());
+                    let (of_y, of_x) = numbers.ok_or(AggregateError::NotNumeric)?;
+                    if let Some(times) = seen.admits(&Value::List(vec![y, x]), times) {
+                        pairs.add(of_y, of_x, times)?;
+                    }
+                }
+            }
             State::Percentile {
                 seen,
                 order,
@@ -703,11 +743,7 @@ impl Accumulator {
                 let value = row.value()?;
                 if value != Value::Null {
                     let number = value.as_f64().ok_or(AggregateError::NotNumeric)?;
-                    let given = read_fraction(&row.fraction()?)?;
-                    let agreed = *fraction.get_or_insert(given);
-                    if (agreed - given).abs() > FRACTION_TOLERANCE {
-                        return Err(AggregateError::FractionVaries.into());
-                    }
+                    agree(fraction, read_fraction(&row.second()?)?)?;
                     if let Some(times) = seen.admits(&value, times) {
                         let sort_keys = read_sort_keys(row, order)?;
                         let value = (value, number);
@@ -726,34 +762,20 @@ impl Accumulator {
     ///
     /// Returns an [`AggregateError`] when what the two have come to cannot be added.
     pub fn joined(&self, later: &Self) -> Result<Option<Self>, AggregateError> {
+        if self.0.counts_once() || later.0.counts_once() {
+            return Ok(None);
+        }
+        let seen = Seen::Untracked;
         let state = match (&self.0, &later.0) {
             (State::CountStar(count), State::CountStar(more)) => {
                 State::CountStar(count.joined(*more)?)
             }
-            (
-                State::Count {
-                    seen: Seen::Untracked,
-                    count,
-                },
-                State::Count {
-                    seen: Seen::Untracked,
-                    count: more,
-                },
-            ) => State::Count {
-                seen: Seen::Untracked,
+            (State::Count { count, .. }, State::Count { count: more, .. }) => State::Count {
+                seen,
                 count: count.joined(*more)?,
             },
-            (
-                State::Sum {
-                    seen: Seen::Untracked,
-                    sum,
-                },
-                State::Sum {
-                    seen: Seen::Untracked,
-                    sum: more,
-                },
-            ) => State::Sum {
-                seen: Seen::Untracked,
+            (State::Sum { sum, .. }, State::Sum { sum: more, .. }) => State::Sum {
+                seen,
                 sum: sum.clone().joined(more)?,
             },
             (State::Extreme { kind, kept }, State::Extreme { kept: other, .. }) => State::Extreme {
@@ -761,55 +783,37 @@ impl Accumulator {
                 kept: kind.joined(kept.as_ref(), other.as_ref()).cloned(),
             },
             (
+                State::Average { sum, count, .. },
                 State::Average {
-                    seen: Seen::Untracked,
-                    sum,
-                    count,
-                },
-                State::Average {
-                    seen: Seen::Untracked,
                     sum: more,
                     count: others,
+                    ..
                 },
             ) => State::Average {
-                seen: Seen::Untracked,
+                seen,
                 sum: sum.clone().joined(more)?,
                 count: count.joined(*others)?,
             },
-            (
-                State::Bits {
-                    kind,
-                    seen: Seen::Untracked,
-                    kept,
-                },
-                State::Bits {
-                    seen: Seen::Untracked,
-                    kept: more,
-                    ..
-                },
-            ) => State::Bits {
+            (State::Bits { kind, kept, .. }, State::Bits { kept: more, .. }) => State::Bits {
                 kind: *kind,
-                seen: Seen::Untracked,
+                seen,
                 kept: kind.joined(kept.as_ref(), more.as_ref()),
             },
-            (
+            (State::Spread { kind, moments, .. }, State::Spread { moments: more, .. }) => {
                 State::Spread {
-                    kind,
-                    seen: Seen::Untracked,
-                    moments,
-                },
-                State::Spread {
-                    seen: Seen::Untracked,
-                    moments: more,
-                    ..
-                },
-            ) => State::Spread {
-                kind: *kind,
-                seen: Seen::Untracked,
-                moments: moments.joined(*more)?,
+                    kind: *kind,
+                    seen,
+                    moments: moments.joined(*more)?,
+                }
+            }
+            (State::Pairs { func, pairs, .. }, State::Pairs { pairs: more, .. }) => State::Pairs {
+                func: *func,
+                seen,
+                pairs: pairs.joined(*more)?,
             },
             (
                 State::CountStar(_)
+                | State::Pairs { .. }
                 | State::Count { .. }
                 | State::Sum { .. }
                 | State::Extreme { .. }
@@ -843,6 +847,7 @@ impl Accumulator {
                     .collect(),
             ),
             State::Spread { kind, moments, .. } => moments.spread(kind),
+            State::Pairs { func, pairs, .. } => pairs.tell(func)?,
             State::Percentile {
                 kind,
                 order,
@@ -931,6 +936,25 @@ fn read_sort_keys<O: Operands>(row: &O, order: &[SortKey]) -> Result<Vec<Value>,
     }
 }
 
+/// Both values of `row`, unless one of them is `NULL`.
+fn read_pair<O: Operands>(row: &O) -> Result<Option<(Value, Value)>, O::Error> {
+    let first = row.value()?;
+    if first == Value::Null {
+        return Ok(None);
+    }
+    let second = row.second()?;
+    Ok((second != Value::Null).then_some((first, second)))
+}
+
+/// Holds `given` to the `fraction` of the rows before, if there are any.
+fn agree(fraction: &mut Option<f64>, given: f64) -> Result<(), AggregateError> {
+    let agreed = *fraction.get_or_insert(given);
+    if (agreed - given).abs() > FRACTION_TOLERANCE {
+        return Err(AggregateError::FractionVaries);
+    }
+    Ok(())
+}
+
 fn read_fraction(value: &Value) -> Result<f64, AggregateError> {
     if value == &Value::Null {
         return Err(AggregateError::FractionNotFinite);
@@ -972,7 +996,7 @@ mod tests {
             self.0.clone().ok_or(Failure::Unread)
         }
 
-        fn fraction(&self) -> Result<Value, Failure> {
+        fn second(&self) -> Result<Value, Failure> {
             self.1.clone().ok_or(Failure::Unread)
         }
 
@@ -1008,7 +1032,9 @@ mod tests {
             .collect()
     }
 
-    const EVERY: [AggregateFunc; 16] = [
+    const EVERY: [AggregateFunc; 18] = [
+        AggregateFunc::OfPairs(PairFunc::Count),
+        AggregateFunc::OfPairs(PairFunc::Slope),
         AggregateFunc::VarSamp,
         AggregateFunc::VarPop,
         AggregateFunc::BitAnd,
@@ -1029,7 +1055,9 @@ mod tests {
 
     fn empty_value(func: AggregateFunc) -> Value {
         match func {
-            AggregateFunc::Count | AggregateFunc::CountStar => Value::Int64(0),
+            AggregateFunc::Count
+            | AggregateFunc::CountStar
+            | AggregateFunc::OfPairs(PairFunc::Count) => Value::Int64(0),
             AggregateFunc::Collect => Value::List(Vec::new()),
             AggregateFunc::Sum
             | AggregateFunc::Avg
@@ -1043,7 +1071,8 @@ mod tests {
             | AggregateFunc::VarPop
             | AggregateFunc::BitAnd
             | AggregateFunc::BitOr
-            | AggregateFunc::BitXor => Value::Null,
+            | AggregateFunc::BitXor
+            | AggregateFunc::OfPairs(_) => Value::Null,
         }
     }
 
@@ -1150,7 +1179,8 @@ mod tests {
                 | AggregateFunc::VarPop
                 | AggregateFunc::BitAnd
                 | AggregateFunc::BitOr
-                | AggregateFunc::BitXor => empty_value(func),
+                | AggregateFunc::BitXor
+                | AggregateFunc::OfPairs(_) => empty_value(func),
             };
             assert_eq!(
                 fold(func, Duplicates::Keep, Vec::new(), &ints(&[None, None])),
@@ -1158,6 +1188,38 @@ mod tests {
                 "{func:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_pair_with_a_null_does_not_count_and_one_that_comes_again_only_unless_distinct() {
+        let pair = |y: Value, x: Value| Row(Some(y), Some(x), None);
+        let rows = [
+            pair(Value::Int64(1), Value::Int64(2)),
+            pair(Value::Int64(1), Value::Int64(2)),
+            pair(Value::Int64(2), Value::Int64(1)),
+            pair(Value::Int64(1), Value::Null),
+            pair(Value::Null, Value::Text("x".into())),
+        ];
+        let count = AggregateFunc::OfPairs(PairFunc::Count);
+        for (duplicates, expected) in [(Duplicates::Keep, 3), (Duplicates::Drop, 2)] {
+            let counted = fold(count, duplicates, Vec::new(), &rows);
+            assert_eq!(counted, Ok(Value::Int64(expected)));
+        }
+        let no_number = [pair(Value::Int64(1), Value::Text("x".into()))];
+        assert_eq!(
+            fold(count, Duplicates::Keep, Vec::new(), &no_number),
+            Err(Failure::Aggregate(AggregateError::NotNumeric))
+        );
+        let mut halves = [&rows[..1], &rows[1..]].map(|rows| {
+            let mut half = Accumulator::new(count, Duplicates::Keep, Vec::new()).unwrap();
+            for row in rows {
+                half.update(row).unwrap();
+            }
+            half
+        });
+        let [one, other] = &mut halves;
+        let joined = one.joined(other).unwrap().unwrap();
+        assert_eq!(joined.finish(), Ok(Value::Int64(3)));
     }
 
     #[test]

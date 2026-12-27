@@ -49,7 +49,7 @@ impl Operands for Operand {
         Ok(self.0.clone())
     }
 
-    fn fraction(&self) -> Result<Value, Failure> {
+    fn second(&self) -> Result<Value, Failure> {
         Ok(Value::Float64(0.5))
     }
 

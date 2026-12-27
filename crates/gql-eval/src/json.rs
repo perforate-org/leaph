@@ -754,7 +754,7 @@ mod tests {
         assert_eq!(shown(F::WithoutNulls, &[text("null")]), "null");
         let laid = "{\n    \"a\": [\n        1,\n        {\n        }\n    ],\n    \"b\": \"x\"\n}";
         let whole = text(r#"{"a": [1, {}], "b": "x"}"#);
-        assert_eq!(shown(F::Pretty, &[whole.clone()]), laid);
+        assert_eq!(shown(F::Pretty, std::slice::from_ref(&whole)), laid);
         for function in [F::Pretty, F::WithoutNulls] {
             assert_eq!(shown(function, &[whole.clone(), text("a")]), "invalid");
         }

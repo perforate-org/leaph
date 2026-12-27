@@ -4,13 +4,15 @@
 use std::sync::Arc;
 
 use leaph_gql::Value;
-use leaph_gql::ast::{FixpointRows, NullOrder, SetOp, SetQuantifier, SortDirection};
+use leaph_gql::ast::{
+    BinaryOp, CmpOp, FixpointRows, NullOrder, SetOp, SetQuantifier, SortDirection,
+};
 use leaph_gql::json::{JsonFunction, JsonResult};
 
 use super::super::ast::{
     Argument, Aside, DerivedRows, Expr, ExprKind, FromItem, Function, Itself, Join, JoinCondition,
-    JoinKind, Limit, Name, OrderKey, Ordinality, Qualifier, Query, Reach, Recursive, SelectItem,
-    TableRef, TableSource, Ties, Type,
+    JoinKind, Limit, Name, Operator, OrderKey, Ordinality, Qualifier, Query, Reach, Recursive,
+    SelectItem, Spelling, TableRef, TableSource, Ties, Type,
 };
 use super::{Kind, Parser, SYSTEM, Symbol};
 use crate::error::{Construct, Location, Misrecursion, SqlError};
@@ -932,8 +934,52 @@ impl Parser<'_> {
         if self.is_symbol(Symbol::Open) {
             return Err(SqlError::unsupported(Construct::TableFactor, at));
         }
+        let own = label.written.clone();
         let source = TableSource::Named { graph, label };
-        Ok(TableRef { at, source, alias })
+        let table = TableRef { at, source, alias };
+        if self.eat("tablesample") {
+            return self.sampled(table, own);
+        }
+        Ok(table)
+    }
+
+    /// `{BERNOULLI | SYSTEM} ( percentage )` after a `table` called `own`, which is a query of so
+    /// many of its rows. Each is drawn on its own by either method.
+    fn sampled(&mut self, mut table: TableRef, own: String) -> Result<TableRef, SqlError> {
+        let at = self.at();
+        if !self.eat("bernoulli") && !self.eat("system") {
+            return Err(self.unsupported(Construct::TableFactor));
+        }
+        self.expect_symbol(Symbol::Open, "(")?;
+        let percentage = self.expr()?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        // The same rows again would take the same numbers drawn for each.
+        if self.is_word(0, "repeatable") {
+            return Err(self.unsupported(Construct::TableFactor));
+        }
+        let spoken = |kind| Expr { kind, at };
+        let binary =
+            |left, op, right| spoken(ExprKind::Binary(Box::new(left), op, Box::new(right)));
+        let random = Function::plain(at, Spelling::Call, "random", Vec::new());
+        let drawn = binary(
+            spoken(ExprKind::Function(random)),
+            Operator::Arithmetic(BinaryOp::Mul),
+            spoken(ExprKind::Literal(Value::Int64(100))),
+        );
+        let alias = table.alias.clone().or(Some(own));
+        let first = table.at;
+        table.alias.clone_from(&alias);
+        let mut rows = every_row_of(table, at);
+        rows.filter = Some(binary(drawn, Operator::Compare(CmpOp::Lt), percentage));
+        Ok(TableRef {
+            at: first,
+            source: TableSource::Derived {
+                rows: DerivedRows::Query(Arc::from(rows)),
+                reach: Reach::Alone,
+                columns: Vec::new(),
+            },
+            alias,
+        })
     }
 
     /// `table JOIN table … )`, the tables within parentheses that begin `at`.

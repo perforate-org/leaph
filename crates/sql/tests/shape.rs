@@ -249,6 +249,8 @@ fn a_function_says_what_it_gives() {
         ("jsonb_strip_nulls('{}')", "jsonb"),
         ("name IS JSON", "bool"),
         ("any_value(name)", "text"),
+        ("corr(age, age)", "float8"),
+        ("regr_count(age, age)", "int8"),
         ("make_timestamp(1, 2, 3, 4, 5, 6)", "timestamp"),
         ("age(born)", "interval"),
         ("regexp_match(name, 'a')", "text[]"),

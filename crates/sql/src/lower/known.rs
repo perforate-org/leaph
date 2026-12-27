@@ -7,7 +7,7 @@ use leaph_gql::type_check::types::{
     decimal_vt, is_decimal_vt, is_float_vt, is_integer_vt, is_string_vt,
 };
 
-use super::day::{Dated, dated, later};
+use super::day::{Dated, clocked, dated, lasting, later};
 use super::expr::{Scope, entry, is_moment, is_quoted, is_whole, nullable};
 use super::function::{
     Bits, GROUPING, array_of, float, gives_array, gives_one, of_bits, result, text, type_given,
@@ -92,11 +92,12 @@ impl Known {
             };
         }
         let both = self.number_type().zip(other.number_type());
-        Self::said(both.and_then(|(one, other)| {
+        Self::said(both.map(|(one, other)| {
             if is_float_vt(&one) || is_float_vt(&other) {
-                return Some(float());
+                float()
+            } else {
+                decimal_vt(None)
             }
-            Some(decimal_vt(None))
         }))
     }
 
@@ -228,6 +229,8 @@ impl Scope<'_> {
     /// The same of what the arithmetic `op` makes of `left` and `right`.
     fn known_reckoned(self, left: &sql::Expr, op: BinaryOp, right: &sql::Expr) -> Known {
         let (of_left, of_right) = (self.known(left), self.known(right));
+        let clocked = clocked(&of_left, op, &of_right);
+        let (of_left, of_right) = lasting(clocked, of_left, of_right);
         match dated((left, &of_left), op, (right, &of_right)) {
             Some(Dated::Between) => return Known::of(ColumnType::Int4.value_type()),
             Some(Dated::Moved | Dated::MovedRight) => return Known::of(ValueType::Date),
@@ -265,7 +268,7 @@ impl Scope<'_> {
             first.map_or_else(Known::default, |first| self.known(first))
         };
         match name {
-            "min" | "max" | "nullif" | "abs" => first(),
+            "min" | "max" | "any_value" | "nullif" | "abs" => first(),
             "count" => Known::integer(ColumnType::Int8),
             "bool_and" | "bool_or" | "every" => Known::truth(),
             "sum" => summed(&first()),
