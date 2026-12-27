@@ -369,10 +369,16 @@ fn a_type_gets_labels_and_names() {
 
 #[test]
 fn a_type_is_dropped_and_spoken_of() {
-    for (sql, missing, dependents) in [
-        ("DROP TYPE mood", OnMissing::Refuse, Dependents::Refuse),
+    for (sql, names, missing, dependents) in [
         (
-            "DROP TYPE IF EXISTS mood CASCADE",
+            "DROP TYPE mood",
+            vec!["mood"],
+            OnMissing::Refuse,
+            Dependents::Refuse,
+        ),
+        (
+            "DROP TYPE IF EXISTS mood, public.size CASCADE",
+            vec!["mood", "size"],
             OnMissing::Ignore,
             Dependents::Drop,
         ),
@@ -380,17 +386,13 @@ fn a_type_is_dropped_and_spoken_of() {
         let SchemaChange::DropType(drop) = change(sql) else {
             panic!("{sql}");
         };
-        assert_eq!(drop.name(), "mood");
+        assert_eq!(drop.names(), names, "{sql}");
         assert_eq!(
             (drop.missing(), drop.dependents()),
             (missing, dependents),
             "{sql}"
         );
     }
-    assert!(matches!(
-        refused("DROP TYPE a, b"),
-        SqlError::Unsupported { .. }
-    ));
     let SchemaChange::Comment(comment) = change("COMMENT ON TYPE mood IS 'how one is'") else {
         panic!("a comment");
     };

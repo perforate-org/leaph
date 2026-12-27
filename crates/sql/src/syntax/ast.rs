@@ -54,27 +54,27 @@ pub(crate) enum Statement {
     /// `ALTER TABLE …`
     AlterTable(AlterTable),
     /// `DROP TABLE …`
-    DropTable(DropTable),
+    DropTable(Dropped),
     /// `CREATE INDEX …`
     CreateIndex(CreateIndex),
     /// `DROP INDEX …`
-    DropIndex(crate::schema::DropIndex),
+    DropIndex(Dropped),
     /// `CREATE SEQUENCE …`
     CreateSequence(CreateSequence),
     /// `ALTER SEQUENCE …`
     AlterSequence(AlterSequence),
     /// `DROP SEQUENCE …`
-    DropSequence(crate::schema::DropSequence),
+    DropSequence(Dropped),
     /// `CREATE VIEW …`
     CreateView(crate::schema::CreateView),
     /// `DROP VIEW …`
-    DropView(crate::schema::DropView),
+    DropView(Dropped),
     /// `CREATE TYPE …`
     CreateType(crate::schema::CreateType),
     /// `ALTER TYPE …`
     AlterType(crate::schema::AlterType),
     /// `DROP TYPE …`
-    DropType(crate::schema::DropType),
+    DropType(Dropped),
     /// `COMMENT ON …`
     Comment(Comment),
     /// `GRANT …` or `REVOKE …`
@@ -321,14 +321,14 @@ pub(crate) enum ColumnAction {
     Restart(Option<i64>),
 }
 
-/// `DROP TABLE [IF EXISTS] name [CASCADE]`.
+/// `[IF EXISTS] name, … [CASCADE]`, after `DROP` and what they are.
 #[derive(Debug)]
-pub(crate) struct DropTable {
-    /// The table.
-    pub(crate) name: Name,
-    /// What `IF EXISTS` asks of a missing table.
+pub(crate) struct Dropped {
+    /// The names.
+    pub(crate) names: Vec<Name>,
+    /// What `IF EXISTS` asks of a missing one.
     pub(crate) missing: crate::schema::OnMissing,
-    /// What `CASCADE` asks of the constraints that need it.
+    /// What `CASCADE` asks of what needs them.
     pub(crate) dependents: crate::schema::Dependents,
 }
 

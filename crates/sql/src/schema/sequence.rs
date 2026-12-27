@@ -2,7 +2,7 @@
 
 use leaph_gql::ast::ValueType;
 
-use super::{Dependents, OnExisting, OnMissing};
+use super::{OnExisting, OnMissing};
 use crate::error::{Missteps, SqlError};
 
 /// How a sequence counts.
@@ -247,32 +247,4 @@ pub enum SequenceChange {
     Restart(Option<i64>),
     /// `OWNED BY`: it belongs to this column, or to none.
     Owner(Option<Owner>),
-}
-
-/// `DROP SEQUENCE name`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DropSequence {
-    pub(crate) name: String,
-    pub(crate) missing: OnMissing,
-    pub(crate) dependents: Dependents,
-}
-
-impl DropSequence {
-    /// The name of the sequence.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// What to do when there is none of that name.
-    #[must_use]
-    pub const fn missing(&self) -> OnMissing {
-        self.missing
-    }
-
-    /// What to do when a column has its next number as default.
-    #[must_use]
-    pub const fn dependents(&self) -> Dependents {
-        self.dependents
-    }
 }

@@ -5,16 +5,16 @@ use leaph_gql::ast::{NullOrder, ValueType};
 
 use super::super::ast::{
     AlterAction, AlterTable, CheckDef, ColumnAction, ColumnDef, Comment, Commented, ConstraintDef,
-    CreateIndex, CreateTable, DefaultDef, DropTable, ExprKind, Name, Numbered, ReferenceDef,
-    RuleDef, Statement, TableShape, Type,
+    CreateIndex, CreateTable, DefaultDef, Dropped, ExprKind, Name, Numbered, ReferenceDef, RuleDef,
+    Statement, TableShape, Type,
 };
 use super::super::lexer::{Kind, Symbol};
 use super::{Level, Parser};
 use crate::catalog::OWN_SCHEMA;
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{
-    Action, Checked, Dependents, Direction, DropConstraint, DropIndex, Generated, Giving, Method,
-    Mode, Nullability, OnDelete, OnExisting, OnMissing, Options, Storage, Uniqueness,
+    Action, Checked, Dependents, Direction, DropConstraint, Generated, Giving, Method, Mode,
+    Nullability, OnDelete, OnExisting, OnMissing, Options, Storage, Uniqueness,
 };
 
 /// Words after a column's type that end it: what may be said of the column.
@@ -82,16 +82,28 @@ impl Parser<'_> {
     pub(super) fn drops(&mut self) -> Result<Statement, SqlError> {
         self.expect("drop")?;
         if self.eat("index") {
-            Ok(Statement::DropIndex(self.drop_index()?))
+            let _online = self.eat("concurrently");
+            self.dropped().map(Statement::DropIndex)
         } else if self.eat("sequence") {
-            Ok(Statement::DropSequence(self.drop_sequence()?))
+            self.dropped().map(Statement::DropSequence)
         } else if self.eat("view") {
-            Ok(Statement::DropView(self.drop_view()?))
+            self.dropped().map(Statement::DropView)
         } else if self.eat("type") {
-            Ok(Statement::DropType(self.drop_type()?))
+            self.dropped().map(Statement::DropType)
+        } else if self.eat("table") {
+            self.dropped().map(Statement::DropTable)
         } else {
-            Ok(Statement::DropTable(self.drop_table()?))
+            Err(self.unsupported(Construct::Statement))
         }
+    }
+
+    /// `[IF EXISTS] name, … [CASCADE | RESTRICT]`.
+    fn dropped(&mut self) -> Result<Dropped, SqlError> {
+        Ok(Dropped {
+            missing: self.if_exists()?,
+            names: self.list(Self::own_name)?,
+            dependents: self.dependents(),
+        })
     }
 
     /// `ALTER …`.
@@ -739,24 +751,6 @@ impl Parser<'_> {
         is_so.then_some(()).ok_or(refused)
     }
 
-    /// `TABLE [IF EXISTS] name [CASCADE | RESTRICT]`, after `DROP`.
-    fn drop_table(&mut self) -> Result<DropTable, SqlError> {
-        if !self.is_word(0, "table") {
-            return Err(self.unsupported(Construct::Statement));
-        }
-        self.expect("table")?;
-        let missing = self.if_exists()?;
-        let name = self.own_name()?;
-        if self.is_symbol(Symbol::Comma) {
-            return Err(self.unsupported(Construct::Clause));
-        }
-        Ok(DropTable {
-            name,
-            missing,
-            dependents: self.dependents(),
-        })
-    }
-
     // ---- Indexes ----
 
     /// `[UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS] [name] ON [ONLY] table [USING method]
@@ -877,18 +871,5 @@ impl Parser<'_> {
             return Err(self.unsupported(Construct::Clause));
         }
         Ok((name, direction, nulls))
-    }
-
-    /// `[CONCURRENTLY] [IF EXISTS] name [CASCADE | RESTRICT]`, after `DROP INDEX`. Nothing
-    /// depends on an index that is no constraint's.
-    fn drop_index(&mut self) -> Result<DropIndex, SqlError> {
-        let _online = self.eat("concurrently");
-        let missing = self.if_exists()?;
-        let name = self.own_name()?.folded;
-        if self.is_symbol(Symbol::Comma) {
-            return Err(self.unsupported(Construct::Clause));
-        }
-        let _dependents = self.dependents();
-        Ok(DropIndex { name, missing })
     }
 }

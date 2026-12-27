@@ -420,7 +420,7 @@ fn names_of_declared_labels_and_columns_match_in_any_case() {
     let SchemaChange::DropTable(drop) = change_in("DROP TABLE IF EXISTS company", &schema) else {
         panic!("not DropTable");
     };
-    assert_eq!(drop.table(), "Company");
+    assert_eq!(drop.names(), ["Company"]);
     assert_eq!(drop.missing(), OnMissing::Ignore);
 }
 
@@ -525,8 +525,6 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         Construct::Constraint
     );
     for sql in [
-        "DROP TABLE p, q",
-        "DROP INDEX i, j",
         "CREATE TABLE other.p (a int4)",
         "ALTER TABLE p RENAME TO q",
         "ALTER TABLE p ALTER COLUMN a SET STATISTICS 5",
@@ -750,7 +748,7 @@ fn a_table_takes_the_name_that_its_label_has_in_the_graph() {
             _ => alter.table().to_owned(),
         },
         SchemaChange::CreateIndex(create) => create.table().to_owned(),
-        SchemaChange::DropTable(drop) => drop.table().to_owned(),
+        SchemaChange::DropTable(drop) => drop.names().join(", "),
         other @ (SchemaChange::DropIndex(_)
         | SchemaChange::CreateSequence(_)
         | SchemaChange::AlterSequence(_)
@@ -768,6 +766,7 @@ fn a_table_takes_the_name_that_its_label_has_in_the_graph() {
     assert_eq!(table("ALTER TABLE knows ADD COLUMN note text"), "KNOWS");
     assert_eq!(table("ALTER TABLE knows DROP COLUMN SINCE"), "KNOWS.since");
     assert_eq!(table("DROP TABLE knows"), "KNOWS");
+    assert_eq!(table("DROP TABLE KNOWS, public.person"), "KNOWS, Person");
     assert_eq!(table("CREATE INDEX ON public.knows (since)"), "KNOWS");
     assert_eq!(table("CREATE TABLE place (name text)"), "place");
     // No graph holds two labels that differ in case alone, so quotes make no other.
@@ -1045,7 +1044,8 @@ fn an_index_is_of_columns_in_an_order() {
         let SchemaChange::DropIndex(drop) = change_in(sql, &schema) else {
             panic!("{sql} drops no index");
         };
-        assert_eq!((drop.name(), drop.missing()), (name, missing));
+        assert_eq!(drop.names(), [name]);
+        assert_eq!(drop.missing(), missing);
     }
     let SchemaChange::DropTable(drop) = change_in("DROP TABLE person CASCADE", &schema) else {
         panic!("drops no table");

@@ -2,7 +2,9 @@
 
 use leaph_gql::ast::ValueType;
 
-use super::{Column, ColumnDefault, Constraint, Nullability, OnExisting, OnMissing, Steps};
+use super::{
+    Column, ColumnDefault, Constraint, Dependents, Nullability, OnExisting, OnMissing, Steps,
+};
 
 /// `ALTER TABLE table change, change, …`.
 #[derive(Clone, Debug, PartialEq)]
@@ -175,43 +177,4 @@ pub enum Giving {
     ByDefault,
     /// It may not: `ALWAYS`.
     Always,
-}
-
-/// `DROP TABLE table`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DropTable {
-    pub(crate) table: String,
-    pub(crate) missing: OnMissing,
-    pub(crate) dependents: Dependents,
-}
-
-impl DropTable {
-    /// The table's label.
-    #[must_use]
-    pub fn table(&self) -> &str {
-        &self.table
-    }
-
-    /// What to do when no table has that label.
-    #[must_use]
-    pub const fn missing(&self) -> OnMissing {
-        self.missing
-    }
-
-    /// What to do when the constraints of others need it.
-    #[must_use]
-    pub const fn dependents(&self) -> Dependents {
-        self.dependents
-    }
-}
-
-/// What a `DROP` does when constraints of others need what it drops.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Dependents {
-    /// Refuse the statement (`RESTRICT`, the default).
-    #[default]
-    Refuse,
-    /// Drop those too (`CASCADE`).
-    Drop,
 }
