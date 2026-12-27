@@ -68,6 +68,20 @@ struct Before<'a> {
     carrying: &'a Carrying<'a>,
 }
 
+/// What makes one condition of two, if `op` does.
+fn joiner(op: sql::Operator) -> Option<fn(Box<Expr>, Box<Expr>) -> ExprKind> {
+    match op {
+        sql::Operator::And => Some(ExprKind::And),
+        sql::Operator::Or => Some(ExprKind::Or),
+        sql::Operator::Arithmetic(_)
+        | sql::Operator::Compare(_)
+        | sql::Operator::Modulo
+        | sql::Operator::Matches(_)
+        | sql::Operator::Concat
+        | sql::Operator::Json(_) => None,
+    }
+}
+
 impl<'a> Scope<'a> {
     /// A scope over `tables`.
     pub(crate) fn new(tables: &'a [Table]) -> Self {
@@ -592,30 +606,61 @@ impl<'a> Scope<'a> {
     }
 
     /// `left op right`.
+    ///
+    /// Chains of `AND` and `OR` may be long, and are followed without going deeper.
     fn binary(
         self,
         left: &sql::Expr,
         op: sql::Operator,
         right: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
-        let both = || Ok((self.boxed(left)?, self.boxed(right)?));
-        if matches!(op, sql::Operator::Arithmetic(_) | sql::Operator::Modulo) {
-            self.refuse_row(left)?;
-            self.refuse_row(right)?;
+        let Some(make) = joiner(op) else {
+            if let sql::Operator::Arithmetic(op) = op
+                && op != BinaryOp::Div
+            {
+                return self.arithmetic(left, op, right);
+            }
+            return self.unchained(left, op, right);
+        };
+        let mut links = vec![(make, right)];
+        let mut first = left;
+        while let sql::ExprKind::Binary(left, op, right) = &first.kind
+            && let Some(make) = joiner(*op)
+        {
+            links.push((make, right));
+            first = left;
         }
+        let mut made = self.expr(first)?.kind;
+        for (make, right) in links.into_iter().rev() {
+            made = make(Box::new(Expr::new(made)), self.boxed(right)?);
+        }
+        Ok(made)
+    }
+
+    /// `left op right`, which [`Scope::binary`] has no chain of.
+    fn unchained(
+        self,
+        left: &sql::Expr,
+        op: sql::Operator,
+        right: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
         match op {
             sql::Operator::Arithmetic(BinaryOp::Div) => {
+                self.refuse_row(left)?;
+                self.refuse_row(right)?;
                 let (left, right) = self.numbers(left, right)?;
                 Ok(call(PostgresFunction::Quotient.name(), vec![left, right]))
             }
             sql::Operator::Arithmetic(op) => self.arithmetic(left, op, right),
             sql::Operator::Compare(op) => self.compared(left, op, right),
             sql::Operator::Modulo => {
+                self.refuse_row(left)?;
+                self.refuse_row(right)?;
                 let (left, right) = self.numbers(left, right)?;
                 Ok(ExprKind::Mod(Box::new(left), Box::new(right)))
             }
-            sql::Operator::And => both().map(|(left, right)| ExprKind::And(left, right)),
-            sql::Operator::Or => both().map(|(left, right)| ExprKind::Or(left, right)),
+            sql::Operator::And => Ok(ExprKind::And(self.boxed(left)?, self.boxed(right)?)),
+            sql::Operator::Or => Ok(ExprKind::Or(self.boxed(left)?, self.boxed(right)?)),
             sql::Operator::Matches(case) => {
                 let function = match case {
                     sql::LetterCase::Sensitive => PostgresFunction::Matches,

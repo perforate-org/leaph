@@ -219,7 +219,7 @@ impl Scope<'_> {
     /// The same of `left op right`.
     fn known_by(self, left: &sql::Expr, op: sql::Operator, right: &sql::Expr) -> Known {
         match op {
-            sql::Operator::Arithmetic(op) => self.known_reckoned(left, op, right),
+            sql::Operator::Arithmetic(op) => self.known_chained(left, op, right),
             sql::Operator::Modulo => {
                 of_numbers((left, self.known(left)), (right, self.known(right)))
             }
@@ -240,21 +240,19 @@ impl Scope<'_> {
         }
     }
 
-    /// The same of what the arithmetic `op` makes of `left` and `right`.
-    fn known_reckoned(self, left: &sql::Expr, op: BinaryOp, right: &sql::Expr) -> Known {
-        let (of_left, of_right) = (self.known(left), self.known(right));
-        let clocked = clocked(&of_left, op, &of_right);
-        let (of_left, of_right) = lasting(clocked, of_left, of_right);
-        match dated((left, &of_left), op, (right, &of_right)) {
-            Some(Dated::Between) => return Known::of(ColumnType::Int4.value_type()),
-            Some(Dated::Moved | Dated::MovedRight) => return Known::of(ValueType::Date),
-            None => {}
+    /// The same of what the arithmetic `op` makes of `left` and `right`. Chains may be long, and are
+    /// followed without going deeper.
+    fn known_chained(self, left: &sql::Expr, op: BinaryOp, right: &sql::Expr) -> Known {
+        let mut links = vec![(left, op, right)];
+        let mut first = left;
+        while let sql::ExprKind::Binary(left, sql::Operator::Arithmetic(op), right) = &first.kind {
+            links.push((left, *op, right));
+            first = left;
         }
-        let numbers = of_numbers((left, of_left.clone()), (right, of_right.clone()));
-        if numbers.number_type().is_some() {
-            return numbers;
-        }
-        Known::said(later((left, of_left), op, (right, of_right)))
+        let links = links.into_iter().rev();
+        links.fold(self.known(first), |known, (left, op, right)| {
+            known_reckoned((left, known), op, (right, self.known(right)))
+        })
     }
 
     /// The type that `all` have in common, which the quoted literals among them are of too.
@@ -399,6 +397,26 @@ impl Scope<'_> {
         let asking = of_rows.asking();
         asking.map_or(Look::PLAIN, |asking| asking.look(query, of_rows))
     }
+}
+
+/// What is known of what the arithmetic `op` makes of `left` and `right`, of which this is known.
+pub(super) fn known_reckoned(
+    (left, of_left): (&sql::Expr, Known),
+    op: BinaryOp,
+    (right, of_right): (&sql::Expr, Known),
+) -> Known {
+    let clocked = clocked(&of_left, op, &of_right);
+    let (of_left, of_right) = lasting(clocked, of_left, of_right);
+    match dated((left, &of_left), op, (right, &of_right)) {
+        Some(Dated::Between) => return Known::of(ColumnType::Int4.value_type()),
+        Some(Dated::Moved | Dated::MovedRight) => return Known::of(ValueType::Date),
+        None => {}
+    }
+    let numbers = of_numbers((left, of_left.clone()), (right, of_right.clone()));
+    if numbers.number_type().is_some() {
+        return numbers;
+    }
+    Known::said(later((left, of_left), op, (right, of_right)))
 }
 
 /// What is known of what an operator of two numbers makes of `left` and `right`: a quoted literal is

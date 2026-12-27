@@ -291,6 +291,18 @@ fn a_date_moves_by_days() {
     assert_eq!(columns(&format!("SELECT {many} AS a")), "a: Int32");
 }
 
+/// A chain is followed without going deeper, so half of the usual stack holds the longest.
+#[test]
+fn a_long_chain_takes_no_more_of_the_stack() {
+    let lowered = std::thread::Builder::new().stack_size(1 << 20).spawn(|| {
+        let sum = format!("1{}", " + 1 - 1".repeat(55));
+        assert_eq!(columns(&format!("SELECT {sum} AS a")), "a: Int32");
+        let all = format!("true{}", " AND true OR 1 = 2".repeat(55));
+        assert_eq!(columns(&format!("SELECT {all} AS a")), "a: Bool");
+    });
+    lowered.unwrap().join().unwrap();
+}
+
 #[test]
 fn what_is_there_of_an_operator_has_no_name() {
     assert_eq!(
