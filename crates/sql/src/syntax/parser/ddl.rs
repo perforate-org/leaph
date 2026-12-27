@@ -61,6 +61,8 @@ impl Parser<'_> {
         self.expect("create")?;
         if self.is_word(0, "unique") || self.is_word(0, "index") {
             Ok(Statement::CreateIndex(self.create_index()?))
+        } else if self.is_word(0, "policy") {
+            Err(self.unsupported(Construct::Policy))
         } else {
             Ok(Statement::CreateTable(self.create_table()?))
         }
@@ -90,7 +92,7 @@ impl Parser<'_> {
     }
 
     /// `( name, … )`.
-    fn columns(&mut self) -> Result<Vec<Name>, SqlError> {
+    pub(super) fn columns(&mut self) -> Result<Vec<Name>, SqlError> {
         self.expect_symbol(Symbol::Open, "(")?;
         let names = self.list(Self::catalog_name)?;
         self.expect_symbol(Symbol::Close, ")")?;

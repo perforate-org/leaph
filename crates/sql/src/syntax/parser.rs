@@ -7,6 +7,7 @@
 
 mod change;
 mod ddl;
+mod grant;
 mod grouping;
 mod query;
 mod session;
@@ -560,6 +561,10 @@ impl Parser<'_> {
             Ok(Statement::AlterTable(self.alter_table()?))
         } else if self.is_word(0, "drop") {
             self.drops()
+        } else if self.is_word(0, "grant") {
+            Ok(Statement::Grant(self.grant()?))
+        } else if self.is_word(0, "revoke") {
+            Ok(Statement::Grant(self.revoke()?))
         } else if self.is_word(0, "table") {
             Err(self.unsupported(Construct::QueryBody))
         } else if self.is_any(STATEMENTS) {
@@ -1612,7 +1617,6 @@ const STATEMENTS: &[&str] = &[
     "execute",
     "explain",
     "fetch",
-    "grant",
     "import",
     "listen",
     "load",
@@ -1626,7 +1630,6 @@ const STATEMENTS: &[&str] = &[
     "reindex",
     "release",
     "reset",
-    "revoke",
     "rollback",
     "savepoint",
     "security",

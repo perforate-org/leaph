@@ -380,6 +380,15 @@ pub(crate) enum Binds {
     Made(Vec<String>),
 }
 
+/// A column that every table of a kind has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Implied {
+    /// It is kept by the database.
+    Kept,
+    /// It is an end of an edge, which an `INSERT` gives.
+    End,
+}
+
 /// What a column of an `INSERT` writes.
 pub(crate) enum Written {
     /// A vertex's element id: the row adds the label to that existing vertex.
@@ -1447,6 +1456,25 @@ impl Table {
             property: property.clone(),
         });
         Ok((read, property))
+    }
+
+    /// Which column that every table of this kind has `column` is, if it is one.
+    pub(crate) fn implied(&self, column: &sql::Name) -> Option<Implied> {
+        self.implicit_named(column)
+            .map(|named| match (named.column, named.by) {
+                (Implicit::Src | Implicit::Dst, By::Key) => Implied::End,
+                (Implicit::Id | Implicit::Src | Implicit::Dst, By::Element | By::Key) => {
+                    Implied::Kept
+                }
+            })
+    }
+
+    /// This table, whose rows an expression reads by `variable`.
+    pub(crate) fn bound_by(self, variable: &str) -> Self {
+        Self {
+            variable: variable.to_owned(),
+            ..self
+        }
     }
 
     /// The property that column `column` of a label reads and writes; the implicit columns

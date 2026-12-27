@@ -106,6 +106,9 @@ pub enum SqlError {
     /// A statement that changes the schema, given where a query or a change to data is read.
     #[error("this statement changes the schema: read it with leaph_sql::lower")]
     SchemaStatement,
+    /// A `GRANT` or a `REVOKE`, given where a query or a change to data is read.
+    #[error("this statement says who may do what: read it with leaph_sql::lower")]
+    GrantStatement,
     /// A declared column with the name of a column every table of its kind has.
     #[error("column {0} is part of every table of this kind and cannot be declared")]
     ImplicitColumn(String),
@@ -385,6 +388,10 @@ pub enum Construct {
     Constraint,
     /// A primary key on an edge table, whose edges are identified by their `id`.
     EdgeKey,
+    /// What a `GRANT` is of, when it is no privilege on the rows of tables.
+    Privilege,
+    /// `CREATE POLICY`, as a `GRANT` says itself which rows it is on.
+    Policy,
 }
 
 impl fmt::Display for Construct {
@@ -403,6 +410,10 @@ impl fmt::Display for Construct {
             Self::Literal => "this literal",
             Self::Constraint => "this constraint",
             Self::EdgeKey => "a primary key on an edge table",
+            Self::Privilege => {
+                "a grant of anything but SELECT, INSERT, UPDATE and DELETE on tables"
+            }
+            Self::Policy => "a policy, for which there is GRANT … ON table WHERE condition TO …,",
         })
     }
 }
