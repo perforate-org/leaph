@@ -56,8 +56,13 @@ const fn months(field: TimeField) -> Option<i32> {
     })
 }
 
-/// When the `field` that `when` is in began. That of a date is a moment with a zone.
+/// When the `field` that `when` is in began. That of a date is a moment with a zone, and that of a
+/// time of day is an interval.
 pub(super) fn beginning(field: TimeField, when: &Value) -> Result<Value, ExprEvaluationError> {
+    if let Value::Time(nanos) | Value::LocalTime(nanos) = when {
+        let nanos = i64::try_from(*nanos).map_err(|_| OVERFLOW)?;
+        return beginning(field, &Value::Duration(0, nanos));
+    }
     if let Value::Duration(count, nanos) = when {
         return Ok(match (length(field), months(field)) {
             (Some(length), _) => Value::Duration(*count, nanos - nanos % length),
@@ -146,6 +151,7 @@ fn of_interval(field: TimeField, months: i32, nanos: i64) -> Option<i128> {
     let (years, rest) = (months / 12, months % 12);
     Some(match field {
         TimeField::Day => i128::from(nanos / DAY),
+        TimeField::Week => i128::from(nanos / DAY / 7),
         TimeField::Month => i128::from(rest),
         TimeField::Quarter => i128::from(rest / 3 + 1),
         TimeField::Year => i128::from(years),
@@ -737,12 +743,21 @@ mod tests {
             "{}",
             format_duration(176, 0)
         );
-        for field in ["week", "dow", "isoyear", "timezone"] {
+        for (days, weeks) in [(3, 0.0), (15, 2.0), (-7, -1.0)] {
+            let found = give(PostgresFunction::PartOf, "week", &interval(1, days, 0));
+            assert_eq!(found, Some(Value::Float64(weeks)), "{days}");
+        }
+        for field in ["dow", "isoyear", "timezone"] {
             assert_eq!(
                 give(PostgresFunction::PartOf, field, &whole),
                 None,
                 "{field}"
             );
+        }
+        for time in [Value::Time, Value::LocalTime] {
+            let time = time(14_706_789 * 1_000_000);
+            let hour = give(PostgresFunction::BeginningOf, "hour", &time);
+            assert_eq!(hour, Some(interval(0, 0, 14_400_000)));
         }
         let week = give(PostgresFunction::BeginningOf, "week", &whole);
         assert_eq!(week, None);

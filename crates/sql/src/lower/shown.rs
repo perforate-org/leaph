@@ -7,6 +7,7 @@ use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
 
+use super::day::{after_midnight, is_clock, is_interval, since_midnight};
 use super::expr::{Scope, compare};
 use super::function::{call, texts};
 use super::window::Ranked;
@@ -296,6 +297,13 @@ impl Scope<'_> {
                 if matches!(target, ValueType::Bool { .. }) && is_number(inner) {
                     let none = Expr::new(ExprKind::Literal(Value::Int64(0)));
                     return Ok(compare(value, CmpOp::Ne, none).kind);
+                }
+                if *target == ValueType::Duration && is_clock(&self.known(inner)) {
+                    return Ok(since_midnight(value).kind);
+                }
+                let is_time = matches!(target, ValueType::Time | ValueType::LocalTime { .. });
+                if is_time && is_interval(&self.known(inner)) {
+                    return Ok(after_midnight(value).kind);
                 }
                 let is_counted = matches!(target, ValueType::Int32 { .. });
                 let value = if is_counted && self.known(inner).is_truth() {

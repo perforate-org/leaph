@@ -42,8 +42,8 @@ pub(super) fn dated(
     }
 }
 
-/// Which side of an operator is a time of day that is added to a date or a timestamp, or taken from
-/// one: it is then how long it is after midnight.
+/// Which side of an operator is a time of day that is added to a date or a timestamp, taken from
+/// one or from an interval, or multiplied: it is then how long it is after midnight.
 #[derive(Clone, Copy)]
 pub(super) enum Clocked {
     /// The one on the left.
@@ -52,14 +52,21 @@ pub(super) enum Clocked {
     Right,
 }
 
+/// Whether it is a time of day without a zone that `known` is of.
+pub(super) fn is_clock(known: &Known) -> bool {
+    matches!(
+        known.declared,
+        Some(ValueType::Time | ValueType::LocalTime { .. })
+    )
+}
+
+/// Whether it is an interval that `known` is of.
+pub(super) fn is_interval(known: &Known) -> bool {
+    known.declared == Some(ValueType::Duration)
+}
+
 /// Which side of `left op right` is such a time, if one is.
 pub(super) fn clocked(left: &Known, op: BinaryOp, right: &Known) -> Option<Clocked> {
-    let is_clock = |of: &Known| {
-        matches!(
-            of.declared,
-            Some(ValueType::Time | ValueType::LocalTime { .. })
-        )
-    };
     let is_day = |of: &Known| {
         let is_day = |of: &ValueType| {
             matches!(
@@ -71,7 +78,12 @@ pub(super) fn clocked(left: &Known, op: BinaryOp, right: &Known) -> Option<Clock
     };
     match op {
         BinaryOp::Add | BinaryOp::Sub if is_clock(right) && is_day(left) => Some(Clocked::Right),
+        BinaryOp::Sub if is_clock(right) && is_interval(left) => Some(Clocked::Right),
         BinaryOp::Add if is_clock(left) && is_day(right) => Some(Clocked::Left),
+        BinaryOp::Mul | BinaryOp::Div if is_clock(left) && right.number_type().is_some() => {
+            Some(Clocked::Left)
+        }
+        BinaryOp::Mul if left.number_type().is_some() && is_clock(right) => Some(Clocked::Right),
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => None,
     }
 }
@@ -149,7 +161,6 @@ fn reckoned(
             if let Some(own) = quoted(right, op, &of_left) {
                 to = literal::beside(to, &own);
             }
-            let is_interval = |of: &Known| of.declared == Some(ValueType::Duration);
             if of_left.is_date() && is_interval(&of_right) {
                 from = midnight(from);
             } else if op == BinaryOp::Add && of_right.is_date() && is_interval(&of_left) {
@@ -165,12 +176,22 @@ fn reckoned(
 }
 
 /// How long `time` is after midnight.
-fn since_midnight(time: Expr) -> Expr {
+pub(super) fn since_midnight(time: Expr) -> Expr {
     let midnight = Expr::new(ExprKind::Literal(Value::LocalTime(0)));
     Expr::new(ExprKind::BinaryOp {
         left: Box::new(time),
         op: BinaryOp::Sub,
         right: Box::new(midnight),
+    })
+}
+
+/// The time of day so long after midnight as `interval` says, whole days left out.
+pub(super) fn after_midnight(interval: Expr) -> Expr {
+    let midnight = Expr::new(ExprKind::Literal(Value::LocalTime(0)));
+    Expr::new(ExprKind::BinaryOp {
+        left: Box::new(midnight),
+        op: BinaryOp::Add,
+        right: Box::new(interval),
     })
 }
 
