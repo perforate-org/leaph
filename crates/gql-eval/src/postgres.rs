@@ -220,6 +220,7 @@ fn of_one(function: PostgresFunction, arguments: &[Value]) -> Result<Value, Expr
             number::to_places(number, places, Cut::Dropped)
         }
         (PostgresFunction::Nearest, [value]) => number::nearest(value),
+        (PostgresFunction::Power, [number, exponent]) => number::power(number, exponent),
         (PostgresFunction::Sign, [number]) => number::sign(number),
         (PostgresFunction::BeginningOf, [Value::Text(field), when]) => {
             when::beginning(TimeField::named(field).ok_or(INVALID)?, when)

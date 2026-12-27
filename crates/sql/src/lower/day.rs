@@ -6,8 +6,8 @@ use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::type_check::types::is_temporal_vt;
 
 use super::expr::{Scope, is_moment, is_quoted};
-use super::function::call;
-use super::known::Known;
+use super::function::{call, float};
+use super::known::{Known, known_reckoned};
 use crate::error::SqlError;
 use crate::literal;
 use crate::syntax::ast as sql;
@@ -92,48 +92,75 @@ pub(super) fn lasting(clocked: Option<Clocked>, left: Known, right: Known) -> (K
 impl Scope<'_> {
     /// `left op right`, where a date that an interval is added to or taken from is the timestamp
     /// of its midnight, as PostgreSQL has it: GQL keeps it a date.
+    ///
+    /// Chains may be long, and are followed without going deeper.
     pub(super) fn arithmetic(
         self,
         left: &sql::Expr,
         op: BinaryOp,
         right: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
-        let (of_left, of_right) = (self.known(left), self.known(right));
-        let (mut from, mut to) = (self.expr(left)?, self.expr(right)?);
-        let clocked = clocked(&of_left, op, &of_right);
-        match clocked {
-            Some(Clocked::Left) => from = since_midnight(from),
-            Some(Clocked::Right) => to = since_midnight(to),
-            None => {}
+        let mut links = vec![(left, op, right)];
+        let mut first = left;
+        while let sql::ExprKind::Binary(left, sql::Operator::Arithmetic(op), right) = &first.kind
+            && *op != BinaryOp::Div
+        {
+            links.push((left, *op, right));
+            first = left;
         }
-        let (of_left, of_right) = lasting(clocked, of_left, of_right);
-        match dated((left, &of_left), op, (right, &of_right)) {
-            Some(Dated::Between) => {
-                let ends = [from, to].map(|end| literal::beside(end, &ValueType::Date));
-                return Ok(call(PostgresFunction::DaysBetween.name(), ends.into()));
+        self.refuse_row(first)?;
+        let (mut known, mut made) = (self.known(first), self.expr(first)?);
+        for (left, op, right) in links.into_iter().rev() {
+            self.refuse_row(right)?;
+            let of_right = self.known(right);
+            let of_both = known_reckoned((left, known.clone()), op, (right, of_right.clone()));
+            let right = (right, of_right, self.expr(right)?);
+            made = Expr::new(reckoned((left, known, made), op, right));
+            known = of_both;
+        }
+        Ok(made.kind)
+    }
+}
+
+/// `left op right`, each what it is written as, what is known of it and the expression that it is.
+fn reckoned(
+    (left, of_left, mut from): (&sql::Expr, Known, Expr),
+    op: BinaryOp,
+    (right, of_right, mut to): (&sql::Expr, Known, Expr),
+) -> ExprKind {
+    let clocked = clocked(&of_left, op, &of_right);
+    match clocked {
+        Some(Clocked::Left) => from = since_midnight(from),
+        Some(Clocked::Right) => to = since_midnight(to),
+        None => {}
+    }
+    let (of_left, of_right) = lasting(clocked, of_left, of_right);
+    match dated((left, &of_left), op, (right, &of_right)) {
+        Some(Dated::Between) => {
+            let ends = [from, to].map(|end| literal::beside(end, &ValueType::Date));
+            return call(PostgresFunction::DaysBetween.name(), ends.into());
+        }
+        Some(Dated::Moved) => to = days(to),
+        Some(Dated::MovedRight) => from = days(from),
+        None => {
+            if let Some(own) = quoted(left, op, &of_right) {
+                from = literal::beside(from, &own);
             }
-            Some(Dated::Moved) => to = days(to),
-            Some(Dated::MovedRight) => from = days(from),
-            None => {
-                if let Some(own) = quoted(left, op, &of_right) {
-                    from = literal::beside(from, &own);
-                }
-                if let Some(own) = quoted(right, op, &of_left) {
-                    to = literal::beside(to, &own);
-                }
-                let is_interval = |of: &Known| of.declared == Some(ValueType::Duration);
-                if of_left.is_date() && is_interval(&of_right) {
-                    from = midnight(from);
-                } else if op == BinaryOp::Add && of_right.is_date() && is_interval(&of_left) {
-                    to = midnight(to);
-                }
+            if let Some(own) = quoted(right, op, &of_left) {
+                to = literal::beside(to, &own);
+            }
+            let is_interval = |of: &Known| of.declared == Some(ValueType::Duration);
+            if of_left.is_date() && is_interval(&of_right) {
+                from = midnight(from);
+            } else if op == BinaryOp::Add && of_right.is_date() && is_interval(&of_left) {
+                to = midnight(to);
             }
         }
-        Ok(ExprKind::BinaryOp {
-            left: Box::new(from),
-            op,
-            right: Box::new(to),
-        })
+    }
+    ExprKind::BinaryOp {
+        left: Box::new(from),
+        op,
+        right: Box::new(to),
     }
 }
 
@@ -190,8 +217,8 @@ pub(super) fn later(
 }
 
 /// The type that `sql` is of beside what `other` is known of, if it is a quoted literal: that of
-/// the other, or an interval where nothing else is added to it.
-fn quoted(sql: &sql::Expr, op: BinaryOp, other: &Known) -> Option<ValueType> {
+/// the other, or an interval where nothing else is added to it, or how many times as long one is.
+pub(super) fn quoted(sql: &sql::Expr, op: BinaryOp, other: &Known) -> Option<ValueType> {
     if !is_quoted(sql) {
         return None;
     }
@@ -204,6 +231,7 @@ fn quoted(sql: &sql::Expr, op: BinaryOp, other: &Known) -> Option<ValueType> {
         BinaryOp::Add | BinaryOp::Sub if *other == ValueType::Duration => Some(other.clone()),
         BinaryOp::Sub if is_time => Some(other.clone()),
         BinaryOp::Add if is_time => Some(ValueType::Duration),
+        BinaryOp::Mul | BinaryOp::Div if *other == ValueType::Duration => Some(float()),
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => None,
     }
 }

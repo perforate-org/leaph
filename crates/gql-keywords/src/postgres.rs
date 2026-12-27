@@ -62,6 +62,9 @@ pub enum PostgresFunction {
     /// which that of a decimal is away from zero where two are as near and that of a float is
     /// even. Anything else is as it was.
     Nearest,
+    /// `power(number, exponent)`, exact to the digits of a decimal where the number is one and the
+    /// exponent has no fraction, and a float where not.
+    Power,
     /// `sign(number)`: 1, 0 or -1.
     Sign,
     /// `greatest(value, …)` of those that are not NULL.
@@ -428,6 +431,12 @@ const FUNCTIONS: &[(
         PostgresFunction::Nearest,
         "numeric_nearest",
         1..=1,
+        PostgresResult::Common,
+    ),
+    (
+        PostgresFunction::Power,
+        "numeric_power",
+        2..=2,
         PostgresResult::Common,
     ),
     (
@@ -1027,6 +1036,8 @@ const IN_SQL: &[(&str, PostgresFunction)] = &[
     ("round", PostgresFunction::Round),
     ("trunc", PostgresFunction::Truncate),
     ("sign", PostgresFunction::Sign),
+    ("power", PostgresFunction::Power),
+    ("pow", PostgresFunction::Power),
     ("concat", PostgresFunction::Concat),
     ("concat_ws", PostgresFunction::ConcatBetween),
     ("unistr", PostgresFunction::Unescaped),

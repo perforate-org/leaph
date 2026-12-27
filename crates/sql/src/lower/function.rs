@@ -3,7 +3,7 @@
 use leaph_gql::Value;
 use leaph_gql::ast::{
     AggregateFunc, BinaryOp, Expr, ExprKind, Keyword, ObjectName, OrderByClause, PairFunc,
-    StringFoldKind, ValueType,
+    SortItem, StringFoldKind, ValueType,
 };
 use leaph_gql::json::{JsonFunction, JsonResult};
 use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction, PostgresResult};
@@ -292,6 +292,9 @@ impl Scope<'_> {
                 })
             }
             sql::Argument::Value(value) => {
+                if is_of_one(function) {
+                    return self.of_common(value, common.as_ref());
+                }
                 let value = self.expr(value)?;
                 Ok(match common.clone().or_else(|| wanted(function, place)) {
                     Some(common) => literal::beside(value, &common),
@@ -324,10 +327,13 @@ impl Scope<'_> {
             let own = own.next().filter(|own| *own != ValueType::Date);
             return own.or_else(|| Some(zoned_datetime()));
         }
-        if !gives_one(&function.name) {
+        if PostgresFunction::in_sql(&function.name) == Some(PostgresFunction::Power) {
+            return own.next();
+        }
+        if !is_of_one(function) {
             return None;
         }
-        own.next()
+        self.known_given_by(function).beside()
     }
 
     /// The arguments of `function`, of which there are to be `N`.
@@ -361,7 +367,7 @@ impl Scope<'_> {
             Some(Called::Gathering(Gathering::Array)) => {
                 let inside = self.inside();
                 let one = documents(inside)?.try_into().map_err(|_| refused())?;
-                inside.gathered_in_array(function, one)
+                inside.gathered_in_array(function, one, Vec::new())
             }
             Some(Called::Scalar(Scalar::Coalesce)) if is_simple(function) => {
                 Ok(ExprKind::Coalesce(documents(self)?))
@@ -370,18 +376,34 @@ impl Scope<'_> {
         }
     }
 
-    /// The array of `each` of what `function` collects, which is one value.
+    /// The array of `each` of what `function` collects, which is one value, by `keys` where those
+    /// are put [in their own order](by_own).
     fn gathered_in_array(
         self,
         function: &sql::Function,
         each: [Expr; 1],
+        keys: Vec<Expr>,
     ) -> Result<ExprKind, SqlError> {
         let each = Folded::One(Expr::new(ExprKind::ListLiteral(each.into())));
         let all = self.aggregate(function, AggregateFunc::Collect, each)?;
         Ok(call(
             PostgresFunction::Gathered.name(),
-            vec![Expr::new(all)],
+            vec![Expr::new(by_own(all, keys))],
         ))
+    }
+
+    /// What puts the distinct values of `function` in their own order, which is that of `values`
+    /// but for the rows of a table: PostgreSQL sorts them to tell which are distinct.
+    fn own_order(self, function: &sql::Function, values: &[Expr]) -> Vec<Expr> {
+        let mut args = function.args.iter();
+        let has_row = args.any(|argument| match argument {
+            sql::Argument::Value(value) => self.shown(value).is_of_rows(),
+            sql::Argument::Star => false,
+        });
+        match function.duplicates {
+            sql::Duplicates::Distinct if !has_row => values.to_vec(),
+            sql::Duplicates::Distinct | sql::Duplicates::All => Vec::new(),
+        }
     }
 
     /// What `gathering` makes of what `function` collects.
@@ -394,29 +416,33 @@ impl Scope<'_> {
         function: &sql::Function,
         call: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
-        let collected = |each: ExprKind| {
+        let collected = |each: ExprKind, keys: Vec<Expr>| {
             let each = Folded::One(Expr::new(each));
             let all = self.aggregate(function, AggregateFunc::Collect, each)?;
-            Ok::<_, SqlError>(Expr::new(all))
+            Ok::<_, SqlError>(Expr::new(by_own(all, keys)))
         };
         Ok(match gathering {
             Gathering::Array => {
                 let one: [Expr; 1] = self.arguments(function, call)?;
-                self.gathered_in_array(function, one)?
+                let keys = self.own_order(function, &one);
+                self.gathered_in_array(function, one, keys)?
             }
             Gathering::Text => {
                 let [text, between] = self.arguments(function, call)?;
-                let all = collected(text.kind)?;
+                let keys = self.own_order(function, std::slice::from_ref(&text));
+                let all = collected(text.kind, keys)?;
                 super::function::call(PostgresFunction::Joined.name(), vec![all, between])
             }
             Gathering::Json => {
                 let one: [Expr; 1] = self.arguments(function, call)?;
-                let all = collected(json(JsonFunction::OrNull, one.into()))?;
+                let keys = self.own_order(function, &one);
+                let all = collected(json(JsonFunction::OrNull, one.into()), keys)?;
                 json(JsonFunction::Aggregated, vec![all])
             }
             Gathering::JsonObject => {
                 let pair: [Expr; 2] = self.arguments(function, call)?;
-                let all = collected(json(JsonFunction::BuildArray, pair.into()))?;
+                let keys = self.own_order(function, &pair);
+                let all = collected(json(JsonFunction::BuildArray, pair.into()), keys)?;
                 json(JsonFunction::AggregatedPairs, vec![all])
             }
         })
@@ -476,6 +502,26 @@ impl Scope<'_> {
     }
 }
 
+/// `collected`, in the order of `keys` where it is stated in none.
+fn by_own(mut collected: ExprKind, keys: Vec<Expr>) -> ExprKind {
+    if let ExprKind::Aggregate { order_by, .. } = &mut collected
+        && order_by.is_none()
+        && !keys.is_empty()
+    {
+        let items = keys.into_iter().map(|expr| SortItem {
+            span: Span::DUMMY,
+            expr,
+            direction: None,
+            null_order: None,
+        });
+        *order_by = Some(OrderByClause {
+            span: Span::DUMMY,
+            items: items.collect(),
+        });
+    }
+    collected
+}
+
 /// Whether `function` is called with arguments and no more, as one that is no aggregate is.
 fn is_simple(function: &sql::Function) -> bool {
     function.filter.is_none()
@@ -497,6 +543,11 @@ pub(super) fn gives_one(name: &str) -> bool {
                 )
         ))
     )
+}
+
+/// Whether the arguments of `function` are of the type that they have in common.
+fn is_of_one(function: &sql::Function) -> bool {
+    function.name == "nullif" || gives_one(&function.name)
 }
 
 /// How wide what a function gives of the bits of integers is.
@@ -828,7 +879,6 @@ impl Called {
             })),
             name if name == TextMatch::Terms.function_name() => Self::Scalar(Scalar::Fit),
             "mod" => Self::Scalar(Scalar::Binary(ExprKind::Mod)),
-            "power" | "pow" => Self::Scalar(Scalar::Binary(ExprKind::Power)),
             "jsonb_agg" | "json_agg" => Self::Gathering(Gathering::Json),
             "jsonb_object_agg" | "json_object_agg" => Self::Gathering(Gathering::JsonObject),
             "array_agg" => Self::Gathering(Gathering::Array),

@@ -10,6 +10,7 @@ use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_string_vt;
 
+use super::day::quoted;
 use super::function::{call, is_aggregate, json, makes_array, text, texts};
 use super::shown::is_written;
 use super::subquery::{Given, Subqueries};
@@ -65,6 +66,20 @@ struct Before<'a> {
     subqueries: &'a Subqueries<'a>,
     /// What is carried of the groups for the subqueries that are asked of each.
     carrying: &'a Carrying<'a>,
+}
+
+/// What makes one condition of two, if `op` does.
+fn joiner(op: sql::Operator) -> Option<fn(Box<Expr>, Box<Expr>) -> ExprKind> {
+    match op {
+        sql::Operator::And => Some(ExprKind::And),
+        sql::Operator::Or => Some(ExprKind::Or),
+        sql::Operator::Arithmetic(_)
+        | sql::Operator::Compare(_)
+        | sql::Operator::Modulo
+        | sql::Operator::Matches(_)
+        | sql::Operator::Concat
+        | sql::Operator::Json(_) => None,
+    }
 }
 
 impl<'a> Scope<'a> {
@@ -479,7 +494,10 @@ impl<'a> Scope<'a> {
         )]
         Ok(Some(match &sql.kind {
             sql::ExprKind::Array(entries) => {
-                let entries = entries.iter().map(|entry| self.expr(entry));
+                let common = self.type_of(sql).as_ref().and_then(entry);
+                let entries = entries
+                    .iter()
+                    .map(|entry| self.of_common(entry, common.as_ref()));
                 ExprKind::ListLiteral(entries.collect::<Result<_, _>>()?)
             }
             sql::ExprKind::InList(inner, list, negation)
@@ -488,7 +506,7 @@ impl<'a> Scope<'a> {
                 self.tuple_in(inner, list, *negation)?
             }
             sql::ExprKind::InList(inner, list, negation) => ExprKind::InList {
-                expr: self.boxed(inner)?,
+                expr: Box::new(self.of_common(inner, self.common_of(list).as_ref())?),
                 list: list
                     .iter()
                     .map(|item| self.beside(item, inner))
@@ -523,7 +541,9 @@ impl<'a> Scope<'a> {
                 if expr.any(&|sql| matches!(sql.kind, sql::ExprKind::Between { .. })) {
                     return Err(SqlError::unsupported(Construct::Expression, sql.at));
                 }
-                let within = between(self.expr(expr)?, ends, *symmetry);
+                let common = self.common_of([&**low, &**high]);
+                let expr = self.of_common(expr, common.as_ref())?;
+                let within = between(expr, ends, *symmetry);
                 match negation {
                     sql::Negation::Plain => within,
                     sql::Negation::Negated => ExprKind::Not(Box::new(Expr::new(within))),
@@ -542,9 +562,12 @@ impl<'a> Scope<'a> {
                 operand,
                 whens,
                 otherwise,
-            } => self.case(operand.as_deref(), whens, otherwise.as_deref(), |result| {
-                self.expr(result)
-            })?,
+            } => {
+                let common = self.known(sql).beside();
+                self.case(operand.as_deref(), whens, otherwise.as_deref(), |result| {
+                    self.of_common(result, common.as_ref())
+                })?
+            }
             sql::ExprKind::Cast(inner, target) => self.cast(inner, target, sql.at)?,
             sql::ExprKind::Element(array, place) => self.element(array, place)?,
             sql::ExprKind::Exists(query) => self.subqueries(sql)?.exists(query, self)?,
@@ -583,26 +606,61 @@ impl<'a> Scope<'a> {
     }
 
     /// `left op right`.
+    ///
+    /// Chains of `AND` and `OR` may be long, and are followed without going deeper.
     fn binary(
         self,
         left: &sql::Expr,
         op: sql::Operator,
         right: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
-        let both = || Ok((self.boxed(left)?, self.boxed(right)?));
-        if matches!(op, sql::Operator::Arithmetic(_) | sql::Operator::Modulo) {
-            self.refuse_row(left)?;
-            self.refuse_row(right)?;
+        let Some(make) = joiner(op) else {
+            if let sql::Operator::Arithmetic(op) = op
+                && op != BinaryOp::Div
+            {
+                return self.arithmetic(left, op, right);
+            }
+            return self.unchained(left, op, right);
+        };
+        let mut links = vec![(make, right)];
+        let mut first = left;
+        while let sql::ExprKind::Binary(left, op, right) = &first.kind
+            && let Some(make) = joiner(*op)
+        {
+            links.push((make, right));
+            first = left;
         }
+        let mut made = self.expr(first)?.kind;
+        for (make, right) in links.into_iter().rev() {
+            made = make(Box::new(Expr::new(made)), self.boxed(right)?);
+        }
+        Ok(made)
+    }
+
+    /// `left op right`, which [`Scope::binary`] has no chain of.
+    fn unchained(
+        self,
+        left: &sql::Expr,
+        op: sql::Operator,
+        right: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
         match op {
             sql::Operator::Arithmetic(BinaryOp::Div) => {
-                self.postgres(PostgresFunction::Quotient, left, right)
+                self.refuse_row(left)?;
+                self.refuse_row(right)?;
+                let (left, right) = self.numbers(left, right)?;
+                Ok(call(PostgresFunction::Quotient.name(), vec![left, right]))
             }
             sql::Operator::Arithmetic(op) => self.arithmetic(left, op, right),
             sql::Operator::Compare(op) => self.compared(left, op, right),
-            sql::Operator::Modulo => both().map(|(left, right)| ExprKind::Mod(left, right)),
-            sql::Operator::And => both().map(|(left, right)| ExprKind::And(left, right)),
-            sql::Operator::Or => both().map(|(left, right)| ExprKind::Or(left, right)),
+            sql::Operator::Modulo => {
+                self.refuse_row(left)?;
+                self.refuse_row(right)?;
+                let (left, right) = self.numbers(left, right)?;
+                Ok(ExprKind::Mod(Box::new(left), Box::new(right)))
+            }
+            sql::Operator::And => Ok(ExprKind::And(self.boxed(left)?, self.boxed(right)?)),
+            sql::Operator::Or => Ok(ExprKind::Or(self.boxed(left)?, self.boxed(right)?)),
             sql::Operator::Matches(case) => {
                 let function = match case {
                     sql::LetterCase::Sensitive => PostgresFunction::Matches,
@@ -631,6 +689,30 @@ impl<'a> Scope<'a> {
                 Ok(json(function, vec![self.expr(left)?, right]))
             }
         }
+    }
+
+    /// `sql`, which is one of some values, of the type that they have in `common`, as
+    /// [`literal::alike`] has it.
+    pub(super) fn of_common(
+        self,
+        sql: &sql::Expr,
+        common: Option<&ValueType>,
+    ) -> Result<Expr, SqlError> {
+        let value = self.expr(sql)?;
+        Ok(match common {
+            Some(common) => literal::alike(value, self.known(sql).beside().as_ref(), common),
+            None => value,
+        })
+    }
+
+    /// `left` and `right`, one of which is divided by the other: a quoted literal is a number
+    /// beside one.
+    fn numbers(self, left: &sql::Expr, right: &sql::Expr) -> Result<(Expr, Expr), SqlError> {
+        let one = |sql, other| {
+            let own = quoted(sql, BinaryOp::Div, &self.known(other));
+            self.of_common(sql, own.as_ref())
+        };
+        Ok((one(left, right)?, one(right, left)?))
     }
 
     /// `function` of `left` and `right`.
@@ -794,7 +876,14 @@ impl<'a> Scope<'a> {
         array: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
         use leaph_gql::ast::ListQuantifier;
-        let left = self.boxed(left)?;
+        let list = if is_quoted(array) {
+            let each = self.known(left).beside().unwrap_or_else(text);
+            self.of_common(array, Some(&super::function::array_of(each)))?
+        } else {
+            self.expr(array)?
+        };
+        let each = self.type_of(array).as_ref().and_then(entry);
+        let left = Box::new(self.of_common(left, each.as_ref())?);
         let right = Box::new(Expr::new(ExprKind::Variable(String::from(EACH))));
         Ok(ExprKind::ListPredicate {
             quantifier: match quantity {
@@ -802,7 +891,7 @@ impl<'a> Scope<'a> {
                 sql::Quantity::All => ListQuantifier::All,
             },
             variable: String::from(EACH),
-            list: self.boxed(array)?,
+            list: Box::new(list),
             predicate: Box::new(Expr::new(ExprKind::Compare { left, op, right })),
         })
     }
