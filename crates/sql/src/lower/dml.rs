@@ -32,8 +32,6 @@ use super::table::{EdgeRow, LabelRow, Table, Written};
 #[cfg(feature = "cypher")]
 use super::upsert;
 use super::{Nest, derived};
-#[cfg(feature = "cypher")]
-use crate::error::Construct;
 use crate::error::SqlError;
 use crate::syntax::ast as sql;
 

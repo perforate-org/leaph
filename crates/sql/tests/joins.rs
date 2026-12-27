@@ -127,10 +127,114 @@ fn a_right_join_is_a_left_join_of_the_other() {
     // What comes before stays before, and what comes after joins both.
     same(
         "SELECT o.age FROM person o, person p RIGHT JOIN city c ON p.name = c.name \
-         JOIN city d ON d.size = c.size AND d.name = p.name",
+         JOIN city d ON d.size = c.size AND d.name = coalesce(p.name, 'x')",
         "MATCH (o:person) MATCH (c:city) OPTIONAL MATCH (p:person) WHERE p.name = c.name \
-         MATCH (d:city) WHERE d.size = c.size AND d.name = p.name RETURN o.age AS age",
+         MATCH (d:city) WHERE d.size = c.size AND d.name = COALESCE(p.name, 'x') RETURN o.age AS age",
     );
+}
+
+/// The plan of `sql`, in words.
+fn told(sql: &str) -> String {
+    let Ok(Lowered::Gql { statement, .. }) = leaph_sql::lower(sql, &Places) else {
+        panic!("{sql}");
+    };
+    said(&planned(&statement, sql))
+}
+
+#[test]
+fn a_join_keeps_no_row_that_the_query_drops() {
+    let with = |joins: &str| format!("SELECT p.age, c.size FROM person p {joins}");
+    let on = "ON p.name = c.name";
+    for (left, dropping) in [
+        ("LEFT", "c.size > 1"),
+        ("LEFT", "size > 1"),
+        ("LEFT", "c.size IS NOT NULL"),
+        ("LEFT", "(p.age = 1 AND NOT c.size = 2) IS TRUE"),
+        ("LEFT", "(c.size = 1 OR c.name = 'x' AND p.age = 1)"),
+        ("LEFT", "c.size IN (1, 2)"),
+        #[cfg(feature = "cypher")]
+        ("LEFT", "c.size = ANY (ARRAY[1, 2])"),
+        #[cfg(feature = "cypher")]
+        ("LEFT", "c.name LIKE 'x%'"),
+        ("LEFT", "c.size NOT BETWEEN 1 AND 2"),
+        (
+            "LEFT",
+            "lower(c.name) || 'x' = 'yx' AND -c.size::bigint + 1 = 3",
+        ),
+        ("LEFT", "upper(c.name) = 'X'"),
+        ("LEFT", "c.size IN (SELECT q.age FROM person q)"),
+        ("LEFT", "(c.size > 1) IS FALSE"),
+        ("RIGHT", "p.age = 1"),
+        ("FULL", "p.age = c.size"),
+    ] {
+        let [outer, inner] =
+            [left, "INNER"].map(|kind| with(&format!("{kind} JOIN city c {on} WHERE {dropping}")));
+        assert_eq!(told(&outer), told(&inner), "{outer}");
+    }
+    for (joins, simpler) in [
+        (
+            "FULL JOIN city c ON p.name = c.name WHERE p.age = 1",
+            "LEFT JOIN city c ON p.name = c.name WHERE p.age = 1",
+        ),
+        (
+            "FULL JOIN city c ON p.name = c.name WHERE c.size = 1",
+            "RIGHT JOIN city c ON p.name = c.name WHERE c.size = 1",
+        ),
+        // What a join further out is on is asked of those within.
+        (
+            "LEFT JOIN city c ON p.name = c.name JOIN city d ON d.size = c.size",
+            "JOIN city c ON p.name = c.name JOIN city d ON d.size = c.size",
+        ),
+        (
+            "LEFT JOIN city c ON p.name = c.name LEFT JOIN city d ON d.size = c.size WHERE d.name = 'x'",
+            "JOIN city c ON p.name = c.name JOIN city d ON d.size = c.size WHERE d.name = 'x'",
+        ),
+        (
+            "LEFT JOIN (city c LEFT JOIN city d ON d.size = c.size) ON p.name = d.name",
+            "LEFT JOIN (city c JOIN city d ON d.size = c.size) ON p.name = d.name",
+        ),
+        (
+            "LEFT JOIN (city c LEFT JOIN city d ON d.size = c.size) ON p.name = c.name WHERE d.size = 1",
+            "JOIN (city c JOIN city d ON d.size = c.size) ON p.name = c.name WHERE d.size = 1",
+        ),
+    ] {
+        let [joins, simpler] = [joins, simpler].map(with);
+        assert_eq!(told(&joins), told(&simpler), "{joins}");
+    }
+}
+
+#[test]
+fn a_join_keeps_a_row_that_the_query_may() {
+    for keeping in [
+        "c.size IS NULL",
+        "c.size > 1 OR p.age = 1",
+        "NOT (c.size = 1 AND p.age = 1)",
+        "coalesce(c.size, 1) = 1",
+        "c.size IS DISTINCT FROM 1",
+        "(c.size > 1) IS NOT TRUE",
+        "p.age = 1",
+        "p.name = 'x'",
+        #[cfg(feature = "cypher")]
+        "NOT (c.size = ANY (ARRAY[1, 2]))",
+        #[cfg(feature = "cypher")]
+        "c.size > ALL (ARRAY[1, 2])",
+        "c.size NOT IN (SELECT q.age FROM person q)",
+    ] {
+        let with = |kind: &str| {
+            format!(
+                "SELECT p.age, c.size FROM person p {kind} JOIN city c ON p.name = c.name WHERE {keeping}"
+            )
+        };
+        assert_ne!(told(&with("LEFT")), told(&with("INNER")), "{keeping}");
+    }
+    // A row of the left is there without the right, whatever the join is on.
+    let with = |kind: &str| {
+        format!(
+            "SELECT p.age, c.size FROM person p {kind} JOIN city c ON p.name = c.name \
+             LEFT JOIN city d ON d.size = c.size"
+        )
+    };
+    assert_ne!(told(&with("LEFT")), told(&with("INNER")));
 }
 
 #[test]

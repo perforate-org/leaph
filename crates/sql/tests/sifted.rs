@@ -36,6 +36,8 @@ fn a_table_is_asked_what_a_query_of_it_is() {
          WHERE s.team = 'x'",
         "SELECT s.name, q.name AS boss FROM boss q \
          JOIN (SELECT p.name, p.team FROM person p) AS s ON q.team = s.team WHERE s.team = 'x'",
+        "SELECT s.name FROM boss q LEFT JOIN (SELECT p.name, p.team FROM person p) AS s \
+         ON q.team = s.team WHERE s.team = 'x'",
     ] {
         assert!(is_asked(query), "{query}");
     }
@@ -45,7 +47,7 @@ fn a_table_is_asked_what_a_query_of_it_is() {
         "SELECT s.n FROM (SELECT p.team, count(*) AS n FROM person p GROUP BY p.team) AS s \
          WHERE s.n > 2",
         "SELECT s.name FROM boss q LEFT JOIN (SELECT p.name, p.team FROM person p) AS s \
-         ON q.team = s.team WHERE s.team = 'x'",
+         ON q.team = s.team WHERE s.team IS NULL",
     ] {
         assert!(!is_asked(query), "{query}");
     }

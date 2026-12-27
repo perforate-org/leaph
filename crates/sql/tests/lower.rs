@@ -1146,11 +1146,11 @@ fn a_join_by_a_declared_id_binds_the_edges_end() {
     ] {
         same_plan_with_ids(sql, gql);
     }
-    // A LEFT JOIN may add no edge, and WHERE then drops the row.
+    // A LEFT JOIN may add no edge, and WHERE then drops the row: it adds one, then.
     same_plan_with_ids(
         "SELECT p.id FROM person p LEFT JOIN follows f ON p.id = f.src WHERE f.dst = f.dst",
-        "MATCH (p:person) OPTIONAL MATCH (p:person)-[f:follows]->(__dst_f) \
-         FILTER WHERE __dst_f.id = __dst_f.id RETURN p.id AS id",
+        "MATCH (p:person) MATCH (p:person)-[f:follows]->(__dst_f) \
+         WHERE __dst_f.id = __dst_f.id RETURN p.id AS id",
     );
     // A column that is no key may be null, so comparing it with itself is a condition still.
     same_plan_with_ids(
