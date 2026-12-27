@@ -2,7 +2,7 @@
 
 use leaph_gql::ast::ValueType;
 
-use super::{Column, ColumnDefault, Constraint, Nullability, OnExisting, OnMissing};
+use super::{Column, ColumnDefault, Constraint, Nullability, OnExisting, OnMissing, Steps};
 
 /// `ALTER TABLE table change, change, …`.
 #[derive(Clone, Debug, PartialEq)]
@@ -156,6 +156,25 @@ pub enum ColumnChange {
     Nullability(Nullability),
     /// `SET DEFAULT`, or `DROP DEFAULT` with `None`.
     Default(Option<ColumnDefault>),
+    /// `ADD GENERATED … AS IDENTITY`: rows that say nothing of it get the next number of a
+    /// sequence of its own from now on.
+    Identity(Giving, Steps),
+    /// `DROP IDENTITY`: they do no more.
+    NoIdentity(OnMissing),
+    /// `SET GENERATED …`: whether rows may say another, of one that is an identity.
+    Giving(Giving),
+    /// `RESTART`: the next number of its sequence is this, or the first again.
+    Restart(Option<i64>),
+}
+
+/// Whether a row may say what an identity column is to have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no other")]
+pub enum Giving {
+    /// It may: `BY DEFAULT`.
+    ByDefault,
+    /// It may not: `ALWAYS`.
+    Always,
 }
 
 /// `DROP TABLE table`.

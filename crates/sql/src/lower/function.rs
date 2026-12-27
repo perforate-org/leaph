@@ -8,6 +8,7 @@ use leaph_gql::ast::{
 use leaph_gql::json::{JsonFunction, JsonResult};
 use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction, PostgresResult};
 use leaph_gql::token::Span;
+use leaph_gql::type_check::ProcedureSignature;
 use leaph_gql::type_check::types::is_temporal_vt;
 use leaph_gql_planner::plan::TextMatch;
 
@@ -20,6 +21,7 @@ use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, Miswindow, SqlError};
 use crate::literal;
 use crate::locks::LockAct;
+use crate::numbering::Asked;
 use crate::session::Setting;
 use crate::syntax::ast as sql;
 
@@ -100,10 +102,15 @@ impl Scope<'_> {
             Called::Scalar(_) | Called::Several(_) | Called::Drawn(_) if !is_simple(function) => {
                 Err(refused())
             }
-            Called::Drawn(_) if !function.args.is_empty() => Err(refused()),
             Called::Drawn(drawn) => {
+                let given = ProcedureSignature::from(drawn).params.len();
+                let args = function.exprs().map(|arg| self.asked(arg));
+                let args = args.collect::<Result<Vec<_>, _>>()?;
                 let draws = self.subqueries(call).map_err(|_| refused())?;
-                Ok(draws.draw(drawn))
+                if args.len() != given || function.args.len() != given {
+                    return Err(refused());
+                }
+                Ok(draws.draw(drawn, args))
             }
             Called::Scalar(Scalar::Postgres(
                 place @ (PostgresFunction::ArrayUpper | PostgresFunction::ArrayLower),
@@ -687,6 +694,7 @@ pub(super) fn type_given(name: &str) -> Option<ValueType> {
             _ => None,
         },
         Called::Scalar(Scalar::Locked(act)) => Some(come(act)),
+        Called::Scalar(Scalar::Recalled) => Some(ColumnType::Int8.value_type()),
         Called::Scalar(Scalar::Fit) => given(PostgresResult::Float),
         Called::Scalar(Scalar::Json(function)) | Called::Several(Several::Json(function)) => {
             result(function)
@@ -785,6 +793,8 @@ enum Scalar {
     Said(fn() -> ExprKind),
     /// What came of something done with a lock.
     Locked(LockAct),
+    /// A number that a sequence gave to the connection.
+    Recalled,
     /// A function of one value.
     Unary(fn(Box<Expr>) -> ExprKind),
     /// `log(number)` to the base 10, or `log(base, number)`
@@ -907,6 +917,9 @@ impl Called {
         if let Some(act) = LockAct::named(name) {
             return Some(Self::Scalar(Scalar::Locked(act)));
         }
+        if matches!(Asked::named(name), Some(Asked::Current | Asked::Last)) {
+            return Some(Self::Scalar(Scalar::Recalled));
+        }
         if let Some(func) = PairFunc::named(name) {
             return Some(Self::Aggregate(AggregateFunc::OfPairs(func)));
         }
@@ -971,6 +984,7 @@ impl Scalar {
             | Self::NullIf
             | Self::Trimmed(_)
             | Self::Locked(_)
+            | Self::Recalled
             | Self::Unary(_)
             | Self::Log
             | Self::Binary(_) => {
@@ -991,6 +1005,10 @@ impl Scalar {
                     (Self::Locked(act), None, None) => Some(ExprKind::Cast {
                         expr: first,
                         target: come(act),
+                    }),
+                    (Self::Recalled, None, None) => Some(ExprKind::Cast {
+                        expr: first,
+                        target: ColumnType::Int8.value_type(),
                     }),
                     (Self::Unary(make), None, None) => Some(make(first)),
                     (Self::Log, None, None) => Some(ExprKind::Log10(first)),

@@ -172,14 +172,15 @@ impl<'a> Subqueries<'a> {
         calls
     }
 
-    /// A value for each row that `drawn` gives.
-    pub(super) fn draw(&self, drawn: Drawn) -> ExprKind {
+    /// A value for each row that `drawn` gives by `args`.
+    pub(super) fn draw(&self, drawn: Drawn, args: Vec<Expr>) -> ExprKind {
         let value = format!("__q{}", self.take());
+        let reads = args.iter().any(|arg| super::window::reads(arg, &|_| true));
         let draw = CallProcedureStatement {
             span: Span::DUMMY,
             optional: false,
             name: ObjectName::simple(drawn.name()),
-            args: Vec::new(),
+            args,
             yield_items: Some(vec![YieldItem {
                 span: Span::DUMMY,
                 name: Drawn::VALUE.to_owned(),
@@ -187,7 +188,9 @@ impl<'a> Subqueries<'a> {
             }]),
         };
         let draw = SimpleQueryStatement::CallProcedure(draw);
-        self.draws.borrow_mut().push(draw);
+        // What it reads may be of a call before.
+        let place = if reads { &self.calls } else { &self.draws };
+        place.borrow_mut().push(draw);
         ExprKind::Variable(value)
     }
 

@@ -109,6 +109,9 @@ pub enum SqlError {
     /// A `GRANT` or a `REVOKE`, given where a query or a change to data is read.
     #[error("this statement says who may do what: read it with leaph_sql::lower")]
     GrantStatement,
+    /// A sequence that is said to count as none can.
+    #[error("{0}")]
+    Sequence(Missteps),
     /// A declared column with the name of a column every table of its kind has.
     #[error("column {0} is part of every table of this kind and cannot be declared")]
     ImplicitColumn(String),
@@ -240,6 +243,56 @@ impl fmt::Display for Misrecursion {
             Self::Aggregate => "must not have an aggregate function in its recursive term",
             Self::Changes => "must not contain data-modifying statements",
         })
+    }
+}
+
+/// What is wrong with how a sequence is said to count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Missteps {
+    /// Each number is the one before.
+    Nowhere,
+    /// This end is no number of its type.
+    Type(i64),
+    /// The least is not less than the greatest.
+    Ends {
+        /// The least.
+        least: i64,
+        /// The greatest.
+        most: i64,
+    },
+    /// The first is not between these.
+    Start {
+        /// The first.
+        start: i64,
+        /// The least.
+        least: i64,
+        /// The greatest.
+        most: i64,
+    },
+}
+
+impl fmt::Display for Missteps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Nowhere => f.write_str("INCREMENT must not be zero"),
+            Self::Type(end) => write!(f, "{end} is out of range for the data type of the sequence"),
+            Self::Ends { least, most } => {
+                write!(f, "MINVALUE ({least}) must be less than MAXVALUE ({most})")
+            }
+            Self::Start { start, least, .. } if start < least => {
+                write!(
+                    f,
+                    "START value ({start}) cannot be less than MINVALUE ({least})"
+                )
+            }
+            Self::Start { start, most, .. } => {
+                write!(
+                    f,
+                    "START value ({start}) cannot be greater than MAXVALUE ({most})"
+                )
+            }
+        }
     }
 }
 

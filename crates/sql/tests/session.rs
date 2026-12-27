@@ -3,7 +3,7 @@
 use leaph_gql::ast::ValueType;
 use leaph_gql::type_check::{PropertySchema, Type};
 use leaph_sql::{
-    Access, Construct, Hold, LockAct, Parsed, Session, SetTo, SqlError, Term, Turn, split,
+    Access, Construct, Effect, Hold, LockAct, Parsed, Session, SetTo, SqlError, Term, Turn, split,
 };
 
 /// Declares nothing.
@@ -395,5 +395,48 @@ fn what_is_kept_open_is_closed() {
         ("UNLISTEN jobs", Session::Unlisten(Some("jobs".to_owned()))),
     ] {
         assert_eq!(read(sql), expected, "{sql}");
+    }
+}
+
+#[test]
+fn a_query_may_ask_for_the_numbers_that_sequences_gave_before() {
+    let parsed = Parsed::of(
+        "SELECT currval('s'), lastval() + 1, currval('public.t_id_seq'::regclass),
+                currval(pg_get_serial_sequence('t', 'id'))",
+    );
+    let parsed = parsed.unwrap();
+    let recalls = parsed.recalls().iter().zip(1..);
+    let recalls = recalls.map(|(recall, number)| {
+        assert_eq!(recall.parameter, format!("session.number.{number}"));
+        recall.names.iter().map(String::as_str).collect::<Vec<_>>()
+    });
+    let wanted: [&[&str]; 4] = [&["s"], &[], &["public.t_id_seq"], &["t", "id"]];
+    assert_eq!(recalls.collect::<Vec<_>>(), wanted);
+    assert_eq!(parsed.effect(), Effect::Reads);
+    let shape = parsed.shape(&Nothing).unwrap();
+    assert!(shape.parameters.is_empty(), "{:?}", shape.parameters);
+    for column in &shape.columns {
+        let is_long = matches!(column.value_type, Type::Scalar(ValueType::Int64 { .. }));
+        assert!(is_long, "{column:?}");
+    }
+    assert_eq!(shape.columns[0].name, "currval");
+}
+
+#[test]
+fn a_query_that_takes_a_number_writes() {
+    for (sql, effect) in [
+        ("SELECT nextval('s')", Effect::Writes),
+        ("SELECT setval('s', 5)", Effect::Writes),
+        (
+            "WITH n AS (SELECT nextval('s') AS a) SELECT a FROM n",
+            Effect::Writes,
+        ),
+        ("SELECT random()", Effect::Reads),
+        (
+            "CREATE TABLE t (a int DEFAULT nextval('s'))",
+            Effect::Defines,
+        ),
+    ] {
+        assert_eq!(Parsed::of(sql).unwrap().effect(), effect, "{sql}");
     }
 }

@@ -59,6 +59,12 @@ pub(crate) enum Statement {
     CreateIndex(CreateIndex),
     /// `DROP INDEX …`
     DropIndex(crate::schema::DropIndex),
+    /// `CREATE SEQUENCE …`
+    CreateSequence(CreateSequence),
+    /// `ALTER SEQUENCE …`
+    AlterSequence(AlterSequence),
+    /// `DROP SEQUENCE …`
+    DropSequence(crate::schema::DropSequence),
     /// `GRANT …` or `REVOKE …`
     Grant(Grant),
 }
@@ -173,6 +179,54 @@ pub(crate) enum DefaultDef {
     Value(Expr),
     /// A value the host makes.
     Generated(crate::schema::Generated),
+    /// The next number of a sequence of its own, which is said to count so.
+    Numbered(Numbered, crate::schema::Options),
+    /// The next number of the sequence of this name.
+    Next(String),
+}
+
+/// How a column is said to have a sequence of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Numbered {
+    /// By its type: `serial`.
+    Serial,
+    /// `GENERATED … AS IDENTITY`
+    Identity(crate::schema::Giving),
+}
+
+/// `CREATE SEQUENCE [IF NOT EXISTS] name …`.
+#[derive(Debug)]
+pub(crate) struct CreateSequence {
+    /// The name.
+    pub(crate) name: String,
+    /// What `IF NOT EXISTS` asks of an existing sequence.
+    pub(crate) existing: crate::schema::OnExisting,
+    /// The type of its numbers.
+    pub(crate) value_type: ValueType,
+    /// How it counts.
+    pub(crate) options: crate::schema::Options,
+    /// The table and the column that it belongs to.
+    pub(crate) owner: Option<(Name, Name)>,
+}
+
+/// `ALTER SEQUENCE [IF EXISTS] name …`.
+#[derive(Debug)]
+pub(crate) struct AlterSequence {
+    /// The name.
+    pub(crate) name: String,
+    /// What `IF EXISTS` asks of a missing sequence.
+    pub(crate) missing: crate::schema::OnMissing,
+    /// The changes.
+    pub(crate) actions: Vec<SequenceAction>,
+}
+
+/// One change that an `ALTER SEQUENCE` makes.
+#[derive(Debug)]
+pub(crate) enum SequenceAction {
+    /// `RESTART [WITH number]`
+    Restart(Option<i64>),
+    /// `OWNED BY {table.column | NONE}`
+    Owner(Option<(Name, Name)>),
 }
 
 /// `ALTER TABLE name action, …`.
@@ -212,6 +266,14 @@ pub(crate) enum ColumnAction {
     Nullability(crate::schema::Nullability),
     /// `SET DEFAULT …`, or `DROP DEFAULT` with `None`
     Default(Option<DefaultDef>),
+    /// `ADD GENERATED … AS IDENTITY …`
+    Identity(crate::schema::Giving, crate::schema::Options),
+    /// `DROP IDENTITY`
+    NoIdentity(crate::schema::OnMissing),
+    /// `SET GENERATED …`
+    Giving(crate::schema::Giving),
+    /// `RESTART …`
+    Restart(Option<i64>),
 }
 
 /// `DROP TABLE [IF EXISTS] name [CASCADE]`.

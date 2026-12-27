@@ -13,7 +13,7 @@ use leaph_gql::type_check::{GraphTypePropertySchema, NoSchema, PropertySchema};
 use leaph_sql::schema::{
     AlterTable, Column, ColumnChange, ColumnDefault, Constraint, CreateIndex, Dependents,
     Direction, Generated, Method, Mode, Nullability, OnDelete, OnExisting, OnMissing, Rule,
-    SchemaChange, Shape, Storage, Table, TableChange, Uniqueness,
+    SchemaChange, Shape, Steps, Storage, Table, TableChange, Uniqueness,
 };
 use leaph_sql::{Construct, Lowered, SqlError};
 
@@ -250,9 +250,10 @@ fn serial_and_uuid_defaults_are_generated_by_the_host() {
     );
     assert!(matches!(c.default(), Some(ColumnDefault::Value(_))));
     assert!(matches!(number.value_type(), ValueType::Int64 { .. }));
+    let steps = Steps::of(number.value_type());
     assert_eq!(
         number.default(),
-        Some(&ColumnDefault::Generated(Generated::Serial))
+        Some(&ColumnDefault::Generated(Generated::Serial(steps)))
     );
     assert_eq!(
         code.default(),
@@ -273,7 +274,19 @@ fn an_identity_column_is_generated_and_never_null() {
     let columns: Vec<_> = columns
         .map(|column| (column.default(), column.nullability()))
         .collect();
-    let wanted = [Generated::Serial, Generated::Identity, Generated::Always];
+    let [a, b, c] = table.columns() else {
+        panic!("three columns");
+    };
+    let steps = [a, b, c].map(|column| Steps::of(column.value_type()));
+    assert_eq!(
+        steps.map(|steps| steps.most()),
+        [i64::MAX, i32::MAX.into(), i16::MAX.into()]
+    );
+    let wanted = [
+        Generated::Serial(steps[0]),
+        Generated::Identity(steps[1]),
+        Generated::Always(steps[2]),
+    ];
     let wanted = wanted.map(ColumnDefault::Generated);
     let wanted = wanted
         .iter()
@@ -281,9 +294,8 @@ fn an_identity_column_is_generated_and_never_null() {
     assert_eq!(columns, wanted.collect::<Vec<_>>());
     for refused in [
         "a int GENERATED ALWAYS AS (b + 1) STORED",
-        "a int GENERATED ALWAYS AS IDENTITY (START WITH 5)",
-        "a int GENERATED ALWAYS AS IDENTITY (INCREMENT BY 2)",
-        "a int GENERATED ALWAYS AS IDENTITY (MINVALUE 0)",
+        "a int GENERATED ALWAYS AS IDENTITY (START WITH 5 START WITH 5)",
+        "a int GENERATED ALWAYS AS IDENTITY (OWNED BY t.a)",
         "a smallint GENERATED ALWAYS AS IDENTITY (MAXVALUE 2147483647)",
         "a int GENERATED ALWAYS AS IDENTITY (CYCLE)",
         "a int GENERATED ALWAYS AS IDENTITY (NO START)",
@@ -518,8 +530,7 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         "CREATE TABLE other.p (a int4)",
         "ALTER TABLE p RENAME TO q",
         "ALTER TABLE p ALTER COLUMN a SET STATISTICS 5",
-        "ALTER TABLE p ALTER COLUMN a DROP IDENTITY",
-        "ALTER TABLE p ALTER COLUMN a RESTART",
+        "ALTER TABLE p ALTER COLUMN a SET START WITH 5",
         "ALTER TABLE p ALTER COLUMN a TYPE serial",
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING a::int8",
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING b::int4",
@@ -740,8 +751,11 @@ fn a_table_takes_the_name_that_its_label_has_in_the_graph() {
         },
         SchemaChange::CreateIndex(create) => create.table().to_owned(),
         SchemaChange::DropTable(drop) => drop.table().to_owned(),
-        SchemaChange::DropIndex(drop) => panic!("{drop:?}"),
-        other => panic!("{other:?}"),
+        other @ (SchemaChange::DropIndex(_)
+        | SchemaChange::CreateSequence(_)
+        | SchemaChange::AlterSequence(_)
+        | SchemaChange::DropSequence(_)
+        | _) => panic!("{other:?}"),
     };
     assert_eq!(
         table("CREATE TABLE IF NOT EXISTS person (name text)"),
@@ -911,8 +925,12 @@ fn an_alter_table_says_what_changes_in_order() {
                     };
                     said.to_string()
                 }
-                ColumnChange::Type(other) => panic!("{other:?}"),
-                other => panic!("{other:?}"),
+                other @ (ColumnChange::Type(_)
+                | ColumnChange::Identity(..)
+                | ColumnChange::NoIdentity(_)
+                | ColumnChange::Giving(_)
+                | ColumnChange::Restart(_)
+                | _) => panic!("{other:?}"),
             };
             format!("{} {said}", alter.column())
         }

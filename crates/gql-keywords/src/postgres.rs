@@ -1125,6 +1125,11 @@ pub enum Drawn {
     TimelyUuid,
     /// `random()`: a number from 0 up to 1, without 1.
     Random,
+    /// `nextval(sequence)`: the next number of a sequence.
+    Next,
+    /// `setval(sequence, number, is_given)`: the number, after which the sequence goes on: with it
+    /// if it was not given yet.
+    Set,
 }
 
 impl Drawn {
@@ -1138,6 +1143,8 @@ impl Drawn {
             "gen_random_uuid" | "uuidv4" => Some(Self::RandomUuid),
             "uuidv7" => Some(Self::TimelyUuid),
             "random" => Some(Self::Random),
+            "nextval" => Some(Self::Next),
+            "setval" => Some(Self::Set),
             _ => None,
         }
     }
@@ -1149,6 +1156,17 @@ impl Drawn {
             Self::RandomUuid => "gen_random_uuid",
             Self::TimelyUuid => "uuidv7",
             Self::Random => "random",
+            Self::Next => "nextval",
+            Self::Set => "setval",
+        }
+    }
+
+    /// Whether it is of a sequence, which is another afterwards.
+    #[must_use]
+    pub const fn is_of_sequence(self) -> bool {
+        match self {
+            Self::Next | Self::Set => true,
+            Self::RandomUuid | Self::TimelyUuid | Self::Random => false,
         }
     }
 }
@@ -1534,7 +1552,13 @@ mod tests {
 
     #[test]
     fn what_is_drawn_goes_by_the_name_of_its_procedure() {
-        for drawn in [Drawn::RandomUuid, Drawn::TimelyUuid, Drawn::Random] {
+        for drawn in [
+            Drawn::RandomUuid,
+            Drawn::TimelyUuid,
+            Drawn::Random,
+            Drawn::Next,
+            Drawn::Set,
+        ] {
             assert_eq!(Drawn::named(drawn.name()), Some(drawn));
         }
         assert_eq!(Drawn::named("uuidv4"), Some(Drawn::RandomUuid));
