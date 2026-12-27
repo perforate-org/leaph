@@ -664,8 +664,8 @@ fn not_in_keeps_three_values() {
                 RETURN count(CASE WHEN __t0_c.name = p.city THEN 1 END) AS __q0, \
                        count(CASE WHEN (__t0_c.name = p.city) IS NULL THEN 1 END) \
                            AS __q0_unknown } \
-         FILTER NOT (CASE WHEN __q0 > 0 THEN TRUE WHEN __q0_unknown > 0 THEN NULL \
-                          ELSE FALSE END) \
+         FILTER NOT CASE WHEN __q0 > 0 THEN TRUE WHEN __q0_unknown > 0 THEN NULL \
+                         ELSE FALSE END \
          RETURN p.name AS name",
     );
 }

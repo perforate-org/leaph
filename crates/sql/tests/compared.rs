@@ -68,6 +68,25 @@ fn said(plan: &PhysicalPlan) -> String {
         }
         said = told;
     }
+    // `SQL`'s tree does without parentheses, which that of GQL keeps.
+    let kept = "Paren(Expr { span: , kind: ";
+    while let Some((before, rest)) = said.split_once(kept) {
+        let mut depth = 0_i32;
+        let end = rest.find(|letter| {
+            depth += match letter {
+                '(' | '{' | '[' => 1,
+                ')' | '}' | ']' => -1,
+                _ => 0,
+            };
+            depth < 0
+        });
+        let (inner, after) = rest.split_at(end.unwrap());
+        said = format!(
+            "{before}{}{}",
+            inner.trim_end(),
+            after.strip_prefix("})").unwrap()
+        );
+    }
     said
 }
 

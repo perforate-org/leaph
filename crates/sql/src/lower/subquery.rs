@@ -217,7 +217,7 @@ impl<'a> Subqueries<'a> {
                 else_clause: None,
             })))
         };
-        let whole = Box::new(Expr::new(ExprKind::Paren(Box::new(is_met.clone()))));
+        let whole = Box::new(is_met.clone());
         let items = vec![
             return_item(counted(is_met), hits.clone()),
             return_item(counted(Expr::new(ExprKind::IsNull(whole))), unknown.clone()),
@@ -232,9 +232,7 @@ impl<'a> Subqueries<'a> {
         };
         Ok(match negation {
             sql::Negation::Plain => truth,
-            sql::Negation::Negated => ExprKind::Not(Box::new(Expr::new(ExprKind::Paren(
-                Box::new(Expr::new(truth)),
-            )))),
+            sql::Negation::Negated => ExprKind::Not(Box::new(Expr::new(truth))),
         })
     }
 
