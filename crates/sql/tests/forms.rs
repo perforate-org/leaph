@@ -588,6 +588,7 @@ const CALLS: &[(&str, &str)] = &[
     ),
     ("greatest(age, '5')", "greatest(p.age, CAST('5' AS INT64))"),
     ("coalesce(age, '5')", "coalesce(p.age, CAST('5' AS INT64))"),
+    ("TEXT_SCORE(name, 'a b')", "text_score(p.name, 'a b')"),
     (
         "age('2026-01-02')",
         "timestamp_age(CAST(CURRENT_DATE AS DATE), CAST('2026-01-02 00:00:00' AS TIMESTAMP WITH TIME ZONE))",
@@ -853,6 +854,9 @@ fn aggregates_of_an_order_collect_their_values_in_it() {
         "percentile_disc(0.5, 1) WITHIN GROUP (ORDER BY age)",
         "sum(age) WITHIN GROUP (ORDER BY age)",
         "upper(name) WITHIN GROUP (ORDER BY age)",
+        "text_score(name)",
+        "text_score(name, 'a', 'b')",
+        "text_score(DISTINCT name, 'a')",
     ] {
         unsupported(&format!("SELECT {call} FROM person"), Construct::Function);
     }

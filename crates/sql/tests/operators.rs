@@ -409,6 +409,7 @@ fn a_type_is_named_as_postgresql_does() {
         ("date_part('year', current_date)", "double precision"),
         ("1::float8 / 2", "double precision"),
         ("sqrt(2)", "double precision"),
+        ("text_score('a'::text, 'a')", "double precision"),
         ("atan2(1, 2)", "double precision"),
         ("ceil(1::float8)", "double precision"),
         ("ceil(1.5)", "numeric"),
