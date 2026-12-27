@@ -1382,6 +1382,16 @@ fn the_system_has_tables() {
         "SELECT information_schema.tables.table_name FROM information_schema.tables",
         "MATCH (tables:`information_schema.tables`) RETURN tables.table_name AS table_name",
     );
+    // Each row says which table it is of, unless there is none.
+    same_system(
+        "SELECT c.tableoid FROM pg_class c",
+        "MATCH (c:`pg_catalog.pg_class`) RETURN regclassin('pg_catalog.pg_class') AS tableoid",
+    );
+    same_system(
+        "SELECT tableoid FROM pg_am WHERE getdatabaseencoding() = 'UTF8'",
+        "MATCH (pg_am:`pg_catalog.pg_am`) WHERE CAST('UTF8' AS STRING) = 'UTF8' \
+         RETURN regclassin('pg_catalog.pg_am') AS tableoid",
+    );
     // `*` has what is declared, and nothing that a table of the graph has besides.
     let sql = "SELECT * FROM pg_catalog.pg_namespace";
     let Ok(Lowered::Gql { columns, .. }) = leaph_sql::lower(sql, &People) else {
@@ -1504,8 +1514,8 @@ fn every_client_is_read() {
         }
         read += 1;
     }
-    assert_eq!(read, 102);
-    assert_eq!(leaph_sql::catalog::tables().len(), 87);
+    assert_eq!(read, 110);
+    assert_eq!(leaph_sql::catalog::tables().len(), 122);
 }
 
 #[test]

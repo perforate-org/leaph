@@ -21,7 +21,7 @@ use leaph_gql_planner::collect_expr_variables;
 use super::derived::Bound;
 use super::expr::{entry, is_moment, nullable};
 use super::returning::{self, Added, Rows};
-use super::shown::{Look, Shown, is_of_integers, nearest};
+use super::shown::{Look, Shown, is_of_integers, nearest, object};
 use super::system;
 use crate::catalog::{OWN_SCHEMA, SystemTable};
 use crate::error::{Construct, Location, SqlError};
@@ -322,6 +322,9 @@ enum Implicit {
     /// The `id` of an edge's destination vertex.
     Dst,
 }
+
+/// The column of every table of the system that says which one it is.
+const TABLE_OBJECT: &str = "tableoid";
 
 impl Implicit {
     /// The columns every edge table has.
@@ -1367,6 +1370,7 @@ impl Table {
     /// Whether this table is known to have a column named `column`.
     pub(crate) fn declares(&self, column: &sql::Name) -> bool {
         self.implicit_named(column).is_some()
+            || self.own_object(column).is_some()
             || match &self.source {
                 Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
                     let is_itself = self.itself().is_some() && column.names(&self.name);
@@ -1560,6 +1564,9 @@ impl Table {
                 implicit.name.to_owned(),
             ));
         }
+        if let Some(object) = self.own_object(column) {
+            return Ok((object, TABLE_OBJECT.to_owned()));
+        }
         let property = self.property(column)?;
         if let Source::Graph { columns, .. } | Source::Derived { columns, .. } = &self.source {
             let known = self.known(columns, column)?;
@@ -1571,6 +1578,13 @@ impl Table {
             property: property.clone(),
         });
         Ok((read, property))
+    }
+
+    /// What a row of a table of the system is a row of, if that is what `column` asks for.
+    fn own_object(&self, column: &sql::Name) -> Option<Expr> {
+        let table = self.system.filter(|_| column.names(TABLE_OBJECT))?;
+        let name = Expr::new(ExprKind::Literal(Value::Text(table.label().into())));
+        Some(self.where_found(object(name, sql::Registry::Class)))
     }
 
     /// Which column that every table of this kind has `column` is, if it is one.
