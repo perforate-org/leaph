@@ -185,10 +185,15 @@ impl Parser<'_> {
 
     /// `RETURNING item, …`, if it comes next.
     fn returning(&mut self) -> Result<Vec<SelectItem>, SqlError> {
-        if self.eat("returning") {
-            self.list(Self::select_item)
-        } else {
-            Ok(Vec::new())
+        if !self.eat("returning") {
+            return Ok(Vec::new());
+        }
+        let before = self.recalls.len();
+        let items = self.list(Self::select_item)?;
+        // The numbers of the rows that it returns are not among those that the host knows of.
+        match self.recalls.get(before) {
+            Some((at, _)) => Err(SqlError::unsupported(Construct::Function, *at)),
+            None => Ok(items),
         }
     }
 

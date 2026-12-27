@@ -250,7 +250,7 @@ impl Parser<'_> {
         let number = self.recalls.len().saturating_add(1);
         let parameter = format!("session.number.{number}");
         let kind = ExprKind::Parameter(parameter.clone());
-        self.recalls.push(Recall { parameter, names });
+        self.recalls.push((at, Recall { parameter, names }));
         Expr { kind, at }
     }
 

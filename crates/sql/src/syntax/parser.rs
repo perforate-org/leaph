@@ -207,8 +207,8 @@ pub(crate) struct Script {
     pub(crate) setters: Vec<Location>,
     /// What it does with locks, and where.
     pub(crate) locks: Vec<(Location, Lock)>,
-    /// What it asks of the numbers that sequences gave to the connection.
-    pub(crate) recalls: Vec<Recall>,
+    /// What it asks of the numbers that sequences gave to the connection, and where.
+    pub(crate) recalls: Vec<(Location, Recall)>,
     /// What the functions that it calls do.
     pub(crate) effect: Effect,
 }
@@ -258,8 +258,8 @@ struct Parser<'s> {
     setters: Vec<Location>,
     /// What is done with locks, and where.
     locks: Vec<(Location, Lock)>,
-    /// What is asked of the numbers that sequences gave to the connection.
-    recalls: Vec<Recall>,
+    /// What is asked of the numbers that sequences gave to the connection, and where.
+    recalls: Vec<(Location, Recall)>,
     /// What the functions do that are called: one that asks a sequence for a number writes.
     effect: Effect,
     /// The queries that `WITH` names, those of the innermost last.
