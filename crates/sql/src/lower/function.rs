@@ -3,7 +3,7 @@
 use leaph_gql::Value;
 use leaph_gql::ast::{
     AggregateFunc, BinaryOp, Expr, ExprKind, Keyword, ObjectName, OrderByClause, PairFunc,
-    SortItem, StringFoldKind, ValueType,
+    StringFoldKind, ValueType,
 };
 use leaph_gql::json::{JsonFunction, JsonResult};
 use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction, PostgresResult};
@@ -20,6 +20,9 @@ use crate::error::{Construct, Location, Miswindow, SqlError};
 use crate::literal;
 use crate::session::Setting;
 use crate::syntax::ast as sql;
+
+/// The functions that give the first or the last of some values.
+const EXTREMES: &[&str] = &["greatest", "least", "max", "min"];
 
 impl Scope<'_> {
     /// A function call: an aggregate, a scalar function, or one that gives several rows.
@@ -58,6 +61,13 @@ impl Scope<'_> {
             }
             None => return Err(refused()),
         };
+        if EXTREMES.contains(&function.name.as_str()) {
+            for argument in &function.args {
+                if let sql::Argument::Value(value) = argument {
+                    self.refuse_row(value)?;
+                }
+            }
+        }
         // An aggregate has its order in the one place or in the other.
         if matches!(called, Called::Ordered(_)) != (function.ordering == sql::Ordering::Group) {
             return Err(refused());
@@ -239,13 +249,19 @@ impl Scope<'_> {
         let makes_text = is_concat
             || matches!(
                 called,
-                Some(Called::Gathering(_) | Called::Scalar(Scalar::Json(_)))
+                Some(
+                    Called::Gathering(Gathering::Json | Gathering::JsonObject)
+                        | Called::Scalar(Scalar::Json(_))
+                )
             );
         let is_of_bits = matches!(of_bits(&function.name), Some(Bits::First | Bits::Text));
         let common = self.common(function);
         let values = function.args.iter().enumerate();
         let values = values.map(|(place, argument)| match argument {
             sql::Argument::Star => Err(SqlError::unsupported(Construct::Function, at)),
+            sql::Argument::Value(value) if is_concat && self.shown(value) == Shown::Row => {
+                self.expr(value)
+            }
             sql::Argument::Value(value) if is_concat && self.digits(value) > Some(0) => {
                 self.expr(value).map(|shown| self.written(value, shown))
             }
@@ -383,15 +399,7 @@ impl Scope<'_> {
     ) -> Result<ExprKind, SqlError> {
         let filter = function.filter.as_deref();
         let filter = filter.map(|filter| self.expr(filter)).transpose()?;
-        let order = function.order_by.iter().map(|key| {
-            Ok(SortItem {
-                span: Span::DUMMY,
-                expr: self.expr(&key.expr)?,
-                direction: key.direction,
-                null_order: key.nulls,
-            })
-        });
-        let items = order.collect::<Result<Vec<_>, SqlError>>()?;
+        let items = self.sorting(&function.order_by)?;
         // Nothing but what is collected is another by the order that it comes in.
         let is_ordered = func == AggregateFunc::Collect && !items.is_empty();
         let (first, second) = match folded {

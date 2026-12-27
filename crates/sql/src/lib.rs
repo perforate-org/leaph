@@ -70,7 +70,9 @@
 //! FIRST n ROWS ONLY` is `LIMIT n`, `TABLE t` is `SELECT * FROM t`, and `FOR UPDATE` and its like
 //! are read and lock nothing: a host must make transactions serializable. In `FROM` there may be `[LATERAL]` queries, `(VALUES …)` and functions such as
 //! `unnest(…) [WITH ORDINALITY]`, `generate_series(…)` of integers or of times and `jsonb_to_recordset(…) AS t (column type, …)`; a function that
-//! makes a document takes a whole row, `to_jsonb(t)`. `WITH` may name queries, one of
+//! makes a document takes a whole row, `to_jsonb(t)`. A row is also the text that `SELECT t` and
+//! `row(a, b)` show, is compared by its values, `t = u`, `t IS NULL` and `ORDER BY t`, and
+//! `(t).a` is one of them. `WITH` may name queries, one of
 //! `WITH RECURSIVE` may read
 //! itself once in the second of two that `UNION [ALL]` puts together, and before a whole statement
 //! an `INSERT`, `UPDATE` or `DELETE`, which is made once and whose `RETURNING` is read by the

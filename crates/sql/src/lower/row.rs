@@ -1,16 +1,18 @@
-//! Rows as documents: `to_jsonb(t)` of a table's row, and `jsonb_to_record` of a document.
+//! Rows as one value: the text that SQL shows of one, the document that `to_jsonb(t)` makes of it,
+//! and `jsonb_to_record` of a document.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{Expr, ExprKind, ValueType, WhenClause};
+use leaph_gql::ast::{Expr, ExprKind, SortItem, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
+use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 use leaph_gql::value::json::Json;
 
 use super::expr::Scope;
-use super::function::json;
+use super::function::{call, json};
 use super::shown::{Look, Shown};
 use super::table::{Column, Table};
-use crate::error::SqlError;
+use crate::error::{Construct, SqlError};
 use crate::syntax::ast as sql;
 
 impl<'a> Scope<'a> {
@@ -52,21 +54,175 @@ impl<'a> Scope<'a> {
             fields.push(Expr::new(ExprKind::Literal(Value::Text(name))));
             fields.push(match look.shown {
                 shown @ Shown::Object(_) => shown.of(read),
-                Shown::Plain | Shown::Own(_) => read,
+                Shown::Plain | Shown::Row | Shown::Own(_) => read,
             });
         }
         let whole = Expr::new(json(JsonFunction::BuildObject, fields));
-        Ok(match table.found() {
-            None => whole,
-            Some(found) => Expr::new(ExprKind::CaseSearched {
-                when_clauses: vec![WhenClause {
-                    span: Span::DUMMY,
-                    condition: Expr::new(ExprKind::IsNotNull(Box::new(found))),
-                    result: whole,
-                }],
-                else_clause: None,
-            }),
-        })
+        Ok(if_found(table.found(), whole))
+    }
+
+    /// The object of `entries`, which are the values of a row that has no names for them.
+    pub(super) fn document_of(self, entries: &[sql::Expr]) -> Result<Expr, SqlError> {
+        let mut fields = Vec::new();
+        for (place, entry) in (1_usize..).zip(entries) {
+            let name = Value::Text(format!("f{place}"));
+            fields.push(Expr::new(ExprKind::Literal(name)));
+            fields.push(self.named(entry)?);
+        }
+        Ok(Expr::new(json(JsonFunction::BuildObject, fields)))
+    }
+
+    /// The values of the row that `sql` is, if it is one: of those that it states, or of the
+    /// columns of a table.
+    pub(super) fn fields(self, sql: &sql::Expr) -> Result<Option<Fields<'_>>, SqlError> {
+        if let sql::ExprKind::Paren(inner) = &sql.kind {
+            return self.fields(inner);
+        }
+        if let sql::ExprKind::Tuple(entries) = &sql.kind {
+            // `ROW(t.*)` has each of the columns, and not the row as one value.
+            if entries
+                .iter()
+                .any(|one| matches!(one.kind, sql::ExprKind::Row(_)))
+            {
+                return Err(SqlError::unsupported(Construct::Expression, sql.at));
+            }
+            return Ok(Some(Fields::Stated(entries)));
+        }
+        let Some(table) = self.row_of(sql)? else {
+            return Ok(None);
+        };
+        let qualifier = if let sql::ExprKind::Row(qualifier) = &sql.kind {
+            qualifier.clone()
+        } else if let sql::ExprKind::Column { column, .. } = &sql.kind {
+            sql::Qualifier {
+                schema: None,
+                table: column.folded.clone(),
+            }
+        } else {
+            return Ok(None);
+        };
+        let columns = table.all_columns()?.into_iter().map(|column| {
+            let column = sql::Name {
+                folded: column.name.clone(),
+                written: column.name,
+            };
+            let table = Some(qualifier.clone());
+            sql::Expr {
+                kind: sql::ExprKind::Column { table, column },
+                at: sql.at,
+            }
+        });
+        Ok(Some(Fields::Read {
+            columns: columns.collect(),
+            found: table.found(),
+        }))
+    }
+
+    /// The text of the row that `sql` is, if it is one, or NULL where a join has found none.
+    pub(super) fn record(self, sql: &sql::Expr) -> Result<Option<Expr>, SqlError> {
+        let Some(fields) = self.fields(sql)? else {
+            return Ok(None);
+        };
+        let values = fields.all().iter().map(|field| {
+            let value = self.expr(field)?;
+            let shown = self.shown(field);
+            Ok::<_, SqlError>(if shown.is_changed() {
+                shown.of(value)
+            } else if self.digits(field) > Some(0) {
+                self.written(field, value)
+            } else {
+                value
+            })
+        });
+        let values = values.collect::<Result<_, _>>()?;
+        let whole = Expr::new(call(PostgresFunction::Record.name(), values));
+        Ok(Some(where_found([fields], whole)))
+    }
+
+    /// Whether `sql` is the row of a table.
+    pub(super) fn is_row(self, sql: &sql::Expr) -> bool {
+        self.row_of(sql).is_ok_and(|table| table.is_some())
+    }
+
+    /// Refuses `sql` where it is a row, whose place among others is not that of its text.
+    pub(super) fn refuse_row(self, sql: &sql::Expr) -> Result<(), SqlError> {
+        if self.shown(sql) == Shown::Row {
+            return Err(SqlError::unsupported(Construct::Expression, sql.at));
+        }
+        Ok(())
+    }
+
+    /// What `keys` put others in the order of. The first value of a row that is another decides.
+    pub(super) fn sorting(self, keys: &[sql::OrderKey]) -> Result<Vec<SortItem>, SqlError> {
+        let mut items = Vec::with_capacity(keys.len());
+        for key in keys {
+            let fields = self.fields(&key.expr)?;
+            let each = match &fields {
+                Some(fields) => fields.all(),
+                None => std::slice::from_ref(&key.expr),
+            };
+            for by in each {
+                self.refuse_row(by)?;
+                items.push(sort_item(self.expr(by)?, key));
+            }
+        }
+        Ok(items)
+    }
+}
+
+/// `expr`, as `key` puts it in an order.
+pub(super) const fn sort_item(expr: Expr, key: &sql::OrderKey) -> SortItem {
+    SortItem {
+        span: Span::DUMMY,
+        expr,
+        direction: key.direction,
+        null_order: key.nulls,
+    }
+}
+
+/// The values of a row.
+pub(super) enum Fields<'a> {
+    /// `(a, b, …)`
+    Stated(&'a [sql::Expr]),
+    /// Of a table.
+    Read {
+        /// The columns that it has.
+        columns: Vec<sql::Expr>,
+        /// What is NULL where a join has found no row, if one may find none.
+        found: Option<Expr>,
+    },
+}
+
+impl Fields<'_> {
+    /// Each of them.
+    pub(super) fn all(&self) -> &[sql::Expr] {
+        match self {
+            Self::Stated(all) => all,
+            Self::Read { columns, .. } => columns,
+        }
+    }
+}
+
+/// `whole`, which is of `rows`, or NULL where a join has not found one of them.
+pub(super) fn where_found<const N: usize>(rows: [Fields<'_>; N], whole: Expr) -> Expr {
+    rows.into_iter().fold(whole, |whole, row| match row {
+        Fields::Stated(_) => whole,
+        Fields::Read { found, .. } => if_found(found, whole),
+    })
+}
+
+/// `whole`, or NULL where what a join may not find, `found`, is.
+fn if_found(found: Option<Expr>, whole: Expr) -> Expr {
+    match found {
+        None => whole,
+        Some(found) => Expr::new(ExprKind::CaseSearched {
+            when_clauses: vec![WhenClause {
+                span: Span::DUMMY,
+                condition: Expr::new(ExprKind::IsNotNull(Box::new(found))),
+                result: whole,
+            }],
+            else_clause: None,
+        }),
     }
 }
 

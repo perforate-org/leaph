@@ -1,13 +1,14 @@
 //! What SQL shows by another value than the one it is: an object of the system tables by its name.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{BinaryOp, Expr, ExprKind, ValueType, WhenClause};
+use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
 
-use super::expr::Scope;
+use super::expr::{Scope, compare};
 use super::function::{call, texts};
+use super::row::Fields;
 use super::window::Ranked;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, SqlError};
@@ -20,6 +21,8 @@ use crate::syntax::ast::Registry;
 pub(crate) enum Shown {
     /// As it is.
     Plain,
+    /// As it is, the text of a row, whose place among others is not that of the text.
+    Row,
     /// The `oid` of an object of this kind, by its name.
     Object(Registry),
     /// As it is, a value of this type: one that only the system has, which the type of the value in
@@ -63,14 +66,14 @@ impl Shown {
     pub(crate) const fn own(self) -> Option<ColumnType> {
         match self {
             Self::Own(column) => Some(column),
-            Self::Plain | Self::Object(_) => None,
+            Self::Plain | Self::Row | Self::Object(_) => None,
         }
     }
 
     /// Whether SQL writes another text than of the value itself.
     pub(super) const fn is_changed(self) -> bool {
         match self {
-            Self::Plain | Self::Own(ColumnType::Name | ColumnType::Letter) => false,
+            Self::Plain | Self::Row | Self::Own(ColumnType::Name | ColumnType::Letter) => false,
             Self::Object(_) | Self::Own(_) => true,
         }
     }
@@ -78,7 +81,7 @@ impl Shown {
     /// What SQL shows of `value`, which it shows so.
     pub(crate) fn of(self, value: Expr) -> Expr {
         match self {
-            Self::Plain | Self::Own(ColumnType::Name | ColumnType::Letter) => value,
+            Self::Plain | Self::Row | Self::Own(ColumnType::Name | ColumnType::Letter) => value,
             Self::Object(registry) => Expr::new(call(outward(registry).name(), vec![value])),
             Self::Own(_) => {
                 let between = Expr::new(ExprKind::Literal(Value::Text(String::from(" "))));
@@ -157,9 +160,12 @@ impl Scope<'_> {
         match &sql.kind {
             sql::ExprKind::Paren(inner) => self.shown(inner),
             sql::ExprKind::Cast(_, sql::Type::Object(registry)) => Shown::Object(*registry),
-            sql::ExprKind::Column { table, column } => self
-                .owner(table.as_ref(), column)
-                .map_or(Shown::Plain, |owner| owner.shown(column)),
+            sql::ExprKind::Row(_) | sql::ExprKind::Tuple(_) => Shown::Row,
+            sql::ExprKind::Column { table, column } => match self.owner(table.as_ref(), column) {
+                Ok(owner) if owner.may_have(column) => owner.shown(column),
+                Ok(_) | Err(_) if self.is_row(sql) => Shown::Row,
+                Ok(_) | Err(_) => Shown::Plain,
+            },
             sql::ExprKind::Case {
                 whens, otherwise, ..
             } => {
@@ -198,16 +204,20 @@ impl Scope<'_> {
         if is_so { first } else { Shown::Plain }
     }
 
-    /// `sql`, or the name of the object that it is.
-    /// The row of a table is the object of its columns.
+    /// `sql` for a document to be made of: the name of the object that it is, or the object of the
+    /// columns of the row that it is.
     pub(super) fn named(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
         if let Some(table) = self.row_of(sql)? {
             return Self::document(table);
         }
+        if let Some(Fields::Stated(entries)) = self.fields(sql)? {
+            return self.document_of(entries);
+        }
+        self.refuse_row(sql)?;
         let value = self.expr(sql)?;
         Ok(match self.shown(sql) {
             shown @ Shown::Object(_) => shown.of(value),
-            Shown::Plain | Shown::Own(_) => value,
+            Shown::Plain | Shown::Row | Shown::Own(_) => value,
         })
     }
 
@@ -245,6 +255,11 @@ impl Scope<'_> {
                 };
                 if matches!(target, ValueType::String { .. }) && is_written(&value) {
                     return Ok(value.kind);
+                }
+                let is_number = |sql| self.width(sql).is_some();
+                if matches!(target, ValueType::Bool { .. }) && is_number(inner) {
+                    let none = Expr::new(ExprKind::Literal(Value::Int64(0)));
+                    return Ok(compare(value, CmpOp::Ne, none).kind);
                 }
                 let is_counted = matches!(target, ValueType::Int32 { .. });
                 let value = if is_counted && self.known(inner).is_truth() {

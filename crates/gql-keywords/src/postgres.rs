@@ -68,6 +68,10 @@ pub enum PostgresFunction {
     Concat,
     /// `concat_ws(between, value, …)`: the same with a text between each two.
     ConcatBetween,
+    /// The text of a row of these values: `(1,a,"b c")`.
+    Record,
+    /// `unistr(text)`: the text with the letters that `\\0061` and the like in it are.
+    Unescaped,
     /// `left(text, count)`: the first letters, or all but so many of the last.
     Left,
     /// `right(text, count)`: the last letters, or all but so many of the first.
@@ -444,6 +448,18 @@ const FUNCTIONS: &[(
         PostgresFunction::ConcatBetween,
         "text_concat_ws",
         2..=ANY,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Record,
+        "text_record",
+        0..=ANY,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Unescaped,
+        "text_unistr",
+        1..=1,
         PostgresResult::Text,
     ),
     (
@@ -1003,6 +1019,7 @@ const IN_SQL: &[(&str, PostgresFunction)] = &[
     ("sign", PostgresFunction::Sign),
     ("concat", PostgresFunction::Concat),
     ("concat_ws", PostgresFunction::ConcatBetween),
+    ("unistr", PostgresFunction::Unescaped),
     ("left", PostgresFunction::Left),
     ("right", PostgresFunction::Right),
     ("substr", PostgresFunction::Substring),

@@ -330,6 +330,129 @@ fn a_row_is_a_document() {
     assert!(matches!(error, SqlError::UnknownColumn { .. }), "{error:?}");
     let error = refused("SELECT to_jsonb(q.*) FROM person p");
     assert!(matches!(error, SqlError::NoTable { .. }), "{error:?}");
+    // One that is stated has no names for its values.
+    same(
+        "SELECT to_jsonb(row(1, (name, 2))) AS row FROM person p",
+        "MATCH (p:person) RETURN to_jsonb(jsonb_build_object('f1', 1, 'f2', \
+         jsonb_build_object('f1', p.name, 'f2', 2))) AS row",
+    );
+    // What only the text of is left makes none.
+    unsupported(
+        "SELECT to_jsonb(x.p) FROM (SELECT p FROM person p) x",
+        Construct::Expression,
+    );
+}
+
+#[test]
+fn a_row_is_shown_as_a_text() {
+    let whole = "text_record(p.name, p.age, p.tags)";
+    for (row, text) in [
+        ("p", whole),
+        ("(p)", whole),
+        ("p::text", &format!("CAST({whole} AS STRING)")),
+        ("concat(p, '!')", &format!("text_concat({whole}, '!')")),
+        ("row(age, 'a')", "text_record(p.age, 'a')"),
+        ("(age, (1, 2))", "text_record(p.age, text_record(1, 2))"),
+        ("row()", "text_record()"),
+        // How many digits it has goes by its type.
+        (
+            "row(age::numeric(6, 2))",
+            "text_record(text_written(CAST(p.age AS NUMERIC(6, 2)), 2))",
+        ),
+    ] {
+        same(
+            &format!("SELECT {row} AS row FROM person p"),
+            &format!("MATCH (p:person) RETURN {text} AS row"),
+        );
+    }
+    same(
+        "SELECT p AS row FROM person q LEFT JOIN person p ON p.age = q.age",
+        &format!(
+            "MATCH (q:person) OPTIONAL MATCH (p:person) WHERE p.age = q.age \
+             RETURN CASE WHEN p IS NOT NULL THEN {whole} END AS row"
+        ),
+    );
+    let names = |sql| match leaph_sql::lower(sql, &People) {
+        Ok(Lowered::Gql { columns, .. }) => columns,
+        other => panic!("{sql}: {other:?}"),
+    };
+    assert_eq!(
+        names("SELECT p, (p).name, (p).*, row(1) FROM person p"),
+        ["p", "name", "name", "age", "tags", "row"]
+    );
+    for refused in [
+        "p < p",
+        "x.t < 'a'",
+        "p + 1",
+        "p % 2",
+        "p = (1, 2)",
+        "max(p)",
+        "greatest(p, p)",
+        "p BETWEEN p AND p",
+        "row(p.*, 1)",
+        "(p, 1) < (p, 2)",
+    ] {
+        unsupported(
+            &format!("SELECT {refused} FROM person p, (SELECT q AS t FROM person q) x"),
+            Construct::Expression,
+        );
+    }
+}
+
+#[test]
+fn a_row_is_asked_of_by_its_values() {
+    for (row, values) in [
+        ("(p).age", "p.age"),
+        ("((p)).age + 1", "p.age + 1"),
+        (
+            "p IS NULL",
+            ("p.name IS NULL AND p.age IS NULL AND p.tags IS NULL"),
+        ),
+        (
+            "p.* IS NOT NULL",
+            ("p.name IS NOT NULL AND p.age IS NOT NULL AND p.tags IS NOT NULL"),
+        ),
+        ("(p.age, 1) IS NULL", ("p.age IS NULL AND 1 IS NULL")),
+    ] {
+        same(
+            &format!("SELECT {row} AS it FROM person p"),
+            &format!("MATCH (p:person) RETURN {values} AS it"),
+        );
+    }
+    for sql in [
+        "SELECT (name + 1).a FROM person",
+        "SELECT (p). FROM person p",
+    ] {
+        assert!(matches!(refused(sql), SqlError::Syntax { .. }), "{sql}");
+    }
+}
+
+#[test]
+fn rows_are_in_the_order_of_their_values() {
+    same(
+        "SELECT p.age AS age FROM person p ORDER BY p DESC",
+        "MATCH (p:person) RETURN p.age AS age ORDER BY p.name DESC, age DESC, p.tags DESC",
+    );
+    same(
+        "SELECT p.age AS age FROM person p ORDER BY (age, 1)",
+        "MATCH (p:person) RETURN p.age AS age ORDER BY age, 1",
+    );
+    for sql in [
+        "SELECT p FROM person p ORDER BY 1",
+        "SELECT q AS p FROM person p, person q ORDER BY p",
+        "SELECT x.p FROM (SELECT p FROM person p) x ORDER BY x.p",
+        "SELECT array_agg(x.p ORDER BY x.p) FROM (SELECT p FROM person p) x",
+    ] {
+        unsupported(sql, Construct::Expression);
+    }
+}
+
+#[test]
+fn a_column_may_be_called_as_a_table_is() {
+    same(
+        "SELECT p.name AS p FROM person p ORDER BY p.age",
+        "MATCH (p:person) RETURN p.name AS __c0 ORDER BY p.age",
+    );
 }
 
 /// Calls of functions, and what they are in GQL.

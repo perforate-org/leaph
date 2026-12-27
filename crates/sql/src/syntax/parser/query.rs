@@ -14,7 +14,7 @@ use super::super::ast::{
     JoinKind, Limit, Name, Operator, OrderKey, Ordinality, Qualifier, Query, Reach, Recursive,
     SelectItem, Spelling, TableRef, TableSource, Ties, Type,
 };
-use super::{Kind, Parser, SYSTEM, Symbol};
+use super::{Kind, Parser, SYSTEM, Symbol, row_in_parentheses};
 use crate::error::{Construct, Location, Misrecursion, SqlError};
 
 /// The keyword that opens a graph table.
@@ -709,6 +709,12 @@ impl Parser<'_> {
             return Ok(SelectItem::TableStar(qualifier));
         }
         let expr = self.expr()?;
+        if let Some(row) = row_in_parentheses(&expr)
+            && self.eat_symbol(Symbol::Dot)
+        {
+            self.expect_symbol(Symbol::Star, "*")?;
+            return Ok(SelectItem::TableStar(row));
+        }
         let alias = if self.eat("as") {
             Some(self.label()?)
         } else {
@@ -723,6 +729,15 @@ impl Parser<'_> {
         let is_star = |ahead| matches!(self.kind(ahead), Kind::Symbol(Symbol::Star));
         let is_in_schema = is_dot(1) && is_dot(3) && is_star(4);
         if !self.at_name() || !(is_in_schema || (is_dot(1) && is_star(2))) {
+            return Ok(None);
+        }
+        // `t.* IS NULL` and `t.* = u.*` are of the row as one value.
+        let is_compared = if let Kind::Symbol(symbol) = self.kind(3) {
+            !matches!(symbol, Symbol::Comma | Symbol::Close | Symbol::Semicolon)
+        } else {
+            self.is_word(3, "is")
+        };
+        if !is_in_schema && is_compared {
             return Ok(None);
         }
         let mut names = Vec::new();

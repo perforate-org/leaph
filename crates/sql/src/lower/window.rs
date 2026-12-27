@@ -10,8 +10,8 @@ mod carried;
 use std::cell::RefCell;
 
 use leaph_gql::ast::{
-    Expr, ExprKind, FrameBound, FrameUnit, OrderByClause, SimpleQueryStatement, SortItem,
-    ValueType, WindowFrame, WindowFunction, WindowItem, WindowStatement,
+    Expr, ExprKind, FrameBound, FrameUnit, OrderByClause, SimpleQueryStatement, ValueType,
+    WindowFrame, WindowFunction, WindowItem, WindowStatement,
 };
 use leaph_gql::token::Span;
 use leaph_gql_planner::for_each_immediate_child_expr;
@@ -291,21 +291,13 @@ impl Scope<'_> {
             .filter(|frame| frame.unit == FrameUnit::Range && has_offset(frame))
             .and(written.order_by.first())
             .and_then(|key| self.type_of(&key.expr));
-        let keys = written.order_by.iter().map(|key| {
-            let expr = self.expr(&key.expr)?;
-            Ok(SortItem {
-                span: Span::DUMMY,
-                // So much before a date is a timestamp.
-                expr: if by_distance == Some(ValueType::Date) {
-                    midnight(expr)
-                } else {
-                    expr
-                },
-                direction: key.direction,
-                null_order: key.nulls,
-            })
-        });
-        let items = keys.collect::<Result<Vec<_>, SqlError>>()?;
+        let mut items = self.sorting(written.order_by)?;
+        if by_distance == Some(ValueType::Date) {
+            // So much before a date is a timestamp.
+            for item in &mut items {
+                item.expr = midnight(item.expr.clone());
+            }
+        }
         let distance = match by_distance {
             Some(key) if leaph_gql::type_check::types::is_temporal_vt(&key) => ValueType::Duration,
             Some(key) => key,

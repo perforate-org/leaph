@@ -925,7 +925,8 @@ impl Parser<'_> {
         Ok(operated(at, name, vec![inner]))
     }
 
-    /// `primary` and what comes right after it: `::type`, `[place]`, `[first:last]`, `COLLATE …`.
+    /// `primary` and what comes right after it: `::type`, `[place]`, `[first:last]`, `COLLATE …`,
+    /// and `.column` after the name of a row in parentheses.
     fn postfixed(&mut self, mut primary: Expr) -> Result<Expr, SqlError> {
         let at = primary.at;
         loop {
@@ -934,6 +935,17 @@ impl Parser<'_> {
                 cast(primary, target)
             } else if self.eat_symbol(Symbol::OpenArray) {
                 self.at_place(primary)?
+            } else if let Some(table) = row_in_parentheses(&primary)
+                && self.is_symbol(Symbol::Dot)
+            {
+                if matches!(self.kind(1), Kind::Symbol(Symbol::Star)) {
+                    // It is several values, which only a list of them has a place for.
+                    return Ok(primary);
+                }
+                self.bump();
+                let column = self.catalog_name()?;
+                let table = Some(table);
+                ExprKind::Column { table, column }
             } else if self.eat("collate") {
                 self.collation()?;
                 continue;
@@ -1097,7 +1109,11 @@ impl Parser<'_> {
         } else if matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
             self.bump();
             self.bump();
-            let entries = self.list(Self::expr)?;
+            let entries = if self.is_symbol(Symbol::Close) {
+                Vec::new()
+            } else {
+                self.list(Self::expr)?
+            };
             return self.tuple(entries);
         }
         Err(self.unsupported(Construct::Expression))
@@ -1679,6 +1695,25 @@ const TYPED: &[&str] = &[
 ];
 
 /// `inner` as a `target`. PostgreSQL has words of its own for some types, which GQL does not read:
+/// The name of the row that `expr` may be, if it is a name in parentheses.
+fn row_in_parentheses(expr: &Expr) -> Option<Qualifier> {
+    let ExprKind::Paren(inner) = &expr.kind else {
+        return None;
+    };
+    if let ExprKind::Column {
+        table: None,
+        column,
+    } = &inner.kind
+    {
+        let table = column.folded.clone();
+        return Some(Qualifier {
+            schema: None,
+            table,
+        });
+    }
+    row_in_parentheses(inner)
+}
+
 /// a literal is taken for what it says at once.
 fn cast(inner: Expr, target: Type) -> ExprKind {
     if let ExprKind::Literal(literal) = &inner.kind
