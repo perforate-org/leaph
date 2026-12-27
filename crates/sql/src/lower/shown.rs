@@ -518,7 +518,7 @@ pub(super) fn is_written(value: &Expr) -> bool {
 }
 
 /// The `oid` of the object of the kind of `registry` that `name` names.
-fn object(name: Expr, registry: Registry) -> Expr {
+pub(super) fn object(name: Expr, registry: Registry) -> Expr {
     let function = match registry {
         Registry::Class => CatalogFunction::ClassNamed,
         Registry::Type => CatalogFunction::TypeNamed,

@@ -1241,6 +1241,8 @@ pub enum CatalogFunction {
     ViewDefinition,
     /// `pg_get_triggerdef(trigger [, pretty])`
     TriggerDefinition,
+    /// `pg_get_ruledef(rule [, pretty])`
+    RuleDefinition,
     /// `pg_get_statisticsobjdef_columns(statistics)`
     StatisticsColumns,
     /// `pg_get_serial_sequence(table, column)`
@@ -1259,6 +1261,10 @@ pub enum CatalogFunction {
     HasPrivilege,
     /// `pg_encoding_to_char(encoding)`
     EncodingName,
+    /// `pg_char_to_encoding(name)`, which is -1 for a name of none.
+    EncodingNumber,
+    /// `pg_tablespace_location(tablespace)`
+    TablespaceLocation,
     /// `pg_table_size(table)` and its like.
     Size,
     /// `pg_size_pretty(bytes)`
@@ -1296,6 +1302,7 @@ const CATALOG: &[(CatalogFunction, &[&str])] = &[
     (CatalogFunction::IndexDefinition, &["pg_get_indexdef"]),
     (CatalogFunction::ViewDefinition, &["pg_get_viewdef"]),
     (CatalogFunction::TriggerDefinition, &["pg_get_triggerdef"]),
+    (CatalogFunction::RuleDefinition, &["pg_get_ruledef"]),
     (
         CatalogFunction::StatisticsColumns,
         &["pg_get_statisticsobjdef_columns"],
@@ -1323,6 +1330,13 @@ const CATALOG: &[(CatalogFunction, &[&str])] = &[
             "pg_collation_is_visible",
             "pg_operator_is_visible",
             "pg_opclass_is_visible",
+            "pg_opfamily_is_visible",
+            "pg_conversion_is_visible",
+            "pg_statistics_obj_is_visible",
+            "pg_ts_config_is_visible",
+            "pg_ts_dict_is_visible",
+            "pg_ts_parser_is_visible",
+            "pg_ts_template_is_visible",
         ],
     ),
     (
@@ -1338,6 +1352,11 @@ const CATALOG: &[(CatalogFunction, &[&str])] = &[
         ],
     ),
     (CatalogFunction::EncodingName, &["pg_encoding_to_char"]),
+    (CatalogFunction::EncodingNumber, &["pg_char_to_encoding"]),
+    (
+        CatalogFunction::TablespaceLocation,
+        &["pg_tablespace_location"],
+    ),
     (
         CatalogFunction::Size,
         &[
@@ -1508,6 +1527,7 @@ impl CatalogFunction {
             | Self::FunctionNamed => PostgresResult::Object,
             Self::PartitionAncestors => PostgresResult::Objects,
             Self::IsVisible | Self::HasPrivilege | Self::IsPublishable => PostgresResult::Truth,
+            Self::EncodingNumber => PostgresResult::Count,
             Self::Size => PostgresResult::Integer,
             Self::ClassName
             | Self::TypeName
@@ -1520,6 +1540,7 @@ impl CatalogFunction {
             | Self::IndexDefinition
             | Self::ViewDefinition
             | Self::TriggerDefinition
+            | Self::RuleDefinition
             | Self::StatisticsColumns
             | Self::SerialSequence
             | Self::FunctionResult
@@ -1527,6 +1548,7 @@ impl CatalogFunction {
             | Self::ObjectDescription
             | Self::ColumnDescription
             | Self::EncodingName
+            | Self::TablespaceLocation
             | Self::PrettySize
             | Self::Setting
             | Self::SetSetting => PostgresResult::Text,

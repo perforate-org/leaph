@@ -862,6 +862,10 @@ impl Called {
                 Self::Scalar(Scalar::Said(|| setting(Setting::Database)))
             }
             "current_schema" => Self::Scalar(Scalar::Said(|| setting(Setting::Schema))),
+            // Every text is in it.
+            "getdatabaseencoding" => Self::Scalar(Scalar::Said(|| {
+                said(ExprKind::Literal(Value::Text("UTF8".into())), text())
+            })),
             "current_user" | "current_role" | "session_user" | "user" => {
                 Self::Scalar(Scalar::Said(|| ExprKind::SessionUser))
             }

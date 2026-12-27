@@ -90,6 +90,8 @@ pub enum ColumnType {
     Float4,
     /// `real[]`
     Float4s,
+    /// `double precision`
+    Float8,
     /// `timestamptz`
     Instant,
     /// `interval`
@@ -135,6 +137,9 @@ impl ColumnType {
                 keyword: Keyword::new("FLOAT32"),
             },
             Self::Float4s => list(Self::Float4),
+            Self::Float8 => ValueType::Float64 {
+                keyword: Keyword::new("FLOAT64"),
+            },
             Self::Instant => ValueType::ZonedDateTime {
                 keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
             },
