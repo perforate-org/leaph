@@ -12,7 +12,7 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_sql::schema::{
     Commented, Dependents, LabelPlace, OnExisting, OnMissing, SchemaChange, TypeChange,
 };
-use leaph_sql::{Effect, Lowered, Parsed, SqlError, Verb, View, Views};
+use leaph_sql::{Construct, Effect, Lowered, Parsed, SqlError, Verb, View, Views};
 
 /// `mood`, whose labels are not in the order of their letters.
 fn mood() -> Enumeration {
@@ -404,5 +404,42 @@ fn a_type_is_dropped_and_spoken_of() {
     ] {
         assert_eq!(parsed(sql).verb(), verb);
         assert_eq!(verb.to_string(), tag);
+    }
+}
+
+#[test]
+fn a_column_comes_to_labels_by_way_of_text() {
+    let alter = |rest: &str| format!("ALTER TABLE person ALTER COLUMN m TYPE {rest}");
+    for rest in [
+        "mood USING m::mood",
+        "mood USING (\"m\"::text::\"mood\")",
+        "public.mood USING m::text::public.mood",
+        "mood[] USING (m::text::mood[])",
+    ] {
+        let SchemaChange::AlterTable(alter) = change(&alter(rest)) else {
+            panic!("{rest}");
+        };
+        assert_eq!(alter.changes().len(), 1, "{rest}");
+    }
+    for rest in [
+        "mood USING m::int4::mood",
+        "mood USING id::text::mood",
+        "mood USING m::text::text",
+        "mood USING m::text::text::mood",
+        "mood USING m::varchar(2)::mood",
+        "mood[] USING m::text::mood",
+        "int4 USING m::text::int4",
+    ] {
+        let refused = refused(&alter(rest));
+        assert!(
+            matches!(
+                refused,
+                SqlError::Unsupported {
+                    construct: Construct::Clause,
+                    ..
+                }
+            ),
+            "{rest}: {refused:?}"
+        );
     }
 }

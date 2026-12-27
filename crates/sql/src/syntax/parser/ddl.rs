@@ -733,17 +733,30 @@ impl Parser<'_> {
         Ok(ColumnAction::Type(value_type))
     }
 
-    /// The value after `USING`, which is `column` cast to `value_type`, as it would be anyway.
+    /// The value after `USING`, which is `column` cast to `value_type`, as it would be anyway. To
+    /// labels it may be cast by way of text, as from those of another type it has to be.
     fn cast_alone(&mut self, column: &Name, value_type: &ValueType) -> Result<(), SqlError> {
         let refused = self.unsupported(Construct::Clause);
         let value = self.expr()?;
-        let ExprKind::Cast(value, cast) = &value.kind else {
+        let ExprKind::Cast(value, cast) = &value.bare().kind else {
             return Err(refused);
+        };
+        let read = if is_labels(value_type)
+            && let ExprKind::Cast(
+                read,
+                Type::Value(ValueType::String {
+                    max_length: None, ..
+                }),
+            ) = &value.bare().kind
+        {
+            read
+        } else {
+            value
         };
         let ExprKind::Column {
             table: None,
             column: read,
-        } = &value.kind
+        } = &read.bare().kind
         else {
             return Err(refused);
         };
@@ -872,4 +885,14 @@ impl Parser<'_> {
         }
         Ok((name, direction, nulls))
     }
+}
+
+/// Whether `value_type` is an enumerated type, or an array of one.
+fn is_labels(value_type: &ValueType) -> bool {
+    let one = if let ValueType::List { element_type, .. } = value_type {
+        element_type
+    } else {
+        value_type
+    };
+    matches!(one, ValueType::Enumerated(_))
 }
