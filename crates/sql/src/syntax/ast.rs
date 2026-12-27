@@ -646,6 +646,15 @@ impl Expr {
         })
     }
 
+    /// It, without the parentheses around it.
+    pub(crate) fn bare(&self) -> &Self {
+        let mut bare = self;
+        while let ExprKind::Paren(inner) = &bare.kind {
+            bare = inner;
+        }
+        bare
+    }
+
     /// The expressions directly inside this one, outside subqueries.
     fn children(&self) -> Vec<&Self> {
         match &self.kind {
