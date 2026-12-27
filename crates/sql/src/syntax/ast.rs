@@ -41,6 +41,8 @@ pub(crate) enum Statement {
     CreateIndex(CreateIndex),
     /// `DROP INDEX …`
     DropIndex(crate::schema::DropIndex),
+    /// `GRANT …` or `REVOKE …`
+    Grant(Grant),
 }
 
 /// `CREATE [EDGE] TABLE [IF NOT EXISTS] name ( … ) [ON DELETE …] [STRICT]`.
@@ -996,4 +998,41 @@ pub(crate) enum InsertRows {
     Values(Vec<Vec<Option<Expr>>>),
     /// Those of a query.
     Query(Box<Query>),
+}
+
+/// `GRANT …` or `REVOKE …`.
+#[derive(Debug)]
+pub(crate) struct Grant {
+    /// Which of the two.
+    pub(crate) action: crate::granting::Action,
+    /// The privileges.
+    pub(crate) privileges: Vec<PrivilegeDef>,
+    /// What they are on.
+    pub(crate) on: GrantOn,
+    /// Whom they are for.
+    pub(crate) whom: Vec<crate::granting::Grantee>,
+}
+
+/// One privilege that a `GRANT` names, with the columns that it names: none for all of them.
+#[derive(Debug)]
+pub(crate) enum PrivilegeDef {
+    /// `ALL [PRIVILEGES]`: each of the others.
+    All(Vec<Name>),
+    /// `SELECT`
+    Select(Vec<Name>),
+    /// `INSERT`
+    Insert(Vec<Name>),
+    /// `UPDATE`
+    Update(Vec<Name>),
+    /// `DELETE`, which is of a whole row.
+    Delete,
+}
+
+/// What a `GRANT` is on.
+#[derive(Debug)]
+pub(crate) enum GrantOn {
+    /// `[TABLE] name, … [WHERE condition]`
+    Tables(Vec<TableRef>, Option<Expr>),
+    /// `ALL TABLES IN SCHEMA public`
+    All,
 }

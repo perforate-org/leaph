@@ -86,7 +86,9 @@
 //! columns a row, `(a, b) = (SELECT …)`; its values, those of `VALUES` and the `WHERE` of a change
 //! may ask subqueries.
 //! `CREATE TABLE`, `CREATE EDGE TABLE`, `ALTER TABLE … ADD | DROP COLUMN` and `DROP TABLE` lower
-//! to a [`schema::SchemaChange`] for the host to apply (see [`lower`]).
+//! to a [`schema::SchemaChange`] for the host to apply (see [`lower`]), and `GRANT` and `REVOKE`
+//! of `SELECT`, `INSERT`, `UPDATE` and `DELETE` on tables, or on those of their rows that a
+//! `WHERE` tells, to a [`granting::Granting`].
 //! Everything else is refused with
 //! [`SqlError::Unsupported`] rather than planned with a meaning SQL does not give it.
 //!
@@ -106,6 +108,7 @@
 
 pub mod catalog;
 mod error;
+pub mod granting;
 mod literal;
 mod lower;
 pub mod schema;
@@ -145,6 +148,8 @@ pub enum Lowered {
     },
     /// Changes the schema.
     Schema(schema::SchemaChange),
+    /// Says who may do what.
+    Granting(granting::Granting),
 }
 
 /// Whose tables a statement reads. None reads both.
@@ -206,6 +211,8 @@ pub enum Effect {
     Writes,
     /// It changes the schema.
     Defines,
+    /// It says who may do what.
+    Grants,
 }
 
 /// What a statement says to do, as PostgreSQL names it once it is done.
@@ -230,6 +237,10 @@ pub enum Verb {
     CreateIndex,
     /// `DROP INDEX`
     DropIndex,
+    /// `GRANT`
+    Grant,
+    /// `REVOKE`
+    Revoke,
 }
 
 impl fmt::Display for Verb {
@@ -244,6 +255,8 @@ impl fmt::Display for Verb {
             Self::DropTable => "DROP TABLE",
             Self::CreateIndex => "CREATE INDEX",
             Self::DropIndex => "DROP INDEX",
+            Self::Grant => "GRANT",
+            Self::Revoke => "REVOKE",
         })
     }
 }
@@ -298,6 +311,10 @@ impl Parsed {
             syntax::ast::Statement::DropTable(_) => Verb::DropTable,
             syntax::ast::Statement::CreateIndex(_) => Verb::CreateIndex,
             syntax::ast::Statement::DropIndex(_) => Verb::DropIndex,
+            syntax::ast::Statement::Grant(grant) => match grant.action {
+                granting::Action::Grant => Verb::Grant,
+                granting::Action::Revoke => Verb::Revoke,
+            },
         }
     }
 
@@ -319,6 +336,7 @@ impl Parsed {
             | Verb::DropTable
             | Verb::CreateIndex
             | Verb::DropIndex => Effect::Defines,
+            Verb::Grant | Verb::Revoke => Effect::Grants,
         }
     }
 
@@ -332,7 +350,8 @@ impl Parsed {
             | syntax::ast::Statement::AlterTable(_)
             | syntax::ast::Statement::DropTable(_)
             | syntax::ast::Statement::CreateIndex(_)
-            | syntax::ast::Statement::DropIndex(_) => false,
+            | syntax::ast::Statement::DropIndex(_)
+            | syntax::ast::Statement::Grant(_) => false,
         }
     }
 
@@ -342,8 +361,8 @@ impl Parsed {
     ///
     /// The lowering errors of [`SqlError`].
     pub fn lower(&self, schema: &dyn PropertySchema) -> Result<Lowered, SqlError> {
-        if let Some(change) = lower::schema_change(&self.whole.statement, schema)? {
-            return Ok(Lowered::Schema(change));
+        if let Some(lowered) = lower::beside_data(&self.whole.statement, schema)? {
+            return Ok(lowered);
         }
         let stated = lower::statement(&self.whole, schema, (self.rows, self.source))?;
         Ok(stated.lowered)
@@ -355,7 +374,7 @@ impl Parsed {
     ///
     /// The lowering errors of [`SqlError`].
     pub fn shape(&self, schema: &dyn PropertySchema) -> Result<Shape, SqlError> {
-        if self.effect() == Effect::Defines {
+        if matches!(self.effect(), Effect::Defines | Effect::Grants) {
             return Ok(Shape::default());
         }
         let stated = lower::statement(&self.whole, schema, (self.rows, self.source))?;
@@ -452,7 +471,7 @@ pub struct Column {
 }
 
 /// Lowers one SQL statement: a query or a change to data to the GQL statement that means the
-/// same, and DDL to the change it makes to the schema.
+/// same, DDL to the change it makes to the schema, and `GRANT` and `REVOKE` to what they say.
 ///
 /// # Errors
 ///
@@ -466,7 +485,8 @@ pub fn lower(sql: &str, schema: &dyn PropertySchema) -> Result<Lowered, SqlError
 /// # Errors
 ///
 /// Every error of [`lower`], [`SqlError::SchemaStatement`] for a statement that changes the
-/// schema, and [`SqlError::DuplicateColumn`] when SQL calls two columns the same, as only
+/// schema, [`SqlError::GrantStatement`] for one that says who may do what, and
+/// [`SqlError::DuplicateColumn`] when SQL calls two columns the same, as only
 /// [`lower`] tells those apart.
 pub fn to_gql(sql: &str, schema: &dyn PropertySchema) -> Result<Statement, SqlError> {
     match lower(sql, schema)? {
@@ -487,6 +507,7 @@ pub fn to_gql(sql: &str, schema: &dyn PropertySchema) -> Result<Statement, SqlEr
             }
         }
         Lowered::Schema(_) => Err(SqlError::SchemaStatement),
+        Lowered::Granting(_) => Err(SqlError::GrantStatement),
     }
 }
 

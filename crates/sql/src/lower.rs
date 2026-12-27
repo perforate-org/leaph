@@ -13,6 +13,7 @@ mod dml;
 mod expr;
 mod from;
 mod function;
+mod grant;
 mod grouping;
 mod known;
 mod recursive;
@@ -122,6 +123,7 @@ pub(crate) fn statement(
         | sql::Statement::DropTable(_)
         | sql::Statement::CreateIndex(_)
         | sql::Statement::DropIndex(_) => return Err(SqlError::SchemaStatement),
+        sql::Statement::Grant(_) => return Err(SqlError::GrantStatement),
     };
     query.left.parts.splice(..0, before);
     let (columns, looks) = told(headings);
@@ -133,8 +135,19 @@ pub(crate) fn statement(
     Ok(Stated { lowered, looks })
 }
 
-/// The schema change `statement` makes, or `None` for a statement that reads or writes data.
-pub(crate) fn schema_change(
+/// What `statement` does to anything but data, or `None` for one that reads or writes that.
+pub(crate) fn beside_data(
+    statement: &sql::Statement,
+    schema: &dyn PropertySchema,
+) -> Result<Option<Lowered>, SqlError> {
+    if let sql::Statement::Grant(grant) = statement {
+        return grant::granting(grant, schema).map(|granting| Some(Lowered::Granting(granting)));
+    }
+    schema_change(statement, schema).map(|change| change.map(Lowered::Schema))
+}
+
+/// The schema change `statement` makes, or `None` for a statement that makes none.
+fn schema_change(
     statement: &sql::Statement,
     schema: &dyn PropertySchema,
 ) -> Result<Option<SchemaChange>, SqlError> {
@@ -144,7 +157,7 @@ pub(crate) fn schema_change(
         sql::Statement::DropTable(drop) => ddl::drop_table(drop, schema).map(Some),
         sql::Statement::CreateIndex(create) => ddl::create_index(create, schema).map(Some),
         sql::Statement::DropIndex(drop) => Ok(Some(SchemaChange::DropIndex(drop.clone()))),
-        sql::Statement::Query(_) | sql::Statement::Change(_) => Ok(None),
+        sql::Statement::Query(_) | sql::Statement::Change(_) | sql::Statement::Grant(_) => Ok(None),
     }
 }
 
