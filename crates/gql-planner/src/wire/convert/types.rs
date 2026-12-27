@@ -1,4 +1,4 @@
-use leaph_gql::ast::{AggregateFunc, CmpOp, FixpointRows, Ranking, SetOp};
+use leaph_gql::ast::{AggregateFunc, CmpOp, FixpointRows, Overriding, Ranking, SetOp};
 use leaph_gql::types::EdgeDirection;
 
 use crate::plan::{KeyOrder, MergeBy, OnConflict, Str};
@@ -270,6 +270,7 @@ pub enum PlanOpWire {
         variable: Option<String>,
         labels: Vec<String>,
         properties: Vec<PropertyAssignmentWire>,
+        overriding: OverridingWire,
     },
     InsertEdge {
         variable: Option<String>,
@@ -278,6 +279,7 @@ pub enum PlanOpWire {
         direction: EdgeDirection,
         labels: Vec<String>,
         properties: Vec<PropertyAssignmentWire>,
+        overriding: OverridingWire,
     },
     SetProperties {
         items: Vec<SetPlanItemWire>,
@@ -373,6 +375,33 @@ impl From<PropertyMapWriteWire> for leaph_gql::ast::PropertyMapWrite {
         match write {
             PropertyMapWriteWire::Replace => Self::Replace,
             PropertyMapWriteWire::Merge => Self::Merge,
+        }
+    }
+}
+
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub enum OverridingWire {
+    Unsaid,
+    System,
+    User,
+}
+
+impl From<&Overriding> for OverridingWire {
+    fn from(overriding: &Overriding) -> Self {
+        match overriding {
+            Overriding::Unsaid => Self::Unsaid,
+            Overriding::System => Self::System,
+            Overriding::User => Self::User,
+        }
+    }
+}
+
+impl From<&OverridingWire> for Overriding {
+    fn from(overriding: &OverridingWire) -> Self {
+        match overriding {
+            OverridingWire::Unsaid => Self::Unsaid,
+            OverridingWire::System => Self::System,
+            OverridingWire::User => Self::User,
         }
     }
 }

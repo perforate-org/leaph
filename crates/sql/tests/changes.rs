@@ -5,8 +5,9 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
-use leaph_gql::ast::{Expr, ExprKind, Keyword, Statement, ValueType};
+use leaph_gql::ast::{Expr, ExprKind, Keyword, Overriding, Statement, ValueType};
 use leaph_gql::type_check::PropertySchema;
+use leaph_gql_planner::plan::PlanOp;
 use leaph_gql_planner::{build_statement_plan_with_schema, explain_plan};
 use leaph_sql::SqlError;
 
@@ -410,5 +411,74 @@ fn a_column_of_integers_takes_the_nearest() {
             &format!("UPDATE person SET age = {value}"),
             &format!("MATCH (person:person) SET person.age = {set}"),
         );
+    }
+}
+
+/// What becomes of the numbers that the rows of `sql` give, one for each that it adds.
+fn overridings(sql: &str) -> Vec<Overriding> {
+    let plan = leaph_sql::plan(sql, &Towns, None).unwrap();
+    let merged = plan.ops().iter().flat_map(|op| {
+        let is_merge = matches!(op, PlanOp::Merge { .. });
+        let inner = if let PlanOp::Merge { on_create, .. } = op {
+            on_create.as_slice()
+        } else {
+            &[]
+        };
+        inner.iter().chain((!is_merge).then_some(op))
+    });
+    let said = merged.filter_map(|op| {
+        if let PlanOp::InsertVertex { overriding, .. } | PlanOp::InsertEdge { overriding, .. } = op
+        {
+            Some(*overriding)
+        } else {
+            None
+        }
+    });
+    said.collect()
+}
+
+#[test]
+fn a_row_may_have_the_number_that_it_gives() {
+    let ways = [
+        ("", Overriding::Unsaid),
+        ("OVERRIDING SYSTEM VALUE", Overriding::System),
+        ("overriding user value", Overriding::User),
+    ];
+    for (said, overriding) in ways {
+        for (into, rows, count) in [
+            ("person (id, name)", "VALUES (1, 'a'), (2, 'b')", 2),
+            ("person", "SELECT 1, 'a', 2, 'Oslo'", 1),
+            ("person", "DEFAULT VALUES", 1),
+            ("lives_in (src, dst, since)", "VALUES (1, 'Oslo', 3)", 1),
+        ] {
+            let sql = format!("INSERT INTO {into} {said} {rows}");
+            assert_eq!(overridings(&sql), vec![overriding; count], "{sql}");
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "cypher")]
+fn a_row_that_may_be_there_may_have_the_number_that_it_gives() {
+    let upsert = |said: &str| {
+        format!("INSERT INTO person (id) {said} VALUES (1) ON CONFLICT (id) DO NOTHING")
+    };
+    assert_eq!(overridings(&upsert("")), [Overriding::Unsaid]);
+    let kept = upsert("OVERRIDING SYSTEM VALUE");
+    assert_eq!(overridings(&kept), [Overriding::System]);
+    // It would be looked for by what it is not to have.
+    let dropped = refused(&upsert("OVERRIDING USER VALUE"));
+    assert!(dropped.contains("not supported"), "{dropped}");
+}
+
+#[test]
+fn what_overrides_is_a_value_of_the_system_or_the_user() {
+    for said in [
+        "OVERRIDING VALUE",
+        "OVERRIDING ANY VALUE",
+        "OVERRIDING SYSTEM",
+        "OVERRIDING USER",
+    ] {
+        refused(&format!("INSERT INTO person (id) {said} VALUES (1)"));
     }
 }

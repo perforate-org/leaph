@@ -8,7 +8,7 @@
 //! the row that is there already is found by its key first.
 
 use leaph_gql::ast::{
-    CmpOp, ConflictAction, Expr, ExprKind, InsertConflict, PropertySetting, SetItem,
+    CmpOp, ConflictAction, Expr, ExprKind, InsertConflict, Overriding, PropertySetting, SetItem,
     SimpleQueryStatement, ValueType,
 };
 use leaph_gql::token::Span;
@@ -29,7 +29,7 @@ const THERE: &str = "__there";
 /// The statements that add `rows`, the values of `columns` of `table`, as `conflict` says.
 pub(super) fn upsert(
     table: Table,
-    conflict: &sql::OnConflict,
+    (conflict, overriding): (&sql::OnConflict, Overriding),
     (columns, rows): (&[Written], Vec<dml::Given>),
     nest: Nest<'_>,
 ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
@@ -38,6 +38,10 @@ pub(super) fn upsert(
     let Some(label) = table.vertex_label() else {
         return Err(refused());
     };
+    if overriding == Overriding::User {
+        // It would be looked for by a value that it is not to have.
+        return Err(refused());
+    }
     let names = columns.iter().map(|column| match column {
         Written::Property(name) => Ok(name.clone()),
         Written::Id | Written::Src | Written::Dst => Err(refused()),
@@ -106,7 +110,11 @@ pub(super) fn upsert(
         property,
         value,
     });
-    let conflict = InsertConflict { key, action };
+    let conflict = InsertConflict {
+        key,
+        action,
+        overriding,
+    };
     let insert = table.into_upsert(properties.collect(), conflict, set.collect())?;
     let first = bound.into_iter().chain(asked);
     Ok(first.chain([insert]).collect())

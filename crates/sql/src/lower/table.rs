@@ -6,7 +6,7 @@ use leaph_gql::Value;
 use leaph_gql::ast::{
     BinaryOp, CmpOp, EdgePattern, Expr, ExprKind, GraphPattern, GraphTable, InsertEdgePattern,
     InsertElement, InsertNodePattern, InsertPathPattern, InsertStatement, IsOrColon, LetBinding,
-    LetStatement, MatchStatement, NodePattern, ObjectName, PathFactor, PathPattern,
+    LetStatement, MatchStatement, NodePattern, ObjectName, Overriding, PathFactor, PathPattern,
     PathPatternExpr, PathPrimary, PathTerm, PropertySetting, SearchStatement, SetItem,
     SetStatement, SimpleQueryStatement, ValueType, WhenClause,
 };
@@ -868,6 +868,7 @@ impl Table {
     pub(crate) fn into_insert(
         self,
         rows: Vec<Vec<PropertySetting>>,
+        overriding: Overriding,
         each: Rows,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
         let Source::Label { label, graph, .. } = self.source else {
@@ -896,6 +897,7 @@ impl Table {
                     })],
                 })
                 .collect(),
+            overriding,
         });
         let mut parts = vec![in_graph(graph, insert)];
         if let (Rows::Each, Added::Apart) = (each, &added) {
@@ -940,6 +942,7 @@ impl Table {
     pub(crate) fn into_edge_insert(
         self,
         rows: Vec<EdgeRow>,
+        overriding: Overriding,
         schema: &dyn PropertySchema,
         each: Rows,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
@@ -1009,6 +1012,7 @@ impl Table {
             span: Span::DUMMY,
             graph_name: None,
             patterns: inserts,
+            overriding,
         });
         let mut parts = vec![in_graph(graph, matched), insert];
         if let (Rows::Each, Added::Apart) = (each, &added) {

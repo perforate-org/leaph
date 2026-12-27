@@ -66,6 +66,7 @@ pub(super) fn plan_merge(
             span: merge.span,
             graph_name: None,
             patterns: vec![merge.pattern.clone()],
+            overriding: merge.overriding(),
         },
         &kinds,
         inputs.schema,

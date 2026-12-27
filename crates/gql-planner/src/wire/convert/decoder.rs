@@ -619,6 +619,7 @@ impl<'a> Decoder<'a> {
                 variable,
                 labels,
                 properties,
+                overriding,
             } => PlanOp::InsertVertex {
                 variable: opt_rc_str(variable),
                 labels: decode_node_labels(labels),
@@ -626,6 +627,7 @@ impl<'a> Decoder<'a> {
                     .iter()
                     .map(|p| self.decode_property_assignment(p))
                     .collect::<Result<_, _>>()?,
+                overriding: overriding.into(),
             },
             PlanOpWire::InsertEdge {
                 variable,
@@ -634,6 +636,7 @@ impl<'a> Decoder<'a> {
                 direction,
                 labels,
                 properties,
+                overriding,
             } => PlanOp::InsertEdge {
                 variable: opt_rc_str(variable),
                 src: rc_str(src),
@@ -644,6 +647,7 @@ impl<'a> Decoder<'a> {
                     .iter()
                     .map(|p| self.decode_property_assignment(p))
                     .collect::<Result<_, _>>()?,
+                overriding: overriding.into(),
             },
             PlanOpWire::SetProperties { items } => PlanOp::SetProperties {
                 items: items

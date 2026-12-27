@@ -27,8 +27,8 @@ mod functions;
 
 use crate::ast::{
     CompositeQueryExpr, FilterStatement, ForStatement, GqlProgram, InsertStatement, IsOrColon,
-    LinearQueryStatement, MatchMode, MatchModeEdgeKeyword, NextStatement, PropertyMapWrite,
-    RemoveItem, RemoveStatement, ResultStatement, SetItem, SetOp, SetStatement,
+    LinearQueryStatement, MatchMode, MatchModeEdgeKeyword, NextStatement, Overriding,
+    PropertyMapWrite, RemoveItem, RemoveStatement, ResultStatement, SetItem, SetOp, SetStatement,
     SimpleQueryStatement, Statement, StatementBlock, TransactionActivity,
 };
 use crate::error::GqlError;
@@ -267,6 +267,7 @@ impl Parser<'_> {
                 span: self.span_since(start),
                 graph_name: None,
                 patterns,
+                overriding: Overriding::Unsaid,
             })));
         }
         if self.at_keyword("MERGE") {

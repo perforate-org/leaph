@@ -2012,6 +2012,7 @@ fn invalid_insert_empty_patterns() {
         span: Span::DUMMY,
         graph_name: None,
         patterns: vec![],
+        overriding: Overriding::Unsaid,
     };
     let err =
         validate_insert(&ins, &mut RapidHashSet::default(), &RapidHashSet::default()).unwrap_err();

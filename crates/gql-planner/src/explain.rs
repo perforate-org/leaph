@@ -958,6 +958,7 @@ fn format_op(op: &PlanOp) -> String {
             variable,
             labels,
             properties,
+            ..
         } => {
             let var = variable.as_deref().unwrap_or("_");
             let labels_str = if labels.is_empty() {

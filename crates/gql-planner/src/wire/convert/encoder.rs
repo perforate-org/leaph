@@ -587,6 +587,7 @@ impl Encoder {
                 variable,
                 labels,
                 properties,
+                overriding,
             } => PlanOpWire::InsertVertex {
                 variable: opt_str_opt(variable),
                 labels: vec_node_labels(labels),
@@ -594,6 +595,7 @@ impl Encoder {
                     .iter()
                     .map(|p| self.encode_property_assignment(p))
                     .collect::<Result<_, _>>()?,
+                overriding: overriding.into(),
             },
             PlanOp::InsertEdge {
                 variable,
@@ -602,6 +604,7 @@ impl Encoder {
                 direction,
                 labels,
                 properties,
+                overriding,
             } => PlanOpWire::InsertEdge {
                 variable: opt_str_opt(variable),
                 src: src.to_string(),
@@ -612,6 +615,7 @@ impl Encoder {
                     .iter()
                     .map(|p| self.encode_property_assignment(p))
                     .collect::<Result<_, _>>()?,
+                overriding: overriding.into(),
             },
             PlanOp::SetProperties { items } => PlanOpWire::SetProperties {
                 items: items

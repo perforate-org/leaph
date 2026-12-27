@@ -178,7 +178,7 @@ impl CopyStatement {
         };
         let (parameters, named) = (numbered(columns), named(columns));
         Some(format!(
-            "INSERT INTO {written} ({named}) VALUES ({parameters})"
+            "INSERT INTO {written} ({named}) OVERRIDING SYSTEM VALUE VALUES ({parameters})"
         ))
     }
 
@@ -202,7 +202,7 @@ impl CopyStatement {
         let (parameters, named) = (numbered(columns), named(columns));
         let filter = filter.as_ref();
         Some(format!(
-            "INSERT INTO {written} ({named}) SELECT * FROM unnest({parameters}) AS {}({named}){}",
+            "INSERT INTO {written} ({named}) OVERRIDING SYSTEM VALUE SELECT * FROM unnest({parameters}) AS {}({named}){}",
             quoted(name),
             filter.map_or_else(String::new, |filter| format!(" WHERE {filter}")),
         ))

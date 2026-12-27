@@ -8,8 +8,8 @@ use leaph_gql::Value;
 use std::sync::Arc;
 
 use leaph_gql::ast::{
-    BinaryOp, CmpOp, FixpointRows, GraphTable, NullOrder, SetOp, SetQuantifier, SortDirection,
-    TruthValue, UnaryOp, ValueType, WindowFrame,
+    BinaryOp, CmpOp, FixpointRows, GraphTable, NullOrder, Overriding, SetOp, SetQuantifier,
+    SortDirection, TruthValue, UnaryOp, ValueType, WindowFrame,
 };
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::Drawn;
@@ -457,6 +457,8 @@ pub(crate) struct Insert {
     pub(crate) table: TableRef,
     /// The columns named, if any.
     pub(crate) columns: Vec<Name>,
+    /// `OVERRIDING {SYSTEM | USER} VALUE`.
+    pub(crate) overriding: Overriding,
     /// What it adds.
     pub(crate) rows: InsertRows,
     /// `ON CONFLICT`.
