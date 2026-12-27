@@ -1,0 +1,413 @@
+//! What is known of the type of a value before it is computed.
+
+use leaph_gql::Value;
+use leaph_gql::ast::{BinaryOp, ValueType};
+use leaph_gql::postgres::{PostgresFunction, PostgresResult};
+use leaph_gql::type_check::types::{
+    decimal_vt, is_decimal_vt, is_float_vt, is_integer_vt, is_string_vt,
+};
+
+use super::day::{Dated, dated, later};
+use super::expr::{Scope, entry, is_moment, is_quoted, is_whole, nullable};
+use super::function::{
+    Bits, GROUPING, array_of, given, gives_array, gives_one, of_bits, result, text, type_given,
+    zoned_datetime,
+};
+use super::shown::{Look, wider};
+use super::window::Ranked;
+use crate::catalog::ColumnType;
+use crate::syntax::ast as sql;
+
+/// What is known of the type of a value.
+#[derive(Clone, Default)]
+pub(super) struct Known {
+    /// The type that it says it is of, without whether it may be null: that of a cast, of a
+    /// column, or of a date or a time that is so much earlier or later.
+    pub(super) declared: Option<ValueType>,
+    /// The type of the integer that it is, if it is one: as wide as the widest that it is made of.
+    pub(super) width: Option<ValueType>,
+}
+
+impl Known {
+    /// That of a value which says that it is `declared`.
+    fn of(declared: ValueType) -> Self {
+        Self {
+            width: is_integer_vt(&declared).then(|| declared.clone()),
+            declared: Some(declared),
+        }
+    }
+
+    /// The same where it may say nothing.
+    fn said(declared: Option<ValueType>) -> Self {
+        declared.map_or_else(Self::default, Self::of)
+    }
+
+    /// That of a truth value.
+    fn truth() -> Self {
+        Self::of(ColumnType::Truth.value_type())
+    }
+
+    /// That of the integer `number`.
+    fn number(number: i64) -> Self {
+        Self::integer(if i32::try_from(number).is_ok() {
+            ColumnType::Int4
+        } else {
+            ColumnType::Int8
+        })
+    }
+
+    /// That of an integer that is as wide as those of `column`, though nothing declares it.
+    fn integer(column: ColumnType) -> Self {
+        Self {
+            declared: None,
+            width: Some(column.value_type()),
+        }
+    }
+
+    /// The type of the number that it is, if it is one: whatever the length and the number of digits
+    /// that is declared.
+    pub(super) fn number_type(&self) -> Option<ValueType> {
+        if let Some(width) = &self.width {
+            return Some(width.clone());
+        }
+        let declared = self.declared.as_ref()?;
+        if is_decimal_vt(declared) {
+            return Some(decimal_vt(None));
+        }
+        is_float_vt(declared).then(|| declared.clone())
+    }
+
+    /// The type that a quoted literal beside it is of too.
+    pub(super) fn beside(self) -> Option<ValueType> {
+        self.declared.or(self.width)
+    }
+
+    /// What is known of what an operator of two numbers makes of it and `other`: an integer of two,
+    /// as wide as the wider, or else a decimal, unless one of them is a float.
+    fn reckoned(&self, other: &Self) -> Self {
+        if let (Some(one), Some(other)) = (&self.width, &other.width) {
+            return Self {
+                declared: None,
+                width: wider(one.clone(), other.clone()),
+            };
+        }
+        let both = self.number_type().zip(other.number_type());
+        Self::said(both.and_then(|(one, other)| {
+            if is_float_vt(&one) || is_float_vt(&other) {
+                return given(PostgresResult::Float);
+            }
+            Some(decimal_vt(None))
+        }))
+    }
+
+    /// Whether it says that it is a decimal.
+    fn is_exact(&self) -> bool {
+        self.declared.as_ref().is_some_and(is_decimal_vt)
+    }
+
+    /// Whether it says that it is a date.
+    pub(super) fn is_date(&self) -> bool {
+        self.declared == Some(ValueType::Date)
+    }
+
+    /// Whether it says that it is a truth value.
+    pub(super) const fn is_truth(&self) -> bool {
+        matches!(self.declared, Some(ValueType::Bool { .. }))
+    }
+}
+
+/// The value that `argument` is.
+const fn value(argument: &sql::Argument) -> Option<&sql::Expr> {
+    match argument {
+        sql::Argument::Value(value) => Some(value),
+        sql::Argument::Star => None,
+    }
+}
+
+/// Whether `sql` is `NULL`.
+const fn is_null(sql: &sql::Expr) -> bool {
+    matches!(sql.kind, sql::ExprKind::Literal(Value::Null))
+}
+
+impl Scope<'_> {
+    /// The type that `sql` says it is of, as [`Known`] has it.
+    pub(super) fn type_of(self, sql: &sql::Expr) -> Option<ValueType> {
+        self.known(sql).declared
+    }
+
+    /// The type of the integer that `sql` gives, if it gives one, as [`Known`] has it.
+    pub(super) fn width(self, sql: &sql::Expr) -> Option<ValueType> {
+        self.known(sql).width
+    }
+
+    /// What is known of the type of `sql`.
+    ///
+    /// All of it is looked at at once: were the type and the width each looked for in what `sql` is
+    /// made of, one within another would be twice, and so on.
+    pub(super) fn known(self, sql: &sql::Expr) -> Known {
+        match &sql.kind {
+            sql::ExprKind::Paren(inner) | sql::ExprKind::Unary(_, inner) => self.known(inner),
+            sql::ExprKind::Literal(Value::Int64(number)) => Known::number(*number),
+            sql::ExprKind::Literal(Value::Decimal(_)) => Known::of(decimal_vt(None)),
+            sql::ExprKind::Literal(Value::Bool(_)) => Known::truth(),
+            sql::ExprKind::Literal(Value::Duration(..)) => Known::of(ValueType::Duration),
+            sql::ExprKind::Cast(_, target) => Known::of(nullable(&Self::cast_type(target))),
+            sql::ExprKind::Column { table, column } => {
+                let owner = self.owner(table.as_ref(), column).ok();
+                Known::said(owner.and_then(|owner| owner.type_of(column).map(nullable)))
+            }
+            sql::ExprKind::Binary(left, op, right) => self.known_by(left, *op, right),
+            sql::ExprKind::Array(entries) => {
+                let of = self.known_of_any(entries.iter());
+                let entry = of.declared.or(of.width).or_else(|| {
+                    let is_text = !entries.is_empty() && entries.iter().all(is_quoted);
+                    is_text.then(text)
+                });
+                Known::said(entry.map(array_of))
+            }
+            sql::ExprKind::Element(array, _) => {
+                Known::said(self.type_of(array).as_ref().and_then(entry))
+            }
+            sql::ExprKind::Function(function) => self.known_given_by(function),
+            sql::ExprKind::Over(over) => match Ranked::named(&over.function.name) {
+                Some(ranked) => match ranked.given() {
+                    Some(given) => Known::of(given),
+                    None => self.known_of_any(ranked.among(&over.function.args)),
+                },
+                None => self.known_given_by(&over.function),
+            },
+            sql::ExprKind::Case {
+                whens, otherwise, ..
+            } => {
+                let results = whens.iter().map(|(_, result)| result);
+                self.known_of_any(results.chain(otherwise.as_deref()))
+            }
+            sql::ExprKind::Subquery(query) => Known::said(self.look_in(query).value_type),
+            sql::ExprKind::Rows(query) => Known::said(self.look_in(query).value_type.map(array_of)),
+            sql::ExprKind::Not(_)
+            | sql::ExprKind::IsNull(..)
+            | sql::ExprKind::IsTruth(..)
+            | sql::ExprKind::IsDistinct(..)
+            | sql::ExprKind::InList(..)
+            | sql::ExprKind::Between { .. }
+            | sql::ExprKind::Exists(_)
+            | sql::ExprKind::InQuery(..) => Known::truth(),
+            #[cfg(feature = "cypher")]
+            sql::ExprKind::Quantified { .. } | sql::ExprKind::Like { .. } => Known::truth(),
+            sql::ExprKind::Row(_)
+            | sql::ExprKind::Literal(_)
+            | sql::ExprKind::Parameter(_)
+            | sql::ExprKind::Tuple(_) => Known::default(),
+        }
+    }
+
+    /// The same of `left op right`.
+    fn known_by(self, left: &sql::Expr, op: sql::Operator, right: &sql::Expr) -> Known {
+        match op {
+            sql::Operator::Arithmetic(op) => self.known_reckoned(left, op, right),
+            sql::Operator::Modulo => {
+                of_numbers((left, self.known(left)), (right, self.known(right)))
+            }
+            sql::Operator::Json(function) => Known::said(result(function)),
+            sql::Operator::Concat => {
+                let both = [self.type_of(left), self.type_of(right)];
+                if both.iter().flatten().any(is_string_vt) {
+                    return Known::of(text());
+                }
+                let is_text = is_quoted(left) || is_quoted(right);
+                let whole = both.into_iter().flatten().find(is_whole);
+                Known::said(whole.or_else(|| is_text.then(text)))
+            }
+            sql::Operator::And
+            | sql::Operator::Or
+            | sql::Operator::Compare(_)
+            | sql::Operator::Matches(_) => Known::truth(),
+        }
+    }
+
+    /// The same of what the arithmetic `op` makes of `left` and `right`.
+    fn known_reckoned(self, left: &sql::Expr, op: BinaryOp, right: &sql::Expr) -> Known {
+        let (of_left, of_right) = (self.known(left), self.known(right));
+        match dated((left, &of_left), op, (right, &of_right)) {
+            Some(Dated::Between) => return Known::of(ColumnType::Int4.value_type()),
+            Some(Dated::Moved | Dated::MovedRight) => return Known::of(ValueType::Date),
+            None => {}
+        }
+        let numbers = of_numbers((left, of_left.clone()), (right, of_right.clone()));
+        if numbers.number_type().is_some() {
+            return numbers;
+        }
+        Known::said(later((left, of_left), op, (right, of_right)))
+    }
+
+    /// What is known of the type of what is one of `all`.
+    fn known_of_any<'a>(self, all: impl IntoIterator<Item = &'a sql::Expr>) -> Known {
+        let all = all.into_iter().filter(|one| !is_null(one));
+        let mut all = all.map(|one| self.known(one));
+        let Some(first) = all.next() else {
+            return Known::default();
+        };
+        all.fold(first, |known, one| Known {
+            declared: known.declared.or(one.declared),
+            width: known
+                .width
+                .zip(one.width)
+                .and_then(|(widest, one)| wider(widest, one)),
+        })
+    }
+
+    /// What is known of the type of what `function` gives, or of each where it gives several.
+    pub(super) fn known_given_by(self, function: &sql::Function) -> Known {
+        let name = function.name.as_str();
+        let values = || function.args.iter().filter_map(value);
+        let first = || {
+            let first = function.args.first().and_then(value);
+            first.map_or_else(Known::default, |first| self.known(first))
+        };
+        match name {
+            "min" | "max" | "nullif" | "abs" => first(),
+            "count" => Known::integer(ColumnType::Int8),
+            "bool_and" | "bool_or" | "every" => Known::truth(),
+            "sum" => summed(&first()),
+            "avg" => averaged(&first()),
+            "round" | "trunc" if function.args.len() > 1 => Known::of(decimal_vt(None)),
+            "ceil" | "ceiling" | "floor" | "round" | "trunc" => {
+                let is_exact = first().is_exact();
+                Known::said(is_exact.then(|| decimal_vt(None)))
+            }
+            "mod" => match values().collect::<Vec<_>>().as_slice() {
+                [left, right] => of_numbers((left, self.known(left)), (right, self.known(right))),
+                _ => Known::default(),
+            },
+            "length" | "char_length" | "character_length" | "octet_length" => {
+                Known::integer(ColumnType::Int4)
+            }
+            "array_agg" => Known::said(first().declared.map(array_of)),
+            "mode" | "percentile_cont" | "percentile_disc" => {
+                Known::said(self.type_in_order(function, first().declared.as_ref()))
+            }
+            name if gives_array(name) => Known::said(self.array_among(function)),
+            name if gives_one(name) => self.known_of_any(values()),
+            "unnest" => Known::said(first().declared.as_ref().and_then(entry)),
+            "generate_subscripts" | GROUPING => Known::of(ColumnType::Int4.value_type()),
+            "generate_series" => {
+                let of = self.known_of_any(values());
+                Known {
+                    declared: first().declared.as_ref().map(beginning),
+                    width: of.width,
+                }
+            }
+            name => {
+                let result = PostgresFunction::in_sql(name).map(PostgresFunction::result);
+                let when = |given: fn(&ValueType) -> ValueType| {
+                    let when = function.args.get(1).and_then(value);
+                    let when = when.and_then(|when| self.type_of(when));
+                    Known::said(when.as_ref().map(given))
+                };
+                let known = match result {
+                    Some(PostgresResult::Beginning) => when(beginning),
+                    Some(PostgresResult::Converted) => when(converted),
+                    _ => Known::said(type_given(name)),
+                };
+                let width = match of_bits(name) {
+                    Some(Bits::First) => first().width,
+                    Some(Bits::Widest) => self.known_of_any(values()).width,
+                    Some(Bits::Text) | None => known.width,
+                };
+                Known { width, ..known }
+            }
+        }
+    }
+
+    /// The type of what `function` finds among the values that it puts in order, by a fraction, or
+    /// an array of them, that is of the type `by`.
+    fn type_in_order(self, function: &sql::Function, by: Option<&ValueType>) -> Option<ValueType> {
+        let key = function.order_by.first();
+        let of = key.and_then(|key| self.type_of(&key.expr));
+        let of = if function.name == "percentile_cont" {
+            of.filter(is_interval)
+                .or_else(|| given(PostgresResult::Float))?
+        } else {
+            of?
+        };
+        let is_several = matches!(by, Some(ValueType::List { .. }));
+        Some(if is_several { array_of(of) } else { of })
+    }
+
+    /// The type of the array among the arguments of `function`.
+    pub(super) fn array_among(self, function: &sql::Function) -> Option<ValueType> {
+        let values = function.args.iter().filter_map(value);
+        let mut own = values.filter_map(|value| self.type_of(value));
+        own.find(|own| matches!(own, ValueType::List { .. }))
+    }
+
+    /// What is known of the only column of `query`, which is asked within an expression.
+    pub(super) fn look_in(self, query: &sql::Query) -> Look {
+        // It is of the same type whether it is asked of each row or of each group of them.
+        let of_rows = self.inside();
+        let asking = of_rows.asking();
+        asking.map_or(Look::PLAIN, |asking| asking.look(query, of_rows))
+    }
+}
+
+/// What is known of what an operator of two numbers makes of `left` and `right`: a quoted literal is
+/// of the type of the other, and so is `NULL`.
+fn of_numbers(
+    (left, of_left): (&sql::Expr, Known),
+    (right, of_right): (&sql::Expr, Known),
+) -> Known {
+    let is_open = |side| is_null(side) || is_quoted(side);
+    if is_open(left) {
+        of_right.reckoned(&of_right)
+    } else if is_open(right) {
+        of_left.reckoned(&of_left)
+    } else {
+        of_left.reckoned(&of_right)
+    }
+}
+
+/// The type of when a part of what is of the type `when` began: that of a day is a moment.
+fn beginning(when: &ValueType) -> ValueType {
+    if *when == ValueType::Date {
+        return zoned_datetime();
+    }
+    when.clone()
+}
+
+/// The type of what is of the type `when` as the clocks of a zone show it, or of the moment when
+/// they do, where it has no zone.
+fn converted(when: &ValueType) -> ValueType {
+    if is_moment(when) {
+        return ValueType::Timestamp;
+    }
+    zoned_datetime()
+}
+
+/// What is known of the sum of values of which `of` is known: that of integers is wider.
+fn summed(of: &Known) -> Known {
+    if let Some(width) = &of.width {
+        let is_short = *width != ColumnType::Int8.value_type();
+        return if is_short {
+            Known::integer(ColumnType::Int8)
+        } else {
+            Known::default()
+        };
+    }
+    of.number_type().map_or_else(
+        || Known::said(of.declared.clone().filter(is_interval)),
+        Known::of,
+    )
+}
+
+/// The same of their mean, which is no integer.
+fn averaged(of: &Known) -> Known {
+    if of.width.is_some() {
+        return Known::of(decimal_vt(None));
+    }
+    summed(of)
+}
+
+/// Whether what is `declared` is an interval.
+fn is_interval(declared: &ValueType) -> bool {
+    *declared == ValueType::Duration
+}

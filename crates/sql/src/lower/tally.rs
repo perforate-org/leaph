@@ -1,9 +1,12 @@
 //! What is counted and noticed while a whole statement is lowered.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
+use super::shown::Look;
 use crate::Source;
-use crate::error::SqlError;
+use crate::error::{Location, SqlError};
 
 /// The numbers that the subqueries of a statement take, and whose tables it reads.
 #[derive(Debug, Default, Clone)]
@@ -12,14 +15,18 @@ pub(crate) struct Tally {
     next: Cell<usize>,
     /// Whose tables have been read, once one has.
     source: Cell<Option<Source>>,
+    /// What is known of the only column of each subquery within an expression, by where it is.
+    /// Those who count on from here share it.
+    looks: Rc<RefCell<BTreeMap<Location, Look>>>,
 }
 
 impl Tally {
     /// That of a statement which is known to ask `source`, if it is.
-    pub(super) const fn of(source: Option<Source>) -> Self {
+    pub(super) fn of(source: Option<Source>) -> Self {
         Self {
             next: Cell::new(0),
             source: Cell::new(source),
+            looks: Rc::default(),
         }
     }
 
@@ -28,6 +35,16 @@ impl Tally {
         let n = self.next.get();
         self.next.set(n.saturating_add(1));
         n
+    }
+
+    /// What is known of the only column of the subquery that is `at`, once that has been looked at.
+    pub(super) fn look(&self, at: Location) -> Option<Look> {
+        self.looks.borrow().get(&at).cloned()
+    }
+
+    /// Notes `look` as that.
+    pub(super) fn looked(&self, at: Location, look: Look) {
+        let _before = self.looks.borrow_mut().insert(at, look);
     }
 
     /// Notices that a table of `source` is read, of which no other than its like is.

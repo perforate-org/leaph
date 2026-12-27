@@ -219,9 +219,12 @@ impl Parser<'_> {
         if opens == 0 || !QUERIES.iter().any(is_query) {
             return false;
         }
-        let mut depth = 0_usize;
-        let mut ahead = 0_usize;
-        loop {
+        // Each `)` of those that are open is the end of a query, and not of the first operand of
+        // an expression: `((SELECT 1) + 2)` is none.
+        let mut within = opens;
+        let mut depth = opens;
+        let mut ahead = opens;
+        while within > 0 {
             match self.kind(ahead) {
                 Kind::Symbol(Symbol::Open) => depth = depth.saturating_add(1),
                 Kind::Symbol(Symbol::Close) => depth = depth.saturating_sub(1),
@@ -235,10 +238,18 @@ impl Parser<'_> {
                 | Kind::Other(_) => {}
             }
             ahead = ahead.saturating_add(1);
-            if depth == 0 {
-                break;
+            if depth < within {
+                if !self.is_after_query(ahead) {
+                    return false;
+                }
+                within = depth;
             }
         }
+        true
+    }
+
+    /// Whether what is `ahead` may come after a query.
+    fn is_after_query(&self, ahead: usize) -> bool {
         match self.kind(ahead) {
             Kind::Symbol(Symbol::Close | Symbol::Semicolon) | Kind::End => true,
             Kind::Word(word) => AFTER.contains(&word.as_str()),

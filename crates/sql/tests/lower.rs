@@ -1752,6 +1752,59 @@ fn a_date_with_an_interval_is_a_timestamp() {
             "at - (interval '1 day' + interval '1 h') < '2026-01-02'",
             "at - (interval '1 day' + interval '1 h') < '2026-01-02 00:00:00'::timestamptz",
         ),
+        ("at - at = '1 day'", "at - at = interval '1 day'::interval"),
+        ("day + (at - at) = at", "day::timestamp + (at - at) = at"),
+        (
+            "day - 2 * interval '1 h' = at",
+            "day::timestamp - 2 * interval '1 h' = at",
+        ),
+        (
+            "day + interval '1 h' / 2 = at",
+            "day::timestamp + interval '1 h' / 2 = at",
+        ),
+        (
+            "day + (- interval '1 h') = at",
+            "day::timestamp + (- interval '1 h') = at",
+        ),
+        (
+            "day + CASE WHEN cost > 1 THEN NULL ELSE interval '1 h' END = at",
+            "day::timestamp + CASE WHEN cost > 1 THEN NULL ELSE interval '1 h' END = at",
+        ),
+        (
+            "at + '1 day' > at - '2026-01-02'",
+            "at + interval '1 day'::interval > at - '2026-01-02 00:00:00'::timestamptz",
+        ),
+        (
+            "interval '1 day' + '2 days' > at - at",
+            "interval '1 day' + interval '2 days'::interval > at - at",
+        ),
+        (
+            "nullif(day, day) = '2026-01-02'",
+            "nullif(day, day) = '2026-01-02'::date",
+        ),
+        ("(day = day) = 't'", "(day = day) = 't'::bool"),
+        ("(NOT cost > 1) = 't'", "(NOT cost > 1) = 't'::bool"),
+        ("true = 't'", "true = 't'::bool"),
+        (
+            "date_trunc('month', at::timestamp) = '2026-01-02'",
+            "date_trunc('month', at::timestamp) = '2026-01-02 00:00:00'::timestamp",
+        ),
+        (
+            "date_trunc('month', day) = '2026-01-02'",
+            "date_trunc('month', day) = '2026-01-02 00:00:00'::timestamptz",
+        ),
+        (
+            "at::timestamptz AT TIME ZONE 'UTC' = '2026-01-02'",
+            "at::timestamptz AT TIME ZONE 'UTC' = '2026-01-02 00:00:00'::timestamp",
+        ),
+        (
+            "at::timestamp AT TIME ZONE 'UTC' = '2026-01-02'",
+            "at::timestamp AT TIME ZONE 'UTC' = '2026-01-02 00:00:00'::timestamptz",
+        ),
+        (
+            "(day IS NULL OR true) = 't'",
+            "(day IS NULL OR true) = 't'::bool",
+        ),
     ] {
         let plan = |condition: &str| {
             let sql = format!("SELECT name FROM event e WHERE {condition}");
@@ -1759,16 +1812,133 @@ fn a_date_with_an_interval_is_a_timestamp() {
         };
         assert_eq!(plan(condition), plan(cast));
     }
-    // Neither the time between two of them nor a number says a type of its own.
-    for condition in [
-        "at - at = '1'",
-        "interval '1 day' - day = '1'",
-        "cost + 1 = '1'",
+    // What PostgreSQL has no operator for says no type of its own.
+    let sql = "SELECT name FROM event e WHERE interval '1 day' - day = '1'";
+    let plan = format!("{:?}", leaph_sql::to_gql(sql, &Events).unwrap());
+    assert!(!plan.contains("Cast"), "{plan}");
+}
+
+#[test]
+fn a_quoted_literal_is_the_number_that_it_is_used_with() {
+    for (value, target) in [
+        ("1 = '7'", "Int32"),
+        ("'7' < 3000000000", "Int64"),
+        ("1 + '7'", "Int32"),
+        ("1 + '2' = '7'", "Int32"),
+        ("1 % 3 IN ('7')", "Int32"),
+        ("abs(1) = '7'", "Int32"),
+        ("mod(1, 3) = '7'", "Int32"),
+        ("length(name) = '7'", "Int32"),
+        ("coalesce(1, '7')", "Int32"),
+        ("count(*) > '7'", "Int64"),
+        ("sum(1) > '7'", "Int64"),
+        ("1.5 = '7'", "Decimal"),
+        ("1.5 * 2 = '7'", "Decimal"),
+        ("round(1.55, 1) = '7'", "Decimal"),
+        ("floor(1.5) = '7'", "Decimal"),
+        ("avg(1) = '7'", "Decimal"),
+        ("sum(1.5) = '7'", "Decimal"),
+        ("1.5 * 1::float8 = '7'", "Float64"),
+        ("sum(1::float8) = '7'", "Float64"),
+        ("avg(1::float8) = '7'", "Float64"),
+        ("sum(at - at) = '7'", "Duration"),
+        ("avg(at - at) = '7'", "Duration"),
+        ("bool_or(cost > 1) = 't'", "Bool"),
+    ] {
+        let sql = format!("SELECT {value} FROM event");
+        let plan = format!("{:?}", leaph_sql::to_gql(&sql, &Events).unwrap());
+        let is_so = plan.contains(&format!("target: {target}"));
+        assert!(is_so, "{value} is {target}: {plan}");
+    }
+}
+
+/// `((SELECT 1) + 2)` begins as a query in two parentheses does.
+#[test]
+fn a_subquery_may_begin_what_is_in_parentheses() {
+    for value in [
+        "((SELECT 1) + 2)",
+        "(((SELECT 1) + 2) * 3)",
+        "(((SELECT 1)) + 2)",
+        "((SELECT 1) UNION (SELECT 1))",
+        "(((SELECT 1) UNION (SELECT 1)) + 2)",
+        "((SELECT 1))",
+        "((SELECT 1) ORDER BY 1 LIMIT 1)",
+    ] {
+        let _gql = leaph_sql::to_gql(&format!("SELECT {value} AS n"), &Events).unwrap();
+    }
+}
+
+#[test]
+fn a_truth_value_counts_as_one_or_none() {
+    for (counted, truth) in [
+        ("(cost > 1)::int", "cost > 1"),
+        (
+            "(cost > 1 AND NOT day IS NULL)::int",
+            "cost > 1 AND NOT day IS NULL",
+        ),
+        ("(name ~ 'a')::int", "name ~ 'a'"),
+        ("(cost IN (1, 2) IS TRUE)::int", "cost IN (1, 2) IS TRUE"),
+        ("nullif(true, false)::int", "nullif(true, false)"),
+    ] {
+        let plan = |value: &str| {
+            let sql = format!("SELECT {value} AS n FROM event");
+            format!("{:?}", leaph_sql::to_gql(&sql, &Events).unwrap())
+        };
+        let case = format!("(CASE {truth} WHEN true THEN 1 WHEN false THEN 0 END)::int");
+        assert_eq!(plan(counted), plan(&case));
+    }
+}
+
+#[test]
+fn a_subquery_is_of_the_type_of_its_column() {
+    let max = "(SELECT max(q.day) FROM event q)";
+    let min = "(SELECT min(r.day) FROM event r)";
+    let nested = "(SELECT (SELECT q.day) FROM event q LIMIT 1)";
+    let day = "kind: Literal(Text(\"2026-01-02\")) }, target: Date }";
+    for (condition, known) in [
+        (format!("day > {max} + 1"), "make_interval"),
+        (format!("{max} - {min} > 3"), "date_mi"),
+        (format!("{max} > '2026-01-02'"), day),
+        (format!("'2026-01-02' < {max}"), day),
+        (format!("{nested} = '2026-01-02'"), day),
+        (
+            "ARRAY(SELECT q.day FROM event q) = '{2026-01-02}'".to_owned(),
+            "target: List",
+        ),
     ] {
         let sql = format!("SELECT name FROM event e WHERE {condition}");
         let plan = format!("{:?}", leaph_sql::to_gql(&sql, &Events).unwrap());
-        assert!(!plan.contains("Cast"), "{condition}");
+        assert!(plan.contains(known), "{condition}: {plan}");
     }
+}
+
+#[test]
+fn a_subquery_of_each_row_is_looked_at_as_one() {
+    let sql = "SELECT count(*) + (SELECT 1), sum((SELECT max(q.cost) FROM event q WHERE q.day = e.day)) \
+               FROM event e";
+    let _gql = leaph_sql::to_gql(sql, &Events).unwrap();
+}
+
+/// Were a type looked for twice in each of what a value is made of, this would take for ever.
+#[test]
+fn a_type_is_looked_for_once() {
+    let nested = |(before, after): (&str, &str), depth| {
+        format!("{}cost{}", before.repeat(depth), after.repeat(depth))
+    };
+    for around in [
+        ("1 + -(", ")"),
+        ("1 + coalesce(1, ", ")"),
+        ("1 + CASE WHEN true THEN ", " END"),
+        ("1 + abs(", ")"),
+    ] {
+        let sql = format!("SELECT {} AS n FROM event", nested(around, 14));
+        let _gql = leaph_sql::to_gql(&sql, &Events).unwrap();
+    }
+    let sql = format!(
+        "SELECT {} AS n",
+        nested(("1 + (SELECT ", ")"), 10).replace("cost", "2")
+    );
+    let _gql = leaph_sql::to_gql(&sql, &Events).unwrap();
 }
 
 #[test]
