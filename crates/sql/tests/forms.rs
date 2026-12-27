@@ -12,7 +12,7 @@ use leaph_gql::ast::{
 };
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::plan::PlanOp;
-use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema};
+use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema, explain_plan};
 use leaph_sql::catalog::SystemSchema;
 use leaph_sql::{Construct, Lowered, Source, SqlError};
 
@@ -106,6 +106,12 @@ fn same(sql: &str, gql: &str) {
 /// The same over those of the system.
 fn same_system(sql: &str, gql: &str) {
     same_of(Source::System, sql, gql);
+}
+
+/// The steps of the plan of `sql`.
+fn does(sql: &str) -> String {
+    let plan = leaph_sql::plan(sql, &People, None);
+    explain_plan(&plan.unwrap_or_else(|why| panic!("{sql}: {why}")))
 }
 
 /// Why `sql` is refused.
@@ -966,4 +972,68 @@ fn having_makes_one_group_of_all() {
         )
     });
     assert!(is_so, "{}", said(&plan));
+}
+
+#[test]
+fn what_nobody_can_tell_before_is_drawn_for_each_row() {
+    let uuid = "CALL gen_random_uuid() YIELD value AS";
+    same(
+        "SELECT gen_random_uuid() AS id, name FROM person",
+        &format!("MATCH (person:person) {uuid} __q0 RETURN __q0 AS id, person.name AS name"),
+    );
+    same(
+        "SELECT uuidv4() AS a, uuidv7() AS b, random() + random() AS c",
+        &format!(
+            "{uuid} __q0 CALL uuidv7() YIELD value AS __q1 \
+             CALL random() YIELD value AS __q2 CALL random() YIELD value AS __q3 \
+             RETURN __q0 AS a, __q1 AS b, __q2 + __q3 AS c"
+        ),
+    );
+    // Before what reads it, though it reads nothing of the table.
+    same(
+        "SELECT name FROM person WHERE random() < 1",
+        "MATCH (person:person) CALL random() YIELD value AS __q0 FILTER __q0 < 1 \
+         RETURN person.name AS name",
+    );
+    // After the rows of a function that gives several, each of which has its own.
+    let several = does("SELECT generate_series(1, 3), random()");
+    let at = |what: &str| {
+        several
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {several}"))
+    };
+    assert!(at("For") < at("CallProcedure"), "{several}");
+    // One for each group, not for each row of it.
+    let groups = does("SELECT age, random() FROM person GROUP BY age");
+    let at = |what: &str| {
+        groups
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {groups}"))
+    };
+    assert!(at("Aggregate") < at("CallProcedure"), "{groups}");
+}
+
+#[test]
+fn values_ask_for_what_they_are_given() {
+    same(
+        "SELECT column1 FROM (VALUES (random()), (1)) v",
+        "CALL { CALL random() YIELD value AS __q1 \
+         FOR __d0 IN [{column1: __q1}, {column1: 1}] RETURN __d0 AS __d0 } \
+         RETURN __d0.column1 AS column1",
+    );
+}
+
+#[test]
+fn what_is_drawn_takes_nothing_and_is_no_group() {
+    unsupported(
+        "SELECT name FROM person GROUP BY random()",
+        Construct::Function,
+    );
+    for sql in [
+        "SELECT random(1)",
+        "SELECT random(DISTINCT)",
+        "SELECT random(*)",
+    ] {
+        assert!(leaph_sql::lower(sql, &People).is_err(), "{sql}");
+    }
 }

@@ -385,3 +385,20 @@ fn a_query_says_in_several_ways_how_many_rows_it_gives() {
         assert!(matches!(error, SqlError::Syntax { .. }), "{sql}: {error}");
     }
 }
+
+#[cfg(feature = "cypher")]
+#[test]
+fn rows_that_are_drawn_are_the_same_whatever_is_sought_of_them() {
+    let does =
+        |sql: &str| leaph_gql_planner::explain_plan(&leaph_sql::plan(sql, &Places, None).unwrap());
+    let drawn = "SELECT name FROM person ORDER BY random() LIMIT 2";
+    for (sought, instead) in [
+        ("name IN", "name = ANY"),
+        ("name <> ALL", "NOT name = ANY"),
+        ("name NOT IN", "NOT name = ANY"),
+    ] {
+        let sought = does(&format!("SELECT age FROM person WHERE {sought} ({drawn})"));
+        let array = format!("SELECT age FROM person WHERE {instead} (ARRAY({drawn}))");
+        assert_eq!(sought, does(&array));
+    }
+}

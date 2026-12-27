@@ -6,7 +6,7 @@ use leaph_gql::ast::{
     StringFoldKind, ValueType,
 };
 use leaph_gql::json::{JsonFunction, JsonResult};
-use leaph_gql::postgres::{CatalogFunction, PostgresFunction, PostgresResult};
+use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction, PostgresResult};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_temporal_vt;
 
@@ -79,7 +79,14 @@ impl Scope<'_> {
             }
             Called::Gathering(gathering) => self.inside().gathered(gathering, function, call),
             Called::Ordered(ordered) => self.ordered(ordered, function, call),
-            Called::Scalar(_) | Called::Several(_) if !is_simple(function) => Err(refused()),
+            Called::Scalar(_) | Called::Several(_) | Called::Drawn(_) if !is_simple(function) => {
+                Err(refused())
+            }
+            Called::Drawn(_) if !function.args.is_empty() => Err(refused()),
+            Called::Drawn(drawn) => {
+                let draws = self.subqueries(call).map_err(|_| refused())?;
+                Ok(draws.draw(drawn))
+            }
             Called::Scalar(Scalar::Postgres(
                 place @ (PostgresFunction::ArrayUpper | PostgresFunction::ArrayLower),
             )) if self.is_of_vector(function) => {
@@ -557,6 +564,7 @@ pub(super) fn type_given(name: &str) -> Option<ValueType> {
         Called::Scalar(Scalar::Catalog(function)) => given(function.result()),
         Called::Gathering(Gathering::Json | Gathering::JsonObject) => Some(ValueType::Json),
         Called::Gathering(Gathering::Text) => Some(text()),
+        Called::Drawn(drawn) => Some(drawn.into()),
         _ => None,
     }
 }
@@ -585,6 +593,8 @@ enum Called {
     Scalar(Scalar),
     /// A function that gives several rows.
     Several(Several),
+    /// A function that gives each row a value of its own.
+    Drawn(Drawn),
 }
 
 /// An aggregate that makes one value of all that it has collected.
@@ -658,6 +668,7 @@ impl Called {
             "bit_and" => Self::Aggregate(AggregateFunc::BitAnd),
             "bit_or" => Self::Aggregate(AggregateFunc::BitOr),
             "bit_xor" => Self::Aggregate(AggregateFunc::BitXor),
+
             "upper" => Self::Scalar(Scalar::Upper),
             "lower" => Self::Scalar(Scalar::Lower),
             "coalesce" => Self::Scalar(Scalar::Coalesce),
@@ -737,6 +748,9 @@ impl Called {
 
     /// The function called `name` that a host evaluates by that name.
     fn of_value(name: &str) -> Option<Self> {
+        if let Some(drawn) = Drawn::named(name) {
+            return Some(Self::Drawn(drawn));
+        }
         if let Some(function) = JsonFunction::named(name) {
             return Some(match function.result() {
                 JsonResult::Document

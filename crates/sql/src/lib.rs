@@ -310,9 +310,11 @@ impl Parsed {
 
     /// What it is for.
     #[must_use]
-    pub const fn effect(&self) -> Effect {
+    pub fn effect(&self) -> Effect {
         match self.verb() {
-            Verb::Select if self.whole.asides.is_empty() => Effect::Reads,
+            Verb::Select if !self.whole.asides.iter().any(syntax::ast::Aside::changes) => {
+                Effect::Reads
+            }
             Verb::Select | Verb::Insert | Verb::Update | Verb::Delete => Effect::Writes,
             Verb::CreateTable
             | Verb::AlterTable

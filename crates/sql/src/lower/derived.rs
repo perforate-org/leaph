@@ -11,8 +11,12 @@ use super::expr::Scope;
 use super::function::{call, named_columns};
 use super::recursive::Around;
 use super::shown::{Look, Shown};
+use super::subquery::Subqueries;
 use super::table::{Column, Naming, Presence, Row, Table};
-use super::{Called, Heading, Nest, Queried, query_in, recursive, returning, row, variable};
+use super::{
+    Called, Heading, Nest, Queried, linear, query_in, recursive, return_item, returning,
+    returning_items, row, variable,
+};
 use crate::error::{Construct, Misrecursion, SqlError};
 use crate::syntax::ast as sql;
 
@@ -191,7 +195,8 @@ fn of_query(
 /// The statement that binds each of `rows` of `VALUES`, number `n` of the subqueries, and their
 /// columns.
 fn of_values(rows: &[Vec<sql::Expr>], nest: Nest<'_>, n: usize) -> Result<Bound, SqlError> {
-    let scope = Scope::nested(&[], nest.outer);
+    let asking = Subqueries::new(nest);
+    let scope = Scope::nested(&[], nest.outer).lowering(&asking);
     let width = rows.first().map_or(0, Vec::len);
     let row = format!("__d{n}");
     let field = |index: usize| format!("column{}", index.saturating_add(1));
@@ -217,7 +222,15 @@ fn of_values(rows: &[Vec<sql::Expr>], nest: Nest<'_>, n: usize) -> Result<Bound,
         look: Look::PLAIN,
     });
     let columns = columns.collect();
-    Ok((returning::each(row, entries), columns))
+    let each = returning::each(row.clone(), entries);
+    let mut parts = asking.into_calls();
+    if parts.is_empty() {
+        return Ok((each, columns));
+    }
+    parts.push(each);
+    let row = return_item(variable(row.clone()), row);
+    let body = linear(parts, Some(returning_items(vec![row])));
+    Ok((super::call(body, Presence::Required), columns))
 }
 
 /// The statement that binds what `functions` give side by side, number `n` of the subqueries, and

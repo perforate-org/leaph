@@ -1,6 +1,7 @@
 //! Schema interface for property-type-aware type checking.
 
-use crate::ast::{Expr, ValueType};
+use crate::ast::{Expr, Keyword, ValueType};
+use crate::postgres::Drawn;
 
 /// Abstract interface for schema-aware property type lookups.
 ///
@@ -128,6 +129,28 @@ pub struct ProcedureSignature {
     pub params: Vec<(String, ValueType)>,
     /// YIELD columns: `(name, type)`.
     pub yields: Vec<(String, ValueType)>,
+}
+
+/// What every host knows: the values that are drawn for each row.
+impl From<Drawn> for ProcedureSignature {
+    fn from(drawn: Drawn) -> Self {
+        Self {
+            params: Vec::new(),
+            yields: vec![(Drawn::VALUE.to_owned(), drawn.into())],
+        }
+    }
+}
+
+/// The type of the values.
+impl From<Drawn> for ValueType {
+    fn from(drawn: Drawn) -> Self {
+        match drawn {
+            Drawn::RandomUuid | Drawn::TimelyUuid => Self::Uuid,
+            Drawn::Random => Self::Float64 {
+                keyword: Keyword::new("FLOAT64"),
+            },
+        }
+    }
 }
 
 /// No-op schema: all properties are unknown (open-world assumption).

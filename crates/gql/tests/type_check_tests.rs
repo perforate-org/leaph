@@ -2437,3 +2437,18 @@ fn a_column_without_a_name_of_its_own_is_named_by_its_expression() {
     let names: Vec<&str> = columns.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["i", "i.price", "expr", "n"]);
 }
+
+#[test]
+fn what_is_drawn_has_a_type_whatever_the_schema() {
+    let warned = |gql: &str| {
+        let program = parser::parse(gql).unwrap();
+        let warnings = type_check_with_schema(&program, &TestSchema);
+        warnings.into_iter().map(|w| w.kind).collect::<Vec<_>>()
+    };
+    let sum = |name: &str| format!("CALL {name}() YIELD value AS v RETURN v + 1");
+    assert_eq!(warned(&sum("random")), []);
+    assert_eq!(warned(&sum("anything")), []);
+    assert_ne!(warned(&sum("uuidv7")), []);
+    let given = warned("CALL random(1) YIELD value RETURN value");
+    assert_eq!(given, [WarningKind::FunctionArgMismatch]);
+}

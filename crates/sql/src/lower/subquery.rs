@@ -23,10 +23,10 @@ use std::cell::{Cell, RefCell};
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    AggregateFunc, CmpOp, CompositeQueryExpr, Expr, ExprKind, LimitClause, ReturnItem,
-    SimpleQueryStatement, WhenClause,
+    AggregateFunc, CallProcedureStatement, CmpOp, CompositeQueryExpr, Expr, ExprKind, LimitClause,
+    ObjectName, ReturnItem, SimpleQueryStatement, WhenClause, YieldItem,
 };
-use leaph_gql::postgres::PostgresFunction;
+use leaph_gql::postgres::{Drawn, PostgresFunction};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 
@@ -51,6 +51,8 @@ pub(crate) struct Subqueries<'a> {
     tally: &'a Tally,
     /// The calls, in the order their subqueries were read.
     calls: RefCell<Vec<SimpleQueryStatement>>,
+    /// The calls that give each row a value nobody can tell before.
+    draws: RefCell<Vec<SimpleQueryStatement>>,
     /// The arrays that a select list gives a row for each entry of, side by side: `None` where a
     /// function may not give rows.
     arrays: Option<RefCell<Vec<Expr>>>,
@@ -100,6 +102,7 @@ impl<'a> Subqueries<'a> {
             around: Around::Past(Misrecursion::Subquery, nest.around),
             asides: nest.asides,
             calls: RefCell::new(Vec::new()),
+            draws: RefCell::new(Vec::new()),
             arrays: None,
             numbers: RefCell::new(Vec::new()),
             rows: Cell::new(None),
@@ -122,6 +125,7 @@ impl<'a> Subqueries<'a> {
             around: self.around,
             asides: self.asides,
             calls: RefCell::new(Vec::new()),
+            draws: RefCell::new(Vec::new()),
             arrays: None,
             numbers: RefCell::new(Vec::new()),
             rows: Cell::new(None),
@@ -133,14 +137,39 @@ impl<'a> Subqueries<'a> {
         self.tally.make_whole(at);
     }
 
-    /// The calls, in order, and then the rows of the functions that give several.
+    /// The calls, in order, and then the rows of the functions that give several, to each of which
+    /// what is drawn is its own.
     pub(crate) fn into_calls(self) -> Vec<SimpleQueryStatement> {
         let mut calls = self.calls.into_inner();
-        if let Some(n) = self.rows.get() {
-            let arrays = self.arrays.map(RefCell::into_inner).unwrap_or_default();
-            calls.extend(derived::bound(n, arrays));
-        }
+        let mut draws = self.draws.into_inner();
+        let Some(n) = self.rows.get() else {
+            // The calls may ask for what is drawn.
+            draws.append(&mut calls);
+            return draws;
+        };
+        let arrays = self.arrays.map(RefCell::into_inner).unwrap_or_default();
+        calls.extend(derived::bound(n, arrays));
+        calls.append(&mut draws);
         calls
+    }
+
+    /// A value for each row that `drawn` gives.
+    pub(super) fn draw(&self, drawn: Drawn) -> ExprKind {
+        let value = format!("__q{}", self.take());
+        let draw = CallProcedureStatement {
+            span: Span::DUMMY,
+            optional: false,
+            name: ObjectName::simple(drawn.name()),
+            args: Vec::new(),
+            yield_items: Some(vec![YieldItem {
+                span: Span::DUMMY,
+                name: Drawn::VALUE.to_owned(),
+                alias: Some(value.clone()),
+            }]),
+        };
+        let draw = SimpleQueryStatement::CallProcedure(draw);
+        self.draws.borrow_mut().push(draw);
+        ExprKind::Variable(value)
     }
 
     /// The number of the next.
@@ -162,7 +191,7 @@ impl<'a> Subqueries<'a> {
 
     /// Whether there are none.
     pub(super) fn is_empty(&self) -> bool {
-        self.calls.borrow().is_empty()
+        self.calls.borrow().is_empty() && self.draws.borrow().is_empty()
     }
 
     /// Whether a function gives several rows.

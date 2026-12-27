@@ -8,7 +8,7 @@ use leaph_gql::ast::{FixpointRows, NullOrder, SetOp, SetQuantifier, SortDirectio
 use leaph_gql::json::{JsonFunction, JsonResult};
 
 use super::super::ast::{
-    Argument, Change, DerivedRows, Expr, ExprKind, FromItem, Function, Itself, Join, JoinCondition,
+    Argument, Aside, DerivedRows, Expr, ExprKind, FromItem, Function, Itself, Join, JoinCondition,
     JoinKind, Limit, Name, OrderKey, Ordinality, Qualifier, Query, Reach, Recursive, SelectItem,
     TableRef, TableSource, Ties, Type,
 };
@@ -277,7 +277,7 @@ impl Parser<'_> {
     /// to be made once: only where there are any, as before a whole statement.
     pub(super) fn with<T>(
         &mut self,
-        mut asides: Option<&mut Vec<Change>>,
+        mut asides: Option<&mut Vec<Aside>>,
         parse: impl FnOnce(&mut Self) -> Result<T, SqlError>,
     ) -> Result<T, SqlError> {
         self.expect("with")?;
@@ -299,7 +299,7 @@ impl Parser<'_> {
     fn common(
         &mut self,
         recursive: Option<()>,
-        asides: Option<&mut Vec<Change>>,
+        asides: Option<&mut Vec<Aside>>,
     ) -> Result<(), SqlError> {
         let name = self.name()?;
         let columns = self.column_names()?;
@@ -337,6 +337,7 @@ impl Parser<'_> {
                 tables: 0,
             },
         );
+        let drawn = self.drawn;
         let mut query = self.deeper(Self::subquery)?;
         let size = Size {
             levels: self.size.levels.saturating_sub(self.depth),
@@ -351,10 +352,18 @@ impl Parser<'_> {
         {
             query = recursion(query, (number, &columns), &reads)?;
         }
+        let rows = if self.drawn == drawn {
+            Named::Query(Arc::from(query))
+        } else {
+            // It has the same rows wherever it is read.
+            let asides = asides.ok_or_else(|| self.unsupported(Construct::With))?;
+            asides.push(Aside::Query(query));
+            Named::Returned(asides.len().saturating_sub(1))
+        };
         self.named.push(Common {
             name,
             columns,
-            rows: Named::Query(Arc::from(query)),
+            rows,
             size,
         });
         Ok(())
@@ -364,7 +373,7 @@ impl Parser<'_> {
     fn aside(
         &mut self,
         (name, recursive): (String, Option<()>),
-        asides: Option<&mut Vec<Change>>,
+        asides: Option<&mut Vec<Aside>>,
     ) -> Result<Named, SqlError> {
         let Some(asides) = asides else {
             return Err(self.unsupported(Construct::With));
@@ -396,7 +405,7 @@ impl Parser<'_> {
         } else {
             Named::Returned(place)
         };
-        asides.push(change);
+        asides.push(Aside::Change(change));
         Ok(rows)
     }
 
