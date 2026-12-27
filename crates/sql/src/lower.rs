@@ -14,6 +14,7 @@ mod expr;
 mod from;
 mod function;
 mod grouping;
+mod known;
 mod recursive;
 pub(crate) mod returning;
 mod row;

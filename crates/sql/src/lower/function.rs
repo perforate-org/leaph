@@ -257,7 +257,7 @@ impl Scope<'_> {
             };
         }
         let mut own = function.args.iter().filter_map(|argument| match argument {
-            sql::Argument::Value(value) => self.type_of(value),
+            sql::Argument::Value(value) => self.known(value).beside(),
             sql::Argument::Star => None,
         });
         if function.name == PostgresFunction::Overlaps.name() {
@@ -274,16 +274,7 @@ impl Scope<'_> {
         own.next()
     }
 
-    /// The type of the array among the arguments of `function`.
-    pub(super) fn array_among(self, function: &sql::Function) -> Option<ValueType> {
-        let mut own = function.args.iter().filter_map(|argument| match argument {
-            sql::Argument::Value(value) => self.type_of(value),
-            sql::Argument::Star => None,
-        });
-        own.find(|own| matches!(own, ValueType::List { .. }))
-    }
-
-    /// The same where there are to be `N`.
+    /// The arguments of `function`, of which there are to be `N`.
     fn arguments<const N: usize>(
         self,
         function: &sql::Function,

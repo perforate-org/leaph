@@ -35,6 +35,7 @@ use super::expr::{Scope, compare};
 use super::from::{Extra, From};
 use super::function::{call, gives_rows, is_aggregate};
 use super::recursive::Around;
+use super::shown::Look;
 use super::table::{Naming, Presence};
 use super::tally::Tally;
 use super::tuple::Sought;
@@ -322,6 +323,30 @@ impl<'a> Subqueries<'a> {
             }));
         }
         Ok((n, Only::Collected(all), headings.len()))
+    }
+
+    /// What is known of the only column of `query`, inside `outer`.
+    ///
+    /// That takes lowering it, which counts for nothing. It is done once for each subquery of a
+    /// statement, also of those in one that is looked at.
+    pub(super) fn look(&self, query: &sql::Query, outer: Scope<'_>) -> Look {
+        if let Some(look) = self.tally.look(query.at) {
+            return look;
+        }
+        let tally = self.tally.clone();
+        let apart = Subqueries {
+            tally: &tally,
+            ..self.apart()
+        };
+        let n = apart.take();
+        let called = Called::Single(format!("__q{n}_0"));
+        let lowered = query_in(query, apart.nest(&outer, n), called);
+        let heading = lowered
+            .ok()
+            .and_then(|(_, headings)| headings.into_iter().next());
+        let look = heading.map_or(Look::PLAIN, |heading| heading.look);
+        self.tally.looked(query.at, look.clone());
+        look
     }
 
     /// `ARRAY(query)`: the values of all its rows, in their order.

@@ -1,12 +1,13 @@
 //! What SQL shows by another value than the one it is: an object of the system tables by its name.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{BinaryOp, Expr, ExprKind, ValueType};
+use leaph_gql::ast::{BinaryOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
+use leaph_gql::token::Span;
 use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
 
 use super::expr::Scope;
-use super::function::{Bits, call, gives_one, of_bits, texts};
+use super::function::{call, texts};
 use super::window::Ranked;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, SqlError};
@@ -121,11 +122,12 @@ pub(super) fn wider(one: ValueType, other: ValueType) -> Option<ValueType> {
 impl Scope<'_> {
     /// What is known of what `sql` gives.
     pub(crate) fn look(self, sql: &sql::Expr) -> Look {
+        let known = self.known(sql);
         Look {
             shown: self.shown(sql),
-            value_type: self.width(sql).or_else(|| {
+            value_type: known.width.or_else(|| {
                 // Another branch of it may be wider.
-                let declared = self.type_of(sql)?;
+                let declared = known.declared?;
                 let is_short =
                     matches!(declared, ValueType::Int16 { .. } | ValueType::Int32 { .. });
                 Some(if is_short {
@@ -137,81 +139,13 @@ impl Scope<'_> {
         }
     }
 
-    /// The type of the integer that `sql` gives, if it gives one: as wide as the widest that it is
-    /// made of.
-    pub(super) fn width(self, sql: &sql::Expr) -> Option<ValueType> {
-        #[expect(
-            clippy::wildcard_enum_match_arm,
-            reason = "what else is computed says what it is by its type"
-        )]
-        match &sql.kind {
-            sql::ExprKind::Paren(inner) | sql::ExprKind::Unary(_, inner) => self.width(inner),
-            sql::ExprKind::Literal(Value::Int64(number)) => {
-                let is_short = i32::try_from(*number).is_ok();
-                let column = if is_short {
-                    ColumnType::Int4
-                } else {
-                    ColumnType::Int8
-                };
-                Some(column.value_type())
-            }
-            sql::ExprKind::Binary(_, sql::Operator::Arithmetic(_), _) => self.known(sql).width,
-            sql::ExprKind::Case {
-                whens, otherwise, ..
-            } => {
-                let results = whens.iter().map(|(_, result)| result);
-                self.widest(results.chain(otherwise.as_deref()))
-            }
-            sql::ExprKind::Over(over)
-                if Ranked::named(&over.function.name)
-                    .is_some_and(|ranked| ranked.given().is_none()) =>
-            {
-                let ranked = Ranked::named(&over.function.name)?;
-                self.widest(ranked.among(&over.function.args))
-            }
-            sql::ExprKind::Column { .. }
-            | sql::ExprKind::Cast(..)
-            | sql::ExprKind::Element(..)
-            | sql::ExprKind::Over(_) => self.type_of(sql).filter(is_integer_vt),
-            sql::ExprKind::Function(function) => self.width_given_by(function),
-            _ => None,
-        }
-    }
-
-    /// The type of the integer that `function` gives, or each of several, as [`Self::width`] has it.
-    fn width_given_by(self, function: &sql::Function) -> Option<ValueType> {
-        let bits = of_bits(&function.name);
-        if bits == Some(Bits::First) {
-            return self.width(function.args.first().and_then(value)?);
-        }
-        let is_among = function.name == "generate_series"
-            || gives_one(&function.name)
-            || bits == Some(Bits::Widest);
-        if is_among {
-            let values = function.args.iter().map(value);
-            return self.widest(values.collect::<Option<Vec<_>>>()?);
-        }
-        self.type_given_by(function).filter(is_integer_vt)
-    }
-
     /// What is known of what `function` gives, or of each where it gives several.
     pub(super) fn look_of(self, function: &sql::Function, shown: Shown) -> Look {
-        let width = self.width_given_by(function);
+        let known = self.known_given_by(function);
         Look {
             shown,
-            value_type: width.or_else(|| self.type_given_by(function)),
+            value_type: known.width.or(known.declared),
         }
-    }
-
-    /// The widest integer that any of `all` gives, if each gives one or NULL.
-    pub(super) fn widest<'a>(
-        self,
-        all: impl IntoIterator<Item = &'a sql::Expr>,
-    ) -> Option<ValueType> {
-        let all = all.into_iter();
-        let mut all = all.filter(|one| !matches!(one.kind, sql::ExprKind::Literal(Value::Null)));
-        let first = self.width(all.next()?)?;
-        all.try_fold(first, |widest, one| wider(widest, self.width(one)?))
     }
 
     /// How SQL shows what `sql` gives.
@@ -238,6 +172,7 @@ impl Scope<'_> {
                 Some(ranked) => self.shown_of_any(ranked.among(&over.function.args)),
                 None => self.shown_of(&over.function),
             },
+            sql::ExprKind::Subquery(query) => self.look_in(query).shown,
             _ => Shown::Plain,
         }
     }
@@ -311,6 +246,12 @@ impl Scope<'_> {
                 if matches!(target, ValueType::String { .. }) && is_written(&value) {
                     return Ok(value.kind);
                 }
+                let is_counted = matches!(target, ValueType::Int32 { .. });
+                let value = if is_counted && self.known(inner).is_truth() {
+                    counted(value)
+                } else {
+                    value
+                };
                 Ok(ExprKind::Cast {
                     expr: Box::new(value),
                     target: target.clone(),
@@ -412,7 +353,7 @@ impl Scope<'_> {
                 Some(sql::ExprKind::Literal(Value::Int64(places))) => Some(*places),
                 _ => None,
             },
-            "sum" | "min" | "max" | "abs" | "coalesce" => self.digits(arguments.next()?),
+            "sum" | "min" | "max" | "abs" | "coalesce" | "nullif" => self.digits(arguments.next()?),
             _ => None,
         }
     }
@@ -445,6 +386,21 @@ fn declared_digits(declared: &ValueType) -> Option<i64> {
         ValueType::Decimal { scale, .. } => i64::try_from((*scale)?).ok(),
         declared => is_integer_vt(declared).then_some(0),
     }
+}
+
+/// 1 for what is true and 0 for what is false, which GQL casts to no number.
+fn counted(truth: Expr) -> Expr {
+    let literal = |value| Expr::new(ExprKind::Literal(value));
+    let when = |truth, number| WhenClause {
+        span: Span::DUMMY,
+        condition: literal(Value::Bool(truth)),
+        result: literal(Value::Int64(number)),
+    };
+    Expr::new(ExprKind::CaseSimple {
+        operand: Box::new(truth),
+        when_clauses: vec![when(true, 1), when(false, 0)],
+        else_clause: None,
+    })
 }
 
 /// Whether `value` is a text that [`Scope::written`] made.

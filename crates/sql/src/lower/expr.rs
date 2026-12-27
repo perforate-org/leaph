@@ -5,20 +5,16 @@ use std::cmp::Reverse;
 use leaph_gql::Value;
 use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
-use leaph_gql::postgres::{PostgresFunction, PostgresResult};
+use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_string_vt;
 
-use super::function::{
-    array_of, call, given, gives_array, gives_one, json, makes_array, result, text, texts,
-    type_given, zoned_datetime,
-};
+use super::function::{call, json, makes_array, text, texts};
 use super::shown::is_written;
 use super::subquery::Subqueries;
 use super::table::{Column, Sight, Table};
-use super::window::{Carrying, Ranked, Windowing, Windows, reads};
+use super::window::{Carrying, Windowing, Windows, reads};
 use super::{Kind, has_aggregate};
-use crate::catalog::ColumnType;
 use crate::error::{Construct, SqlError};
 use crate::literal;
 use crate::syntax::ast as sql;
@@ -115,6 +111,11 @@ impl<'a> Scope<'a> {
             rows: Kind::Groups,
             ..self
         }
+    }
+
+    /// Where the subqueries of its expressions are lowered, if they are.
+    pub(super) const fn asking(self) -> Option<&'a Subqueries<'a>> {
+        self.subqueries
     }
 
     /// What its rows are.
@@ -587,7 +588,7 @@ impl<'a> Scope<'a> {
     /// `sql`, which is compared with `other`: a quoted literal is of the type of that.
     pub(super) fn beside(self, sql: &sql::Expr, other: &sql::Expr) -> Result<Expr, SqlError> {
         let value = Self::beside_shown(self.expr(sql)?, self.shown(other));
-        Ok(match self.type_of(other) {
+        Ok(match self.known(other).beside() {
             Some(declared)
                 if self
                     .type_of(sql)
@@ -624,7 +625,7 @@ impl<'a> Scope<'a> {
         if let sql::ExprKind::Paren(inner) = &sql.kind {
             return self.is_array(inner);
         }
-        matches!(&sql.kind, sql::ExprKind::Array(_))
+        matches!(&sql.kind, sql::ExprKind::Array(_) | sql::ExprKind::Rows(_))
             || matches!(&sql.kind, sql::ExprKind::Function(made) if makes_array(&made.name))
             || matches!(self.type_of(sql), Some(ValueType::List { .. }))
     }
@@ -682,105 +683,6 @@ impl<'a> Scope<'a> {
             PostgresFunction::Element.name(),
             vec![self.expr(array)?, at],
         ))
-    }
-
-    /// The type that `sql` says it is of, without whether it may be null: that of a cast, of a
-    /// column, or of a date or a time that is so much earlier or later.
-    pub(super) fn type_of(self, sql: &sql::Expr) -> Option<ValueType> {
-        #[expect(
-            clippy::wildcard_enum_match_arm,
-            reason = "what else is computed says no type of its own"
-        )]
-        match &sql.kind {
-            sql::ExprKind::Paren(inner) => self.type_of(inner),
-            sql::ExprKind::Literal(Value::Duration(..)) => Some(ValueType::Duration),
-            sql::ExprKind::Cast(_, target) => Some(nullable(&Self::cast_type(target))),
-            sql::ExprKind::Column { table, column } => {
-                let owner = self.owner(table.as_ref(), column).ok()?;
-                owner.type_of(column).map(nullable)
-            }
-            sql::ExprKind::Binary(_, sql::Operator::Json(function), _) => result(*function),
-            sql::ExprKind::Binary(left, sql::Operator::Concat, right) => {
-                let (left_type, right_type) = (self.type_of(left), self.type_of(right));
-                let is_text = |own: &Option<ValueType>| own.as_ref().is_some_and(is_string_vt);
-                let has_text = is_text(&left_type) || is_text(&right_type);
-                if !has_text
-                    && let Some(whole) = [&left_type, &right_type]
-                        .into_iter()
-                        .flatten()
-                        .find(|own| is_whole(own))
-                {
-                    return Some(whole.clone());
-                }
-                (has_text || is_quoted(left) || is_quoted(right)).then(text)
-            }
-            sql::ExprKind::Binary(_, sql::Operator::Arithmetic(_), _) => self.known(sql).declared,
-            sql::ExprKind::Array(entries) => {
-                let named = entries.iter().find_map(|entry| self.type_of(entry));
-                let element_type = named.or_else(|| self.widest(entries)).or_else(|| {
-                    let is_text = !entries.is_empty() && entries.iter().all(is_quoted);
-                    is_text.then(text)
-                })?;
-                Some(array_of(element_type))
-            }
-            sql::ExprKind::Element(array, _) => entry(&self.type_of(array)?),
-            sql::ExprKind::Function(function) => self.type_given_by(function),
-            sql::ExprKind::Over(over) => match Ranked::named(&over.function.name) {
-                Some(ranked) => ranked.given().or_else(|| {
-                    let mut among = ranked.among(&over.function.args);
-                    among.find_map(|value| self.type_of(value))
-                }),
-                None => self.type_given_by(&over.function),
-            },
-            sql::ExprKind::Case { whens, .. } => {
-                whens.iter().find_map(|(_, result)| self.type_of(result))
-            }
-            _ => None,
-        }
-    }
-
-    /// The type of what `function` gives, as [`type_of`](Self::type_of) has it. Of `unnest`, that
-    /// is the type of each entry.
-    pub(super) fn type_given_by(self, function: &sql::Function) -> Option<ValueType> {
-        let first = || match function.args.first()? {
-            sql::Argument::Value(first) => self.type_of(first),
-            sql::Argument::Star => None,
-        };
-        match function.name.as_str() {
-            "min" | "max" => first(),
-            "array_agg" => first().map(array_of),
-            "mode" | "percentile_cont" | "percentile_disc" => {
-                let is_interval = |of: &ValueType| *of == ValueType::Duration;
-                let of = function
-                    .order_by
-                    .first()
-                    .and_then(|key| self.type_of(&key.expr));
-                let of = if function.name == "percentile_cont" {
-                    of.filter(is_interval)
-                        .or_else(|| given(PostgresResult::Float))?
-                } else {
-                    of?
-                };
-                let is_several = matches!(first(), Some(ValueType::List { .. }));
-                Some(if is_several { array_of(of) } else { of })
-            }
-            name if gives_array(name) => self.array_among(function),
-            name if gives_one(name) => function.args.iter().find_map(|argument| match argument {
-                sql::Argument::Value(value) => self.type_of(value),
-                sql::Argument::Star => None,
-            }),
-            "unnest" => entry(&first()?),
-            "generate_subscripts" | super::function::GROUPING => {
-                Some(ColumnType::Int4.value_type())
-            }
-            "generate_series" => first().map(|of| {
-                if of == ValueType::Date {
-                    return zoned_datetime();
-                }
-                of
-            }),
-            name => type_given(name),
-        }
     }
 
     /// `sql` lowered and boxed.
@@ -927,7 +829,7 @@ pub(super) fn entry(declared: &ValueType) -> Option<ValueType> {
 }
 
 /// Whether what is `declared` is put together with more of its kind.
-fn is_whole(declared: &ValueType) -> bool {
+pub(super) fn is_whole(declared: &ValueType) -> bool {
     matches!(
         declared,
         ValueType::Json | ValueType::Bytes { .. } | ValueType::List { .. }
