@@ -5,6 +5,7 @@
 //! [`SqlError::Unsupported`] and the [`Construct`] it is; anything else that does not parse is a
 //! [`SqlError::Syntax`] error.
 
+mod asked;
 mod change;
 mod ddl;
 mod grant;
@@ -1383,7 +1384,9 @@ impl Parser<'_> {
                 }
             }
         }
-        while self.is_any(&["precision", "varying", "with", "without", "time", "zone"]) {
+        while self.is_any(&["precision", "varying", "time", "zone"])
+            || self.is_any(&["with", "without"]) && self.is_word(1, "time")
+        {
             self.bump();
         }
         let mut dimensions = 0..Self::MAX_DEPTH;
@@ -1406,18 +1409,19 @@ impl Parser<'_> {
             .tokens
             .get(first)
             .map_or(Location::START, |token| token.at);
-        let start = |index: usize| self.tokens.get(index).map(|token| token.start);
-        let text = start(first)
-            .zip(start(self.next))
-            .and_then(|(from, to)| self.sql.get(from..to))
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .ok_or(SqlError::Syntax {
-                at,
-                expected: "a type",
-                found: describe(self.kind(0)),
-            })?;
+        let text = self.written_since(first).ok_or(SqlError::Syntax {
+            at,
+            expected: "a type",
+            found: describe(self.kind(0)),
+        })?;
         value_type(text).map_err(|source| SqlError::Type { at, source })
+    }
+
+    /// What is written in the tokens from index `first` up to the next token.
+    fn written_since(&self, first: usize) -> Option<&str> {
+        let start = |index: usize| self.tokens.get(index).map(|token| token.start);
+        let text = self.sql.get(start(first)?..start(self.next)?)?.trim();
+        (!text.is_empty()).then_some(text)
     }
 
     /// A column `[[schema.]table.]column` or a call `name(…)`, beginning at `at`.
@@ -1482,6 +1486,9 @@ impl Parser<'_> {
 
     /// The call of `name`, whose `(` comes next.
     fn call(&mut self, name: String, at: Location) -> Result<Expr, SqlError> {
+        if let Some(asked) = self.asked(&name, at)? {
+            return Ok(asked);
+        }
         let function = self.function(name, at)?;
         let kind = if self.eat("over") {
             let window = self.window()?;
@@ -1604,14 +1611,10 @@ fn operated(at: Location, name: &str, args: Vec<Expr>) -> Expr {
 /// The type that PostgreSQL calls `text`: `…[]` is a list, whose size, if one is given, PostgreSQL
 /// does not hold to either.
 fn value_type(text: &str) -> Result<ValueType, GqlError> {
-    if let Some((element, _size)) = text
-        .strip_suffix(']')
-        .and_then(|text| text.rsplit_once('['))
-        .filter(|(_, size)| size.trim().chars().all(|digit| digit.is_ascii_digit()))
-    {
+    if let Some(element) = element_of(text) {
         return Ok(ValueType::List {
             keyword: Keyword::new("LIST"),
-            element_type: Box::new(value_type(element.trim_end())?),
+            element_type: Box::new(value_type(element)?),
             max_length: None,
         });
     }
@@ -1620,6 +1623,21 @@ fn value_type(text: &str) -> Result<ValueType, GqlError> {
         return Ok(ValueType::Duration);
     }
     leaph_gql::parser::parse_value_type(gql_type(text))
+}
+
+/// What the entries of an array are where PostgreSQL calls it `text`.
+fn element_of(text: &str) -> Option<&str> {
+    let (element, size) = text.strip_suffix(']')?.rsplit_once('[')?;
+    let is_size = size.trim().chars().all(|digit| digit.is_ascii_digit());
+    is_size.then(|| element.trim_end())
+}
+
+/// How GQL spells the type that PostgreSQL calls `text`; `interval` stays that.
+fn gql_spelling(text: &str) -> String {
+    element_of(text).map_or_else(
+        || gql_type(text).to_owned(),
+        |element| format!("LIST<{}>", gql_spelling(element)),
+    )
 }
 
 /// What begins the statements of PostgreSQL that are not read as one of a graph.

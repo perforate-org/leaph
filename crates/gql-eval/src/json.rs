@@ -5,13 +5,16 @@
     reason = "a value of any kind that a rule does not name is refused or made a document"
 )]
 
+mod asked;
 mod path;
 
 use leaph_gql::Value;
 use leaph_gql::json::JsonFunction;
 use leaph_gql::value::json::{Absent, Beside, Json, JsonRef, Node};
 
+pub(crate) use self::asked::eval_asked;
 use self::path::{Faults, Path, Walk};
+use crate::cast::eval_cast_expr;
 use crate::scalar::ExprEvaluationError;
 
 /// An operand of a kind that the function does not take.
@@ -46,6 +49,9 @@ pub fn eval_json_function(
             return Json::of(&value).map(Value::Json).ok_or(INVALID);
         }
         _ if arguments.contains(&Value::Null) => return Ok(Value::Null),
+        JsonFunction::Found | JsonFunction::Value | JsonFunction::Query => {
+            return eval_asked(function, arguments, &eval_cast_expr);
+        }
         JsonFunction::ToJson => {
             let [value] = <[_; 1]>::try_from(arguments).map_err(|_| INVALID)?;
             return Json::of(&value).map(Value::Json).ok_or(INVALID);
@@ -172,7 +178,10 @@ fn of_document(
         | JsonFunction::OfTexts
         | JsonFunction::BuildFullArray
         | JsonFunction::BuildFullObject
-        | JsonFunction::IsDocument => return Err(INVALID),
+        | JsonFunction::IsDocument
+        | JsonFunction::Found
+        | JsonFunction::Value
+        | JsonFunction::Query => return Err(INVALID),
     })
 }
 

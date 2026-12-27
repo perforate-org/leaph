@@ -2,6 +2,7 @@
 
 use leaph_gql::Value;
 use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
+use leaph_gql::json::{JsonFunction, JsonResult};
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
@@ -283,7 +284,7 @@ impl Scope<'_> {
                 if shown.is_changed() && matches!(target, ValueType::String { .. }) {
                     return Ok(shown.of(value).kind);
                 }
-                let value = if is_string_vt(target) {
+                let value = if is_string_vt(target) && !is_stated(inner) {
                     self.written(inner, value)
                 } else {
                     value
@@ -299,6 +300,8 @@ impl Scope<'_> {
                 let is_counted = matches!(target, ValueType::Int32 { .. });
                 let value = if is_counted && self.known(inner).is_truth() {
                     counted(value)
+                } else if is_of_integers(target) && self.may_have_fraction(inner) {
+                    nearest(value)
                 } else {
                     value
                 };
@@ -408,6 +411,17 @@ impl Scope<'_> {
         }
     }
 
+    /// Whether `sql` may be a number that is not an integer, or an array of them.
+    fn may_have_fraction(self, sql: &sql::Expr) -> bool {
+        let known = self.known(sql);
+        let is_other = |declared: &ValueType| {
+            is_of_integers(declared)
+                || is_string_vt(declared)
+                || matches!(declared, ValueType::Bool { .. } | ValueType::Bytes { .. })
+        };
+        known.width.is_none() && !known.declared.as_ref().is_some_and(is_other) && !is_stated(sql)
+    }
+
     /// The type of what a cast to `target` gives.
     pub(super) fn cast_type(target: &sql::Type) -> ValueType {
         match target {
@@ -438,6 +452,33 @@ fn declared_digits(declared: &ValueType) -> Option<i64> {
     }
 }
 
+/// Whether what is `declared` is an integer, or an array of them.
+pub(super) fn is_of_integers(declared: &ValueType) -> bool {
+    if let ValueType::NotNull(inner)
+    | ValueType::List {
+        element_type: inner,
+        ..
+    } = declared
+    {
+        return is_of_integers(inner);
+    }
+    is_integer_vt(declared)
+}
+
+/// `value`, which becomes an integer: the nearest one, where GQL would drop its fraction.
+pub(super) fn nearest(value: Expr) -> Expr {
+    let is_as_it_is = matches!(
+        &value.kind,
+        ExprKind::Literal(
+            Value::Null | Value::Text(_) | Value::Bool(_) | Value::Int64(_) | Value::List(_)
+        ) | ExprKind::Parameter(_)
+    );
+    if is_as_it_is {
+        return value;
+    }
+    Expr::new(call(PostgresFunction::Nearest.name(), vec![value]))
+}
+
 /// 1 for what is true and 0 for what is false, which GQL casts to no number.
 fn counted(truth: Expr) -> Expr {
     let literal = |value| Expr::new(ExprKind::Literal(value));
@@ -451,6 +492,15 @@ fn counted(truth: Expr) -> Expr {
         when_clauses: vec![when(true, 1), when(false, 0)],
         else_clause: None,
     })
+}
+
+/// Whether `sql` is a value of a type that one of its arguments spells, which a cast only repeats.
+fn is_stated(sql: &sql::Expr) -> bool {
+    let sql::ExprKind::Function(function) = &sql.kind else {
+        return false;
+    };
+    let function = JsonFunction::named(&function.name);
+    function.is_some_and(|function| function.result() == JsonResult::Stated)
 }
 
 /// Whether `value` is a text that [`Scope::written`] made.

@@ -20,6 +20,9 @@ use crate::error::{Construct, Location, Misrecursion, SqlError};
 /// The keyword that opens a graph table.
 const GRAPH_TABLE: &str = "graph_table";
 
+/// The rows that a path finds in a document.
+const JSON_TABLE: &str = "json_table";
+
 /// What begins a query.
 const QUERIES: &[&str] = &["select", "table", "values", "with"];
 
@@ -181,15 +184,18 @@ fn whole(rows: DerivedRows, at: Location) -> Box<Query> {
 
 /// `SELECT * FROM first`
 fn every_row_of(first: TableRef, at: Location) -> Box<Query> {
+    let joins = Vec::new();
+    selected(vec![SelectItem::Star], vec![FromItem { first, joins }], at)
+}
+
+/// `SELECT items FROM from`
+pub(super) fn selected(items: Vec<SelectItem>, from: Vec<FromItem>, at: Location) -> Box<Query> {
     Box::new(Query {
         at,
         quantifier: SetQuantifier::None,
         distinct_on: Vec::new(),
-        items: vec![SelectItem::Star],
-        from: vec![FromItem {
-            first,
-            joins: Vec::new(),
-        }],
+        items,
+        from,
         filter: None,
         group_by: None,
         having: None,
@@ -447,7 +453,7 @@ impl Parser<'_> {
     }
 
     /// Counts `more` tables that are read `at`.
-    fn count_tables(&mut self, more: usize, at: Location) -> Result<(), SqlError> {
+    pub(super) fn count_tables(&mut self, more: usize, at: Location) -> Result<(), SqlError> {
         self.size.tables = self.size.tables.saturating_add(more);
         if self.size.tables > Size::MOST_TABLES {
             return Err(SqlError::TooDeep { at });
@@ -912,6 +918,12 @@ impl Parser<'_> {
         } else {
             (None, first)
         };
+        if self.is_symbol(Symbol::Open) && graph.is_none() && label.folded == JSON_TABLE {
+            let rows = self.json_table()?;
+            let mut table = self.derived_table(at, rows, Reach::Lateral)?;
+            table.alias = table.alias.or(Some(label.folded));
+            return Ok(table);
+        }
         if self.is_symbol(Symbol::Open) && graph.as_ref().is_none_or(|graph| graph == SYSTEM) {
             let is_of_records = JsonFunction::named(&label.folded)
                 .is_some_and(|function| function.result() == JsonResult::Records);

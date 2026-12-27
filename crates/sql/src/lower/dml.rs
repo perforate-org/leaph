@@ -238,7 +238,9 @@ pub(super) fn assigned(
             sql::Assignment::Row(columns, query) => {
                 let values = scope.only_row(query, columns.len())?;
                 for (column, value) in columns.iter().zip(values) {
-                    assigned.push((table.property(column)?, value));
+                    let column = table.property(column)?;
+                    let value = table.stored(&column, value);
+                    assigned.push((column, value));
                 }
             }
         }

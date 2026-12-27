@@ -103,6 +103,15 @@ fn same(sql: &str, gql: &str) {
     same_of(Source::Own, sql, gql);
 }
 
+/// Both do the same.
+fn alike(one: &str, other: &str) {
+    let plan = |sql: &str| {
+        let plan = build_statement_plan_with_schema(&lowered(sql).0, None, &People);
+        said(&plan.unwrap())
+    };
+    assert_eq!(plan(one), plan(other), "{one}");
+}
+
 /// The same over those of the system.
 fn same_system(sql: &str, gql: &str) {
     same_of(Source::System, sql, gql);
@@ -467,6 +476,181 @@ fn a_document_of_rows_has_their_columns() {
             Construct::Expression,
         );
     }
+}
+
+#[test]
+fn a_cast_to_an_integer_gives_the_nearest() {
+    for (cast, value) in [
+        ("1.5::int", "CAST(numeric_nearest(1.5M) AS INT32)"),
+        (
+            "(age * 2.5)::int2",
+            "CAST(numeric_nearest(p.age * 2.5M) AS INT16)",
+        ),
+        (
+            "ARRAY[1.5]::int[]",
+            "CAST(numeric_nearest([1.5M]) AS LIST<INT32>)",
+        ),
+        ("age::int", "CAST(p.age AS INT32)"),
+        ("name::int", "CAST(p.name AS INT32)"),
+        ("'5'::int", "CAST('5' AS INT32)"),
+        ("NULL::int", "CAST(NULL AS INT32)"),
+        (
+            "name::json::int",
+            "CAST(numeric_nearest(CAST(p.name AS JSON)) AS INT32)",
+        ),
+        ("(age * 2.5)::float8", "CAST(p.age * 2.5M AS FLOAT64)"),
+    ] {
+        same(
+            &format!("SELECT {cast} AS it FROM person p"),
+            &format!("MATCH (p:person) RETURN {value} AS it"),
+        );
+    }
+}
+
+#[test]
+fn a_path_is_asked_of_a_document() {
+    let value = "json_value(p.name, '$.a', '{}', 'STRING', [NULL], [NULL])";
+    for (asked, called) in [
+        (
+            "json_value(name, '$.a')",
+            format!("CAST({value} AS STRING)"),
+        ),
+        (
+            "json_value(name FORMAT JSON, '$.a' RETURNING int4 DEFAULT 1 ON EMPTY ERROR ON ERROR)",
+            "CAST(json_value(p.name, '$.a', '{}', 'INT32', [CAST(1 AS INT32)], []) AS INT32)"
+                .to_owned(),
+        ),
+        (
+            "json_value(name, '$.a' PASSING age AS k, 'x' AS \"L\" RETURNING text NULL ON ERROR)",
+            "CAST(json_value(p.name, '$.a', jsonb_build_object('k', p.age, 'L', 'x'), 'STRING', \
+             [NULL], [NULL]) AS STRING)"
+                .to_owned(),
+        ),
+        (
+            "json_query(name, '$.a')",
+            "CAST(json_query(p.name, '$.a', '{}', 'JSON', [NULL], [NULL], 'never', 'keep') \
+             AS JSON)"
+                .to_owned(),
+        ),
+        (
+            "json_query(name, '$.a' RETURNING int[] WITH CONDITIONAL ARRAY WRAPPER KEEP QUOTES \
+             ON SCALAR STRING EMPTY OBJECT ON EMPTY EMPTY ON ERROR)",
+            "CAST(json_query(p.name, '$.a', '{}', 'LIST<INT32>', [CAST('{}' AS LIST<INT32>)], \
+             [CAST('[]' AS LIST<INT32>)], 'several', 'keep') AS LIST<INT32>)"
+                .to_owned(),
+        ),
+        (
+            "json_query(name, '$.a' WITH WRAPPER)",
+            "CAST(json_query(p.name, '$.a', '{}', 'JSON', [NULL], [NULL], 'always', 'keep') \
+             AS JSON)"
+                .to_owned(),
+        ),
+        (
+            "json_query(name, '$.a' WITHOUT WRAPPER OMIT QUOTES)",
+            "CAST(json_query(p.name, '$.a', '{}', 'JSON', [NULL], [NULL], 'never', 'omit') \
+             AS JSON)"
+                .to_owned(),
+        ),
+        (
+            "json_exists(name, '$.a')",
+            "json_exists(p.name, '$.a', '{}', [CAST(FALSE AS BOOL)])".to_owned(),
+        ),
+        (
+            "json_exists(name, '$.a' UNKNOWN ON ERROR)",
+            "json_exists(p.name, '$.a', '{}', [NULL])".to_owned(),
+        ),
+        (
+            "json_exists(name, '$.a' ERROR ON ERROR) OR json_exists(name, '$' TRUE ON ERROR)",
+            "json_exists(p.name, '$.a', '{}', []) OR \
+             json_exists(p.name, '$', '{}', [CAST(TRUE AS BOOL)])"
+                .to_owned(),
+        ),
+        ("json_scalar(age)", "to_jsonb(p.age)".to_owned()),
+        ("json(name)", "CAST(p.name AS JSON)".to_owned()),
+    ] {
+        same(
+            &format!("SELECT {asked} AS it FROM person p"),
+            &format!("MATCH (p:person) RETURN {called} AS it"),
+        );
+    }
+    for wrong in [
+        "json_exists(name, '$' NULL ON ERROR)",
+        "json_exists(name, '$' TRUE ON EMPTY)",
+        "json_query(name, '$' WITH WRAPPER OMIT QUOTES)",
+        "json_value(name, '$' EMPTY ON EMPTY)",
+        "json_value(name, '$' NULL ON ERROR NULL ON EMPTY)",
+        "json_value(name, '$' WITH WRAPPER)",
+        "json_value(name)",
+    ] {
+        let error = refused(&format!("SELECT {wrong} FROM person"));
+        assert!(matches!(error, SqlError::Syntax { .. }), "{wrong}: {error}");
+    }
+}
+
+#[test]
+fn a_path_gives_rows_of_a_document() {
+    let elements = |path: &str, of: &str, variables: &str, on_error: &str| {
+        format!(
+            "jsonb_array_elements(json_query({of}, '{path}' {variables} WITH WRAPPER \
+             EMPTY ON EMPTY {on_error} ON ERROR)) WITH ORDINALITY"
+        )
+    };
+    let rows = elements("$[*]", "p.name", "", "EMPTY");
+    let columns = "a int, b jsonb PATH '$.c' WITH WRAPPER, c text FORMAT JSON, n FOR ORDINALITY, \
+                   e int EXISTS, f text PATH '$.a' DEFAULT 'x' ON EMPTY";
+    let table = format!("json_table(p.name, '$[*]' COLUMNS ({columns}))");
+    let plain = format!(
+        "LATERAL (SELECT json_value(e.value, '$.\"a\"' RETURNING int) AS a, \
+         json_query(e.value, '$.c' WITH WRAPPER) AS b, \
+         json_query(e.value, '$.\"c\"' RETURNING text) AS c, \
+         e.ordinality::int AS n, json_exists(e.value, '$.\"e\"')::int AS e, \
+         json_value(e.value, '$.a' DEFAULT 'x' ON EMPTY) AS f FROM {rows} AS e)"
+    );
+    alike(
+        &format!("SELECT x.* FROM person p, {table} x"),
+        &format!("SELECT x.* FROM person p, {plain} x"),
+    );
+    // One table within the elements is joined to them, and more are first put together.
+    let within = elements("$.b[*]", "e.value", "", "EMPTY");
+    let other = elements("$.d", "e.value", "", "EMPTY");
+    let of_all = elements("$[*]", "p.name", "", "ERROR");
+    alike(
+        "SELECT x.d, x.c, x.a FROM person p, json_table(p.name, '$[*]' AS root COLUMNS ( \
+         NESTED PATH '$.b[*]' AS b COLUMNS (c text), a text, NESTED '$.d' COLUMNS (d int)) \
+         ERROR ON ERROR) x",
+        &format!(
+            "SELECT x.d, x.c, x.a FROM person p, LATERAL (SELECT json_value(e.value, '$.\"a\"') \
+             AS a, w.c, w.d FROM {of_all} AS e LEFT JOIN LATERAL ( \
+             SELECT json_value(i.value, '$.\"c\"') AS c, NULL::int AS d FROM {within} AS i \
+             UNION ALL SELECT NULL::text, json_value(i.value, '$.\"d\"' RETURNING int) \
+             FROM {other} AS i) w ON true) x"
+        ),
+    );
+    // What is passed is made once for every path.
+    let sql = "SELECT x.a FROM person p, json_table(p.name, '$[*]' PASSING p.age AS k \
+               COLUMNS (a int, b int)) x";
+    let plan = build_statement_plan_with_schema(&lowered(sql).0, None, &People);
+    let plan = said(&plan.unwrap());
+    assert_eq!(plan.matches("jsonb_build_object").count(), 1);
+    assert_eq!(plan.matches("\"json_value\"").count(), 2);
+    for (sql, construct) in [
+        (
+            "SELECT * FROM json_table('1', '$' COLUMNS (a int, a text))",
+            Construct::TableFactor,
+        ),
+        (
+            "SELECT * FROM json_table('1', '$' COLUMNS (a regclass))",
+            Construct::Expression,
+        ),
+    ] {
+        unsupported(sql, construct);
+    }
+    let many: Vec<_> = (0..1665).map(|number| format!("c{number} int")).collect();
+    let many = many.join(", ");
+    let error = refused(&format!(
+        "SELECT 1 FROM json_table('1', '$' COLUMNS ({many}))"
+    ));
+    assert!(matches!(error, SqlError::TooDeep { .. }), "{error}");
 }
 
 #[test]

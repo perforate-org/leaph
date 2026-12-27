@@ -219,6 +219,7 @@ fn of_one(function: PostgresFunction, arguments: &[Value]) -> Result<Value, Expr
         (PostgresFunction::Truncate, [number, places]) => {
             number::to_places(number, places, Cut::Dropped)
         }
+        (PostgresFunction::Nearest, [value]) => number::nearest(value),
         (PostgresFunction::Sign, [number]) => number::sign(number),
         (PostgresFunction::BeginningOf, [Value::Text(field), when]) => {
             when::beginning(TimeField::named(field).ok_or(INVALID)?, when)

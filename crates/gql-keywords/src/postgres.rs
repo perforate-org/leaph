@@ -58,6 +58,10 @@ pub enum PostgresFunction {
     Round,
     /// `trunc(number [, places])`: towards zero.
     Truncate,
+    /// What a number, or each of an array, is before it becomes an integer: the nearest one, of
+    /// which that of a decimal is away from zero where two are as near and that of a float is
+    /// even. Anything else is as it was.
+    Nearest,
     /// `sign(number)`: 1, 0 or -1.
     Sign,
     /// `greatest(value, …)` of those that are not NULL.
@@ -419,6 +423,12 @@ const FUNCTIONS: &[(
         "numeric_trunc",
         1..=2,
         PostgresResult::Rounded,
+    ),
+    (
+        PostgresFunction::Nearest,
+        "numeric_nearest",
+        1..=1,
+        PostgresResult::Common,
     ),
     (
         PostgresFunction::Sign,

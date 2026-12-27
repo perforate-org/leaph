@@ -213,12 +213,12 @@ fn subqueries_say_which_rows_are_changed() {
         "UPDATE person SET age = (SELECT max(size) FROM city) WHERE id = 1 RETURNING age",
         "MATCH (person:person) WHERE person.id = 1 \
          OPTIONAL CALL { MATCH (__t0_city:city) RETURN max(__t0_city.size) AS __q0_0 } \
-         SET person.age = __q0_0 RETURN person.age AS age",
+         SET person.age = numeric_nearest(__q0_0) RETURN person.age AS age",
     );
     same(
         "INSERT INTO city VALUES ('Oslo', (SELECT count(*) FROM person))",
         "OPTIONAL CALL { MATCH (__t0_person:person) RETURN count(*) AS __q0_0 } \
-         INSERT (:city {name: 'Oslo', size: __q0_0})",
+         INSERT (:city {name: 'Oslo', size: numeric_nearest(__q0_0)})",
     );
 }
 
@@ -239,7 +239,7 @@ fn several_columns_are_set_by_one_row() {
         "UPDATE person SET (city, age) = (SELECT max(name), max(size) FROM city)",
         "MATCH (person:person) OPTIONAL CALL { MATCH (__t0_city:city) \
          RETURN max(__t0_city.name) AS __q0_0, max(__t0_city.size) AS __q0_1 } \
-         LET __set_city = __q0_0, __set_age = __q0_1 \
+         LET __set_city = __q0_0, __set_age = numeric_nearest(__q0_1) \
          SET person.city = __set_city, person.age = __set_age",
     );
     same(
@@ -248,7 +248,8 @@ fn several_columns_are_set_by_one_row() {
          WHERE __t0_city.size = person.id \
          RETURN __t0_city.name AS __q0_0, __t0_city.size AS __q0_1 } LIMIT 2 \
          RETURN array_agg_finalfn(collect_list([{__q0_0: __q0_0, __q0_1: __q0_1}])) AS __q0 } \
-         LET __set_city = array_only(__q0).__q0_0, __set_age = array_only(__q0).__q0_1 \
+         LET __set_city = array_only(__q0).__q0_0, \
+         __set_age = numeric_nearest(array_only(__q0).__q0_1) \
          SET person.city = __set_city, person.age = __set_age",
     );
 }
@@ -386,5 +387,28 @@ fn what_is_asked_beside_the_rows_is_refused_as_what_is_read_of_them_is() {
         let sql = format!("UPDATE person SET age = 1 FROM city RETURNING {returned}");
         let error = refused(&sql);
         assert!(error.contains(why), "{sql}: {error}");
+    }
+}
+
+#[test]
+fn a_column_of_integers_takes_the_nearest() {
+    for (value, set) in [
+        ("1.5", "numeric_nearest(1.5M)"),
+        ("2", "2"),
+        ("age + 1", "person.age + 1"),
+        ("age * 1.5", "numeric_nearest(person.age * 1.5M)"),
+        (
+            "(age * 1.5)::int",
+            "CAST(numeric_nearest(person.age * 1.5M) AS INT32)",
+        ),
+        (
+            "(age * 1.5)::float8",
+            "numeric_nearest(CAST(person.age * 1.5M AS FLOAT64))",
+        ),
+    ] {
+        same(
+            &format!("UPDATE person SET age = {value}"),
+            &format!("MATCH (person:person) SET person.age = {set}"),
+        );
     }
 }

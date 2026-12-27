@@ -851,7 +851,8 @@ impl Called {
                 | JsonResult::Text
                 | JsonResult::Truth
                 | JsonResult::Count
-                | JsonResult::Entries => Self::Scalar(Scalar::Json(function)),
+                | JsonResult::Entries
+                | JsonResult::Stated => Self::Scalar(Scalar::Json(function)),
                 JsonResult::Documents
                 | JsonResult::Texts
                 | JsonResult::Fields
@@ -1013,9 +1014,11 @@ pub(super) fn result(function: JsonFunction) -> Option<ValueType> {
         JsonResult::Count => Some(ValueType::Int32 {
             keyword: Keyword::new("INT32"),
         }),
-        JsonResult::Fields | JsonResult::FieldTexts | JsonResult::Records | JsonResult::Entries => {
-            None
-        }
+        JsonResult::Fields
+        | JsonResult::FieldTexts
+        | JsonResult::Records
+        | JsonResult::Entries
+        | JsonResult::Stated => None,
     }
 }
 
@@ -1037,7 +1040,8 @@ pub(super) fn named_columns(name: &str) -> Vec<(&'static str, ValueType)> {
         | JsonResult::Truth
         | JsonResult::Count
         | JsonResult::Records
-        | JsonResult::Entries => Vec::new(),
+        | JsonResult::Entries
+        | JsonResult::Stated => Vec::new(),
     }
 }
 

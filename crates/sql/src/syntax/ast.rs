@@ -609,6 +609,14 @@ pub(crate) struct Name {
 }
 
 impl Name {
+    /// `"name"`
+    pub(crate) fn quoted(name: &str) -> Self {
+        Self {
+            folded: name.to_owned(),
+            written: name.to_owned(),
+        }
+    }
+
     /// Whether `catalog`, a name the graph holds, is this name.
     pub(crate) fn names(&self, catalog: &str) -> bool {
         self.folded.eq_ignore_ascii_case(catalog)
