@@ -17,10 +17,11 @@ use crate::ast::{ConflictAction, InsertConflict, MergeBy, MergeStatement};
 use crate::ast::{
     ExplainAuthorizationStatement, Expr, ExprKind, FusionWeights, GrantChain, GrantChainDirection,
     GrantChainHop, GrantComparison, GrantCondition, GrantConditionSelector, GrantDirection,
-    GrantMetadataScope, GrantPredicate, GrantPrivilege, GrantResourceSelector, GrantStatement,
-    GrantSubjectLiteral, GrantTarget, GrantValueExpr, RevokeStatement, SearchExpand,
-    SearchExpandHops, SearchFusion, SearchOutputBinding, SearchOutputKind, SearchProvider,
-    SearchRerank, SearchStatement, TextRetrieverSpec, VectorSearchSpec,
+    GrantEdgeEnd, GrantEdgeEnds, GrantMetadataScope, GrantPredicate, GrantPrivilege,
+    GrantResourceSelector, GrantStatement, GrantSubjectLiteral, GrantTarget, GrantValueExpr,
+    RevokeStatement, SearchExpand, SearchExpandHops, SearchFusion, SearchOutputBinding,
+    SearchOutputKind, SearchProvider, SearchRerank, SearchStatement, TextRetrieverSpec,
+    VectorSearchSpec,
 };
 use crate::error::GqlError;
 use crate::parser::clause::OrderByAndPage;
@@ -1292,11 +1293,19 @@ impl Parser<'_> {
             return Ok(None);
         }
         let start = self.save();
-        let selector = self.parse_condition_selector()?;
+        let mut selector = self.parse_condition_selector()?;
         self.expect_keyword("WHERE")?;
-        let expr = self.parse_expr()?;
-        let (conjuncts, chain) =
-            normalize_policy_condition(&expr, selector.variable(), selector.label())?;
+        let mut expr = Some(self.parse_expr()?);
+        if let GrantConditionSelector::Edge {
+            ends: Some(ends), ..
+        } = &mut selector
+        {
+            expr = expr.map_or(Ok(None), |expr| take_end_conjuncts(expr, ends))?;
+        }
+        let (conjuncts, chain) = expr.map_or_else(
+            || Ok((Vec::new(), None)),
+            |expr| normalize_policy_condition(&expr, selector.variable(), selector.label()),
+        )?;
         Ok(Some(GrantCondition {
             span: self.span_since(start),
             selector,
@@ -1307,43 +1316,108 @@ impl Parser<'_> {
 
     /// Parses `(v : Label)` or the edge forms `()-[e : Label]->()`, `()-[e : Label]-()`,
     /// and `<-[e : Label]-()` (direction spelling is accepted but not preserved; the
-    /// canonical rendering is undirected).
+    /// canonical rendering is undirected), or `(a : From)-[e : Label]->(b : To)` where either
+    /// end may be `()`. The direction is required then, as it says which end is which.
     #[cfg(feature = "gleaph")]
     fn parse_condition_selector(&mut self) -> Result<GrantConditionSelector, GqlError> {
-        // Incoming spelling: `<-[e:L]-()`.
+        // Incoming spelling without a source: `<-[e:L]-()`.
         if self.eat_token(&Token::LeftArrowBracket) {
             let (variable, label) = self.parse_edge_pattern_body()?;
-            self.expect_edge_bracket_tail()?;
-            return Ok(GrantConditionSelector::Edge { variable, label });
+            let _ = self.parse_edge_bracket_tail()?;
+            self.expect_token(&Token::LParen)?;
+            self.expect_token(&Token::RParen)?;
+            return Ok(GrantConditionSelector::Edge {
+                variable,
+                label,
+                ends: None,
+            });
         }
+        let left = self.parse_edge_end()?;
+        let is_incoming = self.eat_token(&Token::LeftArrowBracket);
+        if !is_incoming && !self.eat_token(&Token::MinusLeftBracket) {
+            let Some(vertex) = left else {
+                return Err(self.expected("a variable and a label, or an edge pattern after '()'"));
+            };
+            return Ok(GrantConditionSelector::Vertex {
+                variable: vertex.variable,
+                label: vertex.label,
+            });
+        }
+        let (variable, label) = self.parse_edge_pattern_body()?;
+        let is_outgoing = self.parse_edge_bracket_tail()?;
+        let right = self.parse_edge_end()?;
+        let ends = if left.is_none() && right.is_none() {
+            None
+        } else {
+            let (source, destination) = match (is_incoming, is_outgoing) {
+                (false, true) => (left, right),
+                (true, false) => (right, left),
+                (true, true) | (false, false) => {
+                    return Err(GqlError::Parse(
+                        "a conditional policy that names an end of an edge says its direction, \
+                         -> or <-"
+                            .into(),
+                    ));
+                }
+            };
+            Some(Box::new(GrantEdgeEnds {
+                source,
+                destination,
+            }))
+        };
+        if let Some(ends) = &ends {
+            let mut variables = vec![variable.as_str()];
+            for end in ends.named() {
+                if variables.contains(&end.variable.as_str()) {
+                    return Err(GqlError::Parse(format!(
+                        "'{}' names more than one part of the edge pattern",
+                        end.variable
+                    )));
+                }
+                variables.push(&end.variable);
+            }
+        }
+        Ok(GrantConditionSelector::Edge {
+            variable,
+            label,
+            ends,
+        })
+    }
+
+    /// Parses `()`, which is nothing, or `(v : Label)`.
+    #[cfg(feature = "gleaph")]
+    fn parse_edge_end(&mut self) -> Result<Option<GrantEdgeEnd>, GqlError> {
         self.expect_token(&Token::LParen)?;
-        // Outgoing/undirected spelling: `()-[e:L]->()` / `()-[e:L]-()`.
         if self.eat_token(&Token::RParen) {
-            self.expect_token(&Token::MinusLeftBracket)?;
-            let (variable, label) = self.parse_edge_pattern_body()?;
-            self.expect_edge_bracket_tail()?;
-            return Ok(GrantConditionSelector::Edge { variable, label });
+            return Ok(None);
         }
         let variable = self.expect_ident()?.clone();
         self.expect_token(&Token::Colon)?;
         let label = self.expect_ident()?.clone();
         self.expect_token(&Token::RParen)?;
-        Ok(GrantConditionSelector::Vertex { variable, label })
+        Ok(Some(GrantEdgeEnd {
+            variable,
+            label,
+            conjuncts: Vec::new(),
+        }))
     }
 
     /// Consumes the closing bracket of an edge pattern body plus its optional direction
-    /// tail, then the empty closing endpoint `()`.
+    /// tail, and tells whether that is an arrow.
     #[cfg(feature = "gleaph")]
-    fn expect_edge_bracket_tail(&mut self) -> Result<(), GqlError> {
-        if self.eat_token(&Token::BracketRightArrow) || self.eat_token(&Token::RightBracketMinus) {
-        } else if self.eat_token(&Token::RBracket) {
-            let _ = self.eat_token(&Token::RightArrow);
-            let _ = self.eat_token(&Token::Minus);
-        } else {
-            return Err(self.expected("']' after edge pattern"));
+    fn parse_edge_bracket_tail(&mut self) -> Result<bool, GqlError> {
+        if self.eat_token(&Token::BracketRightArrow) {
+            return Ok(true);
         }
-        self.expect_token(&Token::LParen)?;
-        self.expect_token(&Token::RParen)
+        if self.eat_token(&Token::RightBracketMinus) {
+            return Ok(false);
+        }
+        if self.eat_token(&Token::RBracket) {
+            let is_arrow = self.eat_token(&Token::RightArrow);
+            let _ = self.eat_token(&Token::Minus);
+            return Ok(is_arrow);
+        }
+        Err(self.expected("']' after edge pattern"))
     }
 
     /// Parses the `e : L` interior of an edge pattern bracket.
@@ -1387,10 +1461,14 @@ impl Parser<'_> {
             });
         }
         if self.eat_keyword("CREATE") {
-            return Ok(GrantPrivilege::Create);
+            return Ok(GrantPrivilege::Create {
+                properties: Vec::new(),
+            });
         }
         if self.eat_keyword("UPDATE") {
-            return Ok(GrantPrivilege::Update);
+            return Ok(GrantPrivilege::Update {
+                properties: Vec::new(),
+            });
         }
         if self.eat_keyword("DELETE") {
             return Ok(GrantPrivilege::Delete);
@@ -1426,7 +1504,8 @@ impl Parser<'_> {
         })
     }
 
-    /// Parses the `{ident, ...}` that narrows `READ` to those properties of the label before it.
+    /// Parses the `{ident, ...}` that narrows `READ`, `CREATE` or `UPDATE` to those properties of
+    /// the label before it.
     #[cfg(feature = "gleaph")]
     fn parse_grant_property_list_opt(
         &mut self,
@@ -1435,8 +1514,9 @@ impl Parser<'_> {
         if !matches!(self.peek(), Some(Token::LBrace)) {
             return Ok(());
         }
-        let GrantPrivilege::Read { properties } = privilege else {
-            return Err(self.expected("`{...}` property lists require the READ privilege"));
+        let Some(properties) = privilege.properties_mut() else {
+            return Err(self
+                .expected("`{...}` property lists require the READ, CREATE, or UPDATE privilege"));
         };
         self.advance();
         loop {
@@ -2017,6 +2097,41 @@ impl Parser<'_> {
 /// independently enforces its encoding cap as defense in depth.
 #[cfg(feature = "gleaph")]
 pub const MAX_GRANT_CONDITION_CONJUNCTS: usize = 8;
+
+/// Moves the comparisons of `expr`, an `AND` of them, that are of one of `ends` there, and gives
+/// back the rest.
+#[cfg(feature = "gleaph")]
+fn take_end_conjuncts(expr: Expr, ends: &mut GrantEdgeEnds) -> Result<Option<Expr>, GqlError> {
+    let Expr { span, kind } = expr;
+    if let ExprKind::And(left, right) = kind {
+        let left = take_end_conjuncts(*left, ends)?;
+        let right = take_end_conjuncts(*right, ends)?;
+        return Ok(match (left, right) {
+            (Some(left), Some(right)) => Some(Expr {
+                span,
+                kind: ExprKind::And(Box::new(left), Box::new(right)),
+            }),
+            (left, right) => left.or(right),
+        });
+    }
+    let expr = Expr { span, kind };
+    let named = match &expr.kind {
+        ExprKind::Compare { left, .. } => match &left.kind {
+            ExprKind::PropertyAccess { expr: base, .. } => match &base.kind {
+                ExprKind::Variable(name) => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut all = ends.source.iter_mut().chain(&mut ends.destination);
+    let Some(end) = all.find(|end| Some(&end.variable) == named.as_ref()) else {
+        return Ok(Some(expr));
+    };
+    collect_policy_conjuncts(&expr, &end.variable, &end.label, &mut end.conjuncts)?;
+    Ok(None)
+}
 
 /// Restricts a parsed `WHERE` expression to the ADR 0075 conditional-policy DSL
 /// and normalizes it into an AND-ordered comparison list, extended by [ADR 0082]
@@ -2978,7 +3093,12 @@ mod grant_parser_tests {
         else {
             panic!("expected graph target");
         };
-        assert_eq!(privilege, GrantPrivilege::Update);
+        assert_eq!(
+            privilege,
+            GrantPrivilege::Update {
+                properties: Vec::new()
+            }
+        );
         assert_eq!(
             resource,
             GrantResourceSelector::Vertex {
@@ -2991,7 +3111,8 @@ mod grant_parser_tests {
 
     use crate::ast::CmpOp;
     use crate::ast::{
-        GrantComparison, GrantCondition, GrantConditionSelector, GrantPredicate, GrantValueExpr,
+        GrantComparison, GrantCondition, GrantConditionSelector, GrantEdgeEnd, GrantEdgeEnds,
+        GrantPredicate, GrantValueExpr,
     };
 
     fn grant_condition(input: &str) -> GrantCondition {
@@ -3082,9 +3203,91 @@ mod grant_parser_tests {
                 condition.selector,
                 GrantConditionSelector::Edge {
                     variable: "e".to_string(),
-                    label: "KNOWS".to_string()
+                    label: "KNOWS".to_string(),
+                    ends: None,
                 },
                 "input: {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn conditional_edge_selector_says_something_of_its_ends() {
+        let end = |variable: &str, label: &str, properties: &[&str]| GrantEdgeEnd {
+            variable: variable.to_string(),
+            label: label.to_string(),
+            conjuncts: properties
+                .iter()
+                .map(|property| GrantComparison {
+                    property: property.to_string(),
+                    op: CmpOp::Eq,
+                    value: GrantValueExpr::MsgCaller,
+                })
+                .collect(),
+        };
+        let own = |condition: &GrantCondition| -> Vec<_> {
+            let own = condition.predicate.conjuncts.iter();
+            own.map(|own| own.property.clone()).collect()
+        };
+        for (pattern, says, source, destination, properties) in [
+            (
+                "(a:User)-[f:FOLLOWS]->(b:User)",
+                "a.id = MSG_CALLER()",
+                Some(end("a", "User", &["id"])),
+                Some(end("b", "User", &[])),
+                vec![],
+            ),
+            (
+                "(a:User)<-[f:FOLLOWS]-(b:Bot)",
+                "b.id = MSG_CALLER() AND f.since > 5 AND a.id = MSG_CALLER() AND b.of = MSG_CALLER()",
+                Some(end("b", "Bot", &["id", "of"])),
+                Some(end("a", "User", &["id"])),
+                vec!["since"],
+            ),
+            (
+                "()-[f:FOLLOWS]->(b:User)",
+                "f.since > 5 AND f.until < 6",
+                None,
+                Some(end("b", "User", &[])),
+                vec!["since", "until"],
+            ),
+        ] {
+            let input = format!(
+                "GRANT CREATE ON GRAPH g EDGES FOLLOWS FOR {pattern} WHERE {says} TO PUBLIC"
+            );
+            let condition = grant_condition(&input);
+            assert_eq!(
+                condition.selector,
+                GrantConditionSelector::Edge {
+                    variable: "f".to_string(),
+                    label: "FOLLOWS".to_string(),
+                    ends: Some(Box::new(GrantEdgeEnds {
+                        source,
+                        destination
+                    })),
+                },
+                "input: {input}"
+            );
+            assert_eq!(own(&condition), properties, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn conditional_edge_selector_tells_its_ends_apart() {
+        for (pattern, says, refused) in [
+            ("(a:User)-[f:FOLLOWS]-(b:User)", "a.id = 1", "direction"),
+            ("(a:User)<-[f:FOLLOWS]->(b:User)", "a.id = 1", "direction"),
+            ("(a:User)-[f:FOLLOWS]->(a:User)", "a.id = 1", "'a' names"),
+            ("(f:User)-[f:FOLLOWS]->()", "f.id = 1", "'f' names"),
+            ("(a:User)-[f:FOLLOWS]->()", "b.id = 1", "'b.id'"),
+            ("(a)-[f:FOLLOWS]->()", "a.id = 1", "expected ':'"),
+            ("()", "a.id = 1", "an edge pattern"),
+        ] {
+            assert_condition_error(
+                &format!(
+                    "GRANT CREATE ON GRAPH g EDGES FOLLOWS FOR {pattern} WHERE {says} TO PUBLIC"
+                ),
+                refused,
             );
         }
     }
@@ -3505,12 +3708,12 @@ mod grant_parser_tests {
     }
 
     #[test]
-    fn parse_grant_property_list_requires_read_privilege() {
+    fn parse_grant_property_list_requires_a_privilege_of_properties() {
         let err = parser::parse("GRANT MATCH ON GRAPH g NODES Person { name } TO PUBLIC")
-            .expect_err("property lists are READ-only syntax");
+            .expect_err("MATCH is of no property");
         assert!(
-            err.to_string().contains("READ"),
-            "expected the precise READ-only message, got {err}"
+            err.to_string().contains("READ, CREATE, or UPDATE"),
+            "expected the precise message, got {err}"
         );
     }
 

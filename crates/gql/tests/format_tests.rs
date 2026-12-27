@@ -368,6 +368,17 @@ fn formats_conditional_policy_selector_round_trips_canonically() {
     )
     .unwrap();
     assert_eq!(edge_in, edge_out);
+
+    // One that names an end keeps its direction, from left to right.
+    let ends = "GRANT CREATE ON GRAPH g EDGES FOLLOWS {since} FOR (a:User)-[f:FOLLOWS]->(b:User) \
+                WHERE f.since > 5 AND a.id = MSG_CALLER() AND b.open = TRUE TO PUBLIC";
+    let around = "GRANT CREATE ON GRAPH g EDGES FOLLOWS {since} FOR (b:User)<-[f:FOLLOWS]-(a:User) \
+                  WHERE a.id = MSG_CALLER() AND b.open = TRUE AND f.since > 5 TO PUBLIC";
+    assert_eq!(format_query(around, &options).unwrap(), ends);
+    assert_eq!(format_query(ends, &options).unwrap(), ends);
+    let one = "GRANT UPDATE ON GRAPH g EDGES FOLLOWS FOR ()-[f:FOLLOWS]->(b:User) \
+               WHERE b.id = MSG_CALLER() TO PUBLIC";
+    assert_eq!(format_query(one, &options).unwrap(), one);
 }
 
 #[cfg(feature = "gleaph")]
