@@ -12,7 +12,7 @@ use leaph_gql::type_check::types::is_string_vt;
 
 use super::function::{call, is_aggregate, json, makes_array, text, texts};
 use super::shown::is_written;
-use super::subquery::Subqueries;
+use super::subquery::{Given, Subqueries};
 use super::table::{Column, Sight, Table};
 use super::window::{Carrying, Windowing, Windows, reads};
 use super::{Kind, has_aggregate};
@@ -542,7 +542,9 @@ impl<'a> Scope<'a> {
                 operand,
                 whens,
                 otherwise,
-            } => self.case(operand.as_deref(), whens, otherwise.as_deref())?,
+            } => self.case(operand.as_deref(), whens, otherwise.as_deref(), |result| {
+                self.expr(result)
+            })?,
             sql::ExprKind::Cast(inner, target) => self.cast(inner, target, sql.at)?,
             sql::ExprKind::Element(array, place) => self.element(array, place)?,
             sql::ExprKind::Exists(query) => self.subqueries(sql)?.exists(query, self)?,
@@ -551,8 +553,12 @@ impl<'a> Scope<'a> {
                 self.subqueries(sql)?
                     .in_query(&sought, query, *negation, self)?
             }
-            sql::ExprKind::Subquery(query) => self.subqueries(sql)?.scalar(query, self)?,
-            sql::ExprKind::Rows(query) => self.subqueries(sql)?.array(query, self)?,
+            sql::ExprKind::Subquery(query) => {
+                self.subqueries(sql)?.scalar(query, self, Given::Values)?
+            }
+            sql::ExprKind::Rows(query) => {
+                self.subqueries(sql)?.array(query, self, Given::Values)?
+            }
             #[cfg(feature = "cypher")]
             sql::ExprKind::Quantified {
                 left,
@@ -639,11 +645,12 @@ impl<'a> Scope<'a> {
     }
 
     /// `CASE [operand] WHEN … THEN … [ELSE …] END`.
-    fn case(
+    pub(super) fn case(
         self,
         operand: Option<&sql::Expr>,
         whens: &[(sql::Expr, sql::Expr)],
         otherwise: Option<&sql::Expr>,
+        lowered: impl Fn(&sql::Expr) -> Result<Expr, SqlError>,
     ) -> Result<ExprKind, SqlError> {
         let when_clauses = whens
             .iter()
@@ -654,11 +661,11 @@ impl<'a> Scope<'a> {
                         Some(operand) => self.beside(condition, operand)?,
                         None => self.expr(condition)?,
                     },
-                    result: self.expr(result)?,
+                    result: lowered(result)?,
                 })
             })
             .collect::<Result<_, SqlError>>()?;
-        let else_clause = otherwise.map(|e| self.boxed(e)).transpose()?;
+        let else_clause = otherwise.map(lowered).transpose()?.map(Box::new);
         Ok(match operand {
             Some(operand) => ExprKind::CaseSimple {
                 operand: self.boxed(operand)?,

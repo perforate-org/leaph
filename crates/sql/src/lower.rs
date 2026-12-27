@@ -228,6 +228,8 @@ enum Called {
     AsWritten,
     /// This, and there is but one.
     Single(String),
+    /// This, and there is but one, which is the document of a row where it is one.
+    Document(String),
     /// This and the number of each.
     Numbered(String),
 }
@@ -253,7 +255,7 @@ fn is_whole(query: &sql::Query, nest: Nest<'_>) -> bool {
 
 /// The same, by what is known of it so far.
 fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried, SqlError> {
-    if query.items.is_empty() {
+    if query.items.is_empty() && !matches!(called, Called::Numbered(_)) {
         return Err(SqlError::unsupported(Construct::Clause, query.at));
     }
     let from = From::lower(query, nest)?;
@@ -261,7 +263,7 @@ fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried
     let asked = Asked::of(query, scope, nest);
     let mut windows = Windows::of(query, scope, nest.tally)?;
     let computed = scope.windowed(&windows);
-    let mut selected = Selected::lower(&query.items, |index| {
+    let mut selected = Selected::lower(&query.items, &called, |index| {
         // What the rows are grouped by is asked before they are.
         if is_grouped_by(query, index) {
             computed.lowering(&asked.before)
@@ -708,6 +710,7 @@ impl Selected {
     /// named as SQL names its column.
     fn lower<'s>(
         items: &[sql::SelectItem],
+        called: &Called,
         scope_of: impl Fn(usize) -> Scope<'s>,
     ) -> Result<Self, SqlError> {
         let mut lowered = Vec::new();
@@ -719,6 +722,15 @@ impl Selected {
         for (index, item) in items.iter().enumerate() {
             let scope = scope_of(index);
             match item {
+                sql::SelectItem::Expr { expr, .. }
+                    if matches!(called, Called::Document(_)) && scope.shown(expr).is_of_rows() =>
+                {
+                    let look = Look {
+                        shown: Shown::Plain,
+                        value_type: Some(ValueType::Json),
+                    };
+                    push(scope.documented(expr)?, column_name(expr), look);
+                }
                 sql::SelectItem::Expr { expr, alias } => {
                     let (lowered_expr, name) = if let sql::ExprKind::Column { table, column } =
                         &expr.kind
@@ -791,6 +803,14 @@ impl Selected {
         match called {
             Called::AsWritten => {}
             Called::Single(name) => self.name_single(&name, at)?,
+            Called::Document(name) => {
+                // The columns of a row that another query gives are not told apart.
+                let mut names = self.names.iter();
+                if names.any(|heading| heading.look.shown.is_of_rows()) {
+                    return Err(SqlError::unsupported(Construct::Expression, at));
+                }
+                self.name_single(&name, at)?;
+            }
             Called::Numbered(prefix) => self.number(&prefix),
         }
         Ok(())
@@ -800,6 +820,11 @@ impl Selected {
     fn number(&mut self, prefix: &str) {
         for (index, item) in self.items.iter_mut().enumerate() {
             item.alias = Some(format!("{prefix}{index}"));
+        }
+        // Rows of no columns are still counted, which takes something to return.
+        if self.items.is_empty() {
+            self.items
+                .push(return_item(Expr::int(1), format!("{prefix}none")));
         }
     }
 

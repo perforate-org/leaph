@@ -400,6 +400,76 @@ fn a_row_is_shown_as_a_text() {
 }
 
 #[test]
+fn a_document_of_rows_has_their_columns() {
+    let whole = "jsonb_build_object('name', p.name, 'age', p.age, 'tags', p.tags)";
+    let array = |each: &str| format!("array_agg_finalfn(collect_list([{each}]))");
+    for (rows, documents) in [
+        ("(p)", whole.to_owned()),
+        ("row_to_json(p, true)", format!("to_jsonb({whole})")),
+        ("array_agg(p)", array(whole)),
+        (
+            "array_agg(DISTINCT p)",
+            format!("array_agg_finalfn(collect_list(DISTINCT [{whole}]))"),
+        ),
+        ("ARRAY[p, NULL]", format!("[{whole}, NULL]")),
+        ("coalesce(p, NULL)", format!("coalesce({whole}, NULL)")),
+        (
+            "CASE WHEN p.age > 1 THEN p END",
+            format!("CASE WHEN p.age > 1 THEN {whole} END"),
+        ),
+        (
+            "CASE p.age WHEN 1 THEN (p.age, 2) ELSE p END",
+            format!(
+                "CASE p.age WHEN 1 THEN jsonb_build_object('f1', p.age, 'f2', 2) ELSE {whole} END"
+            ),
+        ),
+    ] {
+        same(
+            &format!("SELECT to_jsonb({rows}) AS it FROM person p"),
+            &format!("MATCH (p:person) RETURN to_jsonb({documents}) AS it"),
+        );
+    }
+    same(
+        "SELECT to_jsonb((SELECT x FROM (SELECT p.age, p.name AS who) x)) AS it FROM person p",
+        "MATCH (p:person) CALL { CALL { \
+         CALL { RETURN p.age AS __d1_0, p.name AS __d1_1 } \
+         RETURN jsonb_build_object('age', __d1_0, 'who', __d1_1) AS __q0_0 } LIMIT 2 \
+         RETURN array_agg_finalfn(collect_list([__q0_0])) AS __q0 } \
+         RETURN to_jsonb(array_only(__q0)) AS it",
+    );
+    let each = whole.replace("p.", "__t0_f.");
+    same(
+        "SELECT to_jsonb(ARRAY(SELECT f FROM person f ORDER BY f.age)) AS it",
+        &format!(
+            "CALL {{ CALL {{ MATCH (__t0_f:person) RETURN {each} AS __q0_0 ORDER BY __t0_f.age }} \
+             RETURN array_agg_finalfn(collect_list([__q0_0])) AS __q0 }} \
+             RETURN to_jsonb(coalesce(__q0, [])) AS it"
+        ),
+    );
+    for refused in [
+        // The columns of these are not told apart.
+        "x.t",
+        "x.ts",
+        "coalesce(x.t, x.t)",
+        "ARRAY[x.t]",
+        "(array_agg(p))[1]",
+        "max(x.t)",
+        "(SELECT q FROM person q UNION SELECT q FROM person q)",
+        "v.column1",
+        "u",
+    ] {
+        unsupported(
+            &format!(
+                "SELECT to_jsonb({refused}) FROM person p, \
+                 (SELECT q AS t, ARRAY[q] AS ts FROM person q) x, \
+                 (VALUES (1), (row(1, 2))) v, unnest(ARRAY[row(1, 2)]) u"
+            ),
+            Construct::Expression,
+        );
+    }
+}
+
+#[test]
 fn a_row_is_asked_of_by_its_values() {
     for (row, values) in [
         ("(p).age", "p.age"),
@@ -631,6 +701,18 @@ fn a_subquery_gives_its_only_value() {
          RETURN array_agg_finalfn(collect_list([__q0_0])) AS __q0 } \
          RETURN coalesce(__q0, []) AS array",
     );
+}
+
+#[test]
+fn rows_of_no_columns_are_counted() {
+    same(
+        "SELECT count(*) AS n FROM (SELECT FROM person p WHERE p.age > 1) x",
+        "CALL { MATCH (__t0_p:person) WHERE __t0_p.age > 1 RETURN 1 AS __d0_none } \
+         RETURN count(*) AS n",
+    );
+    for sql in ["SELECT FROM person", "SELECT (SELECT FROM person)"] {
+        unsupported(sql, Construct::Clause);
+    }
 }
 
 #[test]

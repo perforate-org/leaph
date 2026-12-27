@@ -10,7 +10,7 @@ use leaph_gql::token::Span;
 use super::expr::Scope;
 use super::function::{call, named_columns};
 use super::recursive::Around;
-use super::shown::{Look, Shown};
+use super::shown::Look;
 use super::subquery::Subqueries;
 use super::table::{Column, Naming, Presence, Row, Table};
 use super::{
@@ -219,7 +219,10 @@ fn of_values(rows: &[Vec<sql::Expr>], nest: Nest<'_>, n: usize) -> Result<Bound,
             expr: Box::new(variable(row.clone())),
             property: field(index),
         }),
-        look: Look::PLAIN,
+        look: Look {
+            shown: scope.shown_of_rows(rows.iter().filter_map(|row| row.get(index))),
+            value_type: None,
+        },
     });
     let columns = columns.collect();
     let each = returning::each(row.clone(), entries);
@@ -248,7 +251,7 @@ fn of_functions(
     let mut columns = Vec::with_capacity(functions.len().saturating_add(1));
     for function in functions {
         let (array, look) = if let Some(array) = scope.several(function, function.at)? {
-            (array, scope.look_of(function, Shown::Plain))
+            (array, scope.look_of(function, scope.shown_of(function)))
         } else {
             let (value, shown) = scope.alone(function)?;
             let look = scope.look_of(function, shown);

@@ -11,6 +11,7 @@ use leaph_gql::value::json::Json;
 use super::expr::Scope;
 use super::function::{call, json};
 use super::shown::{Look, Shown};
+use super::subquery::Given;
 use super::table::{Column, Table};
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast as sql;
@@ -54,11 +55,52 @@ impl<'a> Scope<'a> {
             fields.push(Expr::new(ExprKind::Literal(Value::Text(name))));
             fields.push(match look.shown {
                 shown @ Shown::Object(_) => shown.of(read),
-                Shown::Plain | Shown::Row | Shown::Own(_) => read,
+                Shown::Plain | Shown::Row | Shown::Rows | Shown::Own(_) => read,
             });
         }
         let whole = Expr::new(json(JsonFunction::BuildObject, fields));
         Ok(if_found(table.found(), whole))
+    }
+
+    /// `sql`, which is a row or an array of rows, with the object of its columns for each row.
+    pub(super) fn documented(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
+        let refused = || SqlError::unsupported(Construct::Expression, sql.at);
+        if let Some(table) = self.row_of(sql)? {
+            return Self::document(table);
+        }
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "of nothing else the columns are told apart"
+        )]
+        Ok(Expr::new(match &sql.kind {
+            sql::ExprKind::Paren(inner) => return self.documented(inner),
+            sql::ExprKind::Tuple(_) => {
+                let Some(Fields::Stated(entries)) = self.fields(sql)? else {
+                    return Err(refused());
+                };
+                return self.document_of(entries);
+            }
+            sql::ExprKind::Subquery(query) => {
+                self.subqueries(sql)?
+                    .scalar(query, self, Given::Documents)?
+            }
+            sql::ExprKind::Rows(query) => {
+                self.subqueries(sql)?.array(query, self, Given::Documents)?
+            }
+            sql::ExprKind::Array(entries) => {
+                let entries = entries.iter().map(|entry| self.named(entry));
+                ExprKind::ListLiteral(entries.collect::<Result<_, _>>()?)
+            }
+            sql::ExprKind::Case {
+                operand,
+                whens,
+                otherwise,
+            } => self.case(operand.as_deref(), whens, otherwise.as_deref(), |result| {
+                self.named(result)
+            })?,
+            sql::ExprKind::Function(function) => self.function_of_rows(function, sql)?,
+            _ => return Err(refused()),
+        }))
     }
 
     /// The object of `entries`, which are the values of a row that has no names for them.
@@ -146,7 +188,7 @@ impl<'a> Scope<'a> {
 
     /// Refuses `sql` where it is a row, whose place among others is not that of its text.
     pub(super) fn refuse_row(self, sql: &sql::Expr) -> Result<(), SqlError> {
-        if self.shown(sql) == Shown::Row {
+        if self.shown(sql).is_of_rows() {
             return Err(SqlError::unsupported(Construct::Expression, sql.at));
         }
         Ok(())

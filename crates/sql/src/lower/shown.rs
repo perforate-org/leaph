@@ -8,7 +8,6 @@ use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
 
 use super::expr::{Scope, compare};
 use super::function::{call, texts};
-use super::row::Fields;
 use super::window::Ranked;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, SqlError};
@@ -23,6 +22,8 @@ pub(crate) enum Shown {
     Plain,
     /// As it is, the text of a row, whose place among others is not that of the text.
     Row,
+    /// As it is, an array of such texts.
+    Rows,
     /// The `oid` of an object of this kind, by its name.
     Object(Registry),
     /// As it is, a value of this type: one that only the system has, which the type of the value in
@@ -66,14 +67,40 @@ impl Shown {
     pub(crate) const fn own(self) -> Option<ColumnType> {
         match self {
             Self::Own(column) => Some(column),
-            Self::Plain | Self::Row | Self::Object(_) => None,
+            Self::Plain | Self::Row | Self::Rows | Self::Object(_) => None,
         }
+    }
+
+    /// How it shows an array of what it shows so. One of names is one of `names`.
+    const fn of_all(self, names: Self) -> Self {
+        match self {
+            Self::Row => Self::Rows,
+            Self::Own(ColumnType::Name) => names,
+            Self::Plain | Self::Rows | Self::Object(_) | Self::Own(_) => Self::Plain,
+        }
+    }
+
+    /// How it shows each entry of an array that it shows so.
+    const fn of_each(self) -> Self {
+        match self {
+            Self::Rows => Self::Row,
+            Self::Own(ColumnType::Names) => NAME,
+            Self::Plain | Self::Row | Self::Object(_) | Self::Own(_) => Self::Plain,
+        }
+    }
+
+    /// Whether SQL shows a row, or an array of rows.
+    pub(super) const fn is_of_rows(self) -> bool {
+        matches!(self, Self::Row | Self::Rows)
     }
 
     /// Whether SQL writes another text than of the value itself.
     pub(super) const fn is_changed(self) -> bool {
         match self {
-            Self::Plain | Self::Row | Self::Own(ColumnType::Name | ColumnType::Letter) => false,
+            Self::Plain
+            | Self::Row
+            | Self::Rows
+            | Self::Own(ColumnType::Name | ColumnType::Letter) => false,
             Self::Object(_) | Self::Own(_) => true,
         }
     }
@@ -81,7 +108,10 @@ impl Shown {
     /// What SQL shows of `value`, which it shows so.
     pub(crate) fn of(self, value: Expr) -> Expr {
         match self {
-            Self::Plain | Self::Row | Self::Own(ColumnType::Name | ColumnType::Letter) => value,
+            Self::Plain
+            | Self::Row
+            | Self::Rows
+            | Self::Own(ColumnType::Name | ColumnType::Letter) => value,
             Self::Object(registry) => Expr::new(call(outward(registry).name(), vec![value])),
             Self::Own(_) => {
                 let between = Expr::new(ExprKind::Literal(Value::Text(String::from(" "))));
@@ -172,7 +202,9 @@ impl Scope<'_> {
                 let results = whens.iter().map(|(_, result)| result);
                 self.shown_of_any(results.chain(otherwise.as_deref()))
             }
-            sql::ExprKind::Element(array, _) if self.shown(array) == NAMES => NAME,
+            sql::ExprKind::Element(array, _) => self.shown(array).of_each(),
+            sql::ExprKind::Array(entries) => self.shown_of_any(entries.iter()).of_all(Shown::Plain),
+            sql::ExprKind::Rows(query) => self.look_in(query).shown.of_all(Shown::Plain),
             sql::ExprKind::Function(function) => self.shown_of(function),
             sql::ExprKind::Over(over) => match Ranked::named(&over.function.name) {
                 Some(ranked) => self.shown_of_any(ranked.among(&over.function.args)),
@@ -189,10 +221,16 @@ impl Scope<'_> {
             ("to_regclass", _) => Shown::Object(Registry::Class),
             ("to_regtype", _) => Shown::Object(Registry::Type),
             ("coalesce", _) => self.shown_of_any(function.args.iter().filter_map(value)),
-            ("array_agg", Some(sql::Argument::Value(each))) if self.shown(each) == NAME => NAMES,
-            ("unnest", Some(sql::Argument::Value(array))) if self.shown(array) == NAMES => NAME,
+            ("array_agg", Some(sql::Argument::Value(each))) => self.shown(each).of_all(NAMES),
+            ("unnest", Some(sql::Argument::Value(array))) => self.shown(array).of_each(),
             _ => Shown::Plain,
         }
+    }
+
+    /// How SQL shows what is one of `all`, where one of them is a row or an array of rows.
+    pub(super) fn shown_of_rows<'a>(self, all: impl Iterator<Item = &'a sql::Expr>) -> Shown {
+        let mut all = all.map(|one| self.shown(one));
+        all.find(|shown| shown.is_of_rows()).unwrap_or(Shown::Plain)
     }
 
     /// How SQL shows what is one of `all`: as the first, where that is another value; or else by
@@ -207,17 +245,14 @@ impl Scope<'_> {
     /// `sql` for a document to be made of: the name of the object that it is, or the object of the
     /// columns of the row that it is.
     pub(super) fn named(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
-        if let Some(table) = self.row_of(sql)? {
-            return Self::document(table);
+        let shown = self.shown(sql);
+        if shown.is_of_rows() {
+            return self.documented(sql);
         }
-        if let Some(Fields::Stated(entries)) = self.fields(sql)? {
-            return self.document_of(entries);
-        }
-        self.refuse_row(sql)?;
         let value = self.expr(sql)?;
-        Ok(match self.shown(sql) {
-            shown @ Shown::Object(_) => shown.of(value),
-            Shown::Plain | Shown::Row | Shown::Own(_) => value,
+        Ok(match shown {
+            Shown::Object(_) => shown.of(value),
+            Shown::Plain | Shown::Row | Shown::Rows | Shown::Own(_) => value,
         })
     }
 

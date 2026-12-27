@@ -256,7 +256,20 @@ impl Scope<'_> {
             );
         let is_of_bits = matches!(of_bits(&function.name), Some(Bits::First | Bits::Text));
         let common = self.common(function);
-        let values = function.args.iter().enumerate();
+        let args = match function.args.as_slice() {
+            // Whether a document has lines of its own is of its text, which is not kept.
+            [
+                whole,
+                sql::Argument::Value(sql::Expr {
+                    kind: sql::ExprKind::Literal(Value::Bool(_)),
+                    ..
+                }),
+            ] if matches!(function.name.as_str(), "row_to_json" | "array_to_json") => {
+                std::slice::from_ref(whole)
+            }
+            all => all,
+        };
+        let values = args.iter().enumerate();
         let values = values.map(|(place, argument)| match argument {
             sql::Argument::Star => Err(SqlError::unsupported(Construct::Function, at)),
             sql::Argument::Value(value) if is_concat && self.shown(value) == Shown::Row => {
@@ -328,6 +341,48 @@ impl Scope<'_> {
             .map_err(|_| SqlError::unsupported(Construct::Function, call.at))
     }
 
+    /// `function`, which gives a row or an array of rows, with the object of its columns for each
+    /// row.
+    pub(super) fn function_of_rows(
+        self,
+        function: &sql::Function,
+        call: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
+        let refused = || SqlError::unsupported(Construct::Function, call.at);
+        let documents = |scope: Self| {
+            let each = function.args.iter().map(|argument| match argument {
+                sql::Argument::Value(value) => scope.named(value),
+                sql::Argument::Star => Err(refused()),
+            });
+            each.collect::<Result<Vec<_>, _>>()
+        };
+        match Called::named(&function.name) {
+            Some(Called::Gathering(Gathering::Array)) => {
+                let inside = self.inside();
+                let one = documents(inside)?.try_into().map_err(|_| refused())?;
+                inside.gathered_in_array(function, one)
+            }
+            Some(Called::Scalar(Scalar::Coalesce)) if is_simple(function) => {
+                Ok(ExprKind::Coalesce(documents(self)?))
+            }
+            _ => Err(refused()),
+        }
+    }
+
+    /// The array of `each` of what `function` collects, which is one value.
+    fn gathered_in_array(
+        self,
+        function: &sql::Function,
+        each: [Expr; 1],
+    ) -> Result<ExprKind, SqlError> {
+        let each = Folded::One(Expr::new(ExprKind::ListLiteral(each.into())));
+        let all = self.aggregate(function, AggregateFunc::Collect, each)?;
+        Ok(call(
+            PostgresFunction::Gathered.name(),
+            vec![Expr::new(all)],
+        ))
+    }
+
     /// What `gathering` makes of what `function` collects.
     ///
     /// GQL collects no null, so that where one counts each value is collected in a list or a
@@ -346,8 +401,7 @@ impl Scope<'_> {
         Ok(match gathering {
             Gathering::Array => {
                 let one: [Expr; 1] = self.arguments(function, call)?;
-                let all = collected(ExprKind::ListLiteral(one.into()))?;
-                super::function::call(PostgresFunction::Gathered.name(), vec![all])
+                self.gathered_in_array(function, one)?
             }
             Gathering::Text => {
                 let [text, between] = self.arguments(function, call)?;
