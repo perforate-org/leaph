@@ -5,8 +5,7 @@ use leaph_gql::ast::Overriding;
 
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast::{
-    Assignment, Delete, Expr, FromItem, Insert, InsertRows, SelectItem, TableRef, TableSource,
-    Update,
+    Assignment, Delete, Expr, FromItem, Insert, InsertRows, SelectItem, TableRef, Update,
 };
 #[cfg(feature = "cypher")]
 use crate::syntax::ast::{ConflictAction, OnConflict};
@@ -25,12 +24,9 @@ impl Parser<'_> {
         } else {
             (None, first)
         };
+        let source = self.table_added_to((graph, label), at)?;
         let alias = self.eat("as").then(|| self.name()).transpose()?;
-        let table = TableRef {
-            at,
-            source: TableSource::Named { graph, label },
-            alias,
-        };
+        let table = TableRef { at, source, alias };
         let is_query = self.is_symbol(Symbol::Open) && self.at_query();
         let columns = if !is_query && self.eat_symbol(Symbol::Open) {
             let columns = self.list(Self::catalog_name)?;
@@ -80,7 +76,7 @@ impl Parser<'_> {
     /// `UPDATE table SET column = value, … [FROM …] [WHERE …] [RETURNING …]`.
     pub(super) fn update(&mut self) -> Result<Update, SqlError> {
         self.expect("update")?;
-        let table = self.table_ref()?;
+        let table = self.changed_table()?;
         self.expect("set")?;
         let assignments = self.list(Self::assignment)?;
         let from = self.beside_target("from")?;
@@ -201,7 +197,7 @@ impl Parser<'_> {
     pub(super) fn delete(&mut self) -> Result<Delete, SqlError> {
         self.expect("delete")?;
         self.expect("from")?;
-        let table = self.table_ref()?;
+        let table = self.changed_table()?;
         let using = self.beside_target("using")?;
         let filter = self.eat("where").then(|| self.expr()).transpose()?;
         Ok(Delete {

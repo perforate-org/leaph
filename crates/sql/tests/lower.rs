@@ -295,7 +295,10 @@ fn unsupported_constructs_are_refused() {
             Construct::Window,
         ),
         ("SELECT soundex(name) FROM person", Construct::Function),
-        ("CREATE VIEW v AS SELECT 1", Construct::Statement),
+        (
+            "CREATE MATERIALIZED VIEW v AS SELECT 1",
+            Construct::Statement,
+        ),
     ];
     for (sql, construct) in cases {
         let err = leaph_sql::plan(sql, &People, None).unwrap_err();

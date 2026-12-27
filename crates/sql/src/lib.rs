@@ -90,7 +90,8 @@
 //! by the first of those beside it. `SET` gives a column a value or its `DEFAULT`, or several
 //! columns a row, `(a, b) = (SELECT …)`; its values, those of `VALUES` and the `WHERE` of a change
 //! may ask subqueries.
-//! `CREATE TABLE`, `CREATE EDGE TABLE`, `ALTER TABLE … ADD | DROP COLUMN` and `DROP TABLE` lower
+//! `CREATE TABLE`, `CREATE EDGE TABLE`, `ALTER TABLE … ADD | DROP COLUMN`, `DROP TABLE`, the
+//! like for indexes, sequences and views and `COMMENT ON` those lower
 //! to a [`schema::SchemaChange`] for the host to apply (see [`lower`]), and `GRANT` and `REVOKE`
 //! of `SELECT`, `INSERT`, `UPDATE` and `DELETE` on tables, or on those of their rows that a
 //! `WHERE` tells, to a [`granting::Granting`].
@@ -124,6 +125,7 @@ pub mod schema;
 mod session;
 mod sets;
 mod syntax;
+mod views;
 
 pub use copying::{
     CopyColumns, CopyHeader, CopyLayout, CopyMarks, CopyQuotes, CopyStatement, CopyWay,
@@ -132,6 +134,7 @@ pub use error::{Construct, Location, Misrecursion, Missteps, Miswindow, SqlError
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use numbering::Recall;
 pub use session::{Access, Session, Setting, split};
+pub use views::{Mentions, View, Views};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -197,6 +200,8 @@ pub struct Parsed {
     recalls: Vec<Recall>,
     /// What the functions that it calls do.
     called: Effect,
+    /// What it says of tables and columns.
+    mentions: Mentions,
 }
 
 /// What `set_config` in a statement sets of the connection that it is sent on.
@@ -263,6 +268,12 @@ pub enum Verb {
     AlterSequence,
     /// `DROP SEQUENCE`
     DropSequence,
+    /// `CREATE VIEW`
+    CreateView,
+    /// `DROP VIEW`
+    DropView,
+    /// `COMMENT ON`
+    Comment,
     /// `GRANT`
     Grant,
     /// `REVOKE`
@@ -284,6 +295,9 @@ impl fmt::Display for Verb {
             Self::CreateSequence => "CREATE SEQUENCE",
             Self::AlterSequence => "ALTER SEQUENCE",
             Self::DropSequence => "DROP SEQUENCE",
+            Self::CreateView => "CREATE VIEW",
+            Self::DropView => "DROP VIEW",
+            Self::Comment => "COMMENT",
             Self::Grant => "GRANT",
             Self::Revoke => "REVOKE",
         })
@@ -299,7 +313,17 @@ impl Parsed {
     /// this crate gives no meaning to, and [`SqlError::StatementCount`] when it holds other
     /// than one statement.
     pub fn of(sql: &str) -> Result<Self, SqlError> {
-        let script = syntax::script(sql)?;
+        Self::with_views(sql, &views::NoViews)
+    }
+
+    /// The same, where `views` say which names stand for queries: for a host that finds one of
+    /// its views among [`Mentions::tables`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::of`], and [`SqlError::IntoQuery`] when it changes a view.
+    pub fn with_views(sql: &str, views: &dyn Views) -> Result<Self, SqlError> {
+        let script = syntax::script(sql, views)?;
         let found = script.statements.len();
         let Ok([whole]) = <[_; 1]>::try_from(script.statements) else {
             return Err(SqlError::StatementCount { found });
@@ -323,6 +347,7 @@ impl Parsed {
             locks,
             recalls,
             called: script.effect,
+            mentions: script.mentions,
         })
     }
 
@@ -355,6 +380,9 @@ impl Parsed {
             syntax::ast::Statement::CreateSequence(_) => Verb::CreateSequence,
             syntax::ast::Statement::AlterSequence(_) => Verb::AlterSequence,
             syntax::ast::Statement::DropSequence(_) => Verb::DropSequence,
+            syntax::ast::Statement::CreateView(_) => Verb::CreateView,
+            syntax::ast::Statement::DropView(_) => Verb::DropView,
+            syntax::ast::Statement::Comment(_) => Verb::Comment,
             syntax::ast::Statement::Grant(grant) => match grant.action {
                 granting::Action::Grant => Verb::Grant,
                 granting::Action::Revoke => Verb::Revoke,
@@ -383,6 +411,12 @@ impl Parsed {
         &self.recalls
     }
 
+    /// What it says of tables and columns, before anything is known of either.
+    #[must_use]
+    pub const fn mentions(&self) -> &Mentions {
+        &self.mentions
+    }
+
     /// What it is for.
     #[must_use]
     pub fn effect(&self) -> Effect {
@@ -398,7 +432,10 @@ impl Parsed {
             | Verb::DropIndex
             | Verb::CreateSequence
             | Verb::AlterSequence
-            | Verb::DropSequence => Effect::Defines,
+            | Verb::DropSequence
+            | Verb::CreateView
+            | Verb::DropView
+            | Verb::Comment => Effect::Defines,
             Verb::Grant | Verb::Revoke => Effect::Grants,
         }
     }
@@ -417,6 +454,9 @@ impl Parsed {
             | syntax::ast::Statement::CreateSequence(_)
             | syntax::ast::Statement::AlterSequence(_)
             | syntax::ast::Statement::DropSequence(_)
+            | syntax::ast::Statement::CreateView(_)
+            | syntax::ast::Statement::DropView(_)
+            | syntax::ast::Statement::Comment(_)
             | syntax::ast::Statement::Grant(_) => false,
         }
     }

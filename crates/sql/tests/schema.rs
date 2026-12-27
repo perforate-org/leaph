@@ -440,7 +440,7 @@ fn a_condition_of_a_row_reads_its_columns() {
         kept(&table),
         [
             "-: check a > 0 is a > 0 of a Each",
-            "-: check A < 9 -- not more\n              is a < 9 of a Each",
+            "-: check A < 9 is a < 9 of a Each",
             "named: check length(\"firstName\") <= 3 is CHAR_LENGTH(firstName) <= 3 of firstName Each",
             "-: check p.a <> 5 OR born > '2020-01-02' is a <> 5 OR born > CAST('2020-01-02' AS DATE) of a born Each",
             "-: check true is TRUE of  Each",
@@ -557,9 +557,9 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         assert_eq!(refused(sql), Construct::Expression, "{sql}");
     }
     for sql in [
-        "CREATE VIEW v AS SELECT 1",
+        "CREATE MATERIALIZED VIEW v AS SELECT 1",
         "ALTER INDEX i RENAME TO j",
-        "DROP VIEW v",
+        "DROP MATERIALIZED VIEW v",
     ] {
         assert_eq!(refused(sql), Construct::Statement, "{sql}");
     }

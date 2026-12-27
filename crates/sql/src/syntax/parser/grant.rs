@@ -117,7 +117,11 @@ impl Parser<'_> {
             };
             Ok(TableRef {
                 at,
-                source: TableSource::Named { graph, label },
+                source: TableSource::Named {
+                    graph,
+                    label,
+                    known: None,
+                },
                 alias: None,
             })
         })?;

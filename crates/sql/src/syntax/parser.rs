@@ -15,6 +15,7 @@ mod numbering;
 mod query;
 mod session;
 mod spoken;
+mod view;
 mod window;
 
 use std::borrow::Cow;
@@ -36,6 +37,7 @@ use crate::copying::CopyStatement;
 use crate::error::{Construct, Location, SqlError};
 use crate::locks::{self, Lock, LockAct};
 use crate::session::Session;
+use crate::views::{Known, Mentions, NoViews, Views};
 use crate::{Effect, Recall, Source};
 
 /// Functions that are called by their name alone, without `( )`.
@@ -169,7 +171,7 @@ fn alone<'s, T>(
     sql: &'s str,
     read: impl FnOnce(&mut Parser<'s>) -> Result<Option<T>, SqlError>,
 ) -> Result<Option<T>, SqlError> {
-    let mut parser = Parser::new(sql)?;
+    let mut parser = Parser::new(sql, &NoViews)?;
     while parser.eat_symbol(Symbol::Semicolon) {}
     let found = read(&mut parser)?;
     while parser.eat_symbol(Symbol::Semicolon) {}
@@ -211,11 +213,13 @@ pub(crate) struct Script {
     pub(crate) recalls: Vec<(Location, Recall)>,
     /// What the functions that it calls do.
     pub(crate) effect: Effect,
+    /// What it says of tables and columns.
+    pub(crate) mentions: Mentions,
 }
 
-/// What `sql` holds.
-pub(crate) fn script(sql: &str) -> Result<Script, SqlError> {
-    let mut parser = Parser::new(sql)?;
+/// What `sql` holds, where `views` say which names stand for queries.
+pub(crate) fn script(sql: &str, views: &dyn Views) -> Result<Script, SqlError> {
+    let mut parser = Parser::new(sql, views)?;
     let parameters = parser.parameters();
     let mut statements = Vec::new();
     loop {
@@ -229,6 +233,7 @@ pub(crate) fn script(sql: &str) -> Result<Script, SqlError> {
                 locks: parser.locks,
                 recalls: parser.recalls,
                 effect: parser.effect,
+                mentions: parser.mentions,
             });
         }
         statements.push(parser.whole()?);
@@ -262,6 +267,12 @@ struct Parser<'s> {
     recalls: Vec<(Location, Recall)>,
     /// What the functions do that are called: one that asks a sequence for a number writes.
     effect: Effect,
+    /// What is said of tables and columns.
+    mentions: Mentions,
+    /// The queries that the names of the host stand for.
+    views: &'s dyn Views,
+    /// The columns that the text of a view knows of tables.
+    known: Known,
     /// The queries that `WITH` names, those of the innermost last.
     named: Vec<Common>,
     /// How many of them `RECURSIVE` lets read themselves.
@@ -272,10 +283,27 @@ struct Parser<'s> {
 
 impl<'s> Parser<'s> {
     /// The parser of `sql`, before its first token.
-    fn new(sql: &'s str) -> Result<Self, SqlError> {
+    fn new(sql: &'s str, views: &'s dyn Views) -> Result<Self, SqlError> {
+        let tokens = lexer::tokens(sql)?;
+        let words = tokens.iter().filter_map(|token| match &token.kind {
+            Kind::Word(word) | Kind::Quoted(word) => Some(word.clone()),
+            Kind::Text(_)
+            | Kind::Number(_)
+            | Kind::Parameter(_)
+            | Kind::Symbol(_)
+            | Kind::Other(_)
+            | Kind::End => None,
+        });
+        let mentions = Mentions {
+            words: words.collect(),
+            ..Mentions::default()
+        };
         Ok(Self {
             sql,
-            tokens: lexer::tokens(sql)?,
+            tokens,
+            mentions,
+            views,
+            known: Known::new(),
             next: 0,
             depth: 0,
             height: 0,
@@ -390,12 +418,6 @@ impl Parser<'_> {
             .get(self.next)
             .or_else(|| self.tokens.last())
             .map_or(Location::START, |token| token.at)
-    }
-
-    /// The byte offset at which the next token begins.
-    fn begins(&self) -> usize {
-        let next = self.tokens.get(self.next);
-        next.map_or(self.sql.len(), |token| token.start)
     }
 
     /// Moves past the next token, returning its kind.
@@ -599,6 +621,8 @@ impl Parser<'_> {
             self.alters()
         } else if self.is_word(0, "drop") {
             self.drops()
+        } else if self.eat("comment") {
+            Ok(Statement::Comment(self.comment()?))
         } else if self.is_word(0, "grant") {
             Ok(Statement::Grant(self.grant()?))
         } else if self.is_word(0, "revoke") {
@@ -1481,8 +1505,8 @@ impl Parser<'_> {
 
     /// What is written in the tokens from index `first` up to the next token.
     fn written_since(&self, first: usize) -> Option<&str> {
-        let start = |index: usize| self.tokens.get(index).map(|token| token.start);
-        let text = self.sql.get(start(first)?..start(self.next)?)?.trim();
+        let last = self.tokens.get(self.next.checked_sub(1)?)?;
+        let text = self.sql.get(self.tokens.get(first)?.start..last.end)?;
         (!text.is_empty()).then_some(text)
     }
 
@@ -1566,9 +1590,9 @@ impl Parser<'_> {
         let mut keys = Vec::new();
         if act != LockAct::ReleaseAll {
             loop {
-                let from = self.begins();
+                let first = self.next;
                 let _read = self.expr()?;
-                keys.push(self.sql.get(from..self.begins()).unwrap_or_default());
+                keys.push(self.written_since(first).unwrap_or_default().to_owned());
                 if keys.len() == 2 || !self.eat_symbol(Symbol::Comma) {
                     break;
                 }
@@ -1768,7 +1792,6 @@ const STATEMENTS: &[&str] = &[
     "checkpoint",
     "close",
     "cluster",
-    "comment",
     "commit",
     "copy",
     "deallocate",

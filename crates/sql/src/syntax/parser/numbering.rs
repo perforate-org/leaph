@@ -111,15 +111,7 @@ impl Parser<'_> {
             self.bump();
             return Ok(None);
         }
-        // The last is the column, so that a schema is there where there are three.
-        let has_schema = matches!(self.kind(3), Kind::Symbol(Symbol::Dot));
-        let table = if has_schema {
-            self.own_name()?
-        } else {
-            self.catalog_name()?
-        };
-        self.expect_symbol(Symbol::Dot, ".")?;
-        Ok(Some((table, self.catalog_name()?)))
+        self.own_column().map(Some)
     }
 
     /// Whether an option of how a sequence counts, or of how it is kept, came next: the former is

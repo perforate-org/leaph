@@ -15,6 +15,7 @@ use super::super::ast::{
     SelectItem, Spelling, TableRef, TableSource, Ties, Type,
 };
 use super::{Kind, Parser, SYSTEM, Symbol, row_in_parentheses};
+use crate::catalog::OWN_SCHEMA;
 use crate::error::{Construct, Location, Misrecursion, SqlError};
 
 /// The keyword that opens a graph table.
@@ -709,9 +710,11 @@ impl Parser<'_> {
     /// One item of a select list.
     pub(super) fn select_item(&mut self) -> Result<SelectItem, SqlError> {
         if self.eat_symbol(Symbol::Star) {
+            self.mentions.all = Some(());
             return Ok(SelectItem::Star);
         }
         if let Some(qualifier) = self.starred()? {
+            self.mentions.all = Some(());
             return Ok(SelectItem::TableStar(qualifier));
         }
         let expr = self.expr()?;
@@ -719,6 +722,7 @@ impl Parser<'_> {
             && self.eat_symbol(Symbol::Dot)
         {
             self.expect_symbol(Symbol::Star, "*")?;
+            self.mentions.all = Some(());
             return Ok(SelectItem::TableStar(row));
         }
         let alias = if self.eat("as") {
@@ -820,6 +824,8 @@ impl Parser<'_> {
             };
             let table = self.table_ref()?;
             let condition = if is_natural {
+                // Any column may be one that both have.
+                self.mentions.all = Some(());
                 JoinCondition::Natural
             } else if self.eat("on") {
                 JoinCondition::On(self.expr()?)
@@ -942,6 +948,11 @@ impl Parser<'_> {
             None => self.common_named(&label, at)?,
             Some(_) => None,
         };
+        let is_own = graph.as_ref().is_none_or(|graph| graph == OWN_SCHEMA);
+        let common = match common {
+            None if is_own => self.viewed(&label, at)?,
+            known => known,
+        };
         if let Some(TableSource::Derived {
             rows,
             reach,
@@ -962,7 +973,12 @@ impl Parser<'_> {
             return Err(SqlError::unsupported(Construct::TableFactor, at));
         }
         let own = label.written.clone();
-        let source = TableSource::Named { graph, label };
+        let known = self.known.get(&label.folded).filter(|_| is_own).cloned();
+        let source = TableSource::Named {
+            graph,
+            label,
+            known,
+        };
         let table = TableRef { at, source, alias };
         if self.eat("tablesample") {
             return self.sampled(table, own);
@@ -1143,7 +1159,7 @@ impl Parser<'_> {
     }
 
     /// `[(column, …)]`
-    fn column_names(&mut self) -> Result<Vec<Name>, SqlError> {
+    pub(super) fn column_names(&mut self) -> Result<Vec<Name>, SqlError> {
         if !self.eat_symbol(Symbol::Open) {
             return Ok(Vec::new());
         }

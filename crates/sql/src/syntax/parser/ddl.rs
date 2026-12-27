@@ -4,9 +4,9 @@
 use leaph_gql::ast::{NullOrder, ValueType};
 
 use super::super::ast::{
-    AlterAction, AlterTable, CheckDef, ColumnAction, ColumnDef, ConstraintDef, CreateIndex,
-    CreateTable, DefaultDef, DropTable, ExprKind, Name, Numbered, ReferenceDef, RuleDef, Statement,
-    TableShape, Type,
+    AlterAction, AlterTable, CheckDef, ColumnAction, ColumnDef, Comment, Commented, ConstraintDef,
+    CreateIndex, CreateTable, DefaultDef, DropTable, ExprKind, Name, Numbered, ReferenceDef,
+    RuleDef, Statement, TableShape, Type,
 };
 use super::super::lexer::{Kind, Symbol};
 use super::{Level, Parser};
@@ -67,6 +67,8 @@ impl Parser<'_> {
             Ok(Statement::CreateIndex(self.create_index()?))
         } else if self.eat("sequence") {
             Ok(Statement::CreateSequence(self.create_sequence()?))
+        } else if self.at_view() {
+            Ok(Statement::CreateView(self.create_view()?))
         } else if self.is_word(0, "policy") {
             Err(self.unsupported(Construct::Policy))
         } else {
@@ -81,6 +83,8 @@ impl Parser<'_> {
             Ok(Statement::DropIndex(self.drop_index()?))
         } else if self.eat("sequence") {
             Ok(Statement::DropSequence(self.drop_sequence()?))
+        } else if self.eat("view") {
+            Ok(Statement::DropView(self.drop_view()?))
         } else {
             Ok(Statement::DropTable(self.drop_table()?))
         }
@@ -107,6 +111,55 @@ impl Parser<'_> {
         } else {
             Err(refused)
         }
+    }
+
+    /// The name of a column of a table: `[public.]table.column`.
+    pub(super) fn own_column(&mut self) -> Result<(Name, Name), SqlError> {
+        // The last is the column, so that a schema is there where there are three.
+        let has_schema = matches!(self.kind(3), Kind::Symbol(Symbol::Dot));
+        let table = if has_schema {
+            self.own_name()?
+        } else {
+            self.catalog_name()?
+        };
+        self.expect_symbol(Symbol::Dot, ".")?;
+        Ok((table, self.catalog_name()?))
+    }
+
+    /// `ON {TABLE | INDEX | SEQUENCE | VIEW} name IS …`, `ON COLUMN table.column IS …` or `ON CONSTRAINT
+    /// name ON table IS …`, after `COMMENT`.
+    pub(super) fn comment(&mut self) -> Result<Comment, SqlError> {
+        self.expect("on")?;
+        let refused = self.unsupported(Construct::Statement);
+        let on = if self.eat("table") {
+            Commented::Table(self.own_name()?)
+        } else if self.eat("column") {
+            let (table, column) = self.own_column()?;
+            Commented::Column(table, column)
+        } else if self.eat("constraint") {
+            let name = self.catalog_name()?;
+            self.expect("on")?;
+            let table = self.own_name()?;
+            Commented::Constraint { table, name }
+        } else if self.eat("index") {
+            Commented::Index(self.own_name()?)
+        } else if self.eat("sequence") {
+            Commented::Sequence(self.own_name()?)
+        } else if self.eat("view") {
+            Commented::View(self.own_name()?)
+        } else {
+            return Err(refused);
+        };
+        self.expect("is")?;
+        let text = if self.eat("null") {
+            None
+        } else if let Kind::Text(text) = self.kind(0).clone() {
+            self.bump();
+            Some(text)
+        } else {
+            return Err(self.error("a text or NULL"));
+        };
+        Ok(Comment { on, text })
     }
 
     /// `( name, … )`.
@@ -330,14 +383,11 @@ impl Parser<'_> {
     /// `(condition)` after `CHECK`.
     fn check(&mut self) -> Result<CheckDef, SqlError> {
         self.expect_symbol(Symbol::Open, "(")?;
-        let from = self.begins();
+        let first = self.next;
         let condition = self.expr()?;
-        let to = self.begins();
+        let written = self.written_since(first).unwrap_or_default().to_owned();
         self.expect_symbol(Symbol::Close, ")")?;
-        Ok(CheckDef {
-            condition,
-            written: self.sql.get(from..to).unwrap_or_default().to_owned(),
-        })
+        Ok(CheckDef { condition, written })
     }
 
     /// Refuses `NULLS NOT DISTINCT` after `UNIQUE`; `NULLS DISTINCT` is what holds anyway.
