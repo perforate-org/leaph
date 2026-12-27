@@ -6,8 +6,10 @@
 //! call of `a LEFT JOIN b` and, put to it, of what is in `b` alone.
 
 mod order;
+mod outer;
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -18,6 +20,7 @@ use leaph_gql::ast::{
 use leaph_gql::token::Span;
 use leaph_gql_planner::linear_query_referenced_variables;
 
+use self::outer::Columns;
 use super::expr::{Scope, compare};
 use super::recursive::Around;
 use super::subquery::{Subqueries, count, literal};
@@ -152,6 +155,8 @@ struct Reader<'n, 'q> {
     graph: Option<Location>,
     /// The first of the tables that those within parentheses may read.
     seen: usize,
+    /// By which a column that names no table is found.
+    columns: Columns<'q>,
 }
 
 /// Two parts of a `FROM` that a join puts together, by the index that each begins at. The second
@@ -163,8 +168,15 @@ struct Sides {
 }
 
 impl<'q> Reader<'_, 'q> {
-    /// The tables of `item`, any of which may be missing where `presence` says so.
-    fn item(&mut self, item: &'q sql::FromItem, presence: Presence) -> Result<(), SqlError> {
+    /// The tables of `item`, any of which may be missing where `presence` says so. No row is
+    /// asked for that has none of the tables `there`.
+    fn item(
+        &mut self,
+        item: &'q sql::FromItem,
+        presence: Presence,
+        there: &BTreeSet<&'q str>,
+    ) -> Result<(), SqlError> {
+        let joined = self.columns.joined(item, there);
         let left = self.from.tables.len();
         let keeps_right =
             |join: &sql::Join| matches!(join.kind, sql::JoinKind::Right | sql::JoinKind::Full);
@@ -175,9 +187,12 @@ impl<'q> Reader<'_, 'q> {
                 presence
             }
         };
-        self.table(&item.first, within(&item.joins), 0)?;
+        self.table(&item.first, (within(&item.joins), &joined.first), 0)?;
         let mut after = item.joins.as_slice();
-        while let [join, rest @ ..] = after {
+        for (kind, there) in &joined.others {
+            let [join, rest @ ..] = after else {
+                break;
+            };
             after = rest;
             let right = self.from.tables.len();
             let of_right = match join.kind {
@@ -185,10 +200,10 @@ impl<'q> Reader<'_, 'q> {
                 sql::JoinKind::Left | sql::JoinKind::Full => Presence::Optional,
             };
             let hidden = if keeps_right(join) { left..right } else { 0..0 };
-            self.table(&join.table, of_right, hidden.len())?;
+            self.table(&join.table, (of_right, there), hidden.len())?;
             let sides = Sides { left, right };
-            let on = self.from.joined_by(&join.condition, join.kind, sides)?;
-            self.from.join(join.kind, sides, on, self.nest)?;
+            let on = self.from.joined_by(&join.condition, *kind, sides)?;
+            self.from.join(*kind, sides, on, self.nest)?;
         }
         Ok(())
     }
@@ -198,7 +213,7 @@ impl<'q> Reader<'_, 'q> {
     fn table(
         &mut self,
         table: &'q sql::TableRef,
-        presence: Presence,
+        (presence, there): (Presence, &BTreeSet<&'q str>),
         hidden: usize,
     ) -> Result<(), SqlError> {
         let mut bound = Bound::Own;
@@ -209,7 +224,7 @@ impl<'q> Reader<'_, 'q> {
                 if hidden > 0 {
                     self.seen = self.from.tables.len();
                 }
-                self.item(item, presence)?;
+                self.item(item, presence, there)?;
                 self.seen = seen;
                 return Ok(());
             }
@@ -281,13 +296,16 @@ impl<'q> From<'q> {
             from: Self::of(Vec::new(), Vec::new()),
             graph: None,
             seen: 0,
+            columns: Columns::of(items, nest.schema),
         };
+        let there = filter.map(|filter| reader.columns.accepted(filter));
+        let there = there.unwrap_or_default();
         if let Some(table) = changed {
             reader.from.push(table, Bound::Own)?;
             reader.seen = 1;
         }
         for item in items {
-            reader.item(item, Presence::Required)?;
+            reader.item(item, Presence::Required, &there)?;
         }
         let Reader {
             mut from, graph, ..
