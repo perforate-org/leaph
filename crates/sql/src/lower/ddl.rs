@@ -378,11 +378,15 @@ pub(crate) fn create_index(
             nulls: *nulls,
         });
     }
+    let included = create.included.iter();
+    let included = included.map(|name| declared(name, &table, schema));
+    let included = included.collect::<Result<_, _>>()?;
     Ok(SchemaChange::CreateIndex(CreateIndex {
         name: create.name.clone(),
         table,
         method: create.method,
         columns,
+        included,
         uniqueness: create.uniqueness,
         existing: create.existing,
     }))

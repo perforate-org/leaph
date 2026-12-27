@@ -225,7 +225,8 @@ pub(crate) struct DropTable {
     pub(crate) dependents: crate::schema::Dependents,
 }
 
-/// `CREATE [UNIQUE] INDEX [IF NOT EXISTS] [name] ON table [USING method] (column, …)`.
+/// `CREATE [UNIQUE] INDEX [IF NOT EXISTS] [name] ON table [USING method] (column, …)
+/// [INCLUDE (column, …)]`.
 #[derive(Debug)]
 pub(crate) struct CreateIndex {
     /// The name, when given.
@@ -236,6 +237,8 @@ pub(crate) struct CreateIndex {
     pub(crate) method: crate::schema::Method,
     /// The columns, each with the way its values go and where its nulls are.
     pub(crate) columns: Vec<(Name, crate::schema::Direction, Option<NullOrder>)>,
+    /// The columns it keeps beside those.
+    pub(crate) included: Vec<Name>,
     /// `UNIQUE` or not.
     pub(crate) uniqueness: crate::schema::Uniqueness,
     /// What `IF NOT EXISTS` asks of an existing index.
