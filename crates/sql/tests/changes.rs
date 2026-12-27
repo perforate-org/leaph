@@ -203,10 +203,10 @@ fn rows_go_once_by_those_beside_them() {
 #[test]
 fn subqueries_say_which_rows_are_changed() {
     same(
-        "DELETE FROM lives_in WHERE dst IN (SELECT id FROM city WHERE size = 0)",
+        "DELETE FROM lives_in WHERE dst IN (SELECT name FROM city WHERE size = 0)",
         "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) \
          CALL { MATCH (__t0_city:city) WHERE __t0_city.size = 0 \
-         AND ELEMENT_ID(__t0_city) = ELEMENT_ID(__dst_lives_in) LIMIT 1 RETURN count(*) AS __q0 } \
+         AND __t0_city.name = __dst_lives_in.name LIMIT 1 RETURN count(*) AS __q0 } \
          FILTER WHERE __q0 > 0 DELETE lives_in",
     );
     same(

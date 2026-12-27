@@ -170,7 +170,7 @@ enum Source {
         graph: Option<ObjectName>,
         /// The columns the label declares.
         columns: Columns,
-        /// The column that is its key, when `id` names that column.
+        /// The column that is its key, if it declares one.
         key: Option<Key>,
     },
     /// One row per edge with the label.
@@ -264,8 +264,8 @@ pub(crate) enum Row {
     Itself,
 }
 
-/// A declared column called `id` that is the key of its label: it, and not the element id, is
-/// what `id` reads there, and what `src` and `dst` read of edges between such vertices.
+/// A declared column that is the key of its label: it, and not the element id, is what `src` and
+/// `dst` read of edges between such vertices, as it is what a new edge names them by.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Key {
     /// The label.
@@ -275,14 +275,11 @@ pub(crate) struct Key {
 }
 
 impl Key {
-    /// The key of `label` in `schema`, if it is called `id`.
+    /// The key of `label` in `schema`.
     fn of(schema: &dyn PropertySchema, label: &str) -> Option<Self> {
         let column = schema.node_key(label)?;
-        let is_id = column.eq_ignore_ascii_case(Implicit::Id.name());
-        is_id.then(|| Self {
-            label: label.to_owned(),
-            column,
-        })
+        let label = label.to_owned();
+        Some(Self { label, column })
     }
 
     /// The key of the vertices at one end of an edge, which have one of `labels`. Vertices of
@@ -314,7 +311,7 @@ enum End {
 }
 
 /// A column a table has without declaring it: the vertex or edge `id`, and an edge's `src` and
-/// `dst`, which read the `id` of its endpoints. Each has a second name, with a `_` before it,
+/// `dst`, which read the key of its endpoints, or their `id` where they have none. Each has a second name, with a `_` before it,
 /// that always reads the element id: a table may declare a column called `id` of its own.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Implicit {
@@ -378,7 +375,7 @@ impl Named {
 enum By {
     /// By its element id.
     Element,
-    /// By the key of its label, if that is called `id`.
+    /// By the key of its label, if that has one.
     Key,
 }
 

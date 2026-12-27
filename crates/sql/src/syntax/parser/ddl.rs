@@ -519,6 +519,7 @@ impl Parser<'_> {
     /// `serial` type is the integer type of its width, generated from a sequence.
     fn column_type(&mut self) -> Result<(ValueType, Option<Generated>), SqlError> {
         let at = self.at();
+        self.type_schema();
         let serial = match self.kind(0) {
             Kind::Word(word) => match word.as_str() {
                 "smallserial" | "serial2" => Some("INT16"),

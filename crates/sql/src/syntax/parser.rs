@@ -16,6 +16,7 @@ mod session;
 mod spoken;
 mod window;
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use leaph_decimal::Decimal;
@@ -1366,13 +1367,20 @@ impl Parser<'_> {
         self.value_type(first).map(Type::Value)
     }
 
-    /// The type of an object of the system tables, or of an array of them, if one comes next. Any
-    /// type may be said to be of the schema that PostgreSQL has its own in.
-    fn object_type(&mut self) -> Option<Type> {
-        if self.is_word(0, SYSTEM) && matches!(self.kind(1), Kind::Symbol(Symbol::Dot)) {
+    /// The schema that PostgreSQL has its own types in, if it is said of the type that comes next.
+    pub(super) fn type_schema(&mut self) {
+        if matches!(self.kind(0), Kind::Word(name) | Kind::Quoted(name) if name == SYSTEM)
+            && matches!(self.kind(1), Kind::Symbol(Symbol::Dot))
+        {
             self.bump();
             self.bump();
         }
+    }
+
+    /// The type of an object of the system tables, or of an array of them, if one comes next. Any
+    /// type may be said to be of the schema that PostgreSQL has its own in.
+    fn object_type(&mut self) -> Option<Type> {
+        self.type_schema();
         let (Kind::Word(name) | Kind::Quoted(name)) = self.kind(0) else {
             return None;
         };
@@ -1687,6 +1695,7 @@ fn operated(at: Location, name: &str, args: Vec<Expr>) -> Expr {
 /// The type that PostgreSQL calls `text`: `…[]` is a list, whose size, if one is given, PostgreSQL
 /// does not hold to either.
 fn value_type(text: &str) -> Result<ValueType, GqlError> {
+    let text = &*unquoted(text);
     if let Some(element) = element_of(text) {
         return Ok(ValueType::List {
             keyword: Keyword::new("LIST"),
@@ -1701,8 +1710,25 @@ fn value_type(text: &str) -> Result<ValueType, GqlError> {
     leaph_gql::parser::parse_value_type(gql_type(text))
 }
 
-/// What the entries of an array are where PostgreSQL calls it `text`.
+/// `text`, a type, without the quotes about its name if it is one that PostgreSQL has. Its `"char"`
+/// is not `char`.
+fn unquoted(text: &str) -> Cow<'_, str> {
+    let named = text.strip_prefix('"').and_then(|rest| rest.split_once('"'));
+    match named {
+        Some((name, rest)) if KEPT.contains(&name.strip_prefix('_').unwrap_or(name)) => {
+            Cow::Owned(format!("{name}{rest}"))
+        }
+        Some(_) | None => Cow::Borrowed(text),
+    }
+}
+
+/// What the entries of an array are where PostgreSQL calls it `text`, which may be the name that it
+/// keeps the array by: `_int4` is `int4[]`.
 fn element_of(text: &str) -> Option<&str> {
+    let kept = text.strip_prefix('_');
+    if let Some(element) = kept.filter(|name| KEPT.contains(&&*name.to_ascii_lowercase())) {
+        return Some(element);
+    }
     let (element, size) = text.strip_suffix(']')?.rsplit_once('[')?;
     let is_size = size.trim().chars().all(|digit| digit.is_ascii_digit());
     is_size.then(|| element.trim_end())
@@ -1710,6 +1736,7 @@ fn element_of(text: &str) -> Option<&str> {
 
 /// How GQL spells the type that PostgreSQL calls `text`; `interval` stays that.
 fn gql_spelling(text: &str) -> String {
+    let text = &*unquoted(text);
     element_of(text).map_or_else(
         || gql_type(text).to_owned(),
         |element| format!("LIST<{}>", gql_spelling(element)),
@@ -1758,6 +1785,33 @@ const STATEMENTS: &[&str] = &[
     "truncate",
     "unlisten",
     "vacuum",
+];
+
+/// The names that PostgreSQL keeps its types by, among those that are read here.
+const KEPT: &[&str] = &[
+    "bool",
+    "bpchar",
+    "bytea",
+    "date",
+    "float4",
+    "float8",
+    "int2",
+    "int4",
+    "int8",
+    "interval",
+    "json",
+    "jsonb",
+    "jsonpath",
+    "name",
+    "numeric",
+    "oid",
+    "text",
+    "time",
+    "timestamp",
+    "timestamptz",
+    "timetz",
+    "uuid",
+    "varchar",
 ];
 
 /// Names of types that a text may come after, which is then of the type.
