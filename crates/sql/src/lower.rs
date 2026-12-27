@@ -25,6 +25,7 @@ mod system;
 mod table;
 mod tally;
 mod tuple;
+mod type_name;
 #[cfg(feature = "cypher")]
 mod upsert;
 mod window;

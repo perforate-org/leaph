@@ -103,8 +103,12 @@ fn scalar_word(scalar: &ValueType) -> &'static str {
         "timestamp"
     } else if matches!(scalar, ValueType::ZonedTime { .. }) {
         "timetz"
+    } else if matches!(scalar, ValueType::LocalTime { .. }) {
+        "time"
     } else if matches!(scalar, ValueType::Duration) {
         "interval"
+    } else if matches!(scalar, ValueType::Json) {
+        "jsonb"
     } else {
         assert_eq!(*scalar, ValueType::Date);
         "date"
@@ -228,6 +232,23 @@ fn a_function_says_what_it_gives() {
         ("to_date(name, 'YYYY')", "date"),
         ("to_timestamp(age)", "timestamptz"),
         ("make_date(1, 2, 3)", "date"),
+        ("make_time(1, 2, 3)", "time"),
+        ("array_fill(age, ARRAY[2])", "int8[]"),
+        ("array_dims(ARRAY[1])", "text"),
+        ("array_ndims(ARRAY[1])", "int4"),
+        ("trim_array(ARRAY[1, 2], 1)", "int4[]"),
+        ("isfinite(born)", "bool"),
+        ("min_scale(1.50)", "int4"),
+        ("trim_scale(1.50)", "numeric"),
+        ("to_number(name, '99')", "numeric"),
+        ("asinh(age)", "float8"),
+        ("regexp_substr(name, 'a')", "text"),
+        ("regexp_instr(name, 'a')", "int4"),
+        ("bit_length(name)", "int4"),
+        ("jsonb_pretty('{}')", "text"),
+        ("jsonb_strip_nulls('{}')", "jsonb"),
+        ("name IS JSON", "bool"),
+        ("any_value(name)", "text"),
         ("make_timestamp(1, 2, 3, 4, 5, 6)", "timestamp"),
         ("age(born)", "interval"),
         ("regexp_match(name, 'a')", "text[]"),

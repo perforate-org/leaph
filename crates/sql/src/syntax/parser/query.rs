@@ -885,6 +885,10 @@ impl Parser<'_> {
         if self.is_word(0, "only") {
             return Err(self.unsupported(Construct::TableFactor));
         }
+        if self.is_word(0, "rows") && self.is_word(1, "from") {
+            let rows = self.rows_from()?;
+            return self.derived_table(at, rows, Reach::Lateral);
+        }
         let first = self.catalog_name()?;
         let (graph, label) = if self.eat_symbol(Symbol::Dot) {
             (Some(first.folded), self.catalog_name()?)
@@ -947,17 +951,36 @@ impl Parser<'_> {
         })
     }
 
-    /// `(argument, …) [WITH ORDINALITY]` after the name of a function in `FROM`. Several arguments
-    /// of `unnest` are as many calls, side by side.
-    fn function_rows(&mut self, name: String, at: Location) -> Result<DerivedRows, SqlError> {
-        let function = self.function(name, at)?;
-        let ordinality = if self.is_word(0, "with") && self.is_word(1, "ordinality") {
+    /// `ROWS FROM (call, …) [WITH ORDINALITY]`: the rows of several functions side by side.
+    fn rows_from(&mut self) -> Result<DerivedRows, SqlError> {
+        self.expect("rows")?;
+        self.expect("from")?;
+        self.expect_symbol(Symbol::Open, "(")?;
+        let functions = self.list(|parser| {
+            let at = parser.at();
+            let name = parser.catalog_name()?;
+            parser.function(name.folded, at)
+        })?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        Ok(DerivedRows::Functions(functions, self.ordinality()))
+    }
+
+    /// `[WITH ORDINALITY]`
+    fn ordinality(&mut self) -> Ordinality {
+        if self.is_word(0, "with") && self.is_word(1, "ordinality") {
             self.bump();
             self.bump();
             Ordinality::Numbered
         } else {
             Ordinality::Plain
-        };
+        }
+    }
+
+    /// `(argument, …) [WITH ORDINALITY]` after the name of a function in `FROM`. Several arguments
+    /// of `unnest` are as many calls, side by side.
+    fn function_rows(&mut self, name: String, at: Location) -> Result<DerivedRows, SqlError> {
+        let function = self.function(name, at)?;
+        let ordinality = self.ordinality();
         if function.name != "unnest" {
             return Ok(DerivedRows::Functions(vec![function], ordinality));
         }

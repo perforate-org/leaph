@@ -240,132 +240,760 @@ pub enum PostgresFunction {
     /// The first value by which there are so many of an array: what `percentile_disc(fraction)`
     /// makes of those that it has collected.
     PercentileDiscrete,
+    /// `regexp_substr(text, pattern [, first letter [, which [, flags [, parentheses]]]])`: what a
+    /// regular expression finds in a text, or what is in some of its parentheses.
+    MatchedPart,
+    /// `regexp_instr(text, pattern [, first letter [, which [, side [, flags [, parentheses]]]]])`:
+    /// the place where that begins, or the one after it where the side is 1, and 0 for none.
+    MatchedPlace,
+    /// `array_fill(value, lengths)`: an array of a value, with so many in each dimension.
+    Filled,
+    /// `array_dims(array)`: the first and the last place in each dimension.
+    Dimensions,
+    /// `array_ndims(array)`: how many dimensions there are.
+    DimensionCount,
+    /// `trim_array(array, count)`: an array without so many at its end.
+    Shortened,
+    /// `isfinite(when)`: whether a time or an interval has an end, as each has.
+    IsFinite,
+    /// `make_time(hour, minute, second)`
+    TimeOf,
+    /// `min_scale(number)`: how many digits after the point say all of a number.
+    PlaceCount,
+    /// `trim_scale(number)`: a number with no more digits after the point than that.
+    Unpadded,
+    /// `to_number(text, template)`: a number that is written as a template has it.
+    NumberRead,
+    /// `asinh(number)`
+    AreaSine,
+    /// `acosh(number)`
+    AreaCosine,
+    /// `atanh(number)`
+    AreaTangent,
 }
 
 /// As many arguments as there are.
 const ANY: usize = usize::MAX;
 
-/// Each function with the name that it is called by and how many arguments it takes. Where another dialect has a function of that
-/// name with rules of its own, it is the name of the one behind it in PostgreSQL.
-const FUNCTIONS: &[(PostgresFunction, &str, RangeInclusive<usize>)] = &[
-    (PostgresFunction::Element, "array_subscript", 2..=2),
-    (PostgresFunction::ArrayLength, "array_length", 2..=2),
-    (PostgresFunction::ArrayUpper, "array_upper", 2..=2),
-    (PostgresFunction::ArrayLower, "array_lower", 2..=2),
-    (PostgresFunction::ArrayToString, "array_to_string", 2..=3),
-    (PostgresFunction::Series, "generate_series", 2..=3),
-    (PostgresFunction::Subscripts, "generate_subscripts", 2..=2),
-    (PostgresFunction::Only, "array_only", 1..=1),
-    (PostgresFunction::Gathered, "array_agg_finalfn", 1..=1),
-    (PostgresFunction::MostFrequent, "mode_final", 1..=1),
+/// Each function with the name that it is called by, how many arguments it takes and what it
+/// gives. Where another dialect has a function of that name with rules of its own, it is the name
+/// of the one behind it in PostgreSQL.
+const FUNCTIONS: &[(
+    PostgresFunction,
+    &str,
+    RangeInclusive<usize>,
+    PostgresResult,
+)] = &[
+    (
+        PostgresFunction::Element,
+        "array_subscript",
+        2..=2,
+        PostgresResult::Element,
+    ),
+    (
+        PostgresFunction::ArrayLength,
+        "array_length",
+        2..=2,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::ArrayUpper,
+        "array_upper",
+        2..=2,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::ArrayLower,
+        "array_lower",
+        2..=2,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::ArrayToString,
+        "array_to_string",
+        2..=3,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Series,
+        "generate_series",
+        2..=3,
+        PostgresResult::Steps,
+    ),
+    (
+        PostgresFunction::Subscripts,
+        "generate_subscripts",
+        2..=2,
+        PostgresResult::Integers,
+    ),
+    (
+        PostgresFunction::Only,
+        "array_only",
+        1..=1,
+        PostgresResult::Element,
+    ),
+    (
+        PostgresFunction::Gathered,
+        "array_agg_finalfn",
+        1..=1,
+        PostgresResult::Element,
+    ),
+    (
+        PostgresFunction::MostFrequent,
+        "mode_final",
+        1..=1,
+        PostgresResult::Element,
+    ),
     (
         PostgresFunction::PercentileContinuous,
         "percentile_cont_final",
         2..=2,
+        PostgresResult::Any,
     ),
     (
         PostgresFunction::PercentileDiscrete,
         "percentile_disc_final",
         2..=2,
+        PostgresResult::Any,
     ),
-    (PostgresFunction::Zipped, "array_zipped", 0..=ANY),
-    (PostgresFunction::Joined, "string_agg_finalfn", 2..=2),
-    (PostgresFunction::Matches, "textregexeq", 2..=2),
-    (PostgresFunction::MatchesAnyCase, "texticregexeq", 2..=2),
-    (PostgresFunction::QuoteIdent, "quote_ident", 1..=1),
-    (PostgresFunction::BitAnd, "int8and", 2..=2),
-    (PostgresFunction::BitOr, "int8or", 2..=2),
-    (PostgresFunction::Quotient, "int8div", 2..=2),
-    (PostgresFunction::Round, "numeric_round", 1..=2),
-    (PostgresFunction::Truncate, "numeric_trunc", 1..=2),
-    (PostgresFunction::Sign, "numeric_sign", 1..=1),
-    (PostgresFunction::Greatest, "greatest", 1..=ANY),
-    (PostgresFunction::Least, "least", 1..=ANY),
-    (PostgresFunction::Concat, "text_concat", 1..=ANY),
-    (PostgresFunction::ConcatBetween, "text_concat_ws", 2..=ANY),
-    (PostgresFunction::Left, "text_left", 2..=2),
-    (PostgresFunction::Right, "text_right", 2..=2),
-    (PostgresFunction::Substring, "text_substr", 2..=3),
-    (PostgresFunction::Replace, "replace_text", 3..=3),
-    (PostgresFunction::Translate, "translate", 3..=3),
-    (PostgresFunction::ReplaceMatch, "textregexreplace", 3..=4),
-    (PostgresFunction::Position, "textpos", 2..=2),
-    (PostgresFunction::StartsWith, "text_starts_with", 2..=2),
-    (PostgresFunction::SplitPart, "split_part", 3..=3),
-    (PostgresFunction::Split, "text_to_array", 2..=3),
-    (PostgresFunction::Repeat, "repeat", 2..=2),
-    (PostgresFunction::Reverse, "text_reverse", 1..=1),
-    (PostgresFunction::PadLeft, "lpad", 2..=3),
-    (PostgresFunction::PadRight, "rpad", 2..=3),
-    (PostgresFunction::Capitals, "initcap", 1..=1),
-    (PostgresFunction::LetterNumber, "ascii", 1..=1),
-    (PostgresFunction::Letter, "chr", 1..=1),
-    (PostgresFunction::Written, "text_written", 1..=2),
-    (PostgresFunction::BeginningOf, "timestamp_trunc", 2..=3),
-    (PostgresFunction::InZone, "timestamp_zone", 2..=2),
-    (PostgresFunction::PartOf, "timestamp_part", 2..=2),
-    (PostgresFunction::Extract, "extract_timestamp", 2..=2),
-    (PostgresFunction::Appended, "array_append", 2..=2),
-    (PostgresFunction::Prepended, "array_prepend", 2..=2),
-    (PostgresFunction::Catenated, "array_cat", 2..=2),
-    (PostgresFunction::Without, "array_remove", 2..=2),
-    (PostgresFunction::EntryReplaced, "array_replace", 3..=3),
-    (PostgresFunction::PlaceOf, "array_position", 2..=2),
-    (PostgresFunction::PlacesOf, "array_positions", 2..=2),
-    (PostgresFunction::Cardinality, "array_cardinality", 1..=1),
-    (PostgresFunction::Shaped, "text_shaped", 2..=2),
-    (PostgresFunction::DateRead, "to_date", 2..=2),
-    (PostgresFunction::MomentRead, "to_timestamp", 1..=2),
-    (PostgresFunction::DateOf, "make_date", 3..=3),
-    (PostgresFunction::MomentOf, "make_timestamp", 6..=6),
-    (PostgresFunction::Age, "timestamp_age", 2..=2),
-    (PostgresFunction::Format, "text_format", 1..=ANY),
-    (PostgresFunction::QuoteLiteral, "quote_literal", 1..=1),
-    (PostgresFunction::QuoteNullable, "quote_nullable", 1..=1),
-    (PostgresFunction::Digest, "md5", 1..=1),
-    (PostgresFunction::Hexadecimal, "to_hex", 1..=1),
-    (PostgresFunction::Overlaid, "text_overlay", 3..=4),
-    (PostgresFunction::Match, "regexp_match", 2..=3),
+    (
+        PostgresFunction::Zipped,
+        "array_zipped",
+        0..=ANY,
+        PostgresResult::Any,
+    ),
+    (
+        PostgresFunction::Joined,
+        "string_agg_finalfn",
+        2..=2,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Matches,
+        "textregexeq",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::MatchesAnyCase,
+        "texticregexeq",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::QuoteIdent,
+        "quote_ident",
+        1..=1,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::BitAnd,
+        "int8and",
+        2..=2,
+        PostgresResult::Integer,
+    ),
+    (
+        PostgresFunction::BitOr,
+        "int8or",
+        2..=2,
+        PostgresResult::Integer,
+    ),
+    (
+        PostgresFunction::Quotient,
+        "int8div",
+        2..=2,
+        PostgresResult::Quotient,
+    ),
+    (
+        PostgresFunction::Round,
+        "numeric_round",
+        1..=2,
+        PostgresResult::Rounded,
+    ),
+    (
+        PostgresFunction::Truncate,
+        "numeric_trunc",
+        1..=2,
+        PostgresResult::Rounded,
+    ),
+    (
+        PostgresFunction::Sign,
+        "numeric_sign",
+        1..=1,
+        PostgresResult::Rounded,
+    ),
+    (
+        PostgresFunction::Greatest,
+        "greatest",
+        1..=ANY,
+        PostgresResult::Common,
+    ),
+    (
+        PostgresFunction::Least,
+        "least",
+        1..=ANY,
+        PostgresResult::Common,
+    ),
+    (
+        PostgresFunction::Concat,
+        "text_concat",
+        1..=ANY,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::ConcatBetween,
+        "text_concat_ws",
+        2..=ANY,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Left,
+        "text_left",
+        2..=2,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Right,
+        "text_right",
+        2..=2,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Substring,
+        "text_substr",
+        2..=3,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Replace,
+        "replace_text",
+        3..=3,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Translate,
+        "translate",
+        3..=3,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::ReplaceMatch,
+        "textregexreplace",
+        3..=4,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Position,
+        "textpos",
+        2..=2,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::StartsWith,
+        "text_starts_with",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::SplitPart,
+        "split_part",
+        3..=3,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Split,
+        "text_to_array",
+        2..=3,
+        PostgresResult::Texts,
+    ),
+    (
+        PostgresFunction::Repeat,
+        "repeat",
+        2..=2,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Reverse,
+        "text_reverse",
+        1..=1,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::PadLeft,
+        "lpad",
+        2..=3,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::PadRight,
+        "rpad",
+        2..=3,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Capitals,
+        "initcap",
+        1..=1,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::LetterNumber,
+        "ascii",
+        1..=1,
+        PostgresResult::Count,
+    ),
+    (PostgresFunction::Letter, "chr", 1..=1, PostgresResult::Text),
+    (
+        PostgresFunction::Written,
+        "text_written",
+        1..=2,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::BeginningOf,
+        "timestamp_trunc",
+        2..=3,
+        PostgresResult::Beginning,
+    ),
+    (
+        PostgresFunction::InZone,
+        "timestamp_zone",
+        2..=2,
+        PostgresResult::Converted,
+    ),
+    (
+        PostgresFunction::PartOf,
+        "timestamp_part",
+        2..=2,
+        PostgresResult::Float,
+    ),
+    (
+        PostgresFunction::Extract,
+        "extract_timestamp",
+        2..=2,
+        PostgresResult::Field,
+    ),
+    (
+        PostgresFunction::Appended,
+        "array_append",
+        2..=2,
+        PostgresResult::Array,
+    ),
+    (
+        PostgresFunction::Prepended,
+        "array_prepend",
+        2..=2,
+        PostgresResult::Array,
+    ),
+    (
+        PostgresFunction::Catenated,
+        "array_cat",
+        2..=2,
+        PostgresResult::Array,
+    ),
+    (
+        PostgresFunction::Without,
+        "array_remove",
+        2..=2,
+        PostgresResult::Array,
+    ),
+    (
+        PostgresFunction::EntryReplaced,
+        "array_replace",
+        3..=3,
+        PostgresResult::Array,
+    ),
+    (
+        PostgresFunction::PlaceOf,
+        "array_position",
+        2..=2,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::PlacesOf,
+        "array_positions",
+        2..=2,
+        PostgresResult::Counts,
+    ),
+    (
+        PostgresFunction::Cardinality,
+        "array_cardinality",
+        1..=1,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::Shaped,
+        "text_shaped",
+        2..=2,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::DateRead,
+        "to_date",
+        2..=2,
+        PostgresResult::Date,
+    ),
+    (
+        PostgresFunction::MomentRead,
+        "to_timestamp",
+        1..=2,
+        PostgresResult::Moment,
+    ),
+    (
+        PostgresFunction::DateOf,
+        "make_date",
+        3..=3,
+        PostgresResult::Date,
+    ),
+    (
+        PostgresFunction::MomentOf,
+        "make_timestamp",
+        6..=6,
+        PostgresResult::Timestamp,
+    ),
+    (
+        PostgresFunction::Age,
+        "timestamp_age",
+        2..=2,
+        PostgresResult::Interval,
+    ),
+    (
+        PostgresFunction::Format,
+        "text_format",
+        1..=ANY,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::QuoteLiteral,
+        "quote_literal",
+        1..=1,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::QuoteNullable,
+        "quote_nullable",
+        1..=1,
+        PostgresResult::Text,
+    ),
+    (PostgresFunction::Digest, "md5", 1..=1, PostgresResult::Text),
+    (
+        PostgresFunction::Hexadecimal,
+        "to_hex",
+        1..=1,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Overlaid,
+        "text_overlay",
+        3..=4,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Match,
+        "regexp_match",
+        2..=3,
+        PostgresResult::Texts,
+    ),
     (
         PostgresFunction::SplitByMatch,
         "regexp_split_to_array",
         2..=3,
+        PostgresResult::Texts,
     ),
-    (PostgresFunction::Distinct, "is_distinct", 2..=2),
-    (PostgresFunction::CubeRoot, "cbrt", 1..=1),
-    (PostgresFunction::Angle, "atan2_float", 2..=2),
-    (PostgresFunction::WholeQuotient, "numeric_div_trunc", 2..=2),
-    (PostgresFunction::CommonDivisor, "gcd", 2..=2),
-    (PostgresFunction::CommonMultiple, "lcm", 2..=2),
-    (PostgresFunction::Factorial, "factorial", 1..=1),
-    (PostgresFunction::Bucket, "width_bucket", 2..=4),
-    (PostgresFunction::NullCount, "num_nulls", 1..=ANY),
-    (PostgresFunction::ValueCount, "num_nonnulls", 1..=ANY),
-    (PostgresFunction::Encoded, "binary_encode", 2..=2),
-    (PostgresFunction::Decoded, "binary_decode", 2..=2),
-    (PostgresFunction::Sha224, "sha224", 1..=1),
-    (PostgresFunction::Sha256, "sha256", 1..=1),
-    (PostgresFunction::Sha384, "sha384", 1..=1),
-    (PostgresFunction::Sha512, "sha512", 1..=1),
-    (PostgresFunction::BitXor, "int8xor", 2..=2),
-    (PostgresFunction::BitNot, "int8not", 1..=1),
-    (PostgresFunction::ShiftedLeft, "int8shl", 2..=2),
-    (PostgresFunction::ShiftedRight, "int8shr", 2..=2),
-    (PostgresFunction::MatchCount, "regexp_count", 2..=4),
-    (PostgresFunction::IsMatch, "regexp_like", 2..=3),
-    (PostgresFunction::EveryMatch, "regexp_matches", 2..=3),
-    (PostgresFunction::Similar, "similar_to", 2..=3),
-    (PostgresFunction::BinOf, "date_bin", 3..=3),
-    (PostgresFunction::JustifiedDays, "justify_days", 1..=1),
-    (PostgresFunction::JustifiedHours, "justify_hours", 1..=1),
-    (PostgresFunction::Justified, "justify_interval", 1..=1),
-    (PostgresFunction::IntervalOf, "make_interval", 0..=7),
-    (PostgresFunction::DaysBetween, "date_mi", 2..=2),
-    (PostgresFunction::Overlaps, "overlaps", 4..=4),
-    (PostgresFunction::Slice, "array_slice", 3..=3),
-    (PostgresFunction::Overlap, "arrayoverlap", 2..=2),
-    (PostgresFunction::Contains, "arraycontains", 2..=2),
-    (PostgresFunction::Contained, "arraycontained", 2..=2),
+    (
+        PostgresFunction::Distinct,
+        "is_distinct",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::CubeRoot,
+        "cbrt",
+        1..=1,
+        PostgresResult::Float,
+    ),
+    (
+        PostgresFunction::Angle,
+        "atan2_float",
+        2..=2,
+        PostgresResult::Float,
+    ),
+    (
+        PostgresFunction::WholeQuotient,
+        "numeric_div_trunc",
+        2..=2,
+        PostgresResult::Whole,
+    ),
+    (
+        PostgresFunction::CommonDivisor,
+        "gcd",
+        2..=2,
+        PostgresResult::Common,
+    ),
+    (
+        PostgresFunction::CommonMultiple,
+        "lcm",
+        2..=2,
+        PostgresResult::Common,
+    ),
+    (
+        PostgresFunction::Factorial,
+        "factorial",
+        1..=1,
+        PostgresResult::Whole,
+    ),
+    (
+        PostgresFunction::Bucket,
+        "width_bucket",
+        2..=4,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::NullCount,
+        "num_nulls",
+        1..=ANY,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::ValueCount,
+        "num_nonnulls",
+        1..=ANY,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::Encoded,
+        "binary_encode",
+        2..=2,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Decoded,
+        "binary_decode",
+        2..=2,
+        PostgresResult::Bytes,
+    ),
+    (
+        PostgresFunction::Sha224,
+        "sha224",
+        1..=1,
+        PostgresResult::Bytes,
+    ),
+    (
+        PostgresFunction::Sha256,
+        "sha256",
+        1..=1,
+        PostgresResult::Bytes,
+    ),
+    (
+        PostgresFunction::Sha384,
+        "sha384",
+        1..=1,
+        PostgresResult::Bytes,
+    ),
+    (
+        PostgresFunction::Sha512,
+        "sha512",
+        1..=1,
+        PostgresResult::Bytes,
+    ),
+    (
+        PostgresFunction::BitXor,
+        "int8xor",
+        2..=2,
+        PostgresResult::Integer,
+    ),
+    (
+        PostgresFunction::BitNot,
+        "int8not",
+        1..=1,
+        PostgresResult::Integer,
+    ),
+    (
+        PostgresFunction::ShiftedLeft,
+        "int8shl",
+        2..=2,
+        PostgresResult::Integer,
+    ),
+    (
+        PostgresFunction::ShiftedRight,
+        "int8shr",
+        2..=2,
+        PostgresResult::Integer,
+    ),
+    (
+        PostgresFunction::MatchCount,
+        "regexp_count",
+        2..=4,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::IsMatch,
+        "regexp_like",
+        2..=3,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::EveryMatch,
+        "regexp_matches",
+        2..=3,
+        PostgresResult::TextLists,
+    ),
+    (
+        PostgresFunction::Similar,
+        "similar_to",
+        2..=3,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::BinOf,
+        "date_bin",
+        3..=3,
+        PostgresResult::Beginning,
+    ),
+    (
+        PostgresFunction::JustifiedDays,
+        "justify_days",
+        1..=1,
+        PostgresResult::Interval,
+    ),
+    (
+        PostgresFunction::JustifiedHours,
+        "justify_hours",
+        1..=1,
+        PostgresResult::Interval,
+    ),
+    (
+        PostgresFunction::Justified,
+        "justify_interval",
+        1..=1,
+        PostgresResult::Interval,
+    ),
+    (
+        PostgresFunction::IntervalOf,
+        "make_interval",
+        0..=7,
+        PostgresResult::Interval,
+    ),
+    (
+        PostgresFunction::DaysBetween,
+        "date_mi",
+        2..=2,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::Overlaps,
+        "overlaps",
+        4..=4,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::Slice,
+        "array_slice",
+        3..=3,
+        PostgresResult::Array,
+    ),
+    (
+        PostgresFunction::Overlap,
+        "arrayoverlap",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::Contains,
+        "arraycontains",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::Contained,
+        "arraycontained",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::MatchedPart,
+        "regexp_substr",
+        2..=6,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::MatchedPlace,
+        "regexp_instr",
+        2..=7,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::Filled,
+        "array_fill",
+        2..=2,
+        PostgresResult::Filled,
+    ),
+    (
+        PostgresFunction::Dimensions,
+        "array_dims",
+        1..=1,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::DimensionCount,
+        "array_ndims",
+        1..=1,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::Shortened,
+        "trim_array",
+        2..=2,
+        PostgresResult::Array,
+    ),
+    (
+        PostgresFunction::IsFinite,
+        "isfinite",
+        1..=1,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::TimeOf,
+        "make_time",
+        3..=3,
+        PostgresResult::Time,
+    ),
+    (
+        PostgresFunction::PlaceCount,
+        "min_scale",
+        1..=1,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::Unpadded,
+        "trim_scale",
+        1..=1,
+        PostgresResult::Decimal,
+    ),
+    (
+        PostgresFunction::NumberRead,
+        "to_number",
+        2..=2,
+        PostgresResult::Decimal,
+    ),
+    (
+        PostgresFunction::AreaSine,
+        "asinh",
+        1..=1,
+        PostgresResult::Float,
+    ),
+    (
+        PostgresFunction::AreaCosine,
+        "acosh",
+        1..=1,
+        PostgresResult::Float,
+    ),
+    (
+        PostgresFunction::AreaTangent,
+        "atanh",
+        1..=1,
+        PostgresResult::Float,
+    ),
 ];
 
 /// The names that a statement in SQL has for those that are called by another.
@@ -637,6 +1265,8 @@ pub enum PostgresResult {
     Bytes,
     /// A decimal without a fraction.
     Whole,
+    /// A decimal with as many digits as it needs.
+    Decimal,
     /// A float of 64 bits.
     Float,
     /// The first argument divided by the second.
@@ -655,8 +1285,12 @@ pub enum PostgresResult {
     Counts,
     /// An array, as the one that is among the arguments.
     Array,
+    /// Arrays in each other, as many deep as the second argument has entries, of the first.
+    Filled,
     /// A date.
     Date,
+    /// A time of a day without a zone.
+    Time,
     /// A date and time without a zone.
     Timestamp,
     /// A date and time with one.
@@ -672,7 +1306,7 @@ impl PostgresFunction {
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         let mut all = FUNCTIONS.iter();
-        let found = all.find(|(_, known, _)| known.eq_ignore_ascii_case(name));
+        let found = all.find(|(_, known, ..)| known.eq_ignore_ascii_case(name));
         found.map(|(function, ..)| *function)
     }
 
@@ -689,107 +1323,15 @@ impl PostgresFunction {
     pub fn name(self) -> &'static str {
         let mut all = FUNCTIONS.iter();
         let found = all.find(|(function, ..)| *function == self);
-        found.map(|(_, name, _)| *name).unwrap_or_default()
+        found.map(|(_, name, ..)| *name).unwrap_or_default()
     }
 
     /// What it gives.
     #[must_use]
-    pub const fn result(self) -> PostgresResult {
-        match self {
-            Self::Element | Self::Only | Self::Gathered | Self::MostFrequent => {
-                PostgresResult::Element
-            }
-            Self::Zipped | Self::PercentileContinuous | Self::PercentileDiscrete => {
-                PostgresResult::Any
-            }
-            Self::ArrayLength
-            | Self::ArrayUpper
-            | Self::ArrayLower
-            | Self::Position
-            | Self::LetterNumber
-            | Self::PlaceOf
-            | Self::Cardinality
-            | Self::Bucket
-            | Self::NullCount
-            | Self::ValueCount
-            | Self::MatchCount
-            | Self::DaysBetween => PostgresResult::Count,
-            Self::Series => PostgresResult::Steps,
-            Self::Subscripts => PostgresResult::Integers,
-            Self::Matches
-            | Self::MatchesAnyCase
-            | Self::StartsWith
-            | Self::Distinct
-            | Self::IsMatch
-            | Self::Similar
-            | Self::Overlaps
-            | Self::Overlap
-            | Self::Contains
-            | Self::Contained => PostgresResult::Truth,
-            Self::BitAnd
-            | Self::BitOr
-            | Self::BitXor
-            | Self::BitNot
-            | Self::ShiftedLeft
-            | Self::ShiftedRight => PostgresResult::Integer,
-            Self::WholeQuotient | Self::Factorial => PostgresResult::Whole,
-            Self::Decoded | Self::Sha224 | Self::Sha256 | Self::Sha384 | Self::Sha512 => {
-                PostgresResult::Bytes
-            }
-            Self::EveryMatch => PostgresResult::TextLists,
-            Self::Quotient => PostgresResult::Quotient,
-            Self::Round | Self::Truncate | Self::Sign => PostgresResult::Rounded,
-            Self::Greatest | Self::Least | Self::CommonDivisor | Self::CommonMultiple => {
-                PostgresResult::Common
-            }
-            Self::ArrayToString
-            | Self::Joined
-            | Self::QuoteIdent
-            | Self::Concat
-            | Self::ConcatBetween
-            | Self::Left
-            | Self::Right
-            | Self::Substring
-            | Self::Replace
-            | Self::Translate
-            | Self::ReplaceMatch
-            | Self::SplitPart
-            | Self::Repeat
-            | Self::Reverse
-            | Self::PadLeft
-            | Self::PadRight
-            | Self::Capitals
-            | Self::Letter
-            | Self::Written
-            | Self::Shaped
-            | Self::Format
-            | Self::QuoteLiteral
-            | Self::QuoteNullable
-            | Self::Digest
-            | Self::Hexadecimal
-            | Self::Overlaid
-            | Self::Encoded => PostgresResult::Text,
-            Self::Split | Self::Match | Self::SplitByMatch => PostgresResult::Texts,
-            Self::Appended
-            | Self::Prepended
-            | Self::Catenated
-            | Self::Without
-            | Self::EntryReplaced
-            | Self::Slice => PostgresResult::Array,
-            Self::PlacesOf => PostgresResult::Counts,
-            Self::DateRead | Self::DateOf => PostgresResult::Date,
-            Self::MomentRead => PostgresResult::Moment,
-            Self::MomentOf => PostgresResult::Timestamp,
-            Self::Age
-            | Self::JustifiedDays
-            | Self::JustifiedHours
-            | Self::Justified
-            | Self::IntervalOf => PostgresResult::Interval,
-            Self::BeginningOf | Self::BinOf => PostgresResult::Beginning,
-            Self::InZone => PostgresResult::Converted,
-            Self::PartOf | Self::CubeRoot | Self::Angle => PostgresResult::Float,
-            Self::Extract => PostgresResult::Field,
-        }
+    pub fn result(self) -> PostgresResult {
+        let mut all = FUNCTIONS.iter();
+        let found = all.find(|(function, ..)| *function == self);
+        found.map_or(PostgresResult::Any, |(_, _, _, result)| *result)
     }
 
     /// Whether it may have so many arguments.
@@ -799,7 +1341,7 @@ impl PostgresFunction {
         let is_none = self == Self::Bucket && count == 3;
         let mut all = FUNCTIONS.iter();
         let found = all.find(|(function, ..)| *function == self);
-        found.is_some_and(|(_, _, counts)| counts.contains(&count)) && !is_none
+        found.is_some_and(|(_, _, counts, _)| counts.contains(&count)) && !is_none
     }
 }
 
@@ -869,7 +1411,7 @@ mod tests {
 
     #[test]
     fn each_function_is_found_by_its_names_and_by_no_others() {
-        for (function, name, _) in FUNCTIONS {
+        for (function, name, ..) in FUNCTIONS {
             assert_eq!(function.name(), *name, "{function:?}");
             let upper = name.to_ascii_uppercase();
             assert_eq!(PostgresFunction::named(&upper), Some(*function), "{name}");

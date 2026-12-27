@@ -10,7 +10,7 @@ mod carried;
 use std::cell::RefCell;
 
 use leaph_gql::ast::{
-    Expr, ExprKind, FrameBound, FrameUnit, Keyword, OrderByClause, SimpleQueryStatement, SortItem,
+    Expr, ExprKind, FrameBound, FrameUnit, OrderByClause, SimpleQueryStatement, SortItem,
     ValueType, WindowFrame, WindowFunction, WindowItem, WindowStatement,
 };
 use leaph_gql::token::Span;
@@ -19,7 +19,7 @@ use leaph_gql_planner::for_each_immediate_child_expr;
 pub(super) use self::carried::{Carried, Carrying};
 use super::day::midnight;
 use super::expr::Scope;
-use super::function::is_aggregate;
+use super::function::{float, is_aggregate};
 use super::tally::Tally;
 use super::{has_aggregate, variable};
 use crate::catalog::ColumnType;
@@ -465,11 +465,7 @@ impl Ranked {
         let column = match self {
             Self::RowNumber | Self::Rank | Self::DenseRank => ColumnType::Int8,
             Self::Ntile => ColumnType::Int4,
-            Self::PercentRank | Self::CumeDist => {
-                return Some(ValueType::Float64 {
-                    keyword: Keyword::new("FLOAT64"),
-                });
-            }
+            Self::PercentRank | Self::CumeDist => return Some(float()),
             Self::Lag | Self::Lead | Self::FirstValue | Self::LastValue | Self::NthValue => {
                 return None;
             }

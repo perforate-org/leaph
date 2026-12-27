@@ -69,6 +69,21 @@ pub enum JsonFunction {
     /// The text of a field, or a list of those of an array, and of the arrays in it: what
     /// `jsonb_to_record` reads for a column that is an array.
     FieldEntries,
+    /// `jsonb_pretty(document)`: its text, with each field and value in a line of its own.
+    Pretty,
+    /// `jsonb_insert(document, path, value [, whether after what is there])`
+    Insert,
+    /// `jsonb_strip_nulls(document)`: it without the fields of its objects that are `null`.
+    WithoutNulls,
+    /// `jsonb_object(keys and values)` or `jsonb_object(keys, values)`: the object of texts.
+    OfTexts,
+    /// `JSON_ARRAY(value, … ABSENT ON NULL)`: the array of what is not NULL.
+    BuildFullArray,
+    /// `JSON_OBJECT(key: value, … ABSENT ON NULL)`: the object of what is not NULL.
+    BuildFullObject,
+    /// `value IS JSON [VALUE | SCALAR | ARRAY | OBJECT]`: whether a text spells a document, or one
+    /// of the kind that a second argument names.
+    IsDocument,
 }
 
 /// Each function with its names, the first of which it is called by. `json` is a synonym of
@@ -124,7 +139,7 @@ const NAMES: &[(JsonFunction, &[&str])] = &[
     ),
     (
         JsonFunction::ToJson,
-        &["to_jsonb", "to_json", "row_to_json"],
+        &["to_jsonb", "to_json", "row_to_json", "array_to_json"],
     ),
     (JsonFunction::Aggregated, &["jsonb_agg_finalfn"]),
     (JsonFunction::AggregatedPairs, &["jsonb_object_agg_finalfn"]),
@@ -152,6 +167,19 @@ const NAMES: &[(JsonFunction, &[&str])] = &[
         &["jsonb_to_recordset", "json_to_recordset"],
     ),
     (JsonFunction::FieldEntries, &["jsonb_populate_record_field"]),
+    (JsonFunction::Pretty, &["jsonb_pretty"]),
+    (JsonFunction::Insert, &["jsonb_insert"]),
+    (
+        JsonFunction::WithoutNulls,
+        &["jsonb_strip_nulls", "json_strip_nulls"],
+    ),
+    (JsonFunction::OfTexts, &["jsonb_object", "json_object"]),
+    (JsonFunction::BuildFullArray, &["json_array"]),
+    (
+        JsonFunction::BuildFullObject,
+        &["jsonb_build_object_absent_on_null"],
+    ),
+    (JsonFunction::IsDocument, &["is_json"]),
 ];
 
 /// What a [`JsonFunction`] gives, but for NULL.
@@ -208,10 +236,13 @@ impl JsonFunction {
     #[must_use]
     pub const fn result(self) -> JsonResult {
         match self {
-            Self::GetText | Self::ExtractText | Self::TypeOf => JsonResult::Text,
-            Self::Contains | Self::Contained | Self::Exists | Self::ExistsAny | Self::ExistsAll => {
-                JsonResult::Truth
-            }
+            Self::GetText | Self::ExtractText | Self::TypeOf | Self::Pretty => JsonResult::Text,
+            Self::Contains
+            | Self::Contained
+            | Self::Exists
+            | Self::ExistsAny
+            | Self::ExistsAll
+            | Self::IsDocument => JsonResult::Truth,
             Self::ArrayLength => JsonResult::Count,
             Self::Get
             | Self::Extract
@@ -224,7 +255,12 @@ impl JsonFunction {
             | Self::ToJson
             | Self::Aggregated
             | Self::AggregatedPairs
-            | Self::OrNull => JsonResult::Document,
+            | Self::OrNull
+            | Self::Insert
+            | Self::WithoutNulls
+            | Self::OfTexts
+            | Self::BuildFullArray
+            | Self::BuildFullObject => JsonResult::Document,
             Self::Elements => JsonResult::Documents,
             Self::ElementTexts | Self::Keys => JsonResult::Texts,
             Self::Fields => JsonResult::Fields,
