@@ -12,16 +12,34 @@ use leaph_gql::ast::{
     TruthValue, UnaryOp, ValueType, WindowFrame,
 };
 use leaph_gql::json::JsonFunction;
+use leaph_gql::postgres::Drawn;
 
 use crate::error::{Location, Misrecursion, SqlError};
 
 /// `[WITH …] statement`
 #[derive(Debug)]
 pub(crate) struct Whole {
-    /// The changes that `WITH` names, in order. What it names of queries stands where it is read.
-    pub(crate) asides: Vec<Change>,
+    /// The changes that `WITH` names, in order, and the queries whose rows are to be the same
+    /// wherever they are read. What it names of other queries stands where it is read.
+    pub(crate) asides: Vec<Aside>,
     /// The statement.
     pub(crate) statement: Statement,
+}
+
+/// What `WITH` names to be done once, before its statement.
+#[derive(Debug)]
+pub(crate) enum Aside {
+    /// A change.
+    Change(Change),
+    /// A query.
+    Query(Box<Query>),
+}
+
+impl Aside {
+    /// Whether it changes a table.
+    pub(crate) const fn changes(&self) -> bool {
+        matches!(self, Self::Change(_))
+    }
 }
 
 /// One statement.
@@ -486,9 +504,13 @@ impl Expr {
         test(self) || self.children().into_iter().any(|child| child.any(test))
     }
 
-    /// Whether a subquery is in this expression.
-    pub(crate) fn has_subquery(&self) -> bool {
+    /// Whether a subquery is in this expression, or a function that gives each row a value of its
+    /// own: a call before what reads it gives what either comes to.
+    pub(crate) fn has_call(&self) -> bool {
         self.any(&|expr| {
+            if let ExprKind::Function(function) = &expr.kind {
+                return Drawn::named(&function.name).is_some();
+            }
             matches!(
                 expr.kind,
                 ExprKind::Exists(_)
@@ -907,7 +929,7 @@ pub(crate) enum DerivedRows {
     Recursive(Box<Recursive>),
     /// The newest rows of the [`Recursive`] query around it.
     Newest(Itself),
-    /// What a change that `WITH` names returns, by its place in [`Whole::asides`].
+    /// The rows of what `WITH` names to be done once, by its place in [`Whole::asides`].
     Returned(usize),
     /// What functions give, side by side: `unnest(…) [WITH ORDINALITY]`.
     Functions(Vec<Function>, Ordinality),

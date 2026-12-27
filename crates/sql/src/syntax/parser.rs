@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use leaph_decimal::Decimal;
 use leaph_gql::ast::{BinaryOp, CmpOp, Keyword, TruthValue, UnaryOp, ValueType};
 use leaph_gql::chain::{MAX_HEIGHT, balanced, height_of};
-use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
+use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction};
 use leaph_gql::{GqlError, Value};
 
 use self::query::{Common, Size};
@@ -230,6 +230,8 @@ struct Parser<'s> {
     named: Vec<Common>,
     /// How many of them `RECURSIVE` lets read themselves.
     recursions: usize,
+    /// How many functions have been read whose values nobody can tell before.
+    drawn: usize,
 }
 
 impl<'s> Parser<'s> {
@@ -246,6 +248,7 @@ impl<'s> Parser<'s> {
             size: Size::default(),
             named: Vec::new(),
             recursions: 0,
+            drawn: 0,
         })
     }
 
@@ -717,12 +720,7 @@ impl Parser<'_> {
     fn is_in(&mut self, left: Box<Expr>, negation: Negation) -> Result<ExprKind, SqlError> {
         self.expect_symbol(Symbol::Open, "(")?;
         if self.at_query() {
-            return Ok(ExprKind::InQuery(
-                left,
-                CmpOp::Eq,
-                self.subquery()?,
-                negation,
-            ));
+            return self.found(left, CmpOp::Eq, negation);
         }
         let list = self.list(Self::expr)?;
         self.expect_symbol(Symbol::Close, ")")?;
@@ -1151,6 +1149,28 @@ impl Parser<'_> {
         matches!(self.kind(1), Kind::Symbol(Symbol::Open)).then_some(quantity)
     }
 
+    /// Whether `left` is `op` with any that the query finds which is next, or the contrary.
+    fn found(
+        &mut self,
+        left: Box<Expr>,
+        op: CmpOp,
+        negation: Negation,
+    ) -> Result<ExprKind, SqlError> {
+        let (drawn, at) = (self.drawn, self.at());
+        let query = self.subquery()?;
+        if self.drawn == drawn || matches!(left.kind, ExprKind::Tuple(_)) {
+            return Ok(ExprKind::InQuery(left, op, query, negation));
+        }
+        // It finds the same rows, whatever is looked for among them.
+        let rows = ExprKind::Rows(query);
+        let rows = Box::new(Expr { kind: rows, at });
+        let kind = Self::compared(at, (left, op, Quantity::Any, rows))?;
+        Ok(match negation {
+            Negation::Plain => kind,
+            Negation::Negated => ExprKind::Not(Box::new(Expr { kind, at })),
+        })
+    }
+
     /// `ANY | SOME | ALL ( array | SELECT … )` after `left op`.
     fn quantified(&mut self, left: Expr, op: CmpOp, quantity: Quantity) -> Result<Expr, SqlError> {
         let at = self.at();
@@ -1164,7 +1184,7 @@ impl Parser<'_> {
                 Quantity::Any => (op, Negation::Plain),
                 Quantity::All => (contrary(op), Negation::Negated),
             };
-            ExprKind::InQuery(left, op, self.subquery()?, negation)
+            self.found(left, op, negation)?
         } else {
             let array = Box::new(self.expr()?);
             self.expect_symbol(Symbol::Close, ")")?;
@@ -1451,6 +1471,9 @@ impl Parser<'_> {
     /// The call of `name` with its arguments, whose `(` comes next.
     fn function(&mut self, name: String, at: Location) -> Result<Function, SqlError> {
         self.expect_symbol(Symbol::Open, "(")?;
+        if Drawn::named(&name).is_some() {
+            self.drawn = self.drawn.saturating_add(1);
+        }
         if let Some(function) = CatalogFunction::named(&name) {
             self.source = Some(Source::System);
             if function == CatalogFunction::SetSetting {

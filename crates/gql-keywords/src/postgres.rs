@@ -401,6 +401,44 @@ const IN_SQL: &[(&str, PostgresFunction)] = &[
     ("decode", PostgresFunction::Decoded),
 ];
 
+/// A function whose value nobody can tell before: each row has one of its own, and it is no
+/// expression for that. It is a procedure, `CALL random() YIELD value`, which binds one for each row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drawn {
+    /// `gen_random_uuid()`, or `uuidv4()`: a UUID of random bits.
+    RandomUuid,
+    /// `uuidv7()`: a UUID that sorts by when it was made.
+    TimelyUuid,
+    /// `random()`: a number from 0 up to 1, without 1.
+    Random,
+}
+
+impl Drawn {
+    /// What the procedure calls the value.
+    pub const VALUE: &'static str = "value";
+
+    /// The one that SQL calls `name` (already folded).
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "gen_random_uuid" | "uuidv4" => Some(Self::RandomUuid),
+            "uuidv7" => Some(Self::TimelyUuid),
+            "random" => Some(Self::Random),
+            _ => None,
+        }
+    }
+
+    /// The name of the procedure.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::RandomUuid => "gen_random_uuid",
+            Self::TimelyUuid => "uuidv7",
+            Self::Random => "random",
+        }
+    }
+}
+
 /// A function that says what the system tables have of something: only the host that keeps the
 /// tables can tell.
 ///
@@ -826,7 +864,7 @@ impl CatalogFunction {
 
 #[cfg(test)]
 mod tests {
-    use super::{CATALOG, CatalogFunction, FUNCTIONS, IN_SQL, PostgresFunction};
+    use super::{CATALOG, CatalogFunction, Drawn, FUNCTIONS, IN_SQL, PostgresFunction};
     use crate::json::JsonFunction;
 
     #[test]
@@ -864,6 +902,15 @@ mod tests {
         let own = PostgresFunction::in_sql("LPAD");
         assert_eq!(own, Some(PostgresFunction::PadLeft));
         assert_eq!(PostgresFunction::in_sql("nothing"), None);
+    }
+
+    #[test]
+    fn what_is_drawn_goes_by_the_name_of_its_procedure() {
+        for drawn in [Drawn::RandomUuid, Drawn::TimelyUuid, Drawn::Random] {
+            assert_eq!(Drawn::named(drawn.name()), Some(drawn));
+        }
+        assert_eq!(Drawn::named("uuidv4"), Some(Drawn::RandomUuid));
+        assert_eq!(Drawn::named("now"), None);
     }
 
     #[test]

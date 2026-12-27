@@ -5,6 +5,7 @@
 
 use crate::ast::*;
 use crate::error::GqlError;
+use crate::postgres::Drawn;
 use crate::token::Span;
 use rapidhash::RapidHashMap;
 use std::collections::BTreeMap;
@@ -1158,7 +1159,8 @@ fn check_call_procedure(env: &mut TypeEnv<'_>, cp: &CallProcedureStatement) {
     }
     // Look up procedure signature from schema.
     let proc_name = cp.name.parts.join(".");
-    if let Some(sig) = env.schema.procedure_signature(&proc_name) {
+    let known = || Drawn::named(&proc_name).map(ProcedureSignature::from);
+    if let Some(sig) = env.schema.procedure_signature(&proc_name).or_else(known) {
         // Check argument count.
         if cp.args.len() != sig.params.len() {
             env.warn_at(

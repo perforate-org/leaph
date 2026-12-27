@@ -90,10 +90,9 @@ pub(crate) fn statement(
         around: &Around::Nothing,
         asides: &[],
     };
-    for change in &whole.asides {
-        tally.read(Source::Own)?;
+    for one in &whole.asides {
         let (statement, returned) = aside::of(
-            change,
+            one,
             Nest {
                 asides: &asides,
                 ..nest
