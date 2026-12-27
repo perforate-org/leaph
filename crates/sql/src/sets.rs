@@ -2,18 +2,73 @@
 //! it takes for it.
 
 use leaph_gql::Value;
+use leaph_gql::ast::CmpOp;
 
-use crate::syntax::ast::{Argument, Expr, ExprKind, Function, Query, SelectItem, Statement, Whole};
-use crate::{Construct, Location, Set, SetTo, SqlError};
+use crate::syntax::ast::{
+    Argument, Expr, ExprKind, Function, Operator, Query, SelectItem, Statement, TableSource, Whole,
+};
+use crate::{Construct, Location, Set, SetOf, SetTo, SqlError};
 
 /// What `whole` sets, where `setters` are all calls of `set_config` in it.
 pub(crate) fn of(whole: &Whole, setters: &[Location]) -> Result<Vec<Set>, SqlError> {
+    if let ([_], Some(set)) = (setters, known(whole)) {
+        return Ok(vec![set]);
+    }
     let calls = once(whole, setters)?;
     let sets = calls.into_iter().map(|call| {
         let set = set(call);
         set.ok_or_else(|| SqlError::unsupported(Construct::Function, call.at))
     });
     sets.collect()
+}
+
+/// What `SELECT set_config(name, value, …) FROM pg_settings WHERE name = 'name'` sets, whose only
+/// row is of that setting, if `whole` is one.
+fn known(whole: &Whole) -> Option<Set> {
+    let Statement::Query(query) = &whole.statement else {
+        return None;
+    };
+    let ([item], [from]) = (query.items.as_slice(), query.from.as_slice()) else {
+        return None;
+    };
+    let is_of_settings = matches!(
+        &from.first.source,
+        TableSource::Named { label, .. } if label.folded == "pg_settings"
+    );
+    let is_plain = from.joins.is_empty()
+        && query.group_by.is_none()
+        && query.having.is_none()
+        && query.limit.is_none()
+        && query.offset.is_none();
+    if !is_of_settings || !is_plain {
+        return None;
+    }
+    let ExprKind::Binary(column, Operator::Compare(CmpOp::Eq), value) =
+        &query.filter.as_ref()?.kind
+    else {
+        return None;
+    };
+    let ExprKind::Literal(Value::Text(name)) = &value.kind else {
+        return None;
+    };
+    let [Argument::Value(of), Argument::Value(to), Argument::Value(_)] =
+        called(item)?.args.as_slice()
+    else {
+        return None;
+    };
+    if !is_name(column) || !is_name(of) {
+        return None;
+    }
+    Some(Set {
+        name: name.clone(),
+        to: given(to)?,
+        of: SetOf::Known,
+    })
+}
+
+/// Whether `expr` is the column called `name`.
+fn is_name(expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Column { column, .. } if column.folded == "name")
 }
 
 /// The calls in `whole` that are `at` these places, each of which is made once.
@@ -73,6 +128,7 @@ fn set(call: &Function) -> Option<Set> {
     Some(Set {
         name: name.clone(),
         to: given(to)?,
+        of: SetOf::Any,
     })
 }
 

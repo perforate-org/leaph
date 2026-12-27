@@ -217,6 +217,18 @@ pub struct Set {
     pub name: String,
     /// What it is set to.
     pub to: SetTo,
+    /// Which settings it is about.
+    pub of: SetOf,
+}
+
+/// Whether a setting that there is not makes the statement that sets it an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum SetOf {
+    /// It does.
+    Any,
+    /// It does nothing: `SELECT set_config(name, …) FROM pg_settings WHERE name = …`.
+    Known,
 }
 
 /// The value that a setting is given.

@@ -172,7 +172,7 @@ impl Parser<'_> {
                 let texts = texts.ok_or_else(|| SqlError::unsupported(Construct::Function, at))?;
                 vec![self.recall(texts, at)]
             }
-            Some(Asked::Drawn) => {
+            Some(asked @ (Asked::Drawn | Asked::Kept)) => {
                 let kind = ExprKind::Array(self.sequence()?);
                 let mut args = vec![Expr { kind, at }];
                 while self.eat_symbol(Symbol::Comma) {
@@ -184,7 +184,9 @@ impl Parser<'_> {
                     args.push(Expr { kind, at });
                 }
                 self.drawn = self.drawn.saturating_add(1);
-                self.effect = Effect::Writes;
+                if asked == Asked::Drawn {
+                    self.effect = Effect::Writes;
+                }
                 args
             }
         };

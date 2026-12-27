@@ -1583,7 +1583,7 @@ impl Table {
     /// What a row of a table of the system is a row of, if that is what `column` asks for.
     fn own_object(&self, column: &sql::Name) -> Option<Expr> {
         let table = self.system.filter(|_| column.names(TABLE_OBJECT))?;
-        let name = Expr::new(ExprKind::Literal(Value::Text(table.label().into())));
+        let name = Expr::new(ExprKind::Literal(Value::Text(table.label())));
         Some(self.where_found(object(name, sql::Registry::Class)))
     }
 
