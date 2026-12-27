@@ -8,6 +8,7 @@
 mod array;
 mod bytes;
 mod digest;
+mod hash;
 mod math;
 mod number;
 mod ordered;
@@ -25,7 +26,7 @@ use leaph_gql::parser::is_reserved_keyword;
 use leaph_gql::postgres::{PostgresFunction, TimeField};
 
 use crate::json::integer;
-use crate::scalar::{ExprEvaluationError, eval_quotient_expr};
+use crate::scalar::{ExprEvaluationError, cast_to_decimal, eval_quotient_expr};
 use number::Cut;
 use pattern::Case;
 use zone::Zone;
@@ -124,6 +125,9 @@ pub fn eval_postgres_function(
             };
             pattern::matches(text, pattern, case).map(Value::Bool)
         }
+        (PostgresFunction::Unescaped, [Value::Text(text)]) => leaph_gql::spelling::unescape(text)
+            .map(Value::Text)
+            .ok_or(INVALID),
         (PostgresFunction::QuoteIdent, [Value::Text(name)]) => Ok(Value::Text(quoted(name))),
         (PostgresFunction::BitAnd, [one, other]) => bits(one, other, |one, other| one & other),
         (PostgresFunction::BitOr, [one, other]) => bits(one, other, |one, other| one | other),
@@ -183,6 +187,8 @@ fn of_null(
         (PostgresFunction::Format, [Value::Text(template), values @ ..]) => {
             text::format(template, values).map(Value::Text)
         }
+        // Unlike what it fills an array with, its lengths are no NULL.
+        (PostgresFunction::Filled, [value, Value::List(lengths)]) => array::filled(value, lengths),
         (PostgresFunction::NullCount, values) => array::null_count(values),
         (PostgresFunction::ValueCount, values) => array::value_count(values),
         (PostgresFunction::Overlaps, [start, end, other, last]) => {
@@ -198,6 +204,7 @@ fn of_null(
         (PostgresFunction::ConcatBetween, [Value::Text(between), values @ ..]) => {
             text::concat(values, between)
         }
+        (PostgresFunction::Record, values) => text::record(values),
         _ => return None,
     })
 }
@@ -213,7 +220,28 @@ fn of_one(function: PostgresFunction, arguments: &[Value]) -> Result<Value, Expr
         (PostgresFunction::Truncate, [number, places]) => {
             number::to_places(number, places, Cut::Dropped)
         }
+        (PostgresFunction::Nearest, [value]) => number::nearest(value),
+        (PostgresFunction::Power, [number, exponent]) => number::power(number, exponent),
         (PostgresFunction::Sign, [number]) => number::sign(number),
+        (PostgresFunction::Ordered, [Value::List(all), rest @ ..]) => array::sorted(all, rest),
+        (PostgresFunction::Backward, [Value::List(all)]) => {
+            Ok(Value::List(all.iter().rev().cloned().collect()))
+        }
+        (PostgresFunction::Checksum, [Value::Bytes(bytes)]) => {
+            Ok(Value::Int64(i64::from(hash::ETHERNET.sum(bytes))))
+        }
+        (PostgresFunction::ChecksumCastagnoli, [Value::Bytes(bytes)]) => {
+            Ok(Value::Int64(i64::from(hash::CASTAGNOLI.sum(bytes))))
+        }
+        (PostgresFunction::Hash, [Value::Text(text)]) => {
+            let hash = hash::text(text.as_bytes(), 0);
+            Ok(Value::Int32(hash::lower(hash).cast_signed()))
+        }
+        (PostgresFunction::LongHash, [Value::Text(text), seed]) => {
+            let seed = integer(seed).ok_or(INVALID)?.cast_unsigned();
+            let hash = hash::text(text.as_bytes(), seed);
+            Ok(Value::Int64(hash.cast_signed()))
+        }
         (PostgresFunction::BeginningOf, [Value::Text(field), when]) => {
             when::beginning(TimeField::named(field).ok_or(INVALID)?, when)
         }
@@ -241,6 +269,14 @@ fn of_one(function: PostgresFunction, arguments: &[Value]) -> Result<Value, Expr
         (PostgresFunction::DateOf, [year, month, day]) => when::date([year, month, day]),
         (PostgresFunction::MomentOf, [year, month, day, hour, minute, second]) => {
             when::moment([year, month, day], [hour, minute], second)
+        }
+        (PostgresFunction::TimeOf, [hour, minute, second]) => {
+            when::time([hour, minute], second).map(Value::LocalTime)
+        }
+        (PostgresFunction::IsFinite, [when]) => when::is_finite(when),
+        (PostgresFunction::PlaceCount, [number]) => number::place_count(number),
+        (PostgresFunction::Unpadded, [number]) if number.is_numeric() => {
+            cast_to_decimal(number).map(Value::Decimal)
         }
         (PostgresFunction::MomentRead, [seconds]) => when::since_1970(seconds),
         (PostgresFunction::Age, [end, start]) => when::age(end, start),
@@ -292,6 +328,9 @@ fn of_text(
         }
         (PostgresFunction::MomentRead, [Value::Text(template)]) => {
             return template::read(text, template)?.zoned().ok_or(INVALID);
+        }
+        (PostgresFunction::NumberRead, [Value::Text(template)]) => {
+            return template::number::read(text, template).map(Value::Decimal);
         }
         (PostgresFunction::Digest, []) => bytes::hexadecimal(&digest::md5(text.as_bytes())),
         (PostgresFunction::Overlaid, [Value::Text(by), first, count @ ..]) => {

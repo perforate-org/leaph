@@ -49,6 +49,27 @@ pub(super) fn concat(values: &[Value], between: &str) -> Result<Value, ExprEvalu
     Ok(Value::Text(texts.join(between)))
 }
 
+/// The text of a row of `values`: what is NULL is nothing at all, and what may be mistaken for
+/// something else is in quotes.
+pub(super) fn record(values: &[Value]) -> Result<Value, ExprEvaluationError> {
+    let fields = values.iter().map(|value| {
+        if *value == Value::Null {
+            return Ok(String::new());
+        }
+        let field = written(value)?;
+        let is_apart = |c: char| {
+            c.is_ascii_whitespace() || matches!(c, '\u{b}' | '(' | ')' | ',' | '"' | '\\')
+        };
+        Ok(if field.is_empty() || field.contains(is_apart) {
+            format!("\"{}\"", field.replace('\\', "\\\\").replace('"', "\"\""))
+        } else {
+            field
+        })
+    });
+    let fields = fields.collect::<Result<Vec<_>, _>>()?;
+    Ok(Value::Text(format!("({})", fields.join(","))))
+}
+
 /// The place in `text` where the letter `count` begins, counted from 0, or its end.
 fn offset(text: &str, count: usize) -> usize {
     text.char_indices()
@@ -526,6 +547,36 @@ mod tests {
         let found = eval_postgres_function(F::Concat, &[Value::Null]);
         assert_eq!(found, Ok(text("")));
         let found = eval_postgres_function(F::ConcatBetween, &[Value::Null, text("a")]);
+        assert_eq!(found, Ok(Value::Null));
+    }
+
+    #[test]
+    fn a_row_quotes_the_values_that_want_it() {
+        for (values, wanted) in [
+            (vec![], "()"),
+            (vec![Value::Null], "()"),
+            (vec![Value::Null, Value::Null], "(,)"),
+            (vec![text("")], "(\"\")"),
+            (vec![Value::Int64(1), Value::Bool(true)], "(1,t)"),
+            (vec![text("a b"), text("é'{}")], "(\"a b\",é'{})"),
+            (
+                ["\t", "\n", "\u{b}", "(", ")", ","].map(text).to_vec(),
+                "(\"\t\",\"\n\",\"\u{b}\",\"(\",\")\",\",\")",
+            ),
+            (vec![text("a\"b"), text("a\\b")], "(\"a\"\"b\",\"a\\\\b\")"),
+            (
+                vec![Value::List(vec![Value::Int64(1), Value::Int64(2)])],
+                "(\"{1,2}\")",
+            ),
+        ] {
+            let found = eval_postgres_function(F::Record, &values);
+            assert_eq!(found, Ok(text(wanted)));
+        }
+        let found = eval_postgres_function(F::Unescaped, &[text("\\0061b")]);
+        assert_eq!(found, Ok(text("ab")));
+        let found = eval_postgres_function(F::Unescaped, &[text("\\006")]);
+        assert!(found.is_err());
+        let found = eval_postgres_function(F::Unescaped, &[Value::Null]);
         assert_eq!(found, Ok(Value::Null));
     }
 

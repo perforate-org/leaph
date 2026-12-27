@@ -277,6 +277,24 @@ pub struct InsertStatement {
     pub span: Span,
     pub graph_name: Option<ObjectName>,
     pub patterns: Vec<InsertPathPattern>,
+    /// What becomes of a value given to a property that the host numbers itself.
+    pub overriding: Overriding,
+}
+
+/// What becomes of a value that an inserted element gives to a property that the host numbers
+/// itself, as SQL's `OVERRIDING` says. GQL has no word for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum Overriding {
+    /// What the property says of it: some take it, and some refuse it.
+    Unsaid,
+    /// `OVERRIDING SYSTEM VALUE`: the element has it instead of a number.
+    System,
+    /// `OVERRIDING USER VALUE`: the element has a number instead of it.
+    User,
 }
 
 impl InsertStatement {

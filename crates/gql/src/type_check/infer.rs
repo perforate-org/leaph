@@ -600,7 +600,9 @@ fn infer_mul_div(lt: &Type, rt: &Type) -> Type {
 
 fn infer_aggregate(env: &TypeEnv<'_>, func: AggregateFunc, arg: Option<&Expr>) -> Type {
     match func {
-        AggregateFunc::Count | AggregateFunc::CountStar => Type::Scalar(ValueType::Int64 {
+        AggregateFunc::Count
+        | AggregateFunc::CountStar
+        | AggregateFunc::OfPairs(PairFunc::Count) => Type::Scalar(ValueType::Int64 {
             keyword: Keyword::new("INT64"),
         }),
         AggregateFunc::Sum => {
@@ -651,7 +653,8 @@ fn infer_aggregate(env: &TypeEnv<'_>, func: AggregateFunc, arg: Option<&Expr>) -
         AggregateFunc::StddevSamp
         | AggregateFunc::StddevPop
         | AggregateFunc::VarSamp
-        | AggregateFunc::VarPop => Type::Scalar(ValueType::Float64 {
+        | AggregateFunc::VarPop
+        | AggregateFunc::OfPairs(_) => Type::Scalar(ValueType::Float64 {
             keyword: Keyword::new("FLOAT64"),
         }),
     }
@@ -752,6 +755,9 @@ fn infer_beginning(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
         // In a zone, it is a moment.
         Some(_) if args.len() > 2 => zoned,
         Some(Type::Scalar(ValueType::Date)) => zoned,
+        Some(Type::Scalar(ValueType::Time | ValueType::LocalTime { .. })) => {
+            Type::Scalar(ValueType::Duration)
+        }
         Some(when) => when,
         None => Type::Unknown,
     }
@@ -801,6 +807,21 @@ fn infer_steps(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
         Some(Type::Unknown) | None => Type::Unknown,
         Some(_) => integer,
     }
+}
+
+/// The type of the arrays in each other of the first of `args`, of which the second tells how many
+/// there are.
+fn infer_filled(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
+    let Some([value, lengths]) = args.first_chunk() else {
+        return Type::Unknown;
+    };
+    let ExprKind::ListLiteral(lengths) = &lengths.kind else {
+        return Type::Unknown;
+    };
+    let value = strip_nonnull(infer_expr(env, value));
+    lengths
+        .iter()
+        .fold(value, |entry, _| Type::TypedList(Box::new(entry)))
 }
 
 /// The type of an array that is made of one among `args`. One of nothing has no type of its own.
@@ -855,7 +876,7 @@ fn json_result(result: JsonResult) -> Type {
         JsonResult::Texts => Type::TypedList(Box::new(text())),
         JsonResult::Fields => fields(document()),
         JsonResult::FieldTexts => fields(text()),
-        JsonResult::Entries => Type::Unknown,
+        JsonResult::Entries | JsonResult::Stated => Type::Unknown,
     }
 }
 
@@ -891,6 +912,11 @@ fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &[Expr]) -> 
         }))),
         PostgresResult::Array => infer_array(env, args),
         PostgresResult::Date => Type::Scalar(ValueType::Date),
+        PostgresResult::Time => Type::Scalar(ValueType::LocalTime {
+            keyword: Keyword::new("LOCAL TIME"),
+        }),
+        PostgresResult::Decimal => Type::Scalar(decimal_vt(None)),
+        PostgresResult::Filled => infer_filled(env, args),
         PostgresResult::Timestamp => Type::Scalar(ValueType::Timestamp),
         PostgresResult::Moment => Type::Scalar(ValueType::ZonedDateTime {
             keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),

@@ -1,16 +1,17 @@
-//! The changes that `WITH` names, and the rows that a variable holds the list of.
+//! What `WITH` names to be done once, and the rows that a variable holds the list of.
 //!
-//! Each change is an [`AsideStatement`] before the statement that `WITH` stands before, and what
+//! Each is an [`AsideStatement`] before the statement that `WITH` stands before, and what
 //! it returns a list that is read wherever its name is.
 
-use leaph_gql::ast::{AsideStatement, Expr, ExprKind, ForStatement, SimpleQueryStatement};
+use leaph_gql::ast::{AsideStatement, Expr, ExprKind, SimpleQueryStatement};
 use leaph_gql::token::Span;
 
 use super::derived::Bound;
-use super::returning::Rows;
+use super::returning::{Ended, Rows, each_of};
 use super::shown::Look;
-use super::table::Column;
-use super::{Nest, dml, linear, variable};
+use super::table::{Column, Naming};
+use super::{Called, Nest, Queried, dml, query_in, variable};
+use crate::Source;
 use crate::error::SqlError;
 use crate::syntax::ast as sql;
 
@@ -46,25 +47,39 @@ impl Held {
             look: column.look.clone(),
         });
         let columns = columns.collect();
-        let rows = ForStatement {
-            span: Span::DUMMY,
-            variable: row,
-            list: variable(self.variable.clone()),
-            ordinality: None,
-        };
-        (SimpleQueryStatement::For(rows), columns)
+        (each_of(row, variable(self.variable.clone())), columns)
     }
 }
 
-/// The statement that makes `change`, which `WITH` names, and the rows that it returns.
+/// The statements that do `aside`, and the rows that it returns.
 pub(super) fn of(
-    change: &sql::Change,
+    aside: &sql::Aside,
     nest: Nest<'_>,
-) -> Result<(SimpleQueryStatement, Held), SqlError> {
+) -> Result<(Vec<SimpleQueryStatement>, Held), SqlError> {
     let variable = format!("__w{}", nest.tally.take());
     let prefix = format!("{variable}_");
-    let (parts, returning) = dml::change(change, nest, Rows::Any)?;
-    let (result, headings) = returning.into_numbered(&prefix);
+    let Ended {
+        aside: before,
+        body,
+        headings,
+    } = match aside {
+        sql::Aside::Change(change) => {
+            nest.tally.read(Source::Own)?;
+            let (parts, returning) = dml::change(change, nest, Rows::Any)?;
+            returning.ending(parts, |selected| selected.number(&prefix))
+        }
+        sql::Aside::Query(query) => {
+            let naming = Naming::Fresh(nest.tally.take());
+            let nest = Nest { naming, ..nest };
+            let Queried { body, headings, .. } =
+                query_in(query, nest, Called::Numbered(prefix.clone()))?;
+            Ended {
+                aside: None,
+                body,
+                headings,
+            }
+        }
+    };
     let columns = headings
         .into_iter()
         .enumerate()
@@ -80,7 +95,8 @@ pub(super) fn of(
     let aside = AsideStatement {
         span: Span::DUMMY,
         variable,
-        body: Box::new(linear(parts, result)),
+        body: Box::new(body),
     };
-    Ok((SimpleQueryStatement::Aside(aside), held))
+    let aside = SimpleQueryStatement::Aside(aside);
+    Ok((before.into_iter().chain([aside]).collect(), held))
 }

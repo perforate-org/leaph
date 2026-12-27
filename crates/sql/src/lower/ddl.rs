@@ -6,7 +6,7 @@
 //! `CREATE` declares for vertices or edges that are there already) matches the catalog in any
 //! case, like every other name SQL reads.
 
-use leaph_gql::ast::ValueType;
+use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::type_check::PropertySchema;
 
 use super::expr::Scope;
@@ -16,9 +16,10 @@ use super::table::{Table as Read, one_of};
 use crate::error::{Construct, Location, SqlError};
 use crate::literal;
 use crate::schema::{
-    AddColumn, AlterColumn, AlterTable, Check, Column, ColumnChange, ColumnDefault, Connection,
-    Constraint, CreateIndex, DropColumn, DropTable, EdgeShape, IndexColumn, Nullability, Reference,
-    Rule, SchemaChange, Shape, Table, TableChange,
+    AddColumn, AlterColumn, AlterSequence, AlterTable, Check, Column, ColumnChange, ColumnDefault,
+    Connection, Constraint, CreateIndex, CreateSequence, DropColumn, DropTable, EdgeShape,
+    Generated, Giving, IndexColumn, Nullability, Options, Owner, Reference, Rule, SchemaChange,
+    SequenceChange, Shape, Steps, Table, TableChange,
 };
 use crate::syntax::ast as sql;
 
@@ -349,6 +350,12 @@ fn column_change(
             let stated = stated.map(|stated| default(stated, value_type));
             ColumnChange::Default(stated.transpose()?)
         }
+        sql::ColumnAction::Identity(giving, options) => {
+            ColumnChange::Identity(*giving, steps(*options, value_type)?)
+        }
+        sql::ColumnAction::NoIdentity(missing) => ColumnChange::NoIdentity(*missing),
+        sql::ColumnAction::Giving(giving) => ColumnChange::Giving(*giving),
+        sql::ColumnAction::Restart(next) => ColumnChange::Restart(*next),
     })
 }
 
@@ -378,10 +385,15 @@ pub(crate) fn create_index(
             nulls: *nulls,
         });
     }
+    let included = create.included.iter();
+    let included = included.map(|name| declared(name, &table, schema));
+    let included = included.collect::<Result<_, _>>()?;
     Ok(SchemaChange::CreateIndex(CreateIndex {
         name: create.name.clone(),
         table,
+        method: create.method,
         columns,
+        included,
         uniqueness: create.uniqueness,
         existing: create.existing,
     }))
@@ -415,7 +427,69 @@ fn default(
             })
         }
         sql::DefaultDef::Generated(generated) => ColumnDefault::Generated(*generated),
+        sql::DefaultDef::Numbered(by, options) => {
+            let steps = steps(*options, value_type)?;
+            ColumnDefault::Generated(match by {
+                sql::Numbered::Serial => Generated::Serial(steps),
+                sql::Numbered::Identity(Giving::ByDefault) => Generated::Identity(steps),
+                sql::Numbered::Identity(Giving::Always) => Generated::Always(steps),
+            })
+        }
+        sql::DefaultDef::Next(sequence) => ColumnDefault::Next(sequence.clone()),
     })
+}
+
+/// How a sequence of numbers of `value_type`, which are of 64 bits where nothing is known of it,
+/// counts by `options`.
+fn steps(options: Options, value_type: Option<&ValueType>) -> Result<Steps, SqlError> {
+    options.steps(value_type.unwrap_or(&ValueType::Int64 {
+        keyword: Keyword::new("INT64"),
+    }))
+}
+
+/// The schema change `CREATE SEQUENCE` makes.
+pub(crate) fn create_sequence(
+    create: &sql::CreateSequence,
+    schema: &dyn PropertySchema,
+) -> Result<SchemaChange, SqlError> {
+    Ok(SchemaChange::CreateSequence(CreateSequence {
+        name: create.name.clone(),
+        existing: create.existing,
+        value_type: create.value_type.clone(),
+        steps: create.options.steps(&create.value_type)?,
+        owner: owner(create.owner.as_ref(), schema)?,
+    }))
+}
+
+/// The schema change `ALTER SEQUENCE` makes.
+pub(crate) fn alter_sequence(
+    alter: &sql::AlterSequence,
+    schema: &dyn PropertySchema,
+) -> Result<SchemaChange, SqlError> {
+    let changes = alter.actions.iter().map(|action| {
+        Ok(match action {
+            sql::SequenceAction::Restart(next) => SequenceChange::Restart(*next),
+            sql::SequenceAction::Owner(of) => SequenceChange::Owner(owner(of.as_ref(), schema)?),
+        })
+    });
+    Ok(SchemaChange::AlterSequence(AlterSequence {
+        name: alter.name.clone(),
+        missing: alter.missing,
+        changes: changes.collect::<Result<_, SqlError>>()?,
+    }))
+}
+
+/// The column that a sequence is said to belong to, if it is.
+fn owner(
+    stated: Option<&(sql::Name, sql::Name)>,
+    schema: &dyn PropertySchema,
+) -> Result<Option<Owner>, SqlError> {
+    let owner = stated.map(|(table, column)| {
+        let table = label(table, schema)?;
+        let column = declared(column, &table, schema)?;
+        Ok(Owner { table, column })
+    });
+    owner.transpose()
 }
 
 /// The label of vertices or edges `name` refers to, as [`vertex_label`].

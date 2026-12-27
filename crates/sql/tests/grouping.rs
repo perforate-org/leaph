@@ -42,7 +42,7 @@ fn refused(select: &str, group_by: &str) -> SqlError {
 
 #[test]
 fn a_list_says_which_keys_each_grouping_has() {
-    let cases: [(&str, &[&str]); 18] = [
+    let cases: [(&str, &[&str]); 19] = [
         ("ROLLUP (a, b, c)", &["abc", "ab", "a", ""]),
         ("ROLLUP ((a, b), c)", &["abc", "ab", ""]),
         ("CUBE (a, b)", &["ab", "a", "b", ""]),
@@ -56,6 +56,7 @@ fn a_list_says_which_keys_each_grouping_has() {
         ("ROLLUP (a), ROLLUP (b)", &["ab", "a", "b", ""]),
         // A key told twice is one, and so is a grouping if it says so.
         ("ROLLUP (a, a)", &["a", "a", ""]),
+        ("GROUPING SETS ((a, (b + 1)), (((b) + 1)))", &["ab", "b"]),
         ("DISTINCT ROLLUP (a, a)", &["a", ""]),
         ("ALL ROLLUP (a, a)", &["a", "a", ""]),
         (

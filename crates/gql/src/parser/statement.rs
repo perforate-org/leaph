@@ -5,11 +5,11 @@ use crate::ast::{
     BindingTypeAnnotation, CallProcedureStatement, CompositeQueryExpr, DeleteDetach,
     DeleteStatement, FilterStatement, ForOrdinality, ForStatement, GqlProgram, InlineProcedureCall,
     InlineProcedureScope, InsertStatement, IsOrColon, LetBinding, LetStatement,
-    LinearQueryStatement, MatchStatement, NextStatement, ObjectName, ProcedureBindingDefinition,
-    ProcedureBindingInitializer, ProcedureBindingKind, PropertyMapWrite, RemoveItem,
-    RemoveStatement, ResultStatement, SchemaReference, SetItem, SetOp, SetQuantifier, SetStatement,
-    SimpleQueryStatement, Statement, StatementBlock, TransactionActivity, TransactionEnd,
-    TypedPrefix,
+    LinearQueryStatement, MatchStatement, NextStatement, ObjectName, Overriding,
+    ProcedureBindingDefinition, ProcedureBindingInitializer, ProcedureBindingKind,
+    PropertyMapWrite, RemoveItem, RemoveStatement, ResultStatement, SchemaReference, SetItem,
+    SetOp, SetQuantifier, SetStatement, SimpleQueryStatement, Statement, StatementBlock,
+    TransactionActivity, TransactionEnd, TypedPrefix,
 };
 #[cfg(feature = "cypher")]
 use crate::ast::{ConflictAction, InsertConflict, MergeBy, MergeStatement};
@@ -1676,6 +1676,7 @@ impl Parser<'_> {
             span: self.span_since(start),
             graph_name,
             patterns,
+            overriding: Overriding::Unsaid,
         })
     }
 
@@ -1767,7 +1768,11 @@ impl Parser<'_> {
         };
         Ok(MergeStatement {
             span: insert.span.merge(self.span_since(self.save())),
-            by: MergeBy::Conflict(InsertConflict { key, action }),
+            by: MergeBy::Conflict(InsertConflict {
+                key,
+                action,
+                overriding: Overriding::Unsaid,
+            }),
             pattern,
             on_match,
             on_create: Vec::new(),

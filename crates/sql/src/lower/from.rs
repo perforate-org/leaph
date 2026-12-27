@@ -547,7 +547,7 @@ impl<'q> From<'q> {
         let tally = &nest.tally.clone();
         let asking = Subqueries::new(Nest { tally, ..nest });
         let last = self.tables.last();
-        for condition in on.iter().filter(|on| on.expr().has_subquery()) {
+        for condition in on.iter().filter(|on| on.expr().has_call()) {
             let scope = Scope::nested(self.within(condition.over.clone()), nest.outer);
             let scope = scope.joining(last.map(Table::place)).lowering(&asking);
             let _lowered = scope.expr(condition.expr())?;
@@ -697,7 +697,7 @@ impl<'q> From<'q> {
         let filters = filters.map(|filter| (filter.clone(), filter.last(), Presence::Required));
         let conditions: Vec<_> = joining.chain(filters).collect();
         for (condition, through, presence) in conditions {
-            if condition.expr().has_subquery() {
+            if condition.expr().has_call() {
                 continue;
             }
             let scope = Scope::nested(self.within(condition.over.clone()), outer);
@@ -878,7 +878,7 @@ impl<'q> From<'q> {
         let over = self.over(&condition.over, self.tables.len());
         let scope = Scope::nested(&over, outer);
         let stated = condition.expr();
-        if condition.over.is_empty() || stated.has_subquery() {
+        if condition.over.is_empty() || stated.has_call() {
             let scope = scope.lowering(filtering);
             placed.after.push(scope.condition(stated)?);
             return Ok(());

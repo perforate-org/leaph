@@ -56,8 +56,13 @@ const fn months(field: TimeField) -> Option<i32> {
     })
 }
 
-/// When the `field` that `when` is in began. That of a date is a moment with a zone.
+/// When the `field` that `when` is in began. That of a date is a moment with a zone, and that of a
+/// time of day is an interval.
 pub(super) fn beginning(field: TimeField, when: &Value) -> Result<Value, ExprEvaluationError> {
+    if let Value::Time(nanos) | Value::LocalTime(nanos) = when {
+        let nanos = i64::try_from(*nanos).map_err(|_| OVERFLOW)?;
+        return beginning(field, &Value::Duration(0, nanos));
+    }
     if let Value::Duration(count, nanos) = when {
         return Ok(match (length(field), months(field)) {
             (Some(length), _) => Value::Duration(*count, nanos - nanos % length),
@@ -146,6 +151,7 @@ fn of_interval(field: TimeField, months: i32, nanos: i64) -> Option<i128> {
     let (years, rest) = (months / 12, months % 12);
     Some(match field {
         TimeField::Day => i128::from(nanos / DAY),
+        TimeField::Week => i128::from(nanos / DAY / 7),
         TimeField::Month => i128::from(rest),
         TimeField::Quarter => i128::from(rest / 3 + 1),
         TimeField::Year => i128::from(years),
@@ -221,10 +227,20 @@ pub(super) fn date(parts: [&Value; 3]) -> Result<Value, ExprEvaluationError> {
 /// The moment of a day and of an hour, a minute and a second, which may have a fraction.
 pub(super) fn moment(
     day: [&Value; 3],
-    [hour, minute]: [&Value; 2],
+    hours: [&Value; 2],
     second: &Value,
 ) -> Result<Value, ExprEvaluationError> {
     let days = day_of(day)?;
+    let moment = Moment::at((days, time(hours, second)?)).ok_or(OVERFLOW)?;
+    Ok(moment.local())
+}
+
+/// The nanoseconds from the start of a day to an hour, a minute and a second, which may have a
+/// fraction.
+pub(super) fn time(
+    [hour, minute]: [&Value; 2],
+    second: &Value,
+) -> Result<u64, ExprEvaluationError> {
     let part = |part: &Value, most: i64| integer(part).filter(|part| (0..most).contains(part));
     let (hour, minute) = part(hour, 24).zip(part(minute, 60)).ok_or(INVALID)?;
     let nanos = nanos_of(second)?;
@@ -232,8 +248,13 @@ pub(super) fn moment(
         .ok()
         .filter(|nanos| *nanos < NANOS_PER_MINUTE);
     let of_day = u64::try_from(hour * HOUR + minute * MINUTE).map_err(|_| INVALID)?;
-    let moment = Moment::at((days, of_day + nanos.ok_or(INVALID)?)).ok_or(OVERFLOW)?;
-    Ok(moment.local())
+    Ok(of_day + nanos.ok_or(INVALID)?)
+}
+
+/// Whether `when`, a time or an interval, has an end. There are none without.
+pub(super) fn is_finite(when: &Value) -> Result<Value, ExprEvaluationError> {
+    let has_end = matches!(when, Value::Duration(..)) || Moment::of(when).is_some();
+    has_end.then_some(Value::Bool(true)).ok_or(INVALID)
 }
 
 const NANOS_PER_MINUTE: u64 = 60_000_000_000;
@@ -722,12 +743,21 @@ mod tests {
             "{}",
             format_duration(176, 0)
         );
-        for field in ["week", "dow", "isoyear", "timezone"] {
+        for (days, weeks) in [(3, 0.0), (15, 2.0), (-7, -1.0)] {
+            let found = give(PostgresFunction::PartOf, "week", &interval(1, days, 0));
+            assert_eq!(found, Some(Value::Float64(weeks)), "{days}");
+        }
+        for field in ["dow", "isoyear", "timezone"] {
             assert_eq!(
                 give(PostgresFunction::PartOf, field, &whole),
                 None,
                 "{field}"
             );
+        }
+        for time in [Value::Time, Value::LocalTime] {
+            let time = time(14_706_789 * 1_000_000);
+            let hour = give(PostgresFunction::BeginningOf, "hour", &time);
+            assert_eq!(hour, Some(interval(0, 0, 14_400_000)));
         }
         let week = give(PostgresFunction::BeginningOf, "week", &whole);
         assert_eq!(week, None);
@@ -997,5 +1027,41 @@ mod tests {
             interval(0, 0, 1_000),
         ];
         assert_eq!(series(&long), Err(ExprEvaluationError::NumericOverflow));
+    }
+
+    #[test]
+    fn a_time_is_made_of_its_parts() {
+        let time = |hour, minute, second| {
+            let given = [Value::Int32(hour), Value::Int32(minute), second];
+            made(PostgresFunction::TimeOf, &given)
+        };
+        let late = 8 * HOUR + 15 * MINUTE + 23_500 * MILLISECOND;
+        let late = u64::try_from(late).expect("a time");
+        assert_eq!(
+            time(8, 15, Value::Float64(23.5)),
+            Ok(Value::LocalTime(late))
+        );
+        for (hour, minute, second) in [(24, 0, 0.0), (8, 60, 1.0), (8, 1, 61.0), (-1, 0, 0.0)] {
+            let refused = time(hour, minute, Value::Float64(second));
+            assert_eq!(
+                refused,
+                Err(ExprEvaluationError::InvalidValue),
+                "{hour} {minute}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_time_is_finite() {
+        let is_finite = |when| made(PostgresFunction::IsFinite, &[when]);
+        for when in [
+            date("2026-01-01"),
+            moment("2026-01-01T00:00:00"),
+            interval(1, 0, 0),
+        ] {
+            assert_eq!(is_finite(when.clone()), Ok(Value::Bool(true)), "{when:?}");
+        }
+        let number = is_finite(Value::Int64(1));
+        assert_eq!(number, Err(ExprEvaluationError::InvalidValue));
     }
 }

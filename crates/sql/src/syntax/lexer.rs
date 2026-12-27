@@ -115,6 +115,8 @@ const JSON: &[(&str, JsonFunction)] = &[
     ("#>", JsonFunction::Extract),
     ("#-", JsonFunction::DeletePath),
     ("@>", JsonFunction::Contains),
+    ("@?", JsonFunction::PathFinds),
+    ("@@", JsonFunction::PathSays),
     ("<@", JsonFunction::Contained),
     ("?|", JsonFunction::ExistsAny),
     ("?&", JsonFunction::ExistsAll),
@@ -130,6 +132,7 @@ const INFIX: &[(&str, &str)] = &[
     ("#", "int8xor"),
     ("<<", "int8shl"),
     (">>", "int8shr"),
+    ("^@", "starts_with"),
 ];
 
 /// The operators before a number and the functions that they are.
@@ -152,6 +155,16 @@ pub(crate) fn called(name: &'static str) -> &'static str {
 fn spelling<T: PartialEq>(all: &[(&'static str, T)], sought: &T) -> &'static str {
     let found = all.iter().find(|(_, known)| known == sought);
     found.map_or("", |(spelt, _)| spelt)
+}
+
+/// The radix of a number that begins with a zero and `letter`.
+const fn radix(letter: char) -> Option<u32> {
+    match letter {
+        'x' | 'X' => Some(16),
+        'o' | 'O' => Some(8),
+        'b' | 'B' => Some(2),
+        _ => None,
+    }
 }
 
 /// The tokens of `sql`, ending with [`Kind::End`].
@@ -279,13 +292,23 @@ impl Lexer<'_> {
                 self.bump();
                 Kind::Text(self.string(at, Escapes::Backslash)?)
             }
+            'u' | 'U' if self.peek() == Some('&') && self.peek_second() == Some('\'') => {
+                self.bump();
+                self.bump();
+                let text = self.string(at, Escapes::Standard)?;
+                let letters = leaph_gql::spelling::unescape(&text);
+                let letters = letters.ok_or_else(|| Self::error(at, "the code of a letter", &text));
+                Kind::Text(letters?)
+            }
             '"' => Kind::Quoted(self.quoted(at)?),
             '$' => match self.tag() {
                 Some(tag) => Kind::Text(self.between(at, &tag)?),
                 None => Kind::Parameter(self.parameter(at)?),
             },
-            '0'..='9' => Kind::Number(self.number(c)),
-            '.' if self.peek().is_some_and(|c| c.is_ascii_digit()) => Kind::Number(self.number(c)),
+            '0'..='9' => Kind::Number(self.number(at, c)?),
+            '.' if self.peek().is_some_and(|c| c.is_ascii_digit()) => {
+                Kind::Number(self.number(at, c)?)
+            }
             c if c.is_alphabetic() || c == '_' => Kind::Word(self.word(c)),
             c => self.symbol(c),
         };
@@ -305,14 +328,37 @@ impl Lexer<'_> {
         word
     }
 
-    /// The rest of a number beginning with `first`.
-    fn number(&mut self, first: char) -> String {
+    /// The rest of a number beginning with `first` at `at`, in decimal digits. As in PostgreSQL,
+    /// what follows it at once is no name.
+    fn number(&mut self, at: Location, first: char) -> Result<String, SqlError> {
+        let radix = Some(first)
+            .filter(|&c| c == '0')
+            .and_then(|_| self.peek())
+            .and_then(radix);
+        let text = match radix {
+            Some(radix) => self.whole(at, radix)?,
+            None => self.decimal(first),
+        };
+        let after = self.peek().filter(|&c| c.is_alphanumeric() || c == '_');
+        let Some(c) = after else {
+            return Ok(text);
+        };
+        self.bump();
+        let found = text + &self.word(c);
+        Err(Self::error(at, "the end of the number", &found))
+    }
+
+    /// The rest of a number in decimal digits beginning with `first`.
+    fn decimal(&mut self, first: char) -> String {
         let mut text = String::from(first);
-        self.digits(&mut text);
-        if first != '.' && self.peek() == Some('.') {
-            self.bump();
-            text.push('.');
-            self.digits(&mut text);
+        if first == '.' {
+            self.digits(&mut text, 10);
+        } else {
+            self.more_digits(&mut text, 10);
+            if self.eat('.') {
+                text.push('.');
+                self.digits(&mut text, 10);
+            }
         }
         if let Some(e) = self.peek().filter(|&c| c == 'e' || c == 'E') {
             let second = self.peek_second();
@@ -330,15 +376,45 @@ impl Lexer<'_> {
                     self.bump();
                     text.push(sign);
                 }
-                self.digits(&mut text);
+                self.digits(&mut text, 10);
             }
         }
         text
     }
 
-    /// Appends the decimal digits that come next to `text`.
-    fn digits(&mut self, text: &mut String) {
-        while let Some(c) = self.peek().filter(char::is_ascii_digit) {
+    /// The rest of a whole number in digits of `radix`, at `at`, of which the zero has been read.
+    fn whole(&mut self, at: Location, radix: u32) -> Result<String, SqlError> {
+        let mut spelt = String::from("0");
+        spelt.extend(self.bump());
+        let mut digits = String::new();
+        self.more_digits(&mut digits, radix);
+        spelt.push_str(&digits);
+        if digits.is_empty() {
+            return Err(Self::error(at, "a digit", &spelt));
+        }
+        let value = u128::from_str_radix(&digits, radix).map_err(|_| SqlError::Number(spelt))?;
+        Ok(value.to_string())
+    }
+
+    /// Appends the digits of `radix` that come next to `text`, without the `_` between two of
+    /// them.
+    fn digits(&mut self, text: &mut String, radix: u32) {
+        if let Some(c) = self.peek().filter(|c| c.is_digit(radix)) {
+            self.bump();
+            text.push(c);
+            self.more_digits(text, radix);
+        }
+    }
+
+    /// Appends the digits of `radix` that come after one to `text`, without the `_` before them.
+    fn more_digits(&mut self, text: &mut String, radix: u32) {
+        loop {
+            if self.peek() == Some('_') && self.peek_second().is_some_and(|c| c.is_digit(radix)) {
+                self.bump();
+            }
+            let Some(c) = self.peek().filter(|c| c.is_digit(radix)) else {
+                return;
+            };
             self.bump();
             text.push(c);
         }
@@ -546,6 +622,46 @@ mod tests {
                 Kind::End,
             ]
         );
+    }
+
+    #[test]
+    fn numbers_are_read_as_postgresql_does() {
+        for (spelt, read) in [
+            ("1_000", "1000"),
+            ("1_0_0.0_5e1_0", "100.05e10"),
+            (".5_5", ".55"),
+            ("1.", "1."),
+            ("1.e3", "1.e3"),
+            ("0x1F", "31"),
+            ("0X_fF_f", "4095"),
+            ("0o17", "15"),
+            ("0b1_01", "5"),
+            ("0b0", "0"),
+        ] {
+            assert_eq!(
+                kinds(spelt),
+                [Kind::Number(read.to_owned()), Kind::End],
+                "{spelt}"
+            );
+        }
+        for (junk, found) in [
+            ("1abc", "1abc"),
+            ("1_", "1_"),
+            ("1__0", "1__0"),
+            ("1.5abc", "1.5abc"),
+            ("1e", "1e"),
+            ("2.a", "2.a"),
+            ("0x", "0x"),
+            ("0xG", "0x"),
+            ("0b102", "22"),
+            ("0o8", "0o"),
+        ] {
+            let refused = tokens(junk).unwrap_err().to_string();
+            assert!(refused.ends_with(&format!("found {found}")), "{refused}");
+        }
+        assert!(tokens(&format!("0x{}", "f".repeat(33))).is_err());
+        let two = |text: &str| Kind::Number(text.to_owned());
+        assert_eq!(kinds("0x1F .5"), [two("31"), two(".5"), Kind::End]);
     }
 
     #[test]

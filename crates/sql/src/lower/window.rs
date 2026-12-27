@@ -10,8 +10,8 @@ mod carried;
 use std::cell::RefCell;
 
 use leaph_gql::ast::{
-    Expr, ExprKind, FrameBound, FrameUnit, Keyword, OrderByClause, SimpleQueryStatement, SortItem,
-    ValueType, WindowFrame, WindowFunction, WindowItem, WindowStatement,
+    Expr, ExprKind, FrameBound, FrameUnit, OrderByClause, SimpleQueryStatement, ValueType,
+    WindowFrame, WindowFunction, WindowItem, WindowStatement,
 };
 use leaph_gql::token::Span;
 use leaph_gql_planner::for_each_immediate_child_expr;
@@ -19,7 +19,7 @@ use leaph_gql_planner::for_each_immediate_child_expr;
 pub(super) use self::carried::{Carried, Carrying};
 use super::day::midnight;
 use super::expr::Scope;
-use super::function::is_aggregate;
+use super::function::{float, is_aggregate};
 use super::tally::Tally;
 use super::{has_aggregate, variable};
 use crate::catalog::ColumnType;
@@ -291,21 +291,13 @@ impl Scope<'_> {
             .filter(|frame| frame.unit == FrameUnit::Range && has_offset(frame))
             .and(written.order_by.first())
             .and_then(|key| self.type_of(&key.expr));
-        let keys = written.order_by.iter().map(|key| {
-            let expr = self.expr(&key.expr)?;
-            Ok(SortItem {
-                span: Span::DUMMY,
-                // So much before a date is a timestamp.
-                expr: if by_distance == Some(ValueType::Date) {
-                    midnight(expr)
-                } else {
-                    expr
-                },
-                direction: key.direction,
-                null_order: key.nulls,
-            })
-        });
-        let items = keys.collect::<Result<Vec<_>, SqlError>>()?;
+        let mut items = self.sorting(written.order_by)?;
+        if by_distance == Some(ValueType::Date) {
+            // So much before a date is a timestamp.
+            for item in &mut items {
+                item.expr = midnight(item.expr.clone());
+            }
+        }
         let distance = match by_distance {
             Some(key) if leaph_gql::type_check::types::is_temporal_vt(&key) => ValueType::Duration,
             Some(key) => key,
@@ -364,7 +356,7 @@ impl Scope<'_> {
         if !is_aggregate(&function.name) {
             return Err(refused(Miswindow::NoFunction(function.name.clone())));
         }
-        let made = Expr::new(inside.function(function, call)?);
+        let made = Expr::new(inside.function_here(function, call)?);
         let bind = |aggregate| windows.bind(window, WindowFunction::Aggregate(aggregate));
         aggregated(made, bind)
             .map(|made| made.kind)
@@ -465,11 +457,7 @@ impl Ranked {
         let column = match self {
             Self::RowNumber | Self::Rank | Self::DenseRank => ColumnType::Int8,
             Self::Ntile => ColumnType::Int4,
-            Self::PercentRank | Self::CumeDist => {
-                return Some(ValueType::Float64 {
-                    keyword: Keyword::new("FLOAT64"),
-                });
-            }
+            Self::PercentRank | Self::CumeDist => return Some(float()),
             Self::Lag | Self::Lead | Self::FirstValue | Self::LastValue | Self::NthValue => {
                 return None;
             }

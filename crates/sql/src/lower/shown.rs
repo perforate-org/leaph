@@ -1,12 +1,15 @@
 //! What SQL shows by another value than the one it is: an object of the system tables by its name.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{BinaryOp, Expr, ExprKind, ValueType};
+use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
+use leaph_gql::json::{JsonFunction, JsonResult};
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
+use leaph_gql::token::Span;
 use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
 
-use super::expr::Scope;
-use super::function::{Bits, call, gives_one, of_bits, texts};
+use super::day::{after_midnight, is_clock, is_interval, since_midnight};
+use super::expr::{Scope, compare};
+use super::function::{call, texts};
 use super::window::Ranked;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, SqlError};
@@ -19,6 +22,10 @@ use crate::syntax::ast::Registry;
 pub(crate) enum Shown {
     /// As it is.
     Plain,
+    /// As it is, the text of a row, whose place among others is not that of the text.
+    Row,
+    /// As it is, an array of such texts.
+    Rows,
     /// The `oid` of an object of this kind, by its name.
     Object(Registry),
     /// As it is, a value of this type: one that only the system has, which the type of the value in
@@ -62,14 +69,40 @@ impl Shown {
     pub(crate) const fn own(self) -> Option<ColumnType> {
         match self {
             Self::Own(column) => Some(column),
-            Self::Plain | Self::Object(_) => None,
+            Self::Plain | Self::Row | Self::Rows | Self::Object(_) => None,
         }
+    }
+
+    /// How it shows an array of what it shows so. One of names is one of `names`.
+    const fn of_all(self, names: Self) -> Self {
+        match self {
+            Self::Row => Self::Rows,
+            Self::Own(ColumnType::Name) => names,
+            Self::Plain | Self::Rows | Self::Object(_) | Self::Own(_) => Self::Plain,
+        }
+    }
+
+    /// How it shows each entry of an array that it shows so.
+    const fn of_each(self) -> Self {
+        match self {
+            Self::Rows => Self::Row,
+            Self::Own(ColumnType::Names) => NAME,
+            Self::Plain | Self::Row | Self::Object(_) | Self::Own(_) => Self::Plain,
+        }
+    }
+
+    /// Whether SQL shows a row, or an array of rows.
+    pub(super) const fn is_of_rows(self) -> bool {
+        matches!(self, Self::Row | Self::Rows)
     }
 
     /// Whether SQL writes another text than of the value itself.
     pub(super) const fn is_changed(self) -> bool {
         match self {
-            Self::Plain | Self::Own(ColumnType::Name | ColumnType::Letter) => false,
+            Self::Plain
+            | Self::Row
+            | Self::Rows
+            | Self::Own(ColumnType::Name | ColumnType::Letter) => false,
             Self::Object(_) | Self::Own(_) => true,
         }
     }
@@ -77,7 +110,10 @@ impl Shown {
     /// What SQL shows of `value`, which it shows so.
     pub(crate) fn of(self, value: Expr) -> Expr {
         match self {
-            Self::Plain | Self::Own(ColumnType::Name | ColumnType::Letter) => value,
+            Self::Plain
+            | Self::Row
+            | Self::Rows
+            | Self::Own(ColumnType::Name | ColumnType::Letter) => value,
             Self::Object(registry) => Expr::new(call(outward(registry).name(), vec![value])),
             Self::Own(_) => {
                 let between = Expr::new(ExprKind::Literal(Value::Text(String::from(" "))));
@@ -121,11 +157,12 @@ pub(super) fn wider(one: ValueType, other: ValueType) -> Option<ValueType> {
 impl Scope<'_> {
     /// What is known of what `sql` gives.
     pub(crate) fn look(self, sql: &sql::Expr) -> Look {
+        let known = self.known(sql);
         Look {
             shown: self.shown(sql),
-            value_type: self.width(sql).or_else(|| {
+            value_type: known.width.or_else(|| {
                 // Another branch of it may be wider.
-                let declared = self.type_of(sql)?;
+                let declared = known.declared?;
                 let is_short =
                     matches!(declared, ValueType::Int16 { .. } | ValueType::Int32 { .. });
                 Some(if is_short {
@@ -137,81 +174,13 @@ impl Scope<'_> {
         }
     }
 
-    /// The type of the integer that `sql` gives, if it gives one: as wide as the widest that it is
-    /// made of.
-    pub(super) fn width(self, sql: &sql::Expr) -> Option<ValueType> {
-        #[expect(
-            clippy::wildcard_enum_match_arm,
-            reason = "what else is computed says what it is by its type"
-        )]
-        match &sql.kind {
-            sql::ExprKind::Paren(inner) | sql::ExprKind::Unary(_, inner) => self.width(inner),
-            sql::ExprKind::Literal(Value::Int64(number)) => {
-                let is_short = i32::try_from(*number).is_ok();
-                let column = if is_short {
-                    ColumnType::Int4
-                } else {
-                    ColumnType::Int8
-                };
-                Some(column.value_type())
-            }
-            sql::ExprKind::Binary(_, sql::Operator::Arithmetic(_), _) => self.known(sql).width,
-            sql::ExprKind::Case {
-                whens, otherwise, ..
-            } => {
-                let results = whens.iter().map(|(_, result)| result);
-                self.widest(results.chain(otherwise.as_deref()))
-            }
-            sql::ExprKind::Over(over)
-                if Ranked::named(&over.function.name)
-                    .is_some_and(|ranked| ranked.given().is_none()) =>
-            {
-                let ranked = Ranked::named(&over.function.name)?;
-                self.widest(ranked.among(&over.function.args))
-            }
-            sql::ExprKind::Column { .. }
-            | sql::ExprKind::Cast(..)
-            | sql::ExprKind::Element(..)
-            | sql::ExprKind::Over(_) => self.type_of(sql).filter(is_integer_vt),
-            sql::ExprKind::Function(function) => self.width_given_by(function),
-            _ => None,
-        }
-    }
-
-    /// The type of the integer that `function` gives, or each of several, as [`Self::width`] has it.
-    fn width_given_by(self, function: &sql::Function) -> Option<ValueType> {
-        let bits = of_bits(&function.name);
-        if bits == Some(Bits::First) {
-            return self.width(function.args.first().and_then(value)?);
-        }
-        let is_among = function.name == "generate_series"
-            || gives_one(&function.name)
-            || bits == Some(Bits::Widest);
-        if is_among {
-            let values = function.args.iter().map(value);
-            return self.widest(values.collect::<Option<Vec<_>>>()?);
-        }
-        self.type_given_by(function).filter(is_integer_vt)
-    }
-
     /// What is known of what `function` gives, or of each where it gives several.
     pub(super) fn look_of(self, function: &sql::Function, shown: Shown) -> Look {
-        let width = self.width_given_by(function);
+        let known = self.known_given_by(function);
         Look {
             shown,
-            value_type: width.or_else(|| self.type_given_by(function)),
+            value_type: known.width.or(known.declared),
         }
-    }
-
-    /// The widest integer that any of `all` gives, if each gives one or NULL.
-    pub(super) fn widest<'a>(
-        self,
-        all: impl IntoIterator<Item = &'a sql::Expr>,
-    ) -> Option<ValueType> {
-        let all = all.into_iter();
-        let mut all = all.filter(|one| !matches!(one.kind, sql::ExprKind::Literal(Value::Null)));
-        let first = self.width(all.next()?)?;
-        all.try_fold(first, |widest, one| wider(widest, self.width(one)?))
     }
 
     /// How SQL shows what `sql` gives.
@@ -223,21 +192,27 @@ impl Scope<'_> {
         match &sql.kind {
             sql::ExprKind::Paren(inner) => self.shown(inner),
             sql::ExprKind::Cast(_, sql::Type::Object(registry)) => Shown::Object(*registry),
-            sql::ExprKind::Column { table, column } => self
-                .owner(table.as_ref(), column)
-                .map_or(Shown::Plain, |owner| owner.shown(column)),
+            sql::ExprKind::Row(_) | sql::ExprKind::Tuple(_) => Shown::Row,
+            sql::ExprKind::Column { table, column } => match self.owner(table.as_ref(), column) {
+                Ok(owner) if owner.may_have(column) => owner.shown(column),
+                Ok(_) | Err(_) if self.is_row(sql) => Shown::Row,
+                Ok(_) | Err(_) => Shown::Plain,
+            },
             sql::ExprKind::Case {
                 whens, otherwise, ..
             } => {
                 let results = whens.iter().map(|(_, result)| result);
                 self.shown_of_any(results.chain(otherwise.as_deref()))
             }
-            sql::ExprKind::Element(array, _) if self.shown(array) == NAMES => NAME,
+            sql::ExprKind::Element(array, _) => self.shown(array).of_each(),
+            sql::ExprKind::Array(entries) => self.shown_of_any(entries.iter()).of_all(Shown::Plain),
+            sql::ExprKind::Rows(query) => self.look_in(query).shown.of_all(Shown::Plain),
             sql::ExprKind::Function(function) => self.shown_of(function),
             sql::ExprKind::Over(over) => match Ranked::named(&over.function.name) {
                 Some(ranked) => self.shown_of_any(ranked.among(&over.function.args)),
                 None => self.shown_of(&over.function),
             },
+            sql::ExprKind::Subquery(query) => self.look_in(query).shown,
             _ => Shown::Plain,
         }
     }
@@ -248,10 +223,16 @@ impl Scope<'_> {
             ("to_regclass", _) => Shown::Object(Registry::Class),
             ("to_regtype", _) => Shown::Object(Registry::Type),
             ("coalesce", _) => self.shown_of_any(function.args.iter().filter_map(value)),
-            ("array_agg", Some(sql::Argument::Value(each))) if self.shown(each) == NAME => NAMES,
-            ("unnest", Some(sql::Argument::Value(array))) if self.shown(array) == NAMES => NAME,
+            ("array_agg", Some(sql::Argument::Value(each))) => self.shown(each).of_all(NAMES),
+            ("unnest", Some(sql::Argument::Value(array))) => self.shown(array).of_each(),
             _ => Shown::Plain,
         }
+    }
+
+    /// How SQL shows what is one of `all`, where one of them is a row or an array of rows.
+    pub(super) fn shown_of_rows<'a>(self, all: impl Iterator<Item = &'a sql::Expr>) -> Shown {
+        let mut all = all.map(|one| self.shown(one));
+        all.find(|shown| shown.is_of_rows()).unwrap_or(Shown::Plain)
     }
 
     /// How SQL shows what is one of `all`: as the first, where that is another value; or else by
@@ -263,16 +244,17 @@ impl Scope<'_> {
         if is_so { first } else { Shown::Plain }
     }
 
-    /// `sql`, or the name of the object that it is.
-    /// The row of a table is the object of its columns.
+    /// `sql` for a document to be made of: the name of the object that it is, or the object of the
+    /// columns of the row that it is.
     pub(super) fn named(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
-        if let Some(table) = self.row_of(sql)? {
-            return Self::document(table);
+        let shown = self.shown(sql);
+        if shown.is_of_rows() {
+            return self.documented(sql);
         }
         let value = self.expr(sql)?;
-        Ok(match self.shown(sql) {
-            shown @ Shown::Object(_) => shown.of(value),
-            Shown::Plain | Shown::Own(_) => value,
+        Ok(match shown {
+            Shown::Object(_) => shown.of(value),
+            Shown::Plain | Shown::Row | Shown::Rows | Shown::Own(_) => value,
         })
     }
 
@@ -303,7 +285,7 @@ impl Scope<'_> {
                 if shown.is_changed() && matches!(target, ValueType::String { .. }) {
                     return Ok(shown.of(value).kind);
                 }
-                let value = if is_string_vt(target) {
+                let value = if is_string_vt(target) && !is_stated(inner) {
                     self.written(inner, value)
                 } else {
                     value
@@ -311,6 +293,26 @@ impl Scope<'_> {
                 if matches!(target, ValueType::String { .. }) && is_written(&value) {
                     return Ok(value.kind);
                 }
+                let is_number = |sql| self.width(sql).is_some();
+                if matches!(target, ValueType::Bool { .. }) && is_number(inner) {
+                    let none = Expr::new(ExprKind::Literal(Value::Int64(0)));
+                    return Ok(compare(value, CmpOp::Ne, none).kind);
+                }
+                if *target == ValueType::Duration && is_clock(&self.known(inner)) {
+                    return Ok(since_midnight(value).kind);
+                }
+                let is_time = matches!(target, ValueType::Time | ValueType::LocalTime { .. });
+                if is_time && is_interval(&self.known(inner)) {
+                    return Ok(after_midnight(value).kind);
+                }
+                let is_counted = matches!(target, ValueType::Int32 { .. });
+                let value = if is_counted && self.known(inner).is_truth() {
+                    counted(value)
+                } else if is_of_integers(target) && self.may_have_fraction(inner) {
+                    nearest(value)
+                } else {
+                    value
+                };
                 Ok(ExprKind::Cast {
                     expr: Box::new(value),
                     target: target.clone(),
@@ -412,9 +414,20 @@ impl Scope<'_> {
                 Some(sql::ExprKind::Literal(Value::Int64(places))) => Some(*places),
                 _ => None,
             },
-            "sum" | "min" | "max" | "abs" | "coalesce" => self.digits(arguments.next()?),
+            "sum" | "min" | "max" | "abs" | "coalesce" | "nullif" => self.digits(arguments.next()?),
             _ => None,
         }
+    }
+
+    /// Whether `sql` may be a number that is not an integer, or an array of them.
+    fn may_have_fraction(self, sql: &sql::Expr) -> bool {
+        let known = self.known(sql);
+        let is_other = |declared: &ValueType| {
+            is_of_integers(declared)
+                || is_string_vt(declared)
+                || matches!(declared, ValueType::Bool { .. } | ValueType::Bytes { .. })
+        };
+        known.width.is_none() && !known.declared.as_ref().is_some_and(is_other) && !is_stated(sql)
     }
 
     /// The type of what a cast to `target` gives.
@@ -445,6 +458,57 @@ fn declared_digits(declared: &ValueType) -> Option<i64> {
         ValueType::Decimal { scale, .. } => i64::try_from((*scale)?).ok(),
         declared => is_integer_vt(declared).then_some(0),
     }
+}
+
+/// Whether what is `declared` is an integer, or an array of them.
+pub(super) fn is_of_integers(declared: &ValueType) -> bool {
+    if let ValueType::NotNull(inner)
+    | ValueType::List {
+        element_type: inner,
+        ..
+    } = declared
+    {
+        return is_of_integers(inner);
+    }
+    is_integer_vt(declared)
+}
+
+/// `value`, which becomes an integer: the nearest one, where GQL would drop its fraction.
+pub(super) fn nearest(value: Expr) -> Expr {
+    let is_as_it_is = matches!(
+        &value.kind,
+        ExprKind::Literal(
+            Value::Null | Value::Text(_) | Value::Bool(_) | Value::Int64(_) | Value::List(_)
+        ) | ExprKind::Parameter(_)
+    );
+    if is_as_it_is {
+        return value;
+    }
+    Expr::new(call(PostgresFunction::Nearest.name(), vec![value]))
+}
+
+/// 1 for what is true and 0 for what is false, which GQL casts to no number.
+fn counted(truth: Expr) -> Expr {
+    let literal = |value| Expr::new(ExprKind::Literal(value));
+    let when = |truth, number| WhenClause {
+        span: Span::DUMMY,
+        condition: literal(Value::Bool(truth)),
+        result: literal(Value::Int64(number)),
+    };
+    Expr::new(ExprKind::CaseSimple {
+        operand: Box::new(truth),
+        when_clauses: vec![when(true, 1), when(false, 0)],
+        else_clause: None,
+    })
+}
+
+/// Whether `sql` is a value of a type that one of its arguments spells, which a cast only repeats.
+fn is_stated(sql: &sql::Expr) -> bool {
+    let sql::ExprKind::Function(function) = &sql.kind else {
+        return false;
+    };
+    let function = JsonFunction::named(&function.name);
+    function.is_some_and(|function| function.result() == JsonResult::Stated)
 }
 
 /// Whether `value` is a text that [`Scope::written`] made.

@@ -78,6 +78,7 @@ pub(super) fn plan_insert(
                         .map(|s| NodeLabelRef::from(s.as_str()))
                         .collect(),
                     properties: props,
+                    overriding: insert_stmt.overriding,
                 });
             }
         }
@@ -124,6 +125,7 @@ pub(super) fn plan_insert(
                         .map(|s| EdgeLabelRef::from(s.as_str()))
                         .collect(),
                     properties: props,
+                    overriding: insert_stmt.overriding,
                 });
             }
         }

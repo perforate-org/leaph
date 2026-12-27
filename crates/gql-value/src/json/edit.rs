@@ -12,10 +12,21 @@ pub enum Absent {
     Left,
 }
 
+/// Where [`JsonRef::insert`] puts a value beside another of an array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no other side")]
+pub enum Beside {
+    /// Before it.
+    Before,
+    /// After it.
+    After,
+}
+
 /// What takes the place of a value at the end of a path.
 #[derive(Clone, Copy)]
 enum Edit<'a> {
     Set(JsonRef<'a>, Absent),
+    Insert(JsonRef<'a>, Beside),
     Delete,
 }
 
@@ -135,6 +146,45 @@ impl JsonRef<'_> {
         self.edited(path, Edit::Set(value, absent))
     }
 
+    /// It with `value` at the end of `path`, beside what is there in an array, and as
+    /// [`Self::set`] adds it where nothing is.
+    ///
+    /// # Errors
+    ///
+    /// [`NotJson::TooDeep`], [`NotJson::Taken`] if an object has the field already, or
+    /// [`NotJson::Malformed`] if a part of the path that is to be the place of an array is no
+    /// number.
+    pub fn insert(
+        self,
+        path: &[&str],
+        value: JsonRef<'_>,
+        beside: Beside,
+    ) -> Result<Json, NotJson> {
+        self.edited(path, Edit::Insert(value, beside))
+    }
+
+    /// It without the fields that are `null`, of each object in it.
+    ///
+    /// # Errors
+    ///
+    /// None but what a document that is kept cannot have.
+    pub fn without_nulls(self) -> Result<Json, NotJson> {
+        match self.node() {
+            Node::Object(fields) => {
+                let kept = fields.filter(|(_, value)| !matches!(value.node(), Node::Null));
+                let kept = kept.map(|(key, value)| Ok((key, value.without_nulls()?)));
+                let kept = kept.collect::<Result<Vec<_>, NotJson>>()?;
+                Json::object(kept.iter().map(|(key, value)| (*key, value.root())))
+            }
+            Node::Array(items) => {
+                let items = items.map(Self::without_nulls);
+                let items = items.collect::<Result<Vec<_>, _>>()?;
+                Json::array(items.iter().map(Json::root))
+            }
+            Node::Null | Node::Bool(_) | Node::Number(_) | Node::Text(_) => Ok(self.to_json()),
+        }
+    }
+
     fn edited(self, path: &[&str], edit: Edit<'_>) -> Result<Json, NotJson> {
         let Some((part, rest)) = path.split_first() else {
             return Ok(self.to_json());
@@ -151,6 +201,8 @@ impl JsonRef<'_> {
         Ok(match edit {
             _ if !rest.is_empty() => Some(self.edited(rest, edit)?),
             Edit::Set(value, _) => Some(value.to_json()),
+            // An array has room for both, see `with_item`.
+            Edit::Insert(..) => return Err(NotJson::Taken),
             Edit::Delete => None,
         })
     }
@@ -159,8 +211,8 @@ impl JsonRef<'_> {
 /// The value that `edit` adds after a path that ends here.
 const fn made<'a>(rest: &[&str], edit: Edit<'a>) -> Option<JsonRef<'a>> {
     match edit {
-        Edit::Set(value, Absent::Made) if rest.is_empty() => Some(value),
-        Edit::Set(..) | Edit::Delete => None,
+        Edit::Set(value, Absent::Made) | Edit::Insert(value, _) if rest.is_empty() => Some(value),
+        Edit::Set(..) | Edit::Insert(..) | Edit::Delete => None,
     }
 }
 
@@ -207,10 +259,13 @@ fn with_item(
     };
     let mut kept = Vec::new();
     for (at, item) in items.enumerate() {
-        if at == place_found {
-            kept.extend(item.replaced(rest, edit)?);
-        } else {
-            kept.push(item.to_json());
+        match edit {
+            _ if at != place_found => kept.push(item.to_json()),
+            Edit::Insert(value, beside) if rest.is_empty() => kept.extend(match beside {
+                Beside::Before => [value.to_json(), item.to_json()],
+                Beside::After => [item.to_json(), value.to_json()],
+            }),
+            edit => kept.extend(item.replaced(rest, edit)?),
         }
     }
     Json::array(kept.iter().map(Json::root))

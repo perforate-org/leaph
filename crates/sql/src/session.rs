@@ -41,6 +41,10 @@ pub enum Session {
     Discard,
     /// `DEALLOCATE name`, or all of them without one.
     Deallocate(Option<String>),
+    /// `CLOSE name`, of a cursor, or all of them without one.
+    Close(Option<String>),
+    /// `UNLISTEN name`, or all of them without one.
+    Unlisten(Option<String>),
 }
 
 /// What a statement asks of the host and the connection, which the host answers: the lowered

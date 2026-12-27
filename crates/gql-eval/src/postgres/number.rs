@@ -4,10 +4,13 @@ use std::cmp::Ordering;
 
 use leaph_decimal::Decimal;
 use leaph_gql::Value;
+use leaph_gql::value::json::Node;
 
 use super::INVALID;
 use crate::json::integer;
-use crate::scalar::{ExprEvaluationError, cast_to_decimal, compare_property_values};
+use crate::scalar::{
+    ExprEvaluationError, cast_to_decimal, compare_property_values, eval_power_expr,
+};
 
 /// What becomes of the digits that are left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +35,77 @@ pub(super) fn whole(number: &Value, cut: Cut) -> Result<Value, ExprEvaluationErr
         Cut::Rounded => number.round_ties_even(),
         Cut::Dropped => number.trunc(),
     }))
+}
+
+/// `value` as it is before it becomes an integer: [`whole`], also of what is in a list or a
+/// document, if it is a number that has a fraction, and as it was if not.
+pub(super) fn nearest(value: &Value) -> Result<Value, ExprEvaluationError> {
+    match value {
+        Value::Decimal(_) | Value::Float32(_) | Value::Float64(_) => whole(value, Cut::Rounded),
+        Value::List(all) => all
+            .iter()
+            .map(nearest)
+            .collect::<Result<_, _>>()
+            .map(Value::List),
+        Value::Json(document) => {
+            let number = matches!(document.root().node(), Node::Number(_));
+            let number = number.then(|| document.to_string().parse().ok()).flatten();
+            number.map_or_else(
+                || Ok(value.clone()),
+                |number| whole(&Value::Decimal(number), Cut::Rounded),
+            )
+        }
+        value => Ok(value.clone()),
+    }
+}
+
+/// `number` to the power of `exponent`.
+pub(super) fn power(number: &Value, exponent: &Value) -> Result<Value, ExprEvaluationError> {
+    let is_exact = |value: &Value| matches!(value, Value::Decimal(_)) || value.is_any_int();
+    let is_decimal = matches!(number, Value::Decimal(_)) || matches!(exponent, Value::Decimal(_));
+    if is_decimal && is_exact(number) && is_exact(exponent) {
+        let (base, exponent) = (cast_to_decimal(number)?, cast_to_decimal(exponent)?);
+        if base.is_zero() && exponent.is_negative() {
+            return Err(ExprEvaluationError::DivisionByZero);
+        }
+        let whole = (exponent.scale() == 0).then(|| i32::try_from(exponent.mantissa()).ok());
+        if let Some(found) = whole.flatten().and_then(|whole| to_whole(base, whole)) {
+            return Ok(Value::Decimal(found));
+        }
+    }
+    eval_power_expr(number.clone(), exponent.clone())
+}
+
+/// `base` to the power of `exponent`, unless that or its inverse is more than a decimal can be.
+fn to_whole(base: Decimal, exponent: i32) -> Option<Decimal> {
+    let one = Decimal::from(1_i64);
+    let mut left = exponent.unsigned_abs();
+    let mut found = one;
+    let mut square = base;
+    while left > 0 {
+        if left % 2 == 1 {
+            found = found.checked_mul(square).ok()?;
+        }
+        left /= 2;
+        if left > 0 {
+            square = square.checked_mul(square).ok()?;
+        }
+    }
+    if exponent < 0 {
+        // One that is too small for any digit has no inverse.
+        return one.checked_div(found).ok();
+    }
+    Some(found)
+}
+
+/// How many digits after the point say all of `number`.
+pub(super) fn place_count(number: &Value) -> Result<Value, ExprEvaluationError> {
+    if !number.is_numeric() {
+        return Err(INVALID);
+    }
+    let places = i32::try_from(cast_to_decimal(number)?.scale());
+    let places = places.map_err(|_| ExprEvaluationError::NumericOverflow)?;
+    Ok(Value::Int32(places))
 }
 
 /// `number` with `places` digits after the point, or with as many zeros before it where that is
@@ -191,6 +265,55 @@ mod tests {
         }
         let refused = of(sign, Value::Bool(true));
         assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
+    }
+
+    #[test]
+    fn what_becomes_an_integer_is_the_nearest() {
+        let of = |value| eval_postgres_function(PostgresFunction::Nearest, &[value]);
+        let document = |spelt: &str| Value::Json(spelt.parse().expect("a document"));
+        for (value, nearest) in [
+            (exact("2.5"), exact("3")),
+            (Value::Float64(2.5), Value::Float64(2.0)),
+            (Value::Float32(1.5), Value::Float64(2.0)),
+            (Value::Int64(5), Value::Int64(5)),
+            (Value::Text("1.5".to_owned()), Value::Text("1.5".to_owned())),
+            (Value::Null, Value::Null),
+            (
+                Value::List(vec![exact("1.5"), Value::Null]),
+                Value::List(vec![exact("2"), Value::Null]),
+            ),
+            (document("2.5"), exact("3")),
+            (document("\"2.5\""), document("\"2.5\"")),
+        ] {
+            let shown = format!("{value:?}");
+            assert_eq!(of(value), Ok(nearest), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_power_of_a_decimal_is_exact() {
+        let of =
+            |number, exponent| eval_postgres_function(PostgresFunction::Power, &[number, exponent]);
+        for (number, exponent, wanted) in [
+            (exact("1.7"), Value::Int64(2), exact("2.89")),
+            (exact("-1.5"), Value::Int64(3), exact("-3.375")),
+            (exact("1.05"), exact("4"), exact("1.21550625")),
+            (exact("2"), Value::Int64(-2), exact("0.25")),
+            (Value::Int64(2), exact("10"), exact("1024")),
+            (exact("0"), Value::Int64(0), exact("1")),
+            (exact("0"), Value::Int64(3), exact("0")),
+            (exact("2.25"), exact("0.5"), Value::Float64(1.5)),
+            (exact("10"), Value::Int64(40), Value::Float64(1e40)),
+            (exact("1.5"), Value::Float64(2.0), Value::Float64(2.25)),
+            (Value::Int64(3), Value::Int64(2), Value::Float64(9.0)),
+            (Value::Null, exact("1"), Value::Null),
+        ] {
+            let shown = format!("{number:?} {exponent:?}");
+            assert_eq!(of(number, exponent), Ok(wanted), "{shown}");
+        }
+        let zero = of(exact("0"), Value::Int64(-1));
+        assert_eq!(zero, Err(ExprEvaluationError::DivisionByZero));
+        assert!(of(exact("-8"), exact("0.5")).is_err());
     }
 
     #[test]

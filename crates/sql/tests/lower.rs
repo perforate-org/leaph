@@ -664,8 +664,8 @@ fn not_in_keeps_three_values() {
                 RETURN count(CASE WHEN __t0_c.name = p.city THEN 1 END) AS __q0, \
                        count(CASE WHEN (__t0_c.name = p.city) IS NULL THEN 1 END) \
                            AS __q0_unknown } \
-         FILTER NOT (CASE WHEN __q0 > 0 THEN TRUE WHEN __q0_unknown > 0 THEN NULL \
-                          ELSE FALSE END) \
+         FILTER NOT CASE WHEN __q0 > 0 THEN TRUE WHEN __q0_unknown > 0 THEN NULL \
+                         ELSE FALSE END \
          RETURN p.name AS name",
     );
 }
@@ -695,8 +695,6 @@ fn scalar_subqueries_are_optional_calls() {
 fn subqueries_this_front_end_does_not_lower_are_refused() {
     for sql in [
         "SELECT (SELECT city, count(*) FROM person GROUP BY city) FROM person",
-        // Of a row that is changed.
-        "UPDATE person SET age = 1 RETURNING (SELECT max(size) FROM city)",
         // A graph table inside a subquery.
         "SELECT name FROM person WHERE EXISTS (SELECT 1 FROM GRAPH_TABLE (MATCH (n) COLUMNS (n.x)))",
         "SELECT name FROM person WHERE age IN (SELECT * FROM person)",
@@ -732,13 +730,13 @@ fn an_edge_label_reads_as_a_table_of_its_edges() {
     same_plan_in_places(
         "SELECT * FROM lives_in WHERE since > 2020",
         "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) WHERE lives_in.since > 2020 \
-         RETURN ELEMENT_ID(__src_lives_in) AS src, ELEMENT_ID(__dst_lives_in) AS dst, \
+         RETURN __src_lives_in.name AS src, ELEMENT_ID(__dst_lives_in) AS dst, \
          lives_in.since AS since",
     );
     // The implicit columns join an edge table to its endpoints' tables.
     same_plan_in_places(
         "SELECT p.name, c.name AS city FROM lives_in l \
-         JOIN person p ON p.id = l.src JOIN city c ON c.id = l.dst",
+         JOIN person p ON p.name = l.src JOIN city c ON c.id = l.dst",
         "MATCH (p:person)-[l:lives_in]->(c:city) RETURN p.name AS name, c.name AS city",
     );
 }
@@ -747,35 +745,35 @@ fn an_edge_label_reads_as_a_table_of_its_edges() {
 fn joined_endpoints_bind_the_vertices_they_equal() {
     // The edge starts from the vertex bound before it.
     same_plan_in_places(
-        "SELECT l.since FROM person p JOIN lives_in l ON l.src = p.id WHERE p.name = 'ann'",
+        "SELECT l.since FROM person p JOIN lives_in l ON l.src = p.name WHERE p.name = 'ann'",
         "MATCH (p:person) WHERE p.name = 'ann' \
          MATCH (p:person)-[l:lives_in]->(__dst_l) RETURN l.since AS since",
     );
     // A vertex table after the edge keeps its own conditions, checked on the vertex the edge
     // bound.
     same_plan_in_places(
-        "SELECT l.since FROM lives_in l, person p WHERE p.id = l.src AND p.name = 'ann'",
+        "SELECT l.since FROM lives_in l, person p WHERE p.name = l.src AND p.name = 'ann'",
         "MATCH (p:person)-[l:lives_in]->(__dst_l) FILTER WHERE p.name = 'ann' \
          RETURN l.since AS since",
     );
     // A `LEFT JOIN`ed edge table expands from the vertex before it.
     same_plan_in_places(
-        "SELECT p.name, l.since FROM person p LEFT JOIN lives_in l ON l.src = p.id",
+        "SELECT p.name, l.since FROM person p LEFT JOIN lives_in l ON l.src = p.name",
         "MATCH (p:person) OPTIONAL MATCH (p:person)-[l:lives_in]->(__dst_l) \
          RETURN p.name AS name, l.since AS since",
     );
     // Where there is no edge, there is no endpoint of it.
     same_plan_in_places(
-        "SELECT l.src, l.dst FROM person p LEFT JOIN lives_in l ON l.src = p.id WHERE l.src IS NULL",
+        "SELECT l.src, l.dst FROM person p LEFT JOIN lives_in l ON l.src = p.name WHERE l.src IS NULL",
         "MATCH (p:person) OPTIONAL MATCH (p:person)-[l:lives_in]->(__dst_l) \
-         FILTER WHERE CASE WHEN l IS NOT NULL THEN ELEMENT_ID(p) END IS NULL \
-         RETURN CASE WHEN l IS NOT NULL THEN ELEMENT_ID(p) END AS src, ELEMENT_ID(__dst_l) AS dst",
+         FILTER WHERE CASE WHEN l IS NOT NULL THEN p.name END IS NULL \
+         RETURN CASE WHEN l IS NOT NULL THEN p.name END AS src, ELEMENT_ID(__dst_l) AS dst",
     );
     // A `LEFT JOIN`ed vertex table may be missing, so the edge does not bind it.
     same_plan_in_places(
-        "SELECT p.name FROM lives_in l LEFT JOIN person p ON p.id = l.src",
+        "SELECT p.name FROM lives_in l LEFT JOIN person p ON p.name = l.src",
         "MATCH (__src_l)-[l:lives_in]->(__dst_l) \
-         OPTIONAL MATCH (p:person) WHERE ELEMENT_ID(p) = ELEMENT_ID(__src_l) \
+         OPTIONAL MATCH (p:person) WHERE p.name = __src_l.name \
          RETURN p.name AS name",
     );
     // Endpoints equated with each other share a vertex, and move together when it joins a
@@ -786,7 +784,12 @@ fn joined_endpoints_bind_the_vertices_they_equal() {
         "MATCH (__src_a)-[a:lives_in]->(c:city) MATCH (__src_b)-[b:lives_in]->(c:city) \
          RETURN c.name AS name, ELEMENT_ID(c) AS dst",
     );
-    // Two vertex tables stay two tables compared by id.
+    // The database's ids join them too.
+    same_plan_in_places(
+        "SELECT l.since FROM person p JOIN lives_in l ON l._src = p._id",
+        "MATCH (p:person) MATCH (p:person)-[l:lives_in]->(__dst_l) RETURN l.since AS since",
+    );
+    // Two vertex tables stay two tables compared by id, and an id is no key.
     same_plan_in_places(
         "SELECT p.name FROM person p JOIN person q ON q.id = p.id",
         "MATCH (p:person) MATCH (q:person) WHERE ELEMENT_ID(q) = ELEMENT_ID(p) \
@@ -1079,18 +1082,18 @@ fn a_declared_id_is_a_column_and_the_element_id_is_read_beside_it() {
 }
 
 #[test]
-fn an_edges_ends_read_the_id_its_tables_declare_as_their_key() {
+fn an_edges_ends_read_the_keys_of_its_tables() {
     same_plan_with_ids(
         "SELECT src, _src, dst FROM follows",
         "MATCH (__src_follows)-[follows:follows]->(__dst_follows) \
          RETURN __src_follows.id AS src, ELEMENT_ID(__src_follows) AS _src, \
          __dst_follows.id AS dst",
     );
-    // A key by another name is not what `id` reads, nor is one of several labels.
+    // Whatever the key is called, but not where the end may be of several labels.
     same_plan_with_ids(
         "SELECT src, dst FROM lives_in",
         "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) \
-         RETURN __src_lives_in.id AS src, ELEMENT_ID(__dst_lives_in) AS dst",
+         RETURN __src_lives_in.id AS src, __dst_lives_in.name AS dst",
     );
     same_plan_with_ids(
         "SELECT src, dst FROM likes",
@@ -1397,6 +1400,8 @@ fn the_operators_of_documents_are_their_functions() {
         ("doc #>> $1", "jsonb_extract_path_text(doc, $1)"),
         ("doc @> $1", "jsonb_contains(doc, $1)"),
         ("$1 <@ doc", "jsonb_contained($1, doc)"),
+        ("doc @? '$.a'", "jsonb_path_exists_opr(doc, '$.a')"),
+        ("doc @@ '$.a == 1'", "jsonb_path_match_opr(doc, '$.a == 1')"),
         ("doc ? 'a'", "jsonb_exists(doc, 'a')"),
         ("doc ?& '{a}'", "jsonb_exists_all(doc, '{a}')"),
         ("doc #- '{a}'", "jsonb_delete_path(doc, '{a}')"),
@@ -1752,6 +1757,59 @@ fn a_date_with_an_interval_is_a_timestamp() {
             "at - (interval '1 day' + interval '1 h') < '2026-01-02'",
             "at - (interval '1 day' + interval '1 h') < '2026-01-02 00:00:00'::timestamptz",
         ),
+        ("at - at = '1 day'", "at - at = interval '1 day'::interval"),
+        ("day + (at - at) = at", "day::timestamp + (at - at) = at"),
+        (
+            "day - 2 * interval '1 h' = at",
+            "day::timestamp - 2 * interval '1 h' = at",
+        ),
+        (
+            "day + interval '1 h' / 2 = at",
+            "day::timestamp + interval '1 h' / 2 = at",
+        ),
+        (
+            "day + (- interval '1 h') = at",
+            "day::timestamp + (- interval '1 h') = at",
+        ),
+        (
+            "day + CASE WHEN cost > 1 THEN NULL ELSE interval '1 h' END = at",
+            "day::timestamp + CASE WHEN cost > 1 THEN NULL ELSE interval '1 h' END = at",
+        ),
+        (
+            "at + '1 day' > at - '2026-01-02'",
+            "at + interval '1 day'::interval > at - '2026-01-02 00:00:00'::timestamptz",
+        ),
+        (
+            "interval '1 day' + '2 days' > at - at",
+            "interval '1 day' + interval '2 days'::interval > at - at",
+        ),
+        (
+            "nullif(day, day) = '2026-01-02'",
+            "nullif(day, day) = '2026-01-02'::date",
+        ),
+        ("(day = day) = 't'", "(day = day) = 't'::bool"),
+        ("(NOT cost > 1) = 't'", "(NOT cost > 1) = 't'::bool"),
+        ("true = 't'", "true = 't'::bool"),
+        (
+            "date_trunc('month', at::timestamp) = '2026-01-02'",
+            "date_trunc('month', at::timestamp) = '2026-01-02 00:00:00'::timestamp",
+        ),
+        (
+            "date_trunc('month', day) = '2026-01-02'",
+            "date_trunc('month', day) = '2026-01-02 00:00:00'::timestamptz",
+        ),
+        (
+            "at::timestamptz AT TIME ZONE 'UTC' = '2026-01-02'",
+            "at::timestamptz AT TIME ZONE 'UTC' = '2026-01-02 00:00:00'::timestamp",
+        ),
+        (
+            "at::timestamp AT TIME ZONE 'UTC' = '2026-01-02'",
+            "at::timestamp AT TIME ZONE 'UTC' = '2026-01-02 00:00:00'::timestamptz",
+        ),
+        (
+            "(day IS NULL OR true) = 't'",
+            "(day IS NULL OR true) = 't'::bool",
+        ),
     ] {
         let plan = |condition: &str| {
             let sql = format!("SELECT name FROM event e WHERE {condition}");
@@ -1759,16 +1817,133 @@ fn a_date_with_an_interval_is_a_timestamp() {
         };
         assert_eq!(plan(condition), plan(cast));
     }
-    // Neither the time between two of them nor a number says a type of its own.
-    for condition in [
-        "at - at = '1'",
-        "interval '1 day' - day = '1'",
-        "cost + 1 = '1'",
+    // What PostgreSQL has no operator for says no type of its own.
+    let sql = "SELECT name FROM event e WHERE interval '1 day' - day = '1'";
+    let plan = format!("{:?}", leaph_sql::to_gql(sql, &Events).unwrap());
+    assert!(!plan.contains("Cast"), "{plan}");
+}
+
+#[test]
+fn a_quoted_literal_is_the_number_that_it_is_used_with() {
+    for (value, target) in [
+        ("1 = '7'", "Int32"),
+        ("'7' < 3000000000", "Int64"),
+        ("1 + '7'", "Int32"),
+        ("1 + '2' = '7'", "Int32"),
+        ("1 % 3 IN ('7')", "Int32"),
+        ("abs(1) = '7'", "Int32"),
+        ("mod(1, 3) = '7'", "Int32"),
+        ("length(name) = '7'", "Int32"),
+        ("coalesce(1, '7')", "Int32"),
+        ("count(*) > '7'", "Int64"),
+        ("sum(1) > '7'", "Int64"),
+        ("1.5 = '7'", "Decimal"),
+        ("1.5 * 2 = '7'", "Decimal"),
+        ("round(1.55, 1) = '7'", "Decimal"),
+        ("floor(1.5) = '7'", "Decimal"),
+        ("avg(1) = '7'", "Decimal"),
+        ("sum(1.5) = '7'", "Decimal"),
+        ("1.5 * 1::float8 = '7'", "Float64"),
+        ("sum(1::float8) = '7'", "Float64"),
+        ("avg(1::float8) = '7'", "Float64"),
+        ("sum(at - at) = '7'", "Duration"),
+        ("avg(at - at) = '7'", "Duration"),
+        ("bool_or(cost > 1) = 't'", "Bool"),
+    ] {
+        let sql = format!("SELECT {value} FROM event");
+        let plan = format!("{:?}", leaph_sql::to_gql(&sql, &Events).unwrap());
+        let is_so = plan.contains(&format!("target: {target}"));
+        assert!(is_so, "{value} is {target}: {plan}");
+    }
+}
+
+/// `((SELECT 1) + 2)` begins as a query in two parentheses does.
+#[test]
+fn a_subquery_may_begin_what_is_in_parentheses() {
+    for value in [
+        "((SELECT 1) + 2)",
+        "(((SELECT 1) + 2) * 3)",
+        "(((SELECT 1)) + 2)",
+        "((SELECT 1) UNION (SELECT 1))",
+        "(((SELECT 1) UNION (SELECT 1)) + 2)",
+        "((SELECT 1))",
+        "((SELECT 1) ORDER BY 1 LIMIT 1)",
+    ] {
+        let _gql = leaph_sql::to_gql(&format!("SELECT {value} AS n"), &Events).unwrap();
+    }
+}
+
+#[test]
+fn a_truth_value_counts_as_one_or_none() {
+    for (counted, truth) in [
+        ("(cost > 1)::int", "cost > 1"),
+        (
+            "(cost > 1 AND NOT day IS NULL)::int",
+            "cost > 1 AND NOT day IS NULL",
+        ),
+        ("(name ~ 'a')::int", "name ~ 'a'"),
+        ("(cost IN (1, 2) IS TRUE)::int", "cost IN (1, 2) IS TRUE"),
+        ("nullif(true, false)::int", "nullif(true, false)"),
+    ] {
+        let plan = |value: &str| {
+            let sql = format!("SELECT {value} AS n FROM event");
+            format!("{:?}", leaph_sql::to_gql(&sql, &Events).unwrap())
+        };
+        let case = format!("(CASE {truth} WHEN true THEN 1 WHEN false THEN 0 END)::int");
+        assert_eq!(plan(counted), plan(&case));
+    }
+}
+
+#[test]
+fn a_subquery_is_of_the_type_of_its_column() {
+    let max = "(SELECT max(q.day) FROM event q)";
+    let min = "(SELECT min(r.day) FROM event r)";
+    let nested = "(SELECT (SELECT q.day) FROM event q LIMIT 1)";
+    let day = "kind: Literal(Text(\"2026-01-02\")) }, target: Date }";
+    for (condition, known) in [
+        (format!("day > {max} + 1"), "make_interval"),
+        (format!("{max} - {min} > 3"), "date_mi"),
+        (format!("{max} > '2026-01-02'"), day),
+        (format!("'2026-01-02' < {max}"), day),
+        (format!("{nested} = '2026-01-02'"), day),
+        (
+            "ARRAY(SELECT q.day FROM event q) = '{2026-01-02}'".to_owned(),
+            "target: List",
+        ),
     ] {
         let sql = format!("SELECT name FROM event e WHERE {condition}");
         let plan = format!("{:?}", leaph_sql::to_gql(&sql, &Events).unwrap());
-        assert!(!plan.contains("Cast"), "{condition}");
+        assert!(plan.contains(known), "{condition}: {plan}");
     }
+}
+
+#[test]
+fn a_subquery_of_each_row_is_looked_at_as_one() {
+    let sql = "SELECT count(*) + (SELECT 1), sum((SELECT max(q.cost) FROM event q WHERE q.day = e.day)) \
+               FROM event e";
+    let _gql = leaph_sql::to_gql(sql, &Events).unwrap();
+}
+
+/// Were a type looked for twice in each of what a value is made of, this would take for ever.
+#[test]
+fn a_type_is_looked_for_once() {
+    let nested = |(before, after): (&str, &str), depth| {
+        format!("{}cost{}", before.repeat(depth), after.repeat(depth))
+    };
+    for around in [
+        ("1 + -(", ")"),
+        ("1 + coalesce(1, ", ")"),
+        ("1 + CASE WHEN true THEN ", " END"),
+        ("1 + abs(", ")"),
+    ] {
+        let sql = format!("SELECT {} AS n FROM event", nested(around, 14));
+        let _gql = leaph_sql::to_gql(&sql, &Events).unwrap();
+    }
+    let sql = format!(
+        "SELECT {} AS n",
+        nested(("1 + (SELECT ", ")"), 10).replace("cost", "2")
+    );
+    let _gql = leaph_sql::to_gql(&sql, &Events).unwrap();
 }
 
 #[test]
@@ -1938,6 +2113,25 @@ fn a_row_that_may_be_there_is_gone_by_a_unique_column() {
 
 #[cfg(feature = "cypher")]
 #[test]
+fn what_is_asked_of_a_row_that_is_there_is_asked_before_it_is_changed() {
+    same_plan(
+        "INSERT INTO person AS p (city, age) VALUES ('Oslo', 31) ON CONFLICT (city, age) \
+         DO UPDATE SET email = (SELECT max(q.name) FROM person q WHERE q.age = p.age) \
+         WHERE p.name > excluded.city",
+        "OPTIONAL MATCH (__there:person) WHERE __there.age = 31 AND __there.city = 'Oslo' \
+         OPTIONAL CALL { MATCH (__t1_q:person) WHERE __t1_q.age = __there.age \
+                RETURN max(__t1_q.name) AS __q1 } \
+         INSERT (p:person {city: 'Oslo', age: 31}) ON CONFLICT (age, city) \
+         DO UPDATE SET p.email = __q1 WHERE __there.name > 'Oslo'",
+    );
+    let left = "INSERT INTO person (city) VALUES ('Oslo') ON CONFLICT (city, age) \
+                DO UPDATE SET email = (SELECT 'a')";
+    let err = leaph_sql::plan(left, &People, None).unwrap_err();
+    assert!(matches!(err, SqlError::Unsupported { .. }), "{err}");
+}
+
+#[cfg(feature = "cypher")]
+#[test]
 fn a_new_edge_never_conflicts() {
     let plan = |rest: &str| {
         let edge = "INSERT INTO lives_in (src, dst) VALUES ('Ann', 'Oslo')";
@@ -2001,5 +2195,33 @@ fn conflicts_that_no_column_tells_of_are_refused() {
     ] {
         let err = refused(&format!("{insert} {rest}")).to_string();
         assert!(err.contains(why), "{rest}: {err}");
+    }
+}
+
+#[test]
+fn a_type_may_be_called_as_postgresql_keeps_it() {
+    let read = |target: &str| {
+        let sql = format!("SELECT CAST($1 AS {target}) AS a, $2::{target} AS b FROM person");
+        leaph_sql::to_gql(&sql, &People)
+            .map(|gql| format!("{gql:?}"))
+            .map_err(|why| why.to_string())
+    };
+    for (kept, plain) in [
+        ("\"int4\"", "int"),
+        ("pg_catalog.int4", "int"),
+        ("\"pg_catalog\".\"int4\"", "int"),
+        ("\"pg_catalog\".\"int4\"[]", "int[]"),
+        ("\"pg_catalog\".\"_int8\"", "bigint[]"),
+        ("_text", "text[]"),
+        ("\"varchar\"(3)", "varchar(3)"),
+        ("pg_catalog.\"numeric\"(9, 2)", "numeric(9, 2)"),
+        ("\"timestamptz\"", "timestamp with time zone"),
+        ("\"char\"", "text"),
+    ] {
+        assert_eq!(read(kept).unwrap(), read(plain).unwrap(), "{kept}");
+    }
+    // PostgreSQL has no types of these names.
+    for unknown in ["\"integer\"", "\"INT4\"", "_integer", "_", "public.int4"] {
+        assert!(read(unknown).is_err(), "{unknown}");
     }
 }

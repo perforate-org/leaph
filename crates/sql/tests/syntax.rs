@@ -144,11 +144,7 @@ fn a_query_may_be_other_than_a_select() {
 fn unsupported_forms_are_refused_where_they_begin() {
     let cases = [
         ("SELECT x[1:2][1] FROM t", Construct::Expression, 14),
-        (
-            "SELECT x FROM t FETCH FIRST 1 ROWS WITH TIES",
-            Construct::Clause,
-            36,
-        ),
+        ("SELECT FROM t", Construct::Clause, 1),
     ];
     for (sql, construct, column) in cases {
         let err = refused(sql);
@@ -192,6 +188,19 @@ fn escaped_strings_and_numbers() {
         lowered("SELECT E'a\\'b' AS s, 1.5e1 AS f, 9223372036854775807 AS i"),
         lowered("SELECT 'a''b' AS s, 15.0 AS f, 9223372036854775807 AS i"),
     );
+    assert_eq!(
+        lowered("SELECT U&'caf\\00e9 ''\\+01F600' AS s, u&'\\\\' AS t"),
+        lowered("SELECT 'café ''😀' AS s, '\\' AS t"),
+    );
+    // Of a column `u` it is the operator.
+    assert_eq!(
+        lowered("SELECT u&1 AS n FROM (SELECT 1 AS u) x"),
+        lowered("SELECT u & 1 AS n FROM (SELECT 1 AS u) x"),
+    );
+    assert!(matches!(
+        refused("SELECT U&'\\00g0'"),
+        SqlError::Syntax { .. }
+    ));
     assert!(matches!(
         refused("SELECT 99999999999999999999"),
         SqlError::Number(_)

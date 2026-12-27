@@ -1,6 +1,23 @@
 //! Statements about a session, and texts of several statements.
 
-use leaph_sql::{Access, Construct, Parsed, Session, SetTo, SqlError, split};
+use leaph_gql::ast::ValueType;
+use leaph_gql::type_check::{PropertySchema, Type};
+use leaph_sql::{
+    Access, Construct, Effect, Hold, LockAct, Parsed, Session, SetTo, SqlError, Term, Turn, split,
+};
+
+/// Declares nothing.
+struct Nothing;
+
+impl PropertySchema for Nothing {
+    fn node_property_types(&self, _: &[String]) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+
+    fn edge_property_types(&self, _: &str) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+}
 
 fn read(sql: &str) -> Session {
     let read = Session::of(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
@@ -225,5 +242,201 @@ fn a_query_may_set_what_the_connection_is_set_to() {
             }
         );
         assert!(is_function, "{sql}: {error}");
+    }
+}
+
+/// What `sql` does with locks, each with the query that names it.
+fn locks(sql: &str) -> Vec<(LockAct, String)> {
+    let parsed = Parsed::of(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+    let locks = parsed.locks().iter().zip(1..);
+    let locks = locks.map(|(lock, number)| {
+        assert_eq!(lock.parameter, format!("session.lock.{number}"));
+        (lock.act, lock.keys.clone())
+    });
+    locks.collect()
+}
+
+#[test]
+fn a_query_may_take_a_lock() {
+    let take = |hold, term, turn| LockAct::Take { hold, term, turn };
+    let (exclusive, shared) = (Hold::Exclusive, Hold::Shared);
+    let (connection, transaction) = (Term::Connection, Term::Transaction);
+    for (name, act) in [
+        ("pg_advisory_lock", take(exclusive, connection, Turn::Waits)),
+        (
+            "pg_advisory_lock_shared",
+            take(shared, connection, Turn::Waits),
+        ),
+        (
+            "pg_try_advisory_lock",
+            take(exclusive, connection, Turn::Tries),
+        ),
+        (
+            "pg_try_advisory_lock_shared",
+            take(shared, connection, Turn::Tries),
+        ),
+        (
+            "pg_advisory_xact_lock",
+            take(exclusive, transaction, Turn::Waits),
+        ),
+        (
+            "pg_advisory_xact_lock_shared",
+            take(shared, transaction, Turn::Waits),
+        ),
+        (
+            "pg_try_advisory_xact_lock",
+            take(exclusive, transaction, Turn::Tries),
+        ),
+        (
+            "pg_try_advisory_xact_lock_shared",
+            take(shared, transaction, Turn::Tries),
+        ),
+        ("pg_advisory_unlock", LockAct::Release(exclusive)),
+        ("pg_advisory_unlock_shared", LockAct::Release(shared)),
+    ] {
+        assert_eq!(
+            locks(&format!("SELECT pg_catalog.{name}(72707369)")),
+            [(act, "SELECT CAST((72707369) AS BIGINT)".to_owned())],
+            "{name}"
+        );
+        assert_eq!(
+            locks(&format!(
+                "SELECT 1 AS one, {name}( hashtext('a, b'), $1 ) AS done"
+            )),
+            [(
+                act,
+                "SELECT CAST((hashtext('a, b')) AS INTEGER), CAST(($1 ) AS INTEGER)".to_owned()
+            )],
+            "{name}"
+        );
+    }
+    assert_eq!(
+        locks("SELECT pg_advisory_unlock_all()"),
+        [(LockAct::ReleaseAll, String::new())]
+    );
+    assert_eq!(
+        locks("SELECT pg_advisory_unlock(1), pg_advisory_unlock(2)").len(),
+        2
+    );
+}
+
+#[test]
+fn what_a_lock_comes_to_has_a_type() {
+    let sql = "SELECT pg_try_advisory_lock($1, $2), pg_advisory_lock($3)";
+    let shape = Parsed::of(sql).unwrap().shape(&Nothing).unwrap();
+    let parameters: Vec<_> = shape.parameters.iter().collect();
+    assert!(
+        matches!(
+            parameters.as_slice(),
+            [
+                (_, Type::Scalar(ValueType::Int32 { .. })),
+                (_, Type::Scalar(ValueType::Int32 { .. })),
+                (_, Type::Scalar(ValueType::Int64 { .. })),
+            ]
+        ),
+        "{parameters:?}"
+    );
+    let columns: Vec<_> = shape.columns.iter().collect();
+    let [done, taken] = columns.as_slice() else {
+        panic!("{columns:?}");
+    };
+    assert_eq!(
+        (done.name.as_str(), taken.name.as_str()),
+        ("pg_try_advisory_lock", "pg_advisory_lock")
+    );
+    assert!(
+        matches!(done.value_type, Type::Scalar(ValueType::Bool { .. })),
+        "{done:?}"
+    );
+    assert!(
+        matches!(taken.value_type, Type::Scalar(ValueType::String { .. })),
+        "{taken:?}"
+    );
+}
+
+#[test]
+fn a_lock_is_taken_once_or_not_at_all() {
+    for sql in [
+        "SELECT pg_advisory_lock(id) FROM person",
+        "SELECT pg_advisory_lock(1) WHERE false",
+        "SELECT pg_advisory_lock(1) LIMIT 0",
+        "SELECT 1 WHERE pg_try_advisory_lock(1)",
+        "SELECT CASE WHEN true THEN pg_try_advisory_lock(1) END",
+        "SELECT (SELECT pg_try_advisory_lock(1))",
+        "SELECT pg_advisory_lock(pg_advisory_unlock(1)::int)",
+        "DELETE FROM person WHERE pg_try_advisory_lock(1)",
+    ] {
+        let error = Parsed::of(sql).map(|_| ()).unwrap_err();
+        let is_function = matches!(
+            error,
+            SqlError::Unsupported {
+                construct: Construct::Function,
+                ..
+            }
+        );
+        assert!(is_function, "{sql}: {error}");
+    }
+    for sql in [
+        "SELECT pg_advisory_lock()",
+        "SELECT pg_advisory_lock(1, 2, 3)",
+        "SELECT pg_advisory_unlock_all(1)",
+    ] {
+        let error = Parsed::of(sql).map(|_| ()).unwrap_err();
+        assert!(matches!(error, SqlError::Syntax { .. }), "{sql}: {error}");
+    }
+}
+
+#[test]
+fn what_is_kept_open_is_closed() {
+    for (sql, expected) in [
+        ("CLOSE ALL", Session::Close(None)),
+        ("close c;", Session::Close(Some("c".to_owned()))),
+        ("UNLISTEN *", Session::Unlisten(None)),
+        ("UNLISTEN jobs", Session::Unlisten(Some("jobs".to_owned()))),
+    ] {
+        assert_eq!(read(sql), expected, "{sql}");
+    }
+}
+
+#[test]
+fn a_query_may_ask_for_the_numbers_that_sequences_gave_before() {
+    let parsed = Parsed::of(
+        "SELECT currval('s'), lastval() + 1, currval('public.t_id_seq'::regclass),
+                currval(pg_get_serial_sequence('t', 'id'))",
+    );
+    let parsed = parsed.unwrap();
+    let recalls = parsed.recalls().iter().zip(1..);
+    let recalls = recalls.map(|(recall, number)| {
+        assert_eq!(recall.parameter, format!("session.number.{number}"));
+        recall.names.iter().map(String::as_str).collect::<Vec<_>>()
+    });
+    let wanted: [&[&str]; 4] = [&["s"], &[], &["public.t_id_seq"], &["t", "id"]];
+    assert_eq!(recalls.collect::<Vec<_>>(), wanted);
+    assert_eq!(parsed.effect(), Effect::Reads);
+    let shape = parsed.shape(&Nothing).unwrap();
+    assert!(shape.parameters.is_empty(), "{:?}", shape.parameters);
+    for column in &shape.columns {
+        let is_long = matches!(column.value_type, Type::Scalar(ValueType::Int64 { .. }));
+        assert!(is_long, "{column:?}");
+    }
+    assert_eq!(shape.columns[0].name, "currval");
+}
+
+#[test]
+fn a_query_that_takes_a_number_writes() {
+    for (sql, effect) in [
+        ("SELECT nextval('s')", Effect::Writes),
+        ("SELECT setval('s', 5)", Effect::Writes),
+        (
+            "WITH n AS (SELECT nextval('s') AS a) SELECT a FROM n",
+            Effect::Writes,
+        ),
+        ("SELECT random()", Effect::Reads),
+        (
+            "CREATE TABLE t (a int DEFAULT nextval('s'))",
+            Effect::Defines,
+        ),
+    ] {
+        assert_eq!(Parsed::of(sql).unwrap().effect(), effect, "{sql}");
     }
 }

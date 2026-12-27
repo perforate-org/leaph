@@ -7,10 +7,12 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
-use leaph_gql::ast::{AggregateFunc, Expr, ExprKind, Keyword, SortDirection, Statement, ValueType};
+use leaph_gql::ast::{
+    AggregateFunc, Expr, ExprKind, Keyword, SortDirection, Statement, ValueType, WindowFunction,
+};
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::plan::PlanOp;
-use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema};
+use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema, explain_plan};
 use leaph_sql::catalog::SystemSchema;
 use leaph_sql::{Construct, Lowered, Source, SqlError};
 
@@ -101,9 +103,24 @@ fn same(sql: &str, gql: &str) {
     same_of(Source::Own, sql, gql);
 }
 
+/// Both do the same.
+fn alike(one: &str, other: &str) {
+    let plan = |sql: &str| {
+        let plan = build_statement_plan_with_schema(&lowered(sql).0, None, &People);
+        said(&plan.unwrap())
+    };
+    assert_eq!(plan(one), plan(other), "{one}");
+}
+
 /// The same over those of the system.
 fn same_system(sql: &str, gql: &str) {
     same_of(Source::System, sql, gql);
+}
+
+/// The steps of the plan of `sql`.
+fn does(sql: &str) -> String {
+    let plan = leaph_sql::plan(sql, &People, None);
+    explain_plan(&plan.unwrap_or_else(|why| panic!("{sql}: {why}")))
 }
 
 /// Why `sql` is refused.
@@ -169,6 +186,20 @@ fn functions_give_rows() {
         "SELECT t.a, t.b, t.n FROM unnest(ARRAY['x', 'y'], ARRAY[1]) WITH ORDINALITY AS t (a, b, n)",
         "FOR __d0 IN array_zipped(['x', 'y'], [1]) WITH ORDINALITY __o0 \
          RETURN array_subscript(__d0, 1) AS a, array_subscript(__d0, 2) AS b, __o0 AS n",
+    );
+    same(
+        "SELECT a, b, n FROM ROWS FROM (unnest(ARRAY['x', 'y']), unnest(ARRAY[1])) \
+         WITH ORDINALITY AS t (a, b, n)",
+        "FOR __d0 IN array_zipped(['x', 'y'], [1]) WITH ORDINALITY __o0 \
+         RETURN array_subscript(__d0, 1) AS a, array_subscript(__d0, 2) AS b, __o0 AS n",
+    );
+    same(
+        "SELECT n FROM string_to_table('a,b', ',') AS n",
+        "FOR __d0 IN text_to_array('a,b', ',') RETURN __d0 AS n",
+    );
+    same(
+        "SELECT n FROM regexp_split_to_table('a,b', ',') AS n",
+        "FOR __d0 IN regexp_split_to_array('a,b', ',') RETURN __d0 AS n",
     );
     same(
         "SELECT n FROM generate_series(1, 3) AS n WHERE n > 1",
@@ -308,6 +339,374 @@ fn a_row_is_a_document() {
     assert!(matches!(error, SqlError::UnknownColumn { .. }), "{error:?}");
     let error = refused("SELECT to_jsonb(q.*) FROM person p");
     assert!(matches!(error, SqlError::NoTable { .. }), "{error:?}");
+    // One that is stated has no names for its values.
+    same(
+        "SELECT to_jsonb(row(1, (name, 2))) AS row FROM person p",
+        "MATCH (p:person) RETURN to_jsonb(jsonb_build_object('f1', 1, 'f2', \
+         jsonb_build_object('f1', p.name, 'f2', 2))) AS row",
+    );
+    // What only the text of is left makes none.
+    unsupported(
+        "SELECT to_jsonb(x.p) FROM (SELECT p FROM person p) x",
+        Construct::Expression,
+    );
+}
+
+#[test]
+fn a_row_is_shown_as_a_text() {
+    let whole = "text_record(p.name, p.age, p.tags)";
+    for (row, text) in [
+        ("p", whole),
+        ("(p)", whole),
+        ("p::text", &format!("CAST({whole} AS STRING)")),
+        ("concat(p, '!')", &format!("text_concat({whole}, '!')")),
+        ("row(age, 'a')", "text_record(p.age, 'a')"),
+        ("(age, (1, 2))", "text_record(p.age, text_record(1, 2))"),
+        ("row()", "text_record()"),
+        // How many digits it has goes by its type.
+        (
+            "row(age::numeric(6, 2))",
+            "text_record(text_written(CAST(p.age AS NUMERIC(6, 2)), 2))",
+        ),
+    ] {
+        same(
+            &format!("SELECT {row} AS row FROM person p"),
+            &format!("MATCH (p:person) RETURN {text} AS row"),
+        );
+    }
+    same(
+        "SELECT p AS row FROM person q LEFT JOIN person p ON p.age = q.age",
+        &format!(
+            "MATCH (q:person) OPTIONAL MATCH (p:person) WHERE p.age = q.age \
+             RETURN CASE WHEN p IS NOT NULL THEN {whole} END AS row"
+        ),
+    );
+    let names = |sql| match leaph_sql::lower(sql, &People) {
+        Ok(Lowered::Gql { columns, .. }) => columns,
+        other => panic!("{sql}: {other:?}"),
+    };
+    assert_eq!(
+        names("SELECT p, (p).name, (p).*, row(1) FROM person p"),
+        ["p", "name", "name", "age", "tags", "row"]
+    );
+    for refused in [
+        "p < p",
+        "x.t < 'a'",
+        "p + 1",
+        "p % 2",
+        "p = (1, 2)",
+        "max(p)",
+        "greatest(p, p)",
+        "p BETWEEN p AND p",
+        "row(p.*, 1)",
+        "(p, 1) < (p, 2)",
+    ] {
+        unsupported(
+            &format!("SELECT {refused} FROM person p, (SELECT q AS t FROM person q) x"),
+            Construct::Expression,
+        );
+    }
+}
+
+#[test]
+fn a_document_of_rows_has_their_columns() {
+    let whole = "jsonb_build_object('name', p.name, 'age', p.age, 'tags', p.tags)";
+    let array = |each: &str| format!("array_agg_finalfn(collect_list([{each}]))");
+    for (rows, documents) in [
+        ("(p)", whole.to_owned()),
+        ("row_to_json(p, true)", format!("to_jsonb({whole})")),
+        ("array_agg(p)", array(whole)),
+        (
+            "array_agg(DISTINCT p)",
+            format!("array_agg_finalfn(collect_list(DISTINCT [{whole}]))"),
+        ),
+        ("ARRAY[p, NULL]", format!("[{whole}, NULL]")),
+        ("coalesce(p, NULL)", format!("coalesce({whole}, NULL)")),
+        (
+            "CASE WHEN p.age > 1 THEN p END",
+            format!("CASE WHEN p.age > 1 THEN {whole} END"),
+        ),
+        (
+            "CASE p.age WHEN 1 THEN (p.age, 2) ELSE p END",
+            format!(
+                "CASE p.age WHEN 1 THEN jsonb_build_object('f1', p.age, 'f2', 2) ELSE {whole} END"
+            ),
+        ),
+    ] {
+        same(
+            &format!("SELECT to_jsonb({rows}) AS it FROM person p"),
+            &format!("MATCH (p:person) RETURN to_jsonb({documents}) AS it"),
+        );
+    }
+    same(
+        "SELECT to_jsonb((SELECT x FROM (SELECT p.age, p.name AS who) x)) AS it FROM person p",
+        "MATCH (p:person) CALL { CALL { \
+         CALL { RETURN p.age AS __d1_0, p.name AS __d1_1 } \
+         RETURN jsonb_build_object('age', __d1_0, 'who', __d1_1) AS __q0_0 } LIMIT 2 \
+         RETURN array_agg_finalfn(collect_list([__q0_0])) AS __q0 } \
+         RETURN to_jsonb(array_only(__q0)) AS it",
+    );
+    let each = whole.replace("p.", "__t0_f.");
+    same(
+        "SELECT to_jsonb(ARRAY(SELECT f FROM person f ORDER BY f.age)) AS it",
+        &format!(
+            "CALL {{ CALL {{ MATCH (__t0_f:person) RETURN {each} AS __q0_0 ORDER BY __t0_f.age }} \
+             RETURN array_agg_finalfn(collect_list([__q0_0])) AS __q0 }} \
+             RETURN to_jsonb(coalesce(__q0, [])) AS it"
+        ),
+    );
+    for refused in [
+        // The columns of these are not told apart.
+        "x.t",
+        "x.ts",
+        "coalesce(x.t, x.t)",
+        "ARRAY[x.t]",
+        "(array_agg(p))[1]",
+        "max(x.t)",
+        "(SELECT q FROM person q UNION SELECT q FROM person q)",
+        "v.column1",
+        "u",
+    ] {
+        unsupported(
+            &format!(
+                "SELECT to_jsonb({refused}) FROM person p, \
+                 (SELECT q AS t, ARRAY[q] AS ts FROM person q) x, \
+                 (VALUES (1), (row(1, 2))) v, unnest(ARRAY[row(1, 2)]) u"
+            ),
+            Construct::Expression,
+        );
+    }
+}
+
+#[test]
+fn a_cast_to_an_integer_gives_the_nearest() {
+    for (cast, value) in [
+        ("1.5::int", "CAST(numeric_nearest(1.5M) AS INT32)"),
+        (
+            "(age * 2.5)::int2",
+            "CAST(numeric_nearest(p.age * 2.5M) AS INT16)",
+        ),
+        (
+            "ARRAY[1.5]::int[]",
+            "CAST(numeric_nearest([1.5M]) AS LIST<INT32>)",
+        ),
+        ("age::int", "CAST(p.age AS INT32)"),
+        ("name::int", "CAST(p.name AS INT32)"),
+        ("'5'::int", "CAST('5' AS INT32)"),
+        ("NULL::int", "CAST(NULL AS INT32)"),
+        (
+            "name::json::int",
+            "CAST(numeric_nearest(CAST(p.name AS JSON)) AS INT32)",
+        ),
+        ("(age * 2.5)::float8", "CAST(p.age * 2.5M AS FLOAT64)"),
+    ] {
+        same(
+            &format!("SELECT {cast} AS it FROM person p"),
+            &format!("MATCH (p:person) RETURN {value} AS it"),
+        );
+    }
+}
+
+#[test]
+fn a_path_is_asked_of_a_document() {
+    let value = "json_value(p.name, '$.a', '{}', 'STRING', [NULL], [NULL])";
+    for (asked, called) in [
+        (
+            "json_value(name, '$.a')",
+            format!("CAST({value} AS STRING)"),
+        ),
+        (
+            "json_value(name FORMAT JSON, '$.a' RETURNING int4 DEFAULT 1 ON EMPTY ERROR ON ERROR)",
+            "CAST(json_value(p.name, '$.a', '{}', 'INT32', [CAST(1 AS INT32)], []) AS INT32)"
+                .to_owned(),
+        ),
+        (
+            "json_value(name, '$.a' PASSING age AS k, 'x' AS \"L\" RETURNING text NULL ON ERROR)",
+            "CAST(json_value(p.name, '$.a', jsonb_build_object('k', p.age, 'L', 'x'), 'STRING', \
+             [NULL], [NULL]) AS STRING)"
+                .to_owned(),
+        ),
+        (
+            "json_query(name, '$.a')",
+            "CAST(json_query(p.name, '$.a', '{}', 'JSON', [NULL], [NULL], 'never', 'keep') \
+             AS JSON)"
+                .to_owned(),
+        ),
+        (
+            "json_query(name, '$.a' RETURNING int[] WITH CONDITIONAL ARRAY WRAPPER KEEP QUOTES \
+             ON SCALAR STRING EMPTY OBJECT ON EMPTY EMPTY ON ERROR)",
+            "CAST(json_query(p.name, '$.a', '{}', 'LIST<INT32>', [CAST('{}' AS LIST<INT32>)], \
+             [CAST('[]' AS LIST<INT32>)], 'several', 'keep') AS LIST<INT32>)"
+                .to_owned(),
+        ),
+        (
+            "json_query(name, '$.a' WITH WRAPPER)",
+            "CAST(json_query(p.name, '$.a', '{}', 'JSON', [NULL], [NULL], 'always', 'keep') \
+             AS JSON)"
+                .to_owned(),
+        ),
+        (
+            "json_query(name, '$.a' WITHOUT WRAPPER OMIT QUOTES)",
+            "CAST(json_query(p.name, '$.a', '{}', 'JSON', [NULL], [NULL], 'never', 'omit') \
+             AS JSON)"
+                .to_owned(),
+        ),
+        (
+            "json_exists(name, '$.a')",
+            "json_exists(p.name, '$.a', '{}', [CAST(FALSE AS BOOL)])".to_owned(),
+        ),
+        (
+            "json_exists(name, '$.a' UNKNOWN ON ERROR)",
+            "json_exists(p.name, '$.a', '{}', [NULL])".to_owned(),
+        ),
+        (
+            "json_exists(name, '$.a' ERROR ON ERROR) OR json_exists(name, '$' TRUE ON ERROR)",
+            "json_exists(p.name, '$.a', '{}', []) OR \
+             json_exists(p.name, '$', '{}', [CAST(TRUE AS BOOL)])"
+                .to_owned(),
+        ),
+        ("json_scalar(age)", "to_jsonb(p.age)".to_owned()),
+        ("json(name)", "CAST(p.name AS JSON)".to_owned()),
+    ] {
+        same(
+            &format!("SELECT {asked} AS it FROM person p"),
+            &format!("MATCH (p:person) RETURN {called} AS it"),
+        );
+    }
+    for wrong in [
+        "json_exists(name, '$' NULL ON ERROR)",
+        "json_exists(name, '$' TRUE ON EMPTY)",
+        "json_query(name, '$' WITH WRAPPER OMIT QUOTES)",
+        "json_value(name, '$' EMPTY ON EMPTY)",
+        "json_value(name, '$' NULL ON ERROR NULL ON EMPTY)",
+        "json_value(name, '$' WITH WRAPPER)",
+        "json_value(name)",
+    ] {
+        let error = refused(&format!("SELECT {wrong} FROM person"));
+        assert!(matches!(error, SqlError::Syntax { .. }), "{wrong}: {error}");
+    }
+}
+
+#[test]
+fn a_path_gives_rows_of_a_document() {
+    let elements = |path: &str, of: &str, variables: &str, on_error: &str| {
+        format!(
+            "jsonb_array_elements(json_query({of}, '{path}' {variables} WITH WRAPPER \
+             EMPTY ON EMPTY {on_error} ON ERROR)) WITH ORDINALITY"
+        )
+    };
+    let rows = elements("$[*]", "p.name", "", "EMPTY");
+    let columns = "a int, b jsonb PATH '$.c' WITH WRAPPER, c text FORMAT JSON, n FOR ORDINALITY, \
+                   e int EXISTS, f text PATH '$.a' DEFAULT 'x' ON EMPTY";
+    let table = format!("json_table(p.name, '$[*]' COLUMNS ({columns}))");
+    let plain = format!(
+        "LATERAL (SELECT json_value(e.value, '$.\"a\"' RETURNING int) AS a, \
+         json_query(e.value, '$.c' WITH WRAPPER) AS b, \
+         json_query(e.value, '$.\"c\"' RETURNING text) AS c, \
+         e.ordinality::int AS n, json_exists(e.value, '$.\"e\"')::int AS e, \
+         json_value(e.value, '$.a' DEFAULT 'x' ON EMPTY) AS f FROM {rows} AS e)"
+    );
+    alike(
+        &format!("SELECT x.* FROM person p, {table} x"),
+        &format!("SELECT x.* FROM person p, {plain} x"),
+    );
+    // One table within the elements is joined to them, and more are first put together.
+    let within = elements("$.b[*]", "e.value", "", "EMPTY");
+    let other = elements("$.d", "e.value", "", "EMPTY");
+    let of_all = elements("$[*]", "p.name", "", "ERROR");
+    alike(
+        "SELECT x.d, x.c, x.a FROM person p, json_table(p.name, '$[*]' AS root COLUMNS ( \
+         NESTED PATH '$.b[*]' AS b COLUMNS (c text), a text, NESTED '$.d' COLUMNS (d int)) \
+         ERROR ON ERROR) x",
+        &format!(
+            "SELECT x.d, x.c, x.a FROM person p, LATERAL (SELECT json_value(e.value, '$.\"a\"') \
+             AS a, w.c, w.d FROM {of_all} AS e LEFT JOIN LATERAL ( \
+             SELECT json_value(i.value, '$.\"c\"') AS c, NULL::int AS d FROM {within} AS i \
+             UNION ALL SELECT NULL::text, json_value(i.value, '$.\"d\"' RETURNING int) \
+             FROM {other} AS i) w ON true) x"
+        ),
+    );
+    // What is passed is made once for every path.
+    let sql = "SELECT x.a FROM person p, json_table(p.name, '$[*]' PASSING p.age AS k \
+               COLUMNS (a int, b int)) x";
+    let plan = build_statement_plan_with_schema(&lowered(sql).0, None, &People);
+    let plan = said(&plan.unwrap());
+    assert_eq!(plan.matches("jsonb_build_object").count(), 1);
+    assert_eq!(plan.matches("\"json_value\"").count(), 2);
+    for (sql, construct) in [
+        (
+            "SELECT * FROM json_table('1', '$' COLUMNS (a int, a text))",
+            Construct::TableFactor,
+        ),
+        (
+            "SELECT * FROM json_table('1', '$' COLUMNS (a regclass))",
+            Construct::Expression,
+        ),
+    ] {
+        unsupported(sql, construct);
+    }
+    let many: Vec<_> = (0..1665).map(|number| format!("c{number} int")).collect();
+    let many = many.join(", ");
+    let error = refused(&format!(
+        "SELECT 1 FROM json_table('1', '$' COLUMNS ({many}))"
+    ));
+    assert!(matches!(error, SqlError::TooDeep { .. }), "{error}");
+}
+
+#[test]
+fn a_row_is_asked_of_by_its_values() {
+    for (row, values) in [
+        ("(p).age", "p.age"),
+        ("((p)).age + 1", "p.age + 1"),
+        (
+            "p IS NULL",
+            ("p.name IS NULL AND p.age IS NULL AND p.tags IS NULL"),
+        ),
+        (
+            "p.* IS NOT NULL",
+            ("p.name IS NOT NULL AND p.age IS NOT NULL AND p.tags IS NOT NULL"),
+        ),
+        ("(p.age, 1) IS NULL", ("p.age IS NULL AND 1 IS NULL")),
+    ] {
+        same(
+            &format!("SELECT {row} AS it FROM person p"),
+            &format!("MATCH (p:person) RETURN {values} AS it"),
+        );
+    }
+    for sql in [
+        "SELECT (name + 1).a FROM person",
+        "SELECT (p). FROM person p",
+    ] {
+        assert!(matches!(refused(sql), SqlError::Syntax { .. }), "{sql}");
+    }
+}
+
+#[test]
+fn rows_are_in_the_order_of_their_values() {
+    same(
+        "SELECT p.age AS age FROM person p ORDER BY p DESC",
+        "MATCH (p:person) RETURN p.age AS age ORDER BY p.name DESC, age DESC, p.tags DESC",
+    );
+    same(
+        "SELECT p.age AS age FROM person p ORDER BY (age, 1)",
+        "MATCH (p:person) RETURN p.age AS age ORDER BY age, 1",
+    );
+    for sql in [
+        "SELECT p FROM person p ORDER BY 1",
+        "SELECT q AS p FROM person p, person q ORDER BY p",
+        "SELECT x.p FROM (SELECT p FROM person p) x ORDER BY x.p",
+        "SELECT array_agg(x.p ORDER BY x.p) FROM (SELECT p FROM person p) x",
+    ] {
+        unsupported(sql, Construct::Expression);
+    }
+}
+
+#[test]
+fn a_column_may_be_called_as_a_table_is() {
+    same(
+        "SELECT p.name AS p FROM person p ORDER BY p.age",
+        "MATCH (p:person) RETURN p.name AS __c0 ORDER BY p.age",
+    );
 }
 
 /// Calls of functions, and what they are in GQL.
@@ -373,6 +772,7 @@ const CALLS: &[(&str, &str)] = &[
     ),
     ("greatest(age, '5')", "greatest(p.age, CAST('5' AS INT64))"),
     ("coalesce(age, '5')", "coalesce(p.age, CAST('5' AS INT64))"),
+    ("TEXT_SCORE(name, 'a b')", "text_score(p.name, 'a b')"),
     (
         "age('2026-01-02')",
         "timestamp_age(CAST(CURRENT_DATE AS DATE), CAST('2026-01-02 00:00:00' AS TIMESTAMP WITH TIME ZONE))",
@@ -489,6 +889,18 @@ fn a_subquery_gives_its_only_value() {
 }
 
 #[test]
+fn rows_of_no_columns_are_counted() {
+    same(
+        "SELECT count(*) AS n FROM (SELECT FROM person p WHERE p.age > 1) x",
+        "CALL { MATCH (__t0_p:person) WHERE __t0_p.age > 1 RETURN 1 AS __d0_none } \
+         RETURN count(*) AS n",
+    );
+    for sql in ["SELECT FROM person", "SELECT (SELECT FROM person)"] {
+        unsupported(sql, Construct::Clause);
+    }
+}
+
+#[test]
 fn a_filter_reads_any_query() {
     same(
         "SELECT name FROM person WHERE EXISTS (SELECT f.age FROM person f GROUP BY f.age)",
@@ -559,7 +971,7 @@ fn an_array_is_put_together_with_entries_and_others() {
         ("name || tags", "array_prepend(p.name, p.tags)"),
         ("tags || tags", "array_cat(p.tags, p.tags)"),
         ("tags || NULL", "array_cat(p.tags, NULL)"),
-        ("NULL || (tags)", "array_cat(NULL, (p.tags))"),
+        ("NULL || (tags)", "array_cat(NULL, p.tags)"),
         ("ARRAY[age] || age", "array_append([p.age], p.age)"),
         ("array_append(tags, 'x')", "array_append(p.tags, 'x')"),
         (
@@ -626,6 +1038,9 @@ fn aggregates_of_an_order_collect_their_values_in_it() {
         "percentile_disc(0.5, 1) WITHIN GROUP (ORDER BY age)",
         "sum(age) WITHIN GROUP (ORDER BY age)",
         "upper(name) WITHIN GROUP (ORDER BY age)",
+        "text_score(name)",
+        "text_score(name, 'a', 'b')",
+        "text_score(DISTINCT name, 'a')",
     ] {
         unsupported(&format!("SELECT {call} FROM person"), Construct::Function);
     }
@@ -634,9 +1049,9 @@ fn aggregates_of_an_order_collect_their_values_in_it() {
 #[test]
 fn aggregates_collect() {
     same(
-        "SELECT array_agg(name), string_agg(DISTINCT name, ',') FROM person",
+        "SELECT array_agg(name), string_agg(name, ',') FROM person",
         "MATCH (person:person) RETURN array_agg_finalfn(collect_list([person.name])) AS array_agg, \
-         string_agg_finalfn(collect_list(DISTINCT person.name), ',') AS string_agg",
+         string_agg_finalfn(collect_list(person.name), ',') AS string_agg",
     );
     same(
         "SELECT bool_and(age > 1), every(age > 2), bool_or(age > 3) FROM person",
@@ -656,6 +1071,13 @@ fn aggregates_collect() {
         "MATCH (person:person) RETURN bit_and(person.age) AS bit_and, \
          bit_or(person.age) AS bit_or, bit_xor(person.age) AS bit_xor",
     );
+    same(
+        "SELECT corr(age, age * 2), regr_count(DISTINCT age, age * 2) FROM person",
+        "MATCH (person:person) RETURN corr(person.age, person.age * 2) AS corr, \
+         regr_count(DISTINCT person.age, person.age * 2) AS regr_count",
+    );
+    unsupported("SELECT corr(age) FROM person", Construct::Function);
+    unsupported("SELECT corr(*) FROM person", Construct::Function);
     unsupported(
         "SELECT array_agg(name, age) FROM person",
         Construct::Function,
@@ -683,6 +1105,164 @@ fn orders(sql: &str) -> Vec<Vec<(ExprKind, Option<SortDirection>)>> {
     let mut found = Vec::new();
     within(plan.ops(), &mut found);
     found
+}
+
+#[test]
+fn distinct_values_are_collected_in_their_own_order() {
+    for (own, stated) in [
+        (
+            "array_agg(DISTINCT age)",
+            "array_agg(DISTINCT age ORDER BY age)",
+        ),
+        (
+            "jsonb_agg(DISTINCT age)",
+            "jsonb_agg(DISTINCT age ORDER BY age)",
+        ),
+        (
+            "string_agg(DISTINCT name, ',')",
+            "string_agg(DISTINCT name, ',' ORDER BY name)",
+        ),
+        (
+            "jsonb_object_agg(DISTINCT name, age)",
+            "jsonb_object_agg(DISTINCT name, age ORDER BY name, age)",
+        ),
+    ] {
+        alike(
+            &format!("SELECT {own} AS it FROM person"),
+            &format!("SELECT {stated} AS it FROM person"),
+        );
+    }
+    // One that is stated is kept, and nothing sorts what need not be distinct.
+    let stated = orders("SELECT array_agg(DISTINCT age ORDER BY age DESC) FROM person");
+    let descending = Some(SortDirection::Desc);
+    assert!(
+        matches!(stated.as_slice(), [keys] if matches!(keys.as_slice(), [(_, by)] if *by == descending)),
+        "{stated:?}"
+    );
+    assert_eq!(orders("SELECT array_agg(age) FROM person"), [Vec::new()]);
+}
+
+#[test]
+fn a_quoted_literal_is_of_the_type_of_the_values_that_it_is_among() {
+    let of = |values: &str| format!("SELECT {values} AS it FROM person");
+    let from = |rows: &str| format!("SELECT x AS it FROM ({rows}) v(x)");
+    let day = "date '2026-01-02'";
+    for (quoted, stated) in [
+        (
+            "CASE WHEN age > 1 THEN '3' ELSE age::int END",
+            "CASE WHEN age > 1 THEN '3'::int ELSE age::int END",
+        ),
+        ("nullif(age::int, '2')", "nullif(age::int, '2'::int)"),
+        ("ARRAY[age::int, '2']", "ARRAY[age::int, '2'::int]"),
+        ("'2' IN (age::int, 3)", "'2'::int IN (age::int, 3)"),
+        ("7 / '2'", "7 / '2'::int"),
+        ("7 % '2'", "7 % '2'::int"),
+        ("interval '1 day' / '2'", "interval '1 day' / '2'::float8"),
+    ] {
+        alike(&of(quoted), &of(stated));
+    }
+    for (quoted, stated) in [
+        (
+            "VALUES (date '2026-01-01'), ('2026-01-02')".to_owned(),
+            format!("VALUES (date '2026-01-01'), ({day})"),
+        ),
+        (
+            "SELECT date '2026-01-01' UNION SELECT '2026-01-02' UNION SELECT NULL".to_owned(),
+            format!("SELECT date '2026-01-01' UNION SELECT {day} UNION SELECT NULL"),
+        ),
+    ] {
+        alike(&from(&quoted), &from(&stated));
+    }
+}
+
+#[test]
+fn an_integer_among_decimals_is_one() {
+    // Were it not, half of it would be an integer.
+    for (mixed, stated) in [
+        ("coalesce(age, 0.5) / 2", "coalesce(age::decimal, 0.5) / 2"),
+        ("greatest(0.5, age) / 2", "greatest(0.5, age::decimal) / 2"),
+        (
+            "CASE WHEN age > 1 THEN age ELSE 0.5 END / 2",
+            "CASE WHEN age > 1 THEN age::decimal ELSE 0.5 END / 2",
+        ),
+        ("ARRAY[age, 0.5]", "ARRAY[age::decimal, 0.5]"),
+    ] {
+        alike(
+            &format!("SELECT {mixed} AS it FROM person"),
+            &format!("SELECT {stated} AS it FROM person"),
+        );
+    }
+    for (mixed, stated) in [
+        ("VALUES (1), (2.5)", "VALUES (1::decimal), (2.5)"),
+        (
+            "SELECT 1 UNION ALL SELECT 2.5",
+            "SELECT 1::decimal UNION ALL SELECT 2.5",
+        ),
+        (
+            "SELECT 2.5 UNION ALL SELECT 1",
+            "SELECT 2.5 UNION ALL SELECT 1::decimal",
+        ),
+    ] {
+        alike(
+            &format!("SELECT x / 2 AS it FROM ({mixed}) v(x)"),
+            &format!("SELECT x / 2 AS it FROM ({stated}) v(x)"),
+        );
+    }
+    // Those of integers only stay as they are, and so do those of which one is not known.
+    same(
+        "SELECT coalesce(age, 0) AS it FROM person",
+        "MATCH (person:person) RETURN coalesce(person.age, 0) AS it",
+    );
+}
+
+#[cfg(feature = "cypher")]
+#[test]
+fn a_quoted_array_has_entries_of_what_is_sought() {
+    for (quoted, stated) in [
+        ("age::int = ANY('{1,2}')", "age::int = ANY('{1,2}'::int[])"),
+        ("name <> ALL('{a,b}')", "name <> ALL('{a,b}'::text[])"),
+        (
+            "'1' = ANY(ARRAY[age::int])",
+            "'1'::int = ANY(ARRAY[age::int])",
+        ),
+    ] {
+        alike(
+            &format!("SELECT name FROM person WHERE {quoted}"),
+            &format!("SELECT name FROM person WHERE {stated}"),
+        );
+    }
+}
+
+#[cfg(feature = "cypher")]
+#[test]
+fn a_text_may_be_like_any_of_some() {
+    for (sql, gql) in [
+        (
+            "name LIKE ANY (ARRAY['a%', 'b%'])",
+            "ANY(__each IN ['a%', 'b%'] WHERE person.name LIKE __each)",
+        ),
+        (
+            "name ILIKE SOME (tags)",
+            "ANY(__each IN person.tags WHERE person.name ILIKE __each)",
+        ),
+        (
+            "name NOT LIKE ALL (tags)",
+            "ALL(__each IN person.tags WHERE person.name NOT LIKE __each)",
+        ),
+    ] {
+        same(
+            &format!("SELECT age FROM person WHERE {sql}"),
+            &format!("MATCH (person:person) WHERE {gql} RETURN person.age AS age"),
+        );
+    }
+    alike(
+        "SELECT age FROM person WHERE name LIKE ANY ('{a%}')",
+        "SELECT age FROM person WHERE name LIKE ANY ('{a%}'::text[])",
+    );
+    alike(
+        "SELECT age FROM person WHERE name LIKE ANY (SELECT name || '%' FROM person)",
+        "SELECT age FROM person WHERE name LIKE ANY (ARRAY(SELECT name || '%' FROM person))",
+    );
 }
 
 #[test]
@@ -741,10 +1321,52 @@ fn the_first_of_each_is_kept() {
         does("SELECT DISTINCT ON (name) age FROM person"),
         (vec![read("name")], vec![])
     );
-    unsupported(
-        "SELECT DISTINCT ON (name) count(*) FROM person GROUP BY name",
-        Construct::Function,
+    // Of groups it is once they are made.
+    let (keys, order) = does(
+        "SELECT DISTINCT ON (name) name, count(*) AS n FROM person GROUP BY name, age \
+         ORDER BY name, n DESC",
     );
+    let carried = |place| Expr::new(ExprKind::Variable(format!("__g0_{place}")));
+    assert_eq!(keys, [carried(0)]);
+    assert_eq!(order, [(carried(0), None), (carried(1), descending)]);
+}
+
+#[test]
+fn the_rows_beside_the_last_are_kept() {
+    // The functions that number the rows, and what is asked of them.
+    let does = |sql: &str| {
+        let plan = build_statement_plan_with_schema(&lowered(sql).0, None, &People).unwrap();
+        let mut functions = Vec::new();
+        let mut asked = String::new();
+        for op in plan.ops() {
+            if let PlanOp::Window { window, .. } = op {
+                let items = window.items.iter().map(|item| item.function.clone());
+                functions.extend(items);
+            } else if let PlanOp::Filter { .. } = op {
+                asked = format!("{op:?}");
+            }
+            assert!(!matches!(op, PlanOp::Limit { .. }), "{sql}");
+        }
+        (functions, asked)
+    };
+    let (functions, asked) =
+        does("SELECT name FROM person ORDER BY age OFFSET 5 ROWS FETCH FIRST 3 ROWS WITH TIES");
+    assert_eq!(functions, [WindowFunction::RowNumber, WindowFunction::Rank]);
+    assert!(
+        asked.contains("Int64(3)") && asked.contains("Int64(5)"),
+        "{asked}"
+    );
+    // Each is given once before the last of them is found.
+    let distinct = "SELECT DISTINCT age FROM person ORDER BY age FETCH FIRST ROW WITH TIES";
+    let of_all = "SELECT * FROM (SELECT DISTINCT age FROM person) AS all_of \
+                  ORDER BY age FETCH FIRST ROW WITH TIES";
+    assert_eq!(does(distinct).0, does(of_all).0);
+    let error = refused("SELECT name FROM person FETCH FIRST ROW WITH TIES");
+    assert!(matches!(error, SqlError::Ties), "{error}");
+    assert!(matches!(
+        refused("SELECT name FROM person ORDER BY name FETCH FIRST ROW WITH ALL"),
+        SqlError::Syntax { .. }
+    ));
 }
 
 #[test]
@@ -922,4 +1544,153 @@ fn having_makes_one_group_of_all() {
         )
     });
     assert!(is_so, "{}", said(&plan));
+}
+
+#[test]
+fn what_nobody_can_tell_before_is_drawn_for_each_row() {
+    let uuid = "CALL gen_random_uuid() YIELD value AS";
+    same(
+        "SELECT gen_random_uuid() AS id, name FROM person",
+        &format!("MATCH (person:person) {uuid} __q0 RETURN __q0 AS id, person.name AS name"),
+    );
+    same(
+        "SELECT uuidv4() AS a, uuidv7() AS b, random() + random() AS c",
+        &format!(
+            "{uuid} __q0 CALL uuidv7() YIELD value AS __q1 \
+             CALL random() YIELD value AS __q2 CALL random() YIELD value AS __q3 \
+             RETURN __q0 AS a, __q1 AS b, __q2 + __q3 AS c"
+        ),
+    );
+    // Before what reads it, though it reads nothing of the table.
+    same(
+        "SELECT name FROM person WHERE random() < 1",
+        "MATCH (person:person) CALL random() YIELD value AS __q0 FILTER __q0 < 1 \
+         RETURN person.name AS name",
+    );
+    // After the rows of a function that gives several, each of which has its own.
+    let several = does("SELECT generate_series(1, 3), random()");
+    let at = |what: &str| {
+        several
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {several}"))
+    };
+    assert!(at("For") < at("CallProcedure"), "{several}");
+    // One for each group, not for each row of it.
+    let groups = does("SELECT age, random() FROM person GROUP BY age");
+    let at = |what: &str| {
+        groups
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {groups}"))
+    };
+    assert!(at("Aggregate") < at("CallProcedure"), "{groups}");
+}
+
+#[test]
+fn a_sequence_is_asked_once_for_each_row() {
+    same(
+        "SELECT nextval('s') AS a, pg_catalog.nextval('public.\"S\"'::regclass) AS b",
+        "CALL nextval(['s']) YIELD value AS __q0 \
+         CALL nextval(['public.\"S\"']) YIELD value AS __q1 RETURN __q0 AS a, __q1 AS b",
+    );
+    // What it is set to may be of the rows, or of a query that comes before.
+    same(
+        "SELECT setval('s', age, false) AS a FROM person",
+        "MATCH (person:person) CALL setval(['s'], person.age, FALSE) YIELD value AS __q0 \
+         RETURN __q0 AS a",
+    );
+    let query = does("SELECT setval('s', (SELECT max(age) FROM person))");
+    let at = |what: &str| {
+        query
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {query}"))
+    };
+    assert!(at("Aggregate") < at("CallProcedure"), "{query}");
+    let whole = "SELECT setval(pg_get_serial_sequence('\"person\"', 'age'), \
+                 coalesce(max(age), 1), max(age) IS NOT NULL) FROM person";
+    let query = does(whole);
+    let at = |what: &str| {
+        query
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {query}"))
+    };
+    assert!(at("Aggregate") < at("CallProcedure"), "{query}");
+    assert!(query.contains("setval"), "{query}");
+    same(
+        "SELECT name FROM person WHERE age = nextval('s')",
+        "MATCH (person:person) CALL nextval(['s']) YIELD value AS __q0 \
+         FILTER person.age = __q0 RETURN person.name AS name",
+    );
+    let asked = leaph_sql::plan("SELECT nextval($1)", &People, None).unwrap();
+    assert!(
+        format!("{asked:?}").contains("ListLiteral([Expr"),
+        "{asked:?}"
+    );
+    for sql in [
+        "SELECT nextval()",
+        "SELECT nextval('s', 2)",
+        "SELECT nextval(DISTINCT 's')",
+        "SELECT nextval(*)",
+        "SELECT setval('s')",
+        "SELECT setval('s', 1, true, 2)",
+        "SELECT nextval('s'::regtype)",
+        "SELECT nextval(pg_get_serial_sequence('person'))",
+        "SELECT age FROM person GROUP BY nextval('s')",
+        "SELECT currval(name) FROM person",
+        "SELECT currval()",
+        "SELECT lastval('s')",
+        "SELECT setval('s', age, true), max(age) FROM person",
+    ] {
+        assert!(leaph_sql::lower(sql, &People).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn values_ask_for_what_they_are_given() {
+    same(
+        "SELECT column1 FROM (VALUES (random()), (1)) v",
+        "CALL { CALL random() YIELD value AS __q1 \
+         FOR __d0 IN [{column1: __q1}, {column1: CAST(1 AS FLOAT64)}] RETURN __d0 AS __d0 } \
+         RETURN __d0.column1 AS column1",
+    );
+}
+
+#[test]
+fn what_is_drawn_takes_nothing_and_is_no_group() {
+    unsupported(
+        "SELECT name FROM person GROUP BY random()",
+        Construct::Function,
+    );
+    for sql in [
+        "SELECT random(1)",
+        "SELECT random(DISTINCT)",
+        "SELECT random(*)",
+    ] {
+        assert!(leaph_sql::lower(sql, &People).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn a_sample_is_of_rows_that_are_drawn() {
+    for (from, name) in [
+        ("person TABLESAMPLE BERNOULLI (10)", "person"),
+        ("person p TABLESAMPLE SYSTEM (10)", "p"),
+        ("public.person AS p TABLESAMPLE bernoulli (5 * 2)", "p"),
+    ] {
+        let percentage = if from.contains('*') { "5 * 2" } else { "10" };
+        let sampled = format!("SELECT {name}.name FROM {from} WHERE {name}.age > 1");
+        let source = from.split(" TABLESAMPLE").next().unwrap();
+        let drawn = format!(
+            "SELECT {name}.name FROM (SELECT * FROM {source} \
+             WHERE random() * 100 < {percentage}) {name} WHERE {name}.age > 1"
+        );
+        let [sampled, drawn] =
+            [sampled, drawn].map(|sql| format!("{:?}", leaph_sql::to_gql(&sql, &People).unwrap()));
+        assert_eq!(sampled, drawn, "{from}");
+    }
+    for refused in [
+        "SELECT name FROM person TABLESAMPLE cubes (1)",
+        "SELECT name FROM person TABLESAMPLE system (1) REPEATABLE (2)",
+    ] {
+        unsupported(refused, Construct::TableFactor);
+    }
 }

@@ -194,3 +194,48 @@ fn a_change_does_not_read_itself() {
         "{done}"
     );
 }
+
+#[test]
+fn a_query_whose_rows_are_drawn_is_asked_once() {
+    let drawn = "WITH r AS (SELECT name, random() AS key FROM person)";
+    let both = does(&format!(
+        "{drawn} SELECT a.key FROM r a JOIN r b ON a.key = b.key"
+    ));
+    assert_eq!(both.matches("Aside").count(), 1, "{both}");
+    assert_eq!(both.matches("CallProcedure").count(), 1, "{both}");
+    // One that only reads it stands where it is read.
+    let read = does(&format!(
+        "{drawn}, s AS (SELECT key FROM r) SELECT a.key FROM s a, s b"
+    ));
+    assert_eq!(read.matches("Aside").count(), 1, "{read}");
+    let parsed = Parsed::of(&format!("{drawn} SELECT key FROM r")).unwrap();
+    assert_eq!(parsed.effect(), Effect::Reads);
+    let shape = parsed.shape(&Firm).unwrap();
+    let float = ValueType::Float64 {
+        keyword: Keyword::new("FLOAT64"),
+    };
+    let [key] = shape.columns.as_slice() else {
+        panic!("{:?}", shape.columns);
+    };
+    assert_eq!(key.value_type, Type::from_value_type(&float));
+    let nested = refused(&format!("SELECT * FROM ({drawn} SELECT key FROM r) s"));
+    assert!(matches!(
+        nested,
+        SqlError::Unsupported {
+            construct: Construct::With,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn what_is_drawn_has_a_type() {
+    let shape = Parsed::of("SELECT gen_random_uuid(), uuidv7()").unwrap();
+    let shape = shape.shape(&Firm).unwrap();
+    let uuid = Type::from_value_type(&ValueType::Uuid);
+    let columns = shape.columns.iter();
+    let columns: Vec<_> = columns
+        .map(|column| (column.name.as_str(), &column.value_type))
+        .collect();
+    assert_eq!(columns, [("gen_random_uuid", &uuid), ("uuidv7", &uuid)]);
+}

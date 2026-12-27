@@ -69,6 +69,52 @@ pub enum JsonFunction {
     /// The text of a field, or a list of those of an array, and of the arrays in it: what
     /// `jsonb_to_record` reads for a column that is an array.
     FieldEntries,
+    /// `jsonb_pretty(document)`: its text, with each field and value in a line of its own.
+    Pretty,
+    /// `jsonb_insert(document, path, value [, whether after what is there])`
+    Insert,
+    /// `jsonb_strip_nulls(document)`: it without the fields of its objects that are `null`.
+    WithoutNulls,
+    /// `jsonb_object(keys and values)` or `jsonb_object(keys, values)`: the object of texts.
+    OfTexts,
+    /// `JSON_ARRAY(value, … ABSENT ON NULL)`: the array of what is not NULL.
+    BuildFullArray,
+    /// `JSON_OBJECT(key: value, … ABSENT ON NULL)`: the object of what is not NULL.
+    BuildFullObject,
+    /// `value IS JSON [VALUE | SCALAR | ARRAY | OBJECT]`: whether a text spells a document, or one
+    /// of the kind that a second argument names.
+    IsDocument,
+    /// `jsonb_path_exists(document, path [, variables [, whether to pass over faults]])`: whether
+    /// a path finds anything in it.
+    PathExists,
+    /// `document @? path`: the same, passing over faults.
+    PathFinds,
+    /// `jsonb_path_match(document, path [, variables [, whether to pass over faults]])`: whether
+    /// what a path says of it is so.
+    PathMatch,
+    /// `document @@ path`: the same, passing over faults.
+    PathSays,
+    /// `jsonb_path_query(document, path [, variables [, whether to pass over faults]])`: all that
+    /// a path finds in it.
+    PathQuery,
+    /// `jsonb_path_query_array(document, path [, variables [, whether to pass over faults]])`: the
+    /// array of it.
+    PathArray,
+    /// `jsonb_path_query_first(document, path [, variables [, whether to pass over faults]])`: the
+    /// first of it.
+    PathFirst,
+    /// `JSON_EXISTS(document, path …)`, of the object of what `PASSING` names and a list of what
+    /// it is where the path does not fit the document. An empty list makes that an error.
+    Found,
+    /// `JSON_VALUE(document, path …)`: the scalar that a path finds, as a value of a type. Of the
+    /// object of what `PASSING` names, the type as GQL spells it, a list of what it is where the
+    /// path finds nothing and one of what it is where there is no such value, as in
+    /// [`Self::Found`].
+    Value,
+    /// `JSON_QUERY(document, path …)`: the document that a path finds, as a value of a type. Of
+    /// what [`Self::Value`] is and two texts: whether what is found is put in an array
+    /// (`always`, `several` or `never`) and whether a string keeps its quotes (`keep` or `omit`).
+    Query,
 }
 
 /// Each function with its names, the first of which it is called by. `json` is a synonym of
@@ -124,7 +170,7 @@ const NAMES: &[(JsonFunction, &[&str])] = &[
     ),
     (
         JsonFunction::ToJson,
-        &["to_jsonb", "to_json", "row_to_json"],
+        &["to_jsonb", "to_json", "row_to_json", "array_to_json"],
     ),
     (JsonFunction::Aggregated, &["jsonb_agg_finalfn"]),
     (JsonFunction::AggregatedPairs, &["jsonb_object_agg_finalfn"]),
@@ -152,6 +198,29 @@ const NAMES: &[(JsonFunction, &[&str])] = &[
         &["jsonb_to_recordset", "json_to_recordset"],
     ),
     (JsonFunction::FieldEntries, &["jsonb_populate_record_field"]),
+    (JsonFunction::Pretty, &["jsonb_pretty"]),
+    (JsonFunction::Insert, &["jsonb_insert"]),
+    (
+        JsonFunction::WithoutNulls,
+        &["jsonb_strip_nulls", "json_strip_nulls"],
+    ),
+    (JsonFunction::OfTexts, &["jsonb_object", "json_object"]),
+    (JsonFunction::BuildFullArray, &["json_array"]),
+    (
+        JsonFunction::BuildFullObject,
+        &["jsonb_build_object_absent_on_null"],
+    ),
+    (JsonFunction::IsDocument, &["is_json"]),
+    (JsonFunction::PathExists, &["jsonb_path_exists"]),
+    (JsonFunction::PathFinds, &["jsonb_path_exists_opr"]),
+    (JsonFunction::PathMatch, &["jsonb_path_match"]),
+    (JsonFunction::PathSays, &["jsonb_path_match_opr"]),
+    (JsonFunction::PathQuery, &["jsonb_path_query"]),
+    (JsonFunction::PathArray, &["jsonb_path_query_array"]),
+    (JsonFunction::PathFirst, &["jsonb_path_query_first"]),
+    (JsonFunction::Found, &["json_exists"]),
+    (JsonFunction::Value, &["json_value"]),
+    (JsonFunction::Query, &["json_query"]),
 ];
 
 /// What a [`JsonFunction`] gives, but for NULL.
@@ -181,6 +250,8 @@ pub enum JsonResult {
     Records,
     /// A text, or a list of what is one of these.
     Entries,
+    /// A value of the type that an argument spells.
+    Stated,
 }
 
 impl JsonFunction {
@@ -208,10 +279,18 @@ impl JsonFunction {
     #[must_use]
     pub const fn result(self) -> JsonResult {
         match self {
-            Self::GetText | Self::ExtractText | Self::TypeOf => JsonResult::Text,
-            Self::Contains | Self::Contained | Self::Exists | Self::ExistsAny | Self::ExistsAll => {
-                JsonResult::Truth
-            }
+            Self::GetText | Self::ExtractText | Self::TypeOf | Self::Pretty => JsonResult::Text,
+            Self::Contains
+            | Self::Contained
+            | Self::Exists
+            | Self::ExistsAny
+            | Self::ExistsAll
+            | Self::IsDocument
+            | Self::PathExists
+            | Self::PathFinds
+            | Self::PathMatch
+            | Self::PathSays
+            | Self::Found => JsonResult::Truth,
             Self::ArrayLength => JsonResult::Count,
             Self::Get
             | Self::Extract
@@ -224,13 +303,21 @@ impl JsonFunction {
             | Self::ToJson
             | Self::Aggregated
             | Self::AggregatedPairs
-            | Self::OrNull => JsonResult::Document,
-            Self::Elements => JsonResult::Documents,
+            | Self::OrNull
+            | Self::Insert
+            | Self::WithoutNulls
+            | Self::OfTexts
+            | Self::BuildFullArray
+            | Self::BuildFullObject
+            | Self::PathArray
+            | Self::PathFirst => JsonResult::Document,
+            Self::Elements | Self::PathQuery => JsonResult::Documents,
             Self::ElementTexts | Self::Keys => JsonResult::Texts,
             Self::Fields => JsonResult::Fields,
             Self::FieldTexts => JsonResult::FieldTexts,
             Self::Record | Self::Records => JsonResult::Records,
             Self::FieldEntries => JsonResult::Entries,
+            Self::Value | Self::Query => JsonResult::Stated,
         }
     }
 }

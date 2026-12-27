@@ -13,9 +13,9 @@
 //! column called `id`, which is then a property like any other, in GQL too, where
 //! `ELEMENT_ID(v)` reads what `_id` does. In a declared vertex table that does not, and in an
 //! edge table, `id` is another name of `_id`. A vertex label with no declared columns reads `id`
-//! as a property. The columns `src` and `dst` of an edge table read the `id` of the endpoints,
-//! so that `p.id = l.src` joins either kind: it is the declared one where that is the primary
-//! key of the one label the endpoint may have, and the element id otherwise.
+//! as a property. The columns `src` and `dst` of an edge table read what a new edge names its
+//! endpoints by: the primary key of the one label the endpoint may have, whatever it is called,
+//! and the element id where there is none or there are several labels.
 //!
 //! The host describes its labels through [`PropertySchema`], the same trait the GQL type checker
 //! reads.
@@ -63,13 +63,16 @@
 //! window, which `WINDOW` may name, with frames of `ROWS`, `RANGE` and `GROUPS`; `CASE`, `CAST`, `LIKE` and comparisons with `ANY`
 //! or `ALL` of an array (both with the `cypher` feature), `IS [NOT] DISTINCT FROM`, comparisons of
 //! tuples such as `(a, b) > (1, 2)`, `BETWEEN [SYMMETRIC]`, `SIMILAR TO`, `OVERLAPS`, the slices
-//! `a[1:2]` of arrays and their `&&`, `@>` and `<@`, the operators of the bits of integers, `^`,
+//! `a[1:2]` of arrays and their `&&`, `@>` and `<@`, the paths of `doc @? '$.a'`, `doc @@ '$.a > 1'`
+//! and `jsonb_path_query(…)`, the operators of the bits of integers, `^`,
 //! `date - date` and `date + 7`, strings between `$$`, and `EXISTS`, `IN`, `ANY`, `ALL`, `ARRAY` and scalar
 //! subqueries, which `HAVING`, `ORDER BY` and the select list may ask of each group too. `FETCH
 //! FIRST n ROWS ONLY` is `LIMIT n`, `TABLE t` is `SELECT * FROM t`, and `FOR UPDATE` and its like
 //! are read and lock nothing: a host must make transactions serializable. In `FROM` there may be `[LATERAL]` queries, `(VALUES …)` and functions such as
 //! `unnest(…) [WITH ORDINALITY]`, `generate_series(…)` of integers or of times and `jsonb_to_recordset(…) AS t (column type, …)`; a function that
-//! makes a document takes a whole row, `to_jsonb(t)`. `WITH` may name queries, one of
+//! makes a document takes a whole row, `to_jsonb(t)`. A row is also the text that `SELECT t` and
+//! `row(a, b)` show, is compared by its values, `t = u`, `t IS NULL` and `ORDER BY t`, and
+//! `(t).a` is one of them. `WITH` may name queries, one of
 //! `WITH RECURSIVE` may read
 //! itself once in the second of two that `UNION [ALL]` puts together, and before a whole statement
 //! an `INSERT`, `UPDATE` or `DELETE`, which is made once and whose `RETURNING` is read by the
@@ -79,14 +82,18 @@
 //! vertex label, where `DELETE` takes the label off and deletes only a vertex left with none, or
 //! on one edge label, where `INSERT` names each edge's endpoints in `src` and `dst` by the key
 //! of their label ([`PropertySchema::node_key`]) or else by their `id`, and fails unless every
-//! row's endpoints exist. Each of the three may end in `RETURNING`, which reads the rows as
-//! `INSERT` and `UPDATE` leave them and as they were before `DELETE`.
+//! row's endpoints exist; `OVERRIDING` says what becomes of the value given to a column that the
+//! host numbers itself. Each of the three may end in `RETURNING`, which reads the rows as
+//! `INSERT` and `UPDATE` leave them and as they were before `DELETE`, while a subquery in it reads
+//! the tables as they were before the statement.
 //! `UPDATE … FROM` and `DELETE … USING` join the label with other tables: a row is changed once,
 //! by the first of those beside it. `SET` gives a column a value or its `DEFAULT`, or several
 //! columns a row, `(a, b) = (SELECT …)`; its values, those of `VALUES` and the `WHERE` of a change
 //! may ask subqueries.
 //! `CREATE TABLE`, `CREATE EDGE TABLE`, `ALTER TABLE … ADD | DROP COLUMN` and `DROP TABLE` lower
-//! to a [`schema::SchemaChange`] for the host to apply (see [`lower`]).
+//! to a [`schema::SchemaChange`] for the host to apply (see [`lower`]), and `GRANT` and `REVOKE`
+//! of `SELECT`, `INSERT`, `UPDATE` and `DELETE` on tables, or on those of their rows that a
+//! `WHERE` tells, to a [`granting::Granting`].
 //! Everything else is refused with
 //! [`SqlError::Unsupported`] rather than planned with a meaning SQL does not give it.
 //!
@@ -102,18 +109,28 @@
 //! What a client that holds a connection says of its session, such as `BEGIN` and `SET`, means
 //! nothing to a planner: [`Session`] reads it, and [`split`] takes a text of several statements
 //! apart. What a statement asks of the session, such as `current_database()`, the host gives as
-//! the parameter of a [`Setting`].
+//! the parameter of a [`Setting`]. `COPY` between a table and what a client sends or is sent is a
+//! [`CopyStatement`], which gives the statements that find and add the rows.
 
 pub mod catalog;
+mod copying;
 mod error;
+pub mod granting;
 mod literal;
+mod locks;
 mod lower;
+mod numbering;
 pub mod schema;
 mod session;
 mod sets;
 mod syntax;
 
+pub use copying::{
+    CopyColumns, CopyHeader, CopyLayout, CopyMarks, CopyQuotes, CopyStatement, CopyWay,
+};
 pub use error::{Construct, Location, Misrecursion, Miswindow, SqlError};
+pub use locks::{Hold, Lock, LockAct, Term, Turn};
+pub use numbering::Recall;
 pub use session::{Access, Session, Setting, split};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -145,6 +162,8 @@ pub enum Lowered {
     },
     /// Changes the schema.
     Schema(schema::SchemaChange),
+    /// Says who may do what.
+    Granting(granting::Granting),
 }
 
 /// Whose tables a statement reads. None reads both.
@@ -172,6 +191,12 @@ pub struct Parsed {
     source: Option<Source>,
     /// What it sets of the connection.
     sets: Vec<Set>,
+    /// The locks that it takes or gives back.
+    locks: Vec<Lock>,
+    /// What it asks of the numbers that sequences gave to the connection.
+    recalls: Vec<Recall>,
+    /// What the functions that it calls do.
+    called: Effect,
 }
 
 /// What `set_config` in a statement sets of the connection that it is sent on.
@@ -202,10 +227,12 @@ pub enum SetTo {
 pub enum Effect {
     /// It reads.
     Reads,
-    /// It adds, changes or removes rows.
+    /// It adds, changes or removes rows, or takes a number of a sequence.
     Writes,
     /// It changes the schema.
     Defines,
+    /// It says who may do what.
+    Grants,
 }
 
 /// What a statement says to do, as PostgreSQL names it once it is done.
@@ -230,6 +257,16 @@ pub enum Verb {
     CreateIndex,
     /// `DROP INDEX`
     DropIndex,
+    /// `CREATE SEQUENCE`
+    CreateSequence,
+    /// `ALTER SEQUENCE`
+    AlterSequence,
+    /// `DROP SEQUENCE`
+    DropSequence,
+    /// `GRANT`
+    Grant,
+    /// `REVOKE`
+    Revoke,
 }
 
 impl fmt::Display for Verb {
@@ -244,6 +281,11 @@ impl fmt::Display for Verb {
             Self::DropTable => "DROP TABLE",
             Self::CreateIndex => "CREATE INDEX",
             Self::DropIndex => "DROP INDEX",
+            Self::CreateSequence => "CREATE SEQUENCE",
+            Self::AlterSequence => "ALTER SEQUENCE",
+            Self::DropSequence => "DROP SEQUENCE",
+            Self::Grant => "GRANT",
+            Self::Revoke => "REVOKE",
         })
     }
 }
@@ -263,12 +305,17 @@ impl Parsed {
             return Err(SqlError::StatementCount { found });
         };
         let sets = sets::of(&whole, &script.setters)?;
+        let (at, locks): (Vec<_>, Vec<_>) = script.locks.into_iter().unzip();
+        let _each_once = sets::once(&whole, &at)?;
         Ok(Self {
             whole,
             rows: lower::returning::Rows::Any,
             parameters: script.parameters,
             source: script.source,
             sets,
+            locks,
+            recalls: script.recalls,
+            called: script.effect,
         })
     }
 
@@ -298,6 +345,13 @@ impl Parsed {
             syntax::ast::Statement::DropTable(_) => Verb::DropTable,
             syntax::ast::Statement::CreateIndex(_) => Verb::CreateIndex,
             syntax::ast::Statement::DropIndex(_) => Verb::DropIndex,
+            syntax::ast::Statement::CreateSequence(_) => Verb::CreateSequence,
+            syntax::ast::Statement::AlterSequence(_) => Verb::AlterSequence,
+            syntax::ast::Statement::DropSequence(_) => Verb::DropSequence,
+            syntax::ast::Statement::Grant(grant) => match grant.action {
+                granting::Action::Grant => Verb::Grant,
+                granting::Action::Revoke => Verb::Revoke,
+            },
         }
     }
 
@@ -308,17 +362,37 @@ impl Parsed {
         &self.sets
     }
 
+    /// The locks that it takes or gives back, for a host to see to before it asks the statement, in
+    /// this order.
+    #[must_use]
+    pub fn locks(&self) -> &[Lock] {
+        &self.locks
+    }
+
+    /// The numbers that it asks for of those that sequences gave to the connection, for a host that
+    /// holds one to give it.
+    #[must_use]
+    pub fn recalls(&self) -> &[Recall] {
+        &self.recalls
+    }
+
     /// What it is for.
     #[must_use]
-    pub const fn effect(&self) -> Effect {
+    pub fn effect(&self) -> Effect {
         match self.verb() {
-            Verb::Select if self.whole.asides.is_empty() => Effect::Reads,
+            Verb::Select if !self.whole.asides.iter().any(syntax::ast::Aside::changes) => {
+                self.called
+            }
             Verb::Select | Verb::Insert | Verb::Update | Verb::Delete => Effect::Writes,
             Verb::CreateTable
             | Verb::AlterTable
             | Verb::DropTable
             | Verb::CreateIndex
-            | Verb::DropIndex => Effect::Defines,
+            | Verb::DropIndex
+            | Verb::CreateSequence
+            | Verb::AlterSequence
+            | Verb::DropSequence => Effect::Defines,
+            Verb::Grant | Verb::Revoke => Effect::Grants,
         }
     }
 
@@ -332,7 +406,11 @@ impl Parsed {
             | syntax::ast::Statement::AlterTable(_)
             | syntax::ast::Statement::DropTable(_)
             | syntax::ast::Statement::CreateIndex(_)
-            | syntax::ast::Statement::DropIndex(_) => false,
+            | syntax::ast::Statement::DropIndex(_)
+            | syntax::ast::Statement::CreateSequence(_)
+            | syntax::ast::Statement::AlterSequence(_)
+            | syntax::ast::Statement::DropSequence(_)
+            | syntax::ast::Statement::Grant(_) => false,
         }
     }
 
@@ -342,8 +420,8 @@ impl Parsed {
     ///
     /// The lowering errors of [`SqlError`].
     pub fn lower(&self, schema: &dyn PropertySchema) -> Result<Lowered, SqlError> {
-        if let Some(change) = lower::schema_change(&self.whole.statement, schema)? {
-            return Ok(Lowered::Schema(change));
+        if let Some(lowered) = lower::beside_data(&self.whole.statement, schema)? {
+            return Ok(lowered);
         }
         let stated = lower::statement(&self.whole, schema, (self.rows, self.source))?;
         Ok(stated.lowered)
@@ -355,7 +433,7 @@ impl Parsed {
     ///
     /// The lowering errors of [`SqlError`].
     pub fn shape(&self, schema: &dyn PropertySchema) -> Result<Shape, SqlError> {
-        if self.effect() == Effect::Defines {
+        if matches!(self.effect(), Effect::Defines | Effect::Grants) {
             return Ok(Shape::default());
         }
         let stated = lower::statement(&self.whole, schema, (self.rows, self.source))?;
@@ -373,6 +451,12 @@ impl Parsed {
         };
         let program = program(statement);
         let mut parameters = guess_parameter_types_with_schema(&program, schema);
+        for lock in &self.locks {
+            if !lock.keys.is_empty() {
+                let keys = Self::of(&lock.keys)?.shape(schema)?;
+                parameters.extend(keys.parameters);
+            }
+        }
         for name in &self.parameters {
             let _known = parameters.entry(name.clone()).or_insert(Type::Unknown);
         }
@@ -452,7 +536,7 @@ pub struct Column {
 }
 
 /// Lowers one SQL statement: a query or a change to data to the GQL statement that means the
-/// same, and DDL to the change it makes to the schema.
+/// same, DDL to the change it makes to the schema, and `GRANT` and `REVOKE` to what they say.
 ///
 /// # Errors
 ///
@@ -466,7 +550,8 @@ pub fn lower(sql: &str, schema: &dyn PropertySchema) -> Result<Lowered, SqlError
 /// # Errors
 ///
 /// Every error of [`lower`], [`SqlError::SchemaStatement`] for a statement that changes the
-/// schema, and [`SqlError::DuplicateColumn`] when SQL calls two columns the same, as only
+/// schema, [`SqlError::GrantStatement`] for one that says who may do what, and
+/// [`SqlError::DuplicateColumn`] when SQL calls two columns the same, as only
 /// [`lower`] tells those apart.
 pub fn to_gql(sql: &str, schema: &dyn PropertySchema) -> Result<Statement, SqlError> {
     match lower(sql, schema)? {
@@ -487,6 +572,7 @@ pub fn to_gql(sql: &str, schema: &dyn PropertySchema) -> Result<Statement, SqlEr
             }
         }
         Lowered::Schema(_) => Err(SqlError::SchemaStatement),
+        Lowered::Granting(_) => Err(SqlError::GrantStatement),
     }
 }
 

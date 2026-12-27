@@ -412,3 +412,36 @@ fn search_rerank_plan_roundtrips() {
     assert_eq!(rerank.property.as_ref(), "body");
     assert!(rerank.weight.is_some());
 }
+
+#[test]
+fn what_becomes_of_a_number_that_is_given_roundtrips() {
+    use leaph_gql::types::EdgeDirection;
+    use leaph_gql_planner::plan::Overriding;
+
+    let ways = [Overriding::Unsaid, Overriding::System, Overriding::User];
+    let added = ways.iter().flat_map(|&overriding| {
+        let vertex = PlanOp::InsertVertex {
+            variable: None,
+            labels: Vec::new(),
+            properties: Vec::new(),
+            overriding,
+        };
+        let edge = PlanOp::InsertEdge {
+            variable: None,
+            src: "a".into(),
+            dst: "b".into(),
+            direction: EdgeDirection::PointingRight,
+            labels: Vec::new(),
+            properties: Vec::new(),
+            overriding,
+        };
+        [vertex, edge]
+    });
+    let plan = leaph_gql_planner::PhysicalPlan::from_ops(added.collect());
+    let blob = encode_block_plans(std::slice::from_ref(&plan), true).expect("encode");
+    let (_, decoded) = decode_plan_bundle(&blob).expect("decode");
+    assert_eq!(
+        format!("{:?}", decoded[0].ops()),
+        format!("{:?}", plan.ops())
+    );
+}

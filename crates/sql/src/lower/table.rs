@@ -4,11 +4,11 @@ use std::ops::Range;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    CmpOp, EdgePattern, Expr, ExprKind, GraphPattern, GraphTable, InsertEdgePattern, InsertElement,
-    InsertNodePattern, InsertPathPattern, InsertStatement, IsOrColon, LetBinding, LetStatement,
-    MatchStatement, NodePattern, ObjectName, PathFactor, PathPattern, PathPatternExpr, PathPrimary,
-    PathTerm, PropertySetting, SearchStatement, SetItem, SetStatement, SimpleQueryStatement,
-    ValueType, WhenClause,
+    BinaryOp, CmpOp, EdgePattern, Expr, ExprKind, GraphPattern, GraphTable, InsertEdgePattern,
+    InsertElement, InsertNodePattern, InsertPathPattern, InsertStatement, IsOrColon, LetBinding,
+    LetStatement, MatchStatement, NodePattern, ObjectName, Overriding, PathFactor, PathPattern,
+    PathPatternExpr, PathPrimary, PathTerm, PropertySetting, SearchStatement, SetItem,
+    SetStatement, SimpleQueryStatement, ValueType, WhenClause,
 };
 #[cfg(feature = "cypher")]
 use leaph_gql::ast::{InsertConflict, MergeBy, MergeStatement};
@@ -21,7 +21,7 @@ use leaph_gql_planner::collect_expr_variables;
 use super::derived::Bound;
 use super::expr::{entry, is_moment, nullable};
 use super::returning::{self, Added, Rows};
-use super::shown::{Look, Shown};
+use super::shown::{Look, Shown, is_of_integers, nearest};
 use super::system;
 use crate::catalog::{OWN_SCHEMA, SystemTable};
 use crate::error::{Construct, Location, SqlError};
@@ -170,7 +170,7 @@ enum Source {
         graph: Option<ObjectName>,
         /// The columns the label declares.
         columns: Columns,
-        /// The column that is its key, when `id` names that column.
+        /// The column that is its key, if it declares one.
         key: Option<Key>,
     },
     /// One row per edge with the label.
@@ -207,9 +207,52 @@ enum Source {
         /// The columns, each with its name and the expression over what `rows` binds that
         /// reads it.
         columns: Vec<Column>,
+        /// The columns that `*` leaves out.
+        hidden: Vec<Column>,
         /// What its rows are.
         row: Row,
     },
+}
+
+/// What is kept of the rows of tables, for what reads them later: variables, and the value of each.
+pub(crate) struct Kept {
+    /// What their names begin with.
+    prefix: String,
+    /// The variables, and what each is made of.
+    values: Vec<(String, Expr)>,
+}
+
+impl Kept {
+    /// Nothing yet, in variables whose names are to begin with `prefix`.
+    pub(crate) const fn by(prefix: String) -> Self {
+        Self {
+            prefix,
+            values: Vec::new(),
+        }
+    }
+
+    /// The variable that `value` is kept in.
+    fn keep(&mut self, value: Expr) -> String {
+        let mut values = self.values.iter();
+        if let Some((name, _)) = values.find(|(_, kept)| *kept == value) {
+            return name.clone();
+        }
+        let name = format!("{}_{}", self.prefix, self.values.len());
+        self.values.push((name.clone(), value));
+        name
+    }
+
+    /// The variables that `is_read` accepts, with what each is made of: one at least, so that
+    /// there is something of each row.
+    pub(crate) fn read(self, is_read: impl Fn(&String) -> bool) -> Vec<(String, Expr)> {
+        let mut values = self.values;
+        values.retain(|(name, _)| is_read(name));
+        if values.is_empty() {
+            let there = Expr::new(ExprKind::Literal(Value::Bool(true)));
+            values.push((format!("{}_", self.prefix), there));
+        }
+        values
+    }
 }
 
 /// What a row of a table that the statement makes for itself is.
@@ -221,8 +264,8 @@ pub(crate) enum Row {
     Itself,
 }
 
-/// A declared column called `id` that is the key of its label: it, and not the element id, is
-/// what `id` reads there, and what `src` and `dst` read of edges between such vertices.
+/// A declared column that is the key of its label: it, and not the element id, is what `src` and
+/// `dst` read of edges between such vertices, as it is what a new edge names them by.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Key {
     /// The label.
@@ -232,14 +275,11 @@ pub(crate) struct Key {
 }
 
 impl Key {
-    /// The key of `label` in `schema`, if it is called `id`.
+    /// The key of `label` in `schema`.
     fn of(schema: &dyn PropertySchema, label: &str) -> Option<Self> {
         let column = schema.node_key(label)?;
-        let is_id = column.eq_ignore_ascii_case(Implicit::Id.name());
-        is_id.then(|| Self {
-            label: label.to_owned(),
-            column,
-        })
+        let label = label.to_owned();
+        Some(Self { label, column })
     }
 
     /// The key of the vertices at one end of an edge, which have one of `labels`. Vertices of
@@ -271,7 +311,7 @@ enum End {
 }
 
 /// A column a table has without declaring it: the vertex or edge `id`, and an edge's `src` and
-/// `dst`, which read the `id` of its endpoints. Each has a second name, with a `_` before it,
+/// `dst`, which read the key of its endpoints, or their `id` where they have none. Each has a second name, with a `_` before it,
 /// that always reads the element id: a table may declare a column called `id` of its own.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Implicit {
@@ -335,7 +375,7 @@ impl Named {
 enum By {
     /// By its element id.
     Element,
-    /// By the key of its label, if that is called `id`.
+    /// By the key of its label, if that has one.
     Key,
 }
 
@@ -378,6 +418,15 @@ pub(crate) enum Binds {
     Edge(String, [String; 2]),
     /// What a statement makes.
     Made(Vec<String>),
+}
+
+/// A column that every table of a kind has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Implied {
+    /// It is kept by the database.
+    Kept,
+    /// It is an end of an edge, which an `INSERT` gives.
+    End,
 }
 
 /// What a column of an `INSERT` writes.
@@ -473,9 +522,18 @@ impl Table {
         known: &'a [Column],
         column: &sql::Name,
     ) -> Result<Option<&'a Column>, SqlError> {
-        let named = known.iter().filter(|known| column.names(&known.name));
+        let known = known.iter().chain(self.hidden());
+        let named = known.filter(|known| column.names(&known.name));
         let itself = || self.itself().filter(|_| column.names(&self.name));
         Ok(one_of(named, column)?.or_else(itself))
+    }
+
+    /// The columns that `*` leaves out, where the statement says what computes them.
+    fn hidden(&self) -> &[Column] {
+        match &self.source {
+            Source::Derived { hidden, .. } => hidden,
+            Source::Label { .. } | Source::Edge { .. } | Source::Graph { .. } => &[],
+        }
     }
 
     /// It where the statement writes it after `place` others.
@@ -502,6 +560,7 @@ impl Table {
                 rows: Some(Box::new(rows)),
                 columns,
                 row,
+                hidden: Vec::new(),
             },
         }
     }
@@ -529,6 +588,7 @@ impl Table {
                 rows: None,
                 row: Row::Whole,
                 columns,
+                hidden: Vec::new(),
             },
         }
     }
@@ -554,6 +614,7 @@ impl Table {
                 rows: None,
                 row: Row::Whole,
                 columns,
+                hidden: Vec::new(),
             },
         }
     }
@@ -601,6 +662,15 @@ impl Table {
             on_create: Vec::new(),
         };
         Ok(in_graph(graph, SimpleQueryStatement::Merge(merge)))
+    }
+
+    /// The same table with its rows bound to `variable`.
+    #[cfg(feature = "cypher")]
+    pub(crate) fn bound_to(&self, variable: String) -> Self {
+        Self {
+            variable,
+            ..self.clone()
+        }
     }
 
     /// The table that `relation` names.
@@ -798,6 +868,7 @@ impl Table {
     pub(crate) fn into_insert(
         self,
         rows: Vec<Vec<PropertySetting>>,
+        overriding: Overriding,
         each: Rows,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
         let Source::Label { label, graph, .. } = self.source else {
@@ -826,6 +897,7 @@ impl Table {
                     })],
                 })
                 .collect(),
+            overriding,
         });
         let mut parts = vec![in_graph(graph, insert)];
         if let (Rows::Each, Added::Apart) = (each, &added) {
@@ -870,6 +942,7 @@ impl Table {
     pub(crate) fn into_edge_insert(
         self,
         rows: Vec<EdgeRow>,
+        overriding: Overriding,
         schema: &dyn PropertySchema,
         each: Rows,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
@@ -939,6 +1012,7 @@ impl Table {
             span: Span::DUMMY,
             graph_name: None,
             patterns: inserts,
+            overriding,
         });
         let mut parts = vec![in_graph(graph, matched), insert];
         if let (Rows::Each, Added::Apart) = (each, &added) {
@@ -1072,26 +1146,32 @@ impl Table {
     /// Whether `column` is one of this table that it does not declare: the `id` of its element, by
     /// another name than the system's own.
     pub(super) fn lends(&self, column: &sql::Name) -> bool {
-        self.plain()
-            .any(|implicit| implicit == Implicit::Id && column.names(implicit.name()))
+        let is_kept = |id: &str| self.hidden().iter().any(|kept| kept.name == id);
+        let mut plain = self.plain();
+        let id = Implicit::Id.name();
+        column.names(id) && (plain.any(|implicit| implicit == Implicit::Id) || is_kept(id))
     }
 
     /// The implicit column `column` names, if any.
     fn implicit_named(&self, column: &sql::Name) -> Option<Named> {
+        let mut names = self.implicit_names();
+        names.find(|named| column.names(named.name))
+    }
+
+    /// The names of the columns that every table of this kind has, those of the system first.
+    fn implicit_names(&self) -> impl Iterator<Item = Named> {
         let all = match &self.source {
             _ if self.system.is_some() => &[],
             Source::Label { .. } => Implicit::VERTEX,
             Source::Edge { .. } => Implicit::EDGE,
             Source::Graph { .. } | Source::Derived { .. } => &[],
         };
-        let mut systems = all.iter().map(|implicit| Named {
+        let systems = all.iter().map(|implicit| Named {
             column: *implicit,
             name: implicit.system_name(),
             by: By::Element,
         });
-        let mut plain = self.plain().map(Named::plain);
-        let is_it = |named: &Named| column.names(named.name);
-        systems.find(is_it).or_else(|| plain.find(is_it))
+        systems.chain(self.plain().map(Named::plain))
     }
 
     /// The value of an implicit column: the `ELEMENT_ID` of the element it reads, or its key.
@@ -1272,7 +1352,8 @@ impl Table {
             || match &self.source {
                 Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
                     let is_itself = self.itself().is_some() && column.names(&self.name);
-                    is_itself || columns.iter().any(|known| column.names(&known.name))
+                    let mut known = columns.iter().chain(self.hidden());
+                    is_itself || known.any(|known| column.names(&known.name))
                 }
                 Source::Label { .. } | Source::Edge { .. } => {
                     self.has(|declared| column.names(declared))
@@ -1386,6 +1467,40 @@ impl Table {
         ends.collect()
     }
 
+    /// The table as it is read once its rows are gone, of what is `kept` of them.
+    pub(crate) fn kept(&self, kept: &mut Kept) -> Result<Self, SqlError> {
+        let mut columns = self.all_columns()?;
+        let mut hidden = Vec::new();
+        for named in self.implicit_names() {
+            if columns.iter().all(|column| column.name != named.name) {
+                hidden.push(Column {
+                    name: named.name.to_owned(),
+                    read: self.implicit_value(named, Sight::Joined),
+                    look: Look::PLAIN,
+                });
+            }
+        }
+        for column in columns.iter_mut().chain(&mut hidden) {
+            column.read = super::variable(kept.keep(column.read.clone()));
+        }
+        let found = self.where_found(Expr::new(ExprKind::Literal(Value::Bool(true))));
+        let row = match &self.source {
+            Source::Derived { row, .. } => *row,
+            Source::Label { .. } | Source::Edge { .. } | Source::Graph { .. } => Row::Whole,
+        };
+        Ok(Self {
+            variable: kept.keep(found),
+            source: Source::Derived {
+                rows: None,
+                columns,
+                hidden,
+                row,
+            },
+            system: None,
+            ..self.clone()
+        })
+    }
+
     /// `value`, or null where a join has found no row of it.
     fn where_found(&self, value: Expr) -> Expr {
         let Some(found) = self.found() else {
@@ -1438,6 +1553,25 @@ impl Table {
             property: property.clone(),
         });
         Ok((read, property))
+    }
+
+    /// Which column that every table of this kind has `column` is, if it is one.
+    pub(crate) fn implied(&self, column: &sql::Name) -> Option<Implied> {
+        self.implicit_named(column)
+            .map(|named| match (named.column, named.by) {
+                (Implicit::Src | Implicit::Dst, By::Key) => Implied::End,
+                (Implicit::Id | Implicit::Src | Implicit::Dst, By::Element | By::Key) => {
+                    Implied::Kept
+                }
+            })
+    }
+
+    /// This table, whose rows an expression reads by `variable`.
+    pub(crate) fn bound_by(self, variable: &str) -> Self {
+        Self {
+            variable: variable.to_owned(),
+            ..self
+        }
     }
 
     /// The property that column `column` of a label reads and writes; the implicit columns
@@ -1516,13 +1650,21 @@ impl Table {
 
     /// `value` as it is written to the property `column`: a quoted literal is what PostgreSQL
     /// reads in it for a column of that type, a date is a moment by the clocks of the session, and
-    /// a moment is the date and the time that they show.
+    /// a moment is the date and the time that they show. A number is the nearest one that the
+    /// column has.
     pub(crate) fn stored(&self, column: &str, value: Expr) -> Expr {
         let Some(declared) = self.type_of_property(column) else {
             return value;
         };
         let value = literal::said(value, declared);
         let declared = nullable(declared);
+        if is_of_integers(&declared) {
+            return if self.may_have_fraction(&value) {
+                nearest(value)
+            } else {
+                value
+            };
+        }
         let held = entry(&declared).unwrap_or_else(|| declared.clone());
         #[expect(
             clippy::wildcard_enum_match_arm,
@@ -1544,6 +1686,31 @@ impl Table {
             expr: Box::new(value),
             target: declared,
         })
+    }
+
+    /// Whether `value`, which is made for a row of this table, may be a number that is not an
+    /// integer.
+    fn may_have_fraction(&self, value: &Expr) -> bool {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "what is made of anything else may be a number of any type"
+        )]
+        match &value.kind {
+            ExprKind::Literal(Value::Decimal(_)) => true,
+            ExprKind::Literal(_) | ExprKind::Parameter(_) => false,
+            ExprKind::Cast { target, .. } => !is_of_integers(target),
+            ExprKind::BinaryOp {
+                left,
+                op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
+                right,
+            } => self.may_have_fraction(left) || self.may_have_fraction(right),
+            ExprKind::PropertyAccess { expr, property } => {
+                let is_own = matches!(&expr.kind, ExprKind::Variable(of) if *of == self.variable);
+                let declared = is_own.then(|| self.type_of_property(property)).flatten();
+                !declared.is_some_and(is_of_integers)
+            }
+            _ => true,
+        }
     }
 
     /// What the property `column` is where a row says nothing of it.
@@ -1958,27 +2125,26 @@ fn names_vertex(
         several => several
             .iter()
             .map(|label| {
-                Expr::new(ExprKind::Paren(Box::new(Expr::new(ExprKind::And(
+                Expr::new(ExprKind::And(
                     Box::new(Expr::new(ExprKind::IsLabeled {
                         expr: vertex(),
                         label: LabelExpr::Name(label.clone()),
                         negated: false,
                     })),
                     Box::new(by(Some(label))),
-                )))))
+                ))
             })
             .reduce(|all, next| Expr::new(ExprKind::Or(Box::new(all), Box::new(next))))
             .unwrap_or_else(|| by(None)),
     }
 }
 
-/// `inner AND outer`, each parenthesised, or whichever of them there is.
+/// `inner AND outer`, or whichever of them there is.
 fn both(inner: Option<Expr>, outer: Option<Expr>) -> Option<Expr> {
     match (inner, outer) {
-        (Some(inner), Some(outer)) => Some(Expr::new(ExprKind::And(
-            Box::new(Expr::new(ExprKind::Paren(Box::new(inner)))),
-            Box::new(Expr::new(ExprKind::Paren(Box::new(outer)))),
-        ))),
+        (Some(inner), Some(outer)) => {
+            Some(Expr::new(ExprKind::And(Box::new(inner), Box::new(outer))))
+        }
         (Some(only), None) | (None, Some(only)) => Some(only),
         (None, None) => None,
     }

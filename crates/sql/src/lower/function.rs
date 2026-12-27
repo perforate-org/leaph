@@ -2,27 +2,48 @@
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    AggregateFunc, BinaryOp, Expr, ExprKind, Keyword, ObjectName, OrderByClause, SortItem,
-    StringFoldKind, ValueType,
+    AggregateFunc, BinaryOp, Expr, ExprKind, Keyword, ObjectName, OrderByClause, PairFunc,
+    SortItem, StringFoldKind, ValueType,
 };
 use leaph_gql::json::{JsonFunction, JsonResult};
-use leaph_gql::postgres::{CatalogFunction, PostgresFunction, PostgresResult};
+use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction, PostgresResult};
 use leaph_gql::token::Span;
+use leaph_gql::type_check::ProcedureSignature;
 use leaph_gql::type_check::types::is_temporal_vt;
+use leaph_gql_planner::plan::TextMatch;
 
 use super::Kind;
 use super::expr::{Scope, entry};
 use super::shown::Shown;
+use super::type_name::TYPE_OF;
 use super::window::Ranked;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, Miswindow, SqlError};
 use crate::literal;
+use crate::locks::LockAct;
+use crate::numbering::Asked;
 use crate::session::Setting;
 use crate::syntax::ast as sql;
+
+/// The functions that give the first or the last of some values.
+const EXTREMES: &[&str] = &["greatest", "least", "max", "min"];
 
 impl Scope<'_> {
     /// A function call: an aggregate, a scalar function, or one that gives several rows.
     pub(super) fn function(
+        self,
+        function: &sql::Function,
+        call: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
+        let outer = is_aggregate(&function.name).then(|| self.aggregating(function));
+        match outer.flatten() {
+            Some(outer) => outer.aggregated(function, call),
+            None => self.function_here(function, call),
+        }
+    }
+
+    /// The same of the rows here, where it is an aggregate.
+    pub(super) fn function_here(
         self,
         function: &sql::Function,
         call: &sql::Expr,
@@ -37,12 +58,20 @@ impl Scope<'_> {
                 let keys = self.values(function, call.at)?;
                 return Ok(self::call(GROUPING, keys));
             }
+            None if function.name == TYPE_OF => return self.type_name(function, call),
             None if Ranked::named(&function.name).is_some() => {
                 let why = Miswindow::NoOver(function.name.clone());
                 return Err(SqlError::Window { at: call.at, why });
             }
             None => return Err(refused()),
         };
+        if EXTREMES.contains(&function.name.as_str()) {
+            for argument in &function.args {
+                if let sql::Argument::Value(value) = argument {
+                    self.refuse_row(value)?;
+                }
+            }
+        }
         // An aggregate has its order in the one place or in the other.
         if matches!(called, Called::Ordered(_)) != (function.ordering == sql::Ordering::Group) {
             return Err(refused());
@@ -52,21 +81,37 @@ impl Scope<'_> {
                 if matches!(function.args.as_slice(), [sql::Argument::Star]) =>
             {
                 self.inside()
-                    .aggregate(function, AggregateFunc::CountStar, None)
+                    .aggregate(function, AggregateFunc::CountStar, Folded::Rows)
             }
             Called::Aggregate(func) => {
                 let inside = self.inside();
+                if func.takes_two() {
+                    let [value, second] = inside.arguments(function, call)?;
+                    return inside.aggregate(function, func, Folded::Two(value, second));
+                }
                 let value = if let Some(row) = inside.counted(func, function)? {
                     row
                 } else {
                     let [value] = inside.arguments(function, call)?;
                     value
                 };
-                inside.aggregate(function, func, Some(value))
+                inside.aggregate(function, func, Folded::One(value))
             }
             Called::Gathering(gathering) => self.inside().gathered(gathering, function, call),
             Called::Ordered(ordered) => self.ordered(ordered, function, call),
-            Called::Scalar(_) | Called::Several(_) if !is_simple(function) => Err(refused()),
+            Called::Scalar(_) | Called::Several(_) | Called::Drawn(_) if !is_simple(function) => {
+                Err(refused())
+            }
+            Called::Drawn(drawn) => {
+                let given = ProcedureSignature::from(drawn).params.len();
+                let args = function.exprs().map(|arg| self.asked(arg));
+                let args = args.collect::<Result<Vec<_>, _>>()?;
+                let draws = self.subqueries(call).map_err(|_| refused())?;
+                if args.len() != given || function.args.len() != given {
+                    return Err(refused());
+                }
+                Ok(draws.draw(drawn, args))
+            }
             Called::Scalar(Scalar::Postgres(
                 place @ (PostgresFunction::ArrayUpper | PostgresFunction::ArrayLower),
             )) if self.is_of_vector(function) => {
@@ -213,13 +258,32 @@ impl Scope<'_> {
         let makes_text = is_concat
             || matches!(
                 called,
-                Some(Called::Gathering(_) | Called::Scalar(Scalar::Json(_)))
+                Some(
+                    Called::Gathering(Gathering::Json | Gathering::JsonObject)
+                        | Called::Scalar(Scalar::Json(_))
+                )
             );
         let is_of_bits = matches!(of_bits(&function.name), Some(Bits::First | Bits::Text));
         let common = self.common(function);
-        let values = function.args.iter().enumerate();
+        let args = match function.args.as_slice() {
+            // Whether a document has lines of its own is of its text, which is not kept.
+            [
+                whole,
+                sql::Argument::Value(sql::Expr {
+                    kind: sql::ExprKind::Literal(Value::Bool(_)),
+                    ..
+                }),
+            ] if matches!(function.name.as_str(), "row_to_json" | "array_to_json") => {
+                std::slice::from_ref(whole)
+            }
+            all => all,
+        };
+        let values = args.iter().enumerate();
         let values = values.map(|(place, argument)| match argument {
             sql::Argument::Star => Err(SqlError::unsupported(Construct::Function, at)),
+            sql::Argument::Value(value) if is_concat && self.shown(value) == Shown::Row => {
+                self.expr(value)
+            }
             sql::Argument::Value(value) if is_concat && self.digits(value) > Some(0) => {
                 self.expr(value).map(|shown| self.written(value, shown))
             }
@@ -236,6 +300,9 @@ impl Scope<'_> {
                 })
             }
             sql::Argument::Value(value) => {
+                if is_of_one(function) {
+                    return self.of_common(value, common.as_ref());
+                }
                 let value = self.expr(value)?;
                 Ok(match common.clone().or_else(|| wanted(function, place)) {
                     Some(common) => literal::beside(value, &common),
@@ -257,7 +324,7 @@ impl Scope<'_> {
             };
         }
         let mut own = function.args.iter().filter_map(|argument| match argument {
-            sql::Argument::Value(value) => self.type_of(value),
+            sql::Argument::Value(value) => self.known(value).beside(),
             sql::Argument::Star => None,
         });
         if function.name == PostgresFunction::Overlaps.name() {
@@ -268,22 +335,16 @@ impl Scope<'_> {
             let own = own.next().filter(|own| *own != ValueType::Date);
             return own.or_else(|| Some(zoned_datetime()));
         }
-        if !gives_one(&function.name) {
+        if PostgresFunction::in_sql(&function.name) == Some(PostgresFunction::Power) {
+            return own.next();
+        }
+        if !is_of_one(function) {
             return None;
         }
-        own.next()
+        self.known_given_by(function).beside()
     }
 
-    /// The type of the array among the arguments of `function`.
-    pub(super) fn array_among(self, function: &sql::Function) -> Option<ValueType> {
-        let mut own = function.args.iter().filter_map(|argument| match argument {
-            sql::Argument::Value(value) => self.type_of(value),
-            sql::Argument::Star => None,
-        });
-        own.find(|own| matches!(own, ValueType::List { .. }))
-    }
-
-    /// The same where there are to be `N`.
+    /// The arguments of `function`, of which there are to be `N`.
     fn arguments<const N: usize>(
         self,
         function: &sql::Function,
@@ -293,6 +354,64 @@ impl Scope<'_> {
         values
             .try_into()
             .map_err(|_| SqlError::unsupported(Construct::Function, call.at))
+    }
+
+    /// `function`, which gives a row or an array of rows, with the object of its columns for each
+    /// row.
+    pub(super) fn function_of_rows(
+        self,
+        function: &sql::Function,
+        call: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
+        let refused = || SqlError::unsupported(Construct::Function, call.at);
+        let documents = |scope: Self| {
+            let each = function.args.iter().map(|argument| match argument {
+                sql::Argument::Value(value) => scope.named(value),
+                sql::Argument::Star => Err(refused()),
+            });
+            each.collect::<Result<Vec<_>, _>>()
+        };
+        match Called::named(&function.name) {
+            Some(Called::Gathering(Gathering::Array)) => {
+                let inside = self.inside();
+                let one = documents(inside)?.try_into().map_err(|_| refused())?;
+                inside.gathered_in_array(function, one, Vec::new())
+            }
+            Some(Called::Scalar(Scalar::Coalesce)) if is_simple(function) => {
+                Ok(ExprKind::Coalesce(documents(self)?))
+            }
+            _ => Err(refused()),
+        }
+    }
+
+    /// The array of `each` of what `function` collects, which is one value, by `keys` where those
+    /// are put [in their own order](by_own).
+    fn gathered_in_array(
+        self,
+        function: &sql::Function,
+        each: [Expr; 1],
+        keys: Vec<Expr>,
+    ) -> Result<ExprKind, SqlError> {
+        let each = Folded::One(Expr::new(ExprKind::ListLiteral(each.into())));
+        let all = self.aggregate(function, AggregateFunc::Collect, each)?;
+        Ok(call(
+            PostgresFunction::Gathered.name(),
+            vec![Expr::new(by_own(all, keys))],
+        ))
+    }
+
+    /// What puts the distinct values of `function` in their own order, which is that of `values`
+    /// but for the rows of a table: PostgreSQL sorts them to tell which are distinct.
+    fn own_order(self, function: &sql::Function, values: &[Expr]) -> Vec<Expr> {
+        let mut args = function.args.iter();
+        let has_row = args.any(|argument| match argument {
+            sql::Argument::Value(value) => self.shown(value).is_of_rows(),
+            sql::Argument::Star => false,
+        });
+        match function.duplicates {
+            sql::Duplicates::Distinct if !has_row => values.to_vec(),
+            sql::Duplicates::Distinct | sql::Duplicates::All => Vec::new(),
+        }
     }
 
     /// What `gathering` makes of what `function` collects.
@@ -305,30 +424,33 @@ impl Scope<'_> {
         function: &sql::Function,
         call: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
-        let collected = |each: ExprKind| {
-            let each = Some(Expr::new(each));
+        let collected = |each: ExprKind, keys: Vec<Expr>| {
+            let each = Folded::One(Expr::new(each));
             let all = self.aggregate(function, AggregateFunc::Collect, each)?;
-            Ok::<_, SqlError>(Expr::new(all))
+            Ok::<_, SqlError>(Expr::new(by_own(all, keys)))
         };
         Ok(match gathering {
             Gathering::Array => {
                 let one: [Expr; 1] = self.arguments(function, call)?;
-                let all = collected(ExprKind::ListLiteral(one.into()))?;
-                super::function::call(PostgresFunction::Gathered.name(), vec![all])
+                let keys = self.own_order(function, &one);
+                self.gathered_in_array(function, one, keys)?
             }
             Gathering::Text => {
                 let [text, between] = self.arguments(function, call)?;
-                let all = collected(text.kind)?;
+                let keys = self.own_order(function, std::slice::from_ref(&text));
+                let all = collected(text.kind, keys)?;
                 super::function::call(PostgresFunction::Joined.name(), vec![all, between])
             }
             Gathering::Json => {
                 let one: [Expr; 1] = self.arguments(function, call)?;
-                let all = collected(json(JsonFunction::OrNull, one.into()))?;
+                let keys = self.own_order(function, &one);
+                let all = collected(json(JsonFunction::OrNull, one.into()), keys)?;
                 json(JsonFunction::Aggregated, vec![all])
             }
             Gathering::JsonObject => {
                 let pair: [Expr; 2] = self.arguments(function, call)?;
-                let all = collected(json(JsonFunction::BuildArray, pair.into()))?;
+                let keys = self.own_order(function, &pair);
+                let all = collected(json(JsonFunction::BuildArray, pair.into()), keys)?;
                 json(JsonFunction::AggregatedPairs, vec![all])
             }
         })
@@ -351,7 +473,7 @@ impl Scope<'_> {
             return Err(refused());
         }
         let inside = self.inside();
-        let value = Some(inside.expr(&key.expr)?);
+        let value = Folded::One(inside.expr(&key.expr)?);
         let all = inside.aggregate(function, AggregateFunc::Collect, value)?;
         let values = std::iter::once(Expr::new(all)).chain(fraction).collect();
         Ok(super::function::call(ordered.name(), values))
@@ -362,25 +484,22 @@ impl Scope<'_> {
         self,
         function: &sql::Function,
         func: AggregateFunc,
-        value: Option<Expr>,
+        folded: Folded,
     ) -> Result<ExprKind, SqlError> {
         let filter = function.filter.as_deref();
         let filter = filter.map(|filter| self.expr(filter)).transpose()?;
-        let order = function.order_by.iter().map(|key| {
-            Ok(SortItem {
-                span: Span::DUMMY,
-                expr: self.expr(&key.expr)?,
-                direction: key.direction,
-                null_order: key.nulls,
-            })
-        });
-        let items = order.collect::<Result<Vec<_>, SqlError>>()?;
+        let items = self.sorting(&function.order_by)?;
         // Nothing but what is collected is another by the order that it comes in.
         let is_ordered = func == AggregateFunc::Collect && !items.is_empty();
+        let (first, second) = match folded {
+            Folded::Rows => (None, None),
+            Folded::One(value) => (Some(value), None),
+            Folded::Two(value, second) => (Some(value), Some(second)),
+        };
         Ok(ExprKind::Aggregate {
             func,
-            expr: value.map(Box::new),
-            expr2: None,
+            expr: first.map(Box::new),
+            expr2: second.map(Box::new),
             distinct: matches!(function.duplicates, sql::Duplicates::Distinct),
             order_by: is_ordered.then_some(OrderByClause {
                 span: Span::DUMMY,
@@ -389,6 +508,26 @@ impl Scope<'_> {
             filter: filter.map(Box::new),
         })
     }
+}
+
+/// `collected`, in the order of `keys` where it is stated in none.
+fn by_own(mut collected: ExprKind, keys: Vec<Expr>) -> ExprKind {
+    if let ExprKind::Aggregate { order_by, .. } = &mut collected
+        && order_by.is_none()
+        && !keys.is_empty()
+    {
+        let items = keys.into_iter().map(|expr| SortItem {
+            span: Span::DUMMY,
+            expr,
+            direction: None,
+            null_order: None,
+        });
+        *order_by = Some(OrderByClause {
+            span: Span::DUMMY,
+            items: items.collect(),
+        });
+    }
+    collected
 }
 
 /// Whether `function` is called with arguments and no more, as one that is no aggregate is.
@@ -412,6 +551,11 @@ pub(super) fn gives_one(name: &str) -> bool {
                 )
         ))
     )
+}
+
+/// Whether the arguments of `function` are of the type that they have in common.
+fn is_of_one(function: &sql::Function) -> bool {
+    function.name == "nullif" || gives_one(&function.name)
 }
 
 /// How wide what a function gives of the bits of integers is.
@@ -459,9 +603,12 @@ fn wanted(function: &sql::Function, place: usize) -> Option<ValueType> {
             | PostgresFunction::Sha224
             | PostgresFunction::Sha256
             | PostgresFunction::Sha384
-            | PostgresFunction::Sha512,
+            | PostgresFunction::Sha512
+            | PostgresFunction::Checksum
+            | PostgresFunction::ChecksumCastagnoli,
             0,
         ) => Some(ColumnType::Bytes.value_type()),
+        (PostgresFunction::Filled, 1) => Some(array_of(ColumnType::Int4.value_type())),
         _ => None,
     }
 }
@@ -546,6 +693,9 @@ pub(super) fn type_given(name: &str) -> Option<ValueType> {
             ExprKind::Cast { target, .. } => Some(target),
             _ => None,
         },
+        Called::Scalar(Scalar::Locked(act)) => Some(come(act)),
+        Called::Scalar(Scalar::Recalled) => Some(ColumnType::Int8.value_type()),
+        Called::Scalar(Scalar::Fit) => given(PostgresResult::Float),
         Called::Scalar(Scalar::Json(function)) | Called::Several(Several::Json(function)) => {
             result(function)
         }
@@ -553,6 +703,11 @@ pub(super) fn type_given(name: &str) -> Option<ValueType> {
         Called::Scalar(Scalar::Catalog(function)) => given(function.result()),
         Called::Gathering(Gathering::Json | Gathering::JsonObject) => Some(ValueType::Json),
         Called::Gathering(Gathering::Text) => Some(text()),
+        Called::Drawn(drawn) => Some(drawn.into()),
+        Called::Aggregate(AggregateFunc::OfPairs(PairFunc::Count)) => {
+            Some(ColumnType::Int8.value_type())
+        }
+        Called::Aggregate(AggregateFunc::OfPairs(_)) => Some(float()),
         _ => None,
     }
 }
@@ -568,6 +723,16 @@ pub(crate) fn is_aggregate(name: &str) -> bool {
     )
 }
 
+/// What an aggregate is of.
+enum Folded {
+    /// The rows themselves.
+    Rows,
+    /// A value of each.
+    One(Expr),
+    /// Two of each.
+    Two(Expr, Expr),
+}
+
 /// A function this front end lowers.
 #[derive(Clone, Copy)]
 enum Called {
@@ -581,6 +746,8 @@ enum Called {
     Scalar(Scalar),
     /// A function that gives several rows.
     Several(Several),
+    /// A function that gives each row a value of its own.
+    Drawn(Drawn),
 }
 
 /// An aggregate that makes one value of all that it has collected.
@@ -624,10 +791,17 @@ enum Scalar {
     Trimmed(StringFoldKind),
     /// What the session or the clock says.
     Said(fn() -> ExprKind),
+    /// What came of something done with a lock.
+    Locked(LockAct),
+    /// A number that a sequence gave to the connection.
+    Recalled,
     /// A function of one value.
     Unary(fn(Box<Expr>) -> ExprKind),
     /// `log(number)` to the base 10, or `log(base, number)`
     Log,
+    /// How well the text of a column goes with some words, `text_score(column, words)`, which a
+    /// host has an index for.
+    Fit,
     /// A function of two numbers.
     Binary(fn(Box<Expr>, Box<Expr>) -> ExprKind),
     /// A function of JSON documents.
@@ -645,7 +819,8 @@ impl Called {
             "count" => Self::Aggregate(AggregateFunc::Count),
             "sum" => Self::Aggregate(AggregateFunc::Sum),
             "avg" => Self::Aggregate(AggregateFunc::Avg),
-            "min" | "bool_and" | "every" => Self::Aggregate(AggregateFunc::Min),
+            // Any of the values may be the one, and the least is what two shards agree on.
+            "min" | "bool_and" | "every" | "any_value" => Self::Aggregate(AggregateFunc::Min),
             "max" | "bool_or" => Self::Aggregate(AggregateFunc::Max),
             "stddev" | "stddev_samp" => Self::Aggregate(AggregateFunc::StddevSamp),
             "stddev_pop" => Self::Aggregate(AggregateFunc::StddevPop),
@@ -654,6 +829,7 @@ impl Called {
             "bit_and" => Self::Aggregate(AggregateFunc::BitAnd),
             "bit_or" => Self::Aggregate(AggregateFunc::BitOr),
             "bit_xor" => Self::Aggregate(AggregateFunc::BitXor),
+
             "upper" => Self::Scalar(Scalar::Upper),
             "lower" => Self::Scalar(Scalar::Lower),
             "coalesce" => Self::Scalar(Scalar::Coalesce),
@@ -666,11 +842,13 @@ impl Called {
             "current_user" | "current_role" | "session_user" | "user" => {
                 Self::Scalar(Scalar::Said(|| ExprKind::SessionUser))
             }
-            "now" | "current_timestamp" | "transaction_timestamp" => {
-                Self::Scalar(Scalar::Said(|| {
-                    said(ExprKind::CurrentTimestamp, zoned_datetime())
-                }))
-            }
+            "now"
+            | "current_timestamp"
+            | "transaction_timestamp"
+            | "statement_timestamp"
+            | "clock_timestamp" => Self::Scalar(Scalar::Said(|| {
+                said(ExprKind::CurrentTimestamp, zoned_datetime())
+            })),
             "localtimestamp" => Self::Scalar(Scalar::Said(|| {
                 said(ExprKind::CurrentLocalTimestamp, ValueType::Timestamp)
             })),
@@ -687,6 +865,7 @@ impl Called {
                 Self::Scalar(Scalar::Unary(char_length))
             }
             "octet_length" => Self::Scalar(Scalar::Unary(byte_length)),
+            "bit_length" => Self::Scalar(Scalar::Unary(bit_length)),
             "btrim" => Self::Scalar(Scalar::Trimmed(StringFoldKind::BTrim)),
             "ltrim" => Self::Scalar(Scalar::Trimmed(StringFoldKind::LTrim)),
             "rtrim" => Self::Scalar(Scalar::Trimmed(StringFoldKind::RTrim)),
@@ -712,13 +891,10 @@ impl Called {
             "radians" => Self::Scalar(Scalar::Unary(ExprKind::Radians)),
             "pi" => Self::Scalar(Scalar::Said(|| {
                 let pi = Value::Float64(std::f64::consts::PI);
-                let target = ValueType::Float64 {
-                    keyword: Keyword::new("FLOAT64"),
-                };
-                said(ExprKind::Literal(pi), target)
+                said(ExprKind::Literal(pi), float())
             })),
+            name if name == TextMatch::Terms.function_name() => Self::Scalar(Scalar::Fit),
             "mod" => Self::Scalar(Scalar::Binary(ExprKind::Mod)),
-            "power" | "pow" => Self::Scalar(Scalar::Binary(ExprKind::Power)),
             "jsonb_agg" | "json_agg" => Self::Gathering(Gathering::Json),
             "jsonb_object_agg" | "json_object_agg" => Self::Gathering(Gathering::JsonObject),
             "array_agg" => Self::Gathering(Gathering::Array),
@@ -727,19 +903,34 @@ impl Called {
             "percentile_cont" => Self::Ordered(PostgresFunction::PercentileContinuous),
             "percentile_disc" => Self::Ordered(PostgresFunction::PercentileDiscrete),
             "unnest" => Self::Several(Several::Entries),
+            "string_to_table" => Self::Several(Several::Made(PostgresFunction::Split)),
+            "regexp_split_to_table" => Self::Several(Several::Made(PostgresFunction::SplitByMatch)),
             name => return Self::of_value(name),
         })
     }
 
     /// The function called `name` that a host evaluates by that name.
     fn of_value(name: &str) -> Option<Self> {
+        if let Some(drawn) = Drawn::named(name) {
+            return Some(Self::Drawn(drawn));
+        }
+        if let Some(act) = LockAct::named(name) {
+            return Some(Self::Scalar(Scalar::Locked(act)));
+        }
+        if matches!(Asked::named(name), Some(Asked::Current | Asked::Last)) {
+            return Some(Self::Scalar(Scalar::Recalled));
+        }
+        if let Some(func) = PairFunc::named(name) {
+            return Some(Self::Aggregate(AggregateFunc::OfPairs(func)));
+        }
         if let Some(function) = JsonFunction::named(name) {
             return Some(match function.result() {
                 JsonResult::Document
                 | JsonResult::Text
                 | JsonResult::Truth
                 | JsonResult::Count
-                | JsonResult::Entries => Self::Scalar(Scalar::Json(function)),
+                | JsonResult::Entries
+                | JsonResult::Stated => Self::Scalar(Scalar::Json(function)),
                 JsonResult::Documents
                 | JsonResult::Texts
                 | JsonResult::Fields
@@ -774,6 +965,9 @@ impl Scalar {
             Self::Coalesce if !values.is_empty() => Some(ExprKind::Coalesce(values)),
             Self::Said(say) => values.is_empty().then(say),
             Self::Coalesce => None,
+            Self::Fit => {
+                (values.len() == 2).then(|| call(TextMatch::Terms.function_name(), values))
+            }
             Self::Json(function) => Some(json(function, values)),
             Self::Postgres(PostgresFunction::Age) if values.len() == 1 => {
                 // How long ago it was when the day began.
@@ -789,6 +983,8 @@ impl Scalar {
             | Self::Lower
             | Self::NullIf
             | Self::Trimmed(_)
+            | Self::Locked(_)
+            | Self::Recalled
             | Self::Unary(_)
             | Self::Log
             | Self::Binary(_) => {
@@ -806,6 +1002,14 @@ impl Scalar {
                         expr: first,
                         chars: chars.map(Box::new),
                     }),
+                    (Self::Locked(act), None, None) => Some(ExprKind::Cast {
+                        expr: first,
+                        target: come(act),
+                    }),
+                    (Self::Recalled, None, None) => Some(ExprKind::Cast {
+                        expr: first,
+                        target: ColumnType::Int8.value_type(),
+                    }),
                     (Self::Unary(make), None, None) => Some(make(first)),
                     (Self::Log, None, None) => Some(ExprKind::Log10(first)),
                     (Self::Log, Some(number), None) => Some(ExprKind::Log(first, Box::new(number))),
@@ -820,22 +1024,39 @@ impl Scalar {
 /// `function` of `arguments`, of which a quoted literal is a list of texts, `{a,b}`, where only
 /// that is wanted.
 pub(super) fn json(function: JsonFunction, arguments: Vec<Expr>) -> ExprKind {
-    let takes_texts = matches!(
+    let has_path = matches!(
         function,
         JsonFunction::ExistsAny
             | JsonFunction::ExistsAll
             | JsonFunction::DeletePath
             | JsonFunction::Set
+            | JsonFunction::Insert
     );
+    let is_of_texts = function == JsonFunction::OfTexts;
     let arguments = arguments.into_iter().enumerate();
     let args = arguments.map(|(place, argument)| {
-        if place == 1 && takes_texts {
-            literal::said(argument, &texts())
+        if is_of_texts || has_path && place == 1 {
+            let is_of_lists = is_of_texts && is_of_lists(&argument);
+            let lists = if is_of_lists {
+                array_of(texts())
+            } else {
+                texts()
+            };
+            literal::said(argument, &lists)
         } else {
             argument
         }
     });
     call(function.name(), args.collect())
+}
+
+/// Whether `argument` is a quoted literal of an array of arrays, `{{a,b},{c,d}}`.
+fn is_of_lists(argument: &Expr) -> bool {
+    let ExprKind::Literal(Value::Text(written)) = &argument.kind else {
+        return false;
+    };
+    let entries = written.trim_start().strip_prefix('{');
+    entries.is_some_and(|entries| entries.trim_start().starts_with('{'))
 }
 
 /// How many characters `text` has.
@@ -852,6 +1073,16 @@ fn byte_length(text: Box<Expr>) -> ExprKind {
         keyword: Keyword::new("OCTET_LENGTH"),
         expr: text,
     }
+}
+
+/// How many bits `text` has.
+fn bit_length(text: Box<Expr>) -> ExprKind {
+    let bits = ExprKind::BinaryOp {
+        left: Box::new(Expr::new(byte_length(text))),
+        op: BinaryOp::Mul,
+        right: Box::new(Expr::new(ExprKind::Literal(Value::Int64(8)))),
+    };
+    said(bits, ColumnType::Int4.value_type())
 }
 
 /// The function called `name` of `arguments`.
@@ -874,9 +1105,11 @@ pub(super) fn result(function: JsonFunction) -> Option<ValueType> {
         JsonResult::Count => Some(ValueType::Int32 {
             keyword: Keyword::new("INT32"),
         }),
-        JsonResult::Fields | JsonResult::FieldTexts | JsonResult::Records | JsonResult::Entries => {
-            None
-        }
+        JsonResult::Fields
+        | JsonResult::FieldTexts
+        | JsonResult::Records
+        | JsonResult::Entries
+        | JsonResult::Stated => None,
     }
 }
 
@@ -887,6 +1120,7 @@ pub(super) fn named_columns(name: &str) -> Vec<(&'static str, ValueType)> {
         return Vec::new();
     };
     match function.result() {
+        JsonResult::Documents if function == JsonFunction::PathQuery => Vec::new(),
         JsonResult::Documents => vec![("value", ValueType::Json)],
         JsonResult::Texts if function == JsonFunction::ElementTexts => vec![("value", text())],
         JsonResult::Fields => vec![("key", text()), ("value", ValueType::Json)],
@@ -897,7 +1131,8 @@ pub(super) fn named_columns(name: &str) -> Vec<(&'static str, ValueType)> {
         | JsonResult::Truth
         | JsonResult::Count
         | JsonResult::Records
-        | JsonResult::Entries => Vec::new(),
+        | JsonResult::Entries
+        | JsonResult::Stated => Vec::new(),
     }
 }
 
@@ -912,6 +1147,15 @@ pub(super) fn given(result: PostgresResult) -> Option<ValueType> {
         PostgresResult::Object => ColumnType::Object,
         PostgresResult::Objects => ColumnType::Objects,
         PostgresResult::Date => return Some(ValueType::Date),
+        PostgresResult::Time => return Some(local_time()),
+        PostgresResult::Float => return Some(float()),
+        PostgresResult::Decimal => {
+            return Some(ValueType::Decimal {
+                keyword: Keyword::new("DECIMAL"),
+                precision: None,
+                scale: None,
+            });
+        }
         PostgresResult::Timestamp => return Some(ValueType::Timestamp),
         PostgresResult::Interval => return Some(ValueType::Duration),
         PostgresResult::Moment => return Some(zoned_datetime()),
@@ -928,9 +1172,9 @@ pub(super) fn given(result: PostgresResult) -> Option<ValueType> {
         PostgresResult::Integers
         | PostgresResult::Steps
         | PostgresResult::Array
+        | PostgresResult::Filled
         | PostgresResult::Element
         | PostgresResult::Quotient
-        | PostgresResult::Float
         | PostgresResult::Rounded
         | PostgresResult::Common
         | PostgresResult::Beginning
@@ -974,6 +1218,24 @@ fn said(kind: ExprKind, target: ValueType) -> ExprKind {
 /// What the host says of `setting`.
 fn setting(setting: Setting) -> ExprKind {
     said(ExprKind::Parameter(setting.parameter().to_owned()), text())
+}
+
+/// What `act` on a lock comes to: whether it was done, or nothing, which is an empty text.
+fn come(act: LockAct) -> ValueType {
+    if act.tells() {
+        ValueType::Bool {
+            keyword: Keyword::new("BOOL"),
+        }
+    } else {
+        text()
+    }
+}
+
+/// `DOUBLE PRECISION`
+pub(super) fn float() -> ValueType {
+    ValueType::Float64 {
+        keyword: Keyword::new("FLOAT64"),
+    }
 }
 
 /// `TIMESTAMP WITH TIME ZONE`

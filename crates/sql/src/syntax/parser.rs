@@ -5,20 +5,25 @@
 //! [`SqlError::Unsupported`] and the [`Construct`] it is; anything else that does not parse is a
 //! [`SqlError::Syntax`] error.
 
+mod asked;
 mod change;
+mod copying;
 mod ddl;
+mod grant;
 mod grouping;
+mod numbering;
 mod query;
 mod session;
 mod spoken;
 mod window;
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use leaph_decimal::Decimal;
 use leaph_gql::ast::{BinaryOp, CmpOp, Keyword, TruthValue, UnaryOp, ValueType};
 use leaph_gql::chain::{MAX_HEIGHT, balanced, height_of};
-use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
+use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction};
 use leaph_gql::{GqlError, Value};
 
 use self::query::{Common, Size};
@@ -27,9 +32,11 @@ use super::ast::{
     Ordering, Over, Qualifier, Quantity, Registry, Spelling, Statement, Symmetry, Type, Whole,
 };
 use super::lexer::{self, Kind, Symbol, Token};
-use crate::Source;
+use crate::copying::CopyStatement;
 use crate::error::{Construct, Location, SqlError};
+use crate::locks::{self, Lock, LockAct};
 use crate::session::Session;
+use crate::{Effect, Recall, Source};
 
 /// Functions that are called by their name alone, without `( )`.
 const CALLED: &[&str] = &[
@@ -113,6 +120,7 @@ const RESERVED: &[&str] = &[
     "similar",
     "some",
     "table",
+    "tablesample",
     "then",
     "to",
     "trailing",
@@ -148,9 +156,22 @@ static END: Kind = Kind::End;
 
 /// The statement about a session that `sql` is, if it is one.
 pub(crate) fn session(sql: &str) -> Result<Option<Session>, SqlError> {
+    alone(sql, Parser::session)
+}
+
+/// The `COPY` that `sql` is, if it is one.
+pub(crate) fn copy(sql: &str) -> Result<Option<CopyStatement>, SqlError> {
+    alone(sql, Parser::copy)
+}
+
+/// What `read` finds in `sql`, which then holds nothing else.
+fn alone<'s, T>(
+    sql: &'s str,
+    read: impl FnOnce(&mut Parser<'s>) -> Result<Option<T>, SqlError>,
+) -> Result<Option<T>, SqlError> {
     let mut parser = Parser::new(sql)?;
     while parser.eat_symbol(Symbol::Semicolon) {}
-    let found = parser.session()?;
+    let found = read(&mut parser)?;
     while parser.eat_symbol(Symbol::Semicolon) {}
     if found.is_some() && !matches!(parser.kind(0), Kind::End) {
         return Err(parser.trailing());
@@ -184,6 +205,12 @@ pub(crate) struct Script {
     pub(crate) source: Option<Source>,
     /// Where `set_config` is called.
     pub(crate) setters: Vec<Location>,
+    /// What it does with locks, and where.
+    pub(crate) locks: Vec<(Location, Lock)>,
+    /// What it asks of the numbers that sequences gave to the connection.
+    pub(crate) recalls: Vec<Recall>,
+    /// What the functions that it calls do.
+    pub(crate) effect: Effect,
 }
 
 /// What `sql` holds.
@@ -199,6 +226,9 @@ pub(crate) fn script(sql: &str) -> Result<Script, SqlError> {
                 parameters,
                 source: parser.source,
                 setters: parser.setters,
+                locks: parser.locks,
+                recalls: parser.recalls,
+                effect: parser.effect,
             });
         }
         statements.push(parser.whole()?);
@@ -226,10 +256,18 @@ struct Parser<'s> {
     source: Option<Source>,
     /// Where `set_config` is called.
     setters: Vec<Location>,
+    /// What is done with locks, and where.
+    locks: Vec<(Location, Lock)>,
+    /// What is asked of the numbers that sequences gave to the connection.
+    recalls: Vec<Recall>,
+    /// What the functions do that are called: one that asks a sequence for a number writes.
+    effect: Effect,
     /// The queries that `WITH` names, those of the innermost last.
     named: Vec<Common>,
     /// How many of them `RECURSIVE` lets read themselves.
     recursions: usize,
+    /// How many functions have been read whose values nobody can tell before.
+    drawn: usize,
 }
 
 impl<'s> Parser<'s> {
@@ -243,9 +281,13 @@ impl<'s> Parser<'s> {
             height: 0,
             source: None,
             setters: Vec::new(),
+            locks: Vec::new(),
+            recalls: Vec::new(),
+            effect: Effect::Reads,
             size: Size::default(),
             named: Vec::new(),
             recursions: 0,
+            drawn: 0,
         })
     }
 
@@ -554,9 +596,13 @@ impl Parser<'_> {
         } else if self.is_word(0, "create") {
             self.create()
         } else if self.is_word(0, "alter") {
-            Ok(Statement::AlterTable(self.alter_table()?))
+            self.alters()
         } else if self.is_word(0, "drop") {
             self.drops()
+        } else if self.is_word(0, "grant") {
+            Ok(Statement::Grant(self.grant()?))
+        } else if self.is_word(0, "revoke") {
+            Ok(Statement::Grant(self.revoke()?))
         } else if self.is_word(0, "table") {
             Err(self.unsupported(Construct::QueryBody))
         } else if self.is_any(STATEMENTS) {
@@ -631,11 +677,13 @@ impl Parser<'_> {
                 ExprKind::IsTruth(inner, TruthValue::False, negation)
             } else if self.eat("unknown") {
                 ExprKind::IsTruth(inner, TruthValue::Unknown, negation)
+            } else if self.eat("json") {
+                self.is_json(*inner, negation)?
             } else if self.eat("distinct") {
                 self.expect("from")?;
                 ExprKind::IsDistinct(inner, Box::new(self.comparison()?), negation)
             } else {
-                return Err(self.error("NULL, TRUE, FALSE, UNKNOWN or DISTINCT FROM"));
+                return Err(self.error("NULL, TRUE, FALSE, UNKNOWN, JSON or DISTINCT FROM"));
             };
             left = Expr { kind, at };
         }
@@ -717,12 +765,7 @@ impl Parser<'_> {
     fn is_in(&mut self, left: Box<Expr>, negation: Negation) -> Result<ExprKind, SqlError> {
         self.expect_symbol(Symbol::Open, "(")?;
         if self.at_query() {
-            return Ok(ExprKind::InQuery(
-                left,
-                CmpOp::Eq,
-                self.subquery()?,
-                negation,
-            ));
+            return self.found(left, CmpOp::Eq, negation);
         }
         let list = self.list(Self::expr)?;
         self.expect_symbol(Symbol::Close, ")")?;
@@ -919,7 +962,8 @@ impl Parser<'_> {
         Ok(operated(at, name, vec![inner]))
     }
 
-    /// `primary` and what comes right after it: `::type`, `[place]`, `[first:last]`, `COLLATE …`.
+    /// `primary` and what comes right after it: `::type`, `[place]`, `[first:last]`, `COLLATE …`,
+    /// and `.column` after the name of a row in parentheses.
     fn postfixed(&mut self, mut primary: Expr) -> Result<Expr, SqlError> {
         let at = primary.at;
         loop {
@@ -928,6 +972,17 @@ impl Parser<'_> {
                 cast(primary, target)
             } else if self.eat_symbol(Symbol::OpenArray) {
                 self.at_place(primary)?
+            } else if let Some(table) = row_in_parentheses(&primary)
+                && self.is_symbol(Symbol::Dot)
+            {
+                if matches!(self.kind(1), Kind::Symbol(Symbol::Star)) {
+                    // It is several values, which only a list of them has a place for.
+                    return Ok(primary);
+                }
+                self.bump();
+                let column = self.catalog_name()?;
+                let table = Some(table);
+                ExprKind::Column { table, column }
             } else if self.eat("collate") {
                 self.collation()?;
                 continue;
@@ -1091,7 +1146,11 @@ impl Parser<'_> {
         } else if matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
             self.bump();
             self.bump();
-            let entries = self.list(Self::expr)?;
+            let entries = if self.is_symbol(Symbol::Close) {
+                Vec::new()
+            } else {
+                self.list(Self::expr)?
+            };
             return self.tuple(entries);
         }
         Err(self.unsupported(Construct::Expression))
@@ -1151,6 +1210,28 @@ impl Parser<'_> {
         matches!(self.kind(1), Kind::Symbol(Symbol::Open)).then_some(quantity)
     }
 
+    /// Whether `left` is `op` with any that the query finds which is next, or the contrary.
+    fn found(
+        &mut self,
+        left: Box<Expr>,
+        op: CmpOp,
+        negation: Negation,
+    ) -> Result<ExprKind, SqlError> {
+        let (drawn, at) = (self.drawn, self.at());
+        let query = self.subquery()?;
+        if self.drawn == drawn || matches!(left.kind, ExprKind::Tuple(_)) {
+            return Ok(ExprKind::InQuery(left, op, query, negation));
+        }
+        // It finds the same rows, whatever is looked for among them.
+        let rows = ExprKind::Rows(query);
+        let rows = Box::new(Expr { kind: rows, at });
+        let kind = Self::compared(at, (left, op, Quantity::Any, rows))?;
+        Ok(match negation {
+            Negation::Plain => kind,
+            Negation::Negated => ExprKind::Not(Box::new(Expr { kind, at })),
+        })
+    }
+
     /// `ANY | SOME | ALL ( array | SELECT … )` after `left op`.
     fn quantified(&mut self, left: Expr, op: CmpOp, quantity: Quantity) -> Result<Expr, SqlError> {
         let at = self.at();
@@ -1164,7 +1245,7 @@ impl Parser<'_> {
                 Quantity::Any => (op, Negation::Plain),
                 Quantity::All => (contrary(op), Negation::Negated),
             };
-            ExprKind::InQuery(left, op, self.subquery()?, negation)
+            self.found(left, op, negation)?
         } else {
             let array = Box::new(self.expr()?);
             self.expect_symbol(Symbol::Close, ")")?;
@@ -1185,7 +1266,7 @@ impl Parser<'_> {
     ) -> Result<ExprKind, SqlError> {
         Ok(ExprKind::Quantified {
             left,
-            op,
+            test: super::ast::Test::Compare(op),
             quantity,
             array,
         })
@@ -1200,7 +1281,8 @@ impl Parser<'_> {
         Err(SqlError::unsupported(Construct::Expression, at))
     }
 
-    /// `[NOT] LIKE | ILIKE pattern [ESCAPE escape]` after `left`.
+    /// `[NOT] LIKE | ILIKE pattern [ESCAPE escape]` after `left`, or `ANY | SOME | ALL ( array |
+    /// SELECT … )` in the place of the pattern.
     #[cfg(feature = "cypher")]
     fn like(&mut self, left: Expr, negation: Negation) -> Result<ExprKind, SqlError> {
         let case = if self.eat("ilike") {
@@ -1209,6 +1291,24 @@ impl Parser<'_> {
             self.bump();
             LetterCase::Sensitive
         };
+        if let Some(quantity) = self.quantity() {
+            let at = self.at();
+            self.bump();
+            self.bump();
+            let kind = if self.at_query() {
+                ExprKind::Rows(self.subquery()?)
+            } else {
+                let array = self.expr()?;
+                self.expect_symbol(Symbol::Close, ")")?;
+                array.kind
+            };
+            return Ok(ExprKind::Quantified {
+                left: Box::new(left),
+                test: super::ast::Test::Like(case, negation),
+                quantity,
+                array: Box::new(Expr { kind, at }),
+            });
+        }
         let pattern = self.operation(Level::Other)?;
         let escape = self
             .eat("escape")
@@ -1280,13 +1380,20 @@ impl Parser<'_> {
         self.value_type(first).map(Type::Value)
     }
 
-    /// The type of an object of the system tables, or of an array of them, if one comes next. Any
-    /// type may be said to be of the schema that PostgreSQL has its own in.
-    fn object_type(&mut self) -> Option<Type> {
-        if self.is_word(0, SYSTEM) && matches!(self.kind(1), Kind::Symbol(Symbol::Dot)) {
+    /// The schema that PostgreSQL has its own types in, if it is said of the type that comes next.
+    pub(super) fn type_schema(&mut self) {
+        if matches!(self.kind(0), Kind::Word(name) | Kind::Quoted(name) if name == SYSTEM)
+            && matches!(self.kind(1), Kind::Symbol(Symbol::Dot))
+        {
             self.bump();
             self.bump();
         }
+    }
+
+    /// The type of an object of the system tables, or of an array of them, if one comes next. Any
+    /// type may be said to be of the schema that PostgreSQL has its own in.
+    fn object_type(&mut self) -> Option<Type> {
+        self.type_schema();
         let (Kind::Word(name) | Kind::Quoted(name)) = self.kind(0) else {
             return None;
         };
@@ -1339,7 +1446,9 @@ impl Parser<'_> {
                 }
             }
         }
-        while self.is_any(&["precision", "varying", "with", "without", "time", "zone"]) {
+        while self.is_any(&["precision", "varying", "time", "zone"])
+            || self.is_any(&["with", "without"]) && self.is_word(1, "time")
+        {
             self.bump();
         }
         let mut dimensions = 0..Self::MAX_DEPTH;
@@ -1362,18 +1471,19 @@ impl Parser<'_> {
             .tokens
             .get(first)
             .map_or(Location::START, |token| token.at);
-        let start = |index: usize| self.tokens.get(index).map(|token| token.start);
-        let text = start(first)
-            .zip(start(self.next))
-            .and_then(|(from, to)| self.sql.get(from..to))
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .ok_or(SqlError::Syntax {
-                at,
-                expected: "a type",
-                found: describe(self.kind(0)),
-            })?;
+        let text = self.written_since(first).ok_or(SqlError::Syntax {
+            at,
+            expected: "a type",
+            found: describe(self.kind(0)),
+        })?;
         value_type(text).map_err(|source| SqlError::Type { at, source })
+    }
+
+    /// What is written in the tokens from index `first` up to the next token.
+    fn written_since(&self, first: usize) -> Option<&str> {
+        let start = |index: usize| self.tokens.get(index).map(|token| token.start);
+        let text = self.sql.get(start(first)?..start(self.next)?)?.trim();
+        (!text.is_empty()).then_some(text)
     }
 
     /// A column `[[schema.]table.]column` or a call `name(…)`, beginning at `at`.
@@ -1438,6 +1548,9 @@ impl Parser<'_> {
 
     /// The call of `name`, whose `(` comes next.
     fn call(&mut self, name: String, at: Location) -> Result<Expr, SqlError> {
+        if let Some(asked) = self.asked(&name, at)? {
+            return Ok(asked);
+        }
         let function = self.function(name, at)?;
         let kind = if self.eat("over") {
             let window = self.window()?;
@@ -1448,14 +1561,55 @@ impl Parser<'_> {
         Ok(Expr { kind, at })
     }
 
+    /// What `act` comes to, by the parameter that says so. The names of its lock come next.
+    fn lock(&mut self, act: LockAct, at: Location) -> Result<Expr, SqlError> {
+        let mut keys = Vec::new();
+        if act != LockAct::ReleaseAll {
+            loop {
+                let from = self.begins();
+                let _read = self.expr()?;
+                keys.push(self.sql.get(from..self.begins()).unwrap_or_default());
+                if keys.len() == 2 || !self.eat_symbol(Symbol::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect_symbol(Symbol::Close, ")")?;
+        let keys = if keys.is_empty() {
+            String::new()
+        } else {
+            locks::query(&keys)
+        };
+        let number = self.locks.len().saturating_add(1);
+        let parameter = format!("session.lock.{number}");
+        let kind = ExprKind::Parameter(parameter.clone());
+        let lock = Lock {
+            parameter,
+            act,
+            keys,
+        };
+        self.locks.push((at, lock));
+        Ok(Expr { kind, at })
+    }
+
     /// The call of `name` with its arguments, whose `(` comes next.
     fn function(&mut self, name: String, at: Location) -> Result<Function, SqlError> {
         self.expect_symbol(Symbol::Open, "(")?;
+        if let Some(numbering) = self.numbering(&name, at)? {
+            return Ok(numbering);
+        }
+        if Drawn::named(&name).is_some() {
+            self.drawn = self.drawn.saturating_add(1);
+        }
         if let Some(function) = CatalogFunction::named(&name) {
             self.source = Some(Source::System);
             if function == CatalogFunction::SetSetting {
                 self.setters.push(at);
             }
+        }
+        if let Some(act) = LockAct::named(&name) {
+            let done = self.lock(act, at)?;
+            return Ok(Function::plain(at, Spelling::Call, &name, vec![done]));
         }
         if let Some((name, args)) = self.spoken(&name)? {
             return Ok(Function::plain(at, Spelling::Call, name, args));
@@ -1470,6 +1624,12 @@ impl Parser<'_> {
         let mut order_by = Vec::new();
         if !self.eat_symbol(Symbol::Close) {
             loop {
+                if self.is_given_by_name() {
+                    let rest = self.by_name(&name, args.len())?;
+                    args.extend(rest.into_iter().map(Argument::Value));
+                    self.expect_symbol(Symbol::Close, ")")?;
+                    break;
+                }
                 if self.eat_symbol(Symbol::Star) {
                     args.push(Argument::Star);
                 } else {
@@ -1551,14 +1711,11 @@ fn operated(at: Location, name: &str, args: Vec<Expr>) -> Expr {
 /// The type that PostgreSQL calls `text`: `…[]` is a list, whose size, if one is given, PostgreSQL
 /// does not hold to either.
 fn value_type(text: &str) -> Result<ValueType, GqlError> {
-    if let Some((element, _size)) = text
-        .strip_suffix(']')
-        .and_then(|text| text.rsplit_once('['))
-        .filter(|(_, size)| size.trim().chars().all(|digit| digit.is_ascii_digit()))
-    {
+    let text = &*unquoted(text);
+    if let Some(element) = element_of(text) {
         return Ok(ValueType::List {
             keyword: Keyword::new("LIST"),
-            element_type: Box::new(value_type(element.trim_end())?),
+            element_type: Box::new(value_type(element)?),
             max_length: None,
         });
     }
@@ -1567,6 +1724,39 @@ fn value_type(text: &str) -> Result<ValueType, GqlError> {
         return Ok(ValueType::Duration);
     }
     leaph_gql::parser::parse_value_type(gql_type(text))
+}
+
+/// `text`, a type, without the quotes about its name if it is one that PostgreSQL has. Its `"char"`
+/// is not `char`.
+fn unquoted(text: &str) -> Cow<'_, str> {
+    let named = text.strip_prefix('"').and_then(|rest| rest.split_once('"'));
+    match named {
+        Some((name, rest)) if KEPT.contains(&name.strip_prefix('_').unwrap_or(name)) => {
+            Cow::Owned(format!("{name}{rest}"))
+        }
+        Some(_) | None => Cow::Borrowed(text),
+    }
+}
+
+/// What the entries of an array are where PostgreSQL calls it `text`, which may be the name that it
+/// keeps the array by: `_int4` is `int4[]`.
+fn element_of(text: &str) -> Option<&str> {
+    let kept = text.strip_prefix('_');
+    if let Some(element) = kept.filter(|name| KEPT.contains(&&*name.to_ascii_lowercase())) {
+        return Some(element);
+    }
+    let (element, size) = text.strip_suffix(']')?.rsplit_once('[')?;
+    let is_size = size.trim().chars().all(|digit| digit.is_ascii_digit());
+    is_size.then(|| element.trim_end())
+}
+
+/// How GQL spells the type that PostgreSQL calls `text`; `interval` stays that.
+fn gql_spelling(text: &str) -> String {
+    let text = &*unquoted(text);
+    element_of(text).map_or_else(
+        || gql_type(text).to_owned(),
+        |element| format!("LIST<{}>", gql_spelling(element)),
+    )
 }
 
 /// What begins the statements of PostgreSQL that are not read as one of a graph.
@@ -1589,7 +1779,6 @@ const STATEMENTS: &[&str] = &[
     "execute",
     "explain",
     "fetch",
-    "grant",
     "import",
     "listen",
     "load",
@@ -1603,7 +1792,6 @@ const STATEMENTS: &[&str] = &[
     "reindex",
     "release",
     "reset",
-    "revoke",
     "rollback",
     "savepoint",
     "security",
@@ -1613,6 +1801,33 @@ const STATEMENTS: &[&str] = &[
     "truncate",
     "unlisten",
     "vacuum",
+];
+
+/// The names that PostgreSQL keeps its types by, among those that are read here.
+const KEPT: &[&str] = &[
+    "bool",
+    "bpchar",
+    "bytea",
+    "date",
+    "float4",
+    "float8",
+    "int2",
+    "int4",
+    "int8",
+    "interval",
+    "json",
+    "jsonb",
+    "jsonpath",
+    "name",
+    "numeric",
+    "oid",
+    "text",
+    "time",
+    "timestamp",
+    "timestamptz",
+    "timetz",
+    "uuid",
+    "varchar",
 ];
 
 /// Names of types that a text may come after, which is then of the type.
@@ -1644,6 +1859,25 @@ const TYPED: &[&str] = &[
 ];
 
 /// `inner` as a `target`. PostgreSQL has words of its own for some types, which GQL does not read:
+/// The name of the row that `expr` may be, if it is a name in parentheses.
+fn row_in_parentheses(expr: &Expr) -> Option<Qualifier> {
+    let ExprKind::Paren(inner) = &expr.kind else {
+        return None;
+    };
+    if let ExprKind::Column {
+        table: None,
+        column,
+    } = &inner.kind
+    {
+        let table = column.folded.clone();
+        return Some(Qualifier {
+            schema: None,
+            table,
+        });
+    }
+    row_in_parentheses(inner)
+}
+
 /// a literal is taken for what it says at once.
 fn cast(inner: Expr, target: Type) -> ExprKind {
     if let ExprKind::Literal(literal) = &inner.kind
@@ -1676,7 +1910,8 @@ fn gql_type(text: &str) -> &str {
         "float4" | "real" => "FLOAT32",
         "float" | "float8" | "double precision" => "FLOAT64",
         // PostgreSQL keeps names, and one letter of `"char"`, in types of their own.
-        "text" | "name" | "\"char\"" | "bpchar" => "STRING",
+        // A path is the text that spells it.
+        "text" | "name" | "\"char\"" | "bpchar" | "jsonpath" => "STRING",
         "oid" => "UINT32",
         "bytea" => "BYTES",
         "jsonb" => "JSON",

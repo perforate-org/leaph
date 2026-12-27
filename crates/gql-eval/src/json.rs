@@ -5,10 +5,16 @@
     reason = "a value of any kind that a rule does not name is refused or made a document"
 )]
 
+mod asked;
+mod path;
+
 use leaph_gql::Value;
 use leaph_gql::json::JsonFunction;
-use leaph_gql::value::json::{Absent, Json, JsonRef, Node};
+use leaph_gql::value::json::{Absent, Beside, Json, JsonRef, Node};
 
+pub(crate) use self::asked::eval_asked;
+use self::path::{Faults, Path, Walk};
+use crate::cast::eval_cast_expr;
 use crate::scalar::ExprEvaluationError;
 
 /// An operand of a kind that the function does not take.
@@ -30,15 +36,28 @@ pub fn eval_json_function(
     match function {
         JsonFunction::BuildObject => return built(&arguments),
         JsonFunction::BuildArray => return array(&arguments),
+        JsonFunction::BuildFullArray => {
+            let full: Vec<_> = arguments
+                .into_iter()
+                .filter(|value| !is_null(value))
+                .collect();
+            return array(&full);
+        }
+        JsonFunction::BuildFullObject => return built(&without_empty(&arguments)),
         JsonFunction::OrNull => {
             let [value] = <[_; 1]>::try_from(arguments).map_err(|_| INVALID)?;
             return Json::of(&value).map(Value::Json).ok_or(INVALID);
         }
         _ if arguments.contains(&Value::Null) => return Ok(Value::Null),
+        JsonFunction::Found | JsonFunction::Value | JsonFunction::Query => {
+            return eval_asked(function, arguments, &eval_cast_expr);
+        }
         JsonFunction::ToJson => {
             let [value] = <[_; 1]>::try_from(arguments).map_err(|_| INVALID)?;
             return Json::of(&value).map(Value::Json).ok_or(INVALID);
         }
+        JsonFunction::OfTexts => return of_texts(&arguments),
+        JsonFunction::IsDocument => return is_document(&arguments).map(Value::Bool),
         JsonFunction::Aggregated => {
             return match arguments.as_slice() {
                 [Value::List(all)] if all.is_empty() => Ok(Value::Null),
@@ -107,6 +126,11 @@ fn of_document(
             Value::Json(rest.map_err(|_| INVALID)?)
         }
         JsonFunction::Set => Value::Json(set(whole, others)?),
+        JsonFunction::Insert => Value::Json(inserted(whole, others)?),
+        JsonFunction::WithoutNulls if others.is_empty() => {
+            Value::Json(whole.without_nulls().map_err(|_| INVALID)?)
+        }
+        JsonFunction::Pretty if others.is_empty() => Value::Text(whole.pretty().to_string()),
         JsonFunction::TypeOf if others.is_empty() => Value::Text(kind(whole).to_owned()),
         JsonFunction::ArrayLength if others.is_empty() => match whole.node() {
             Node::Array(items) => {
@@ -115,41 +139,25 @@ fn of_document(
             }
             _ => return Err(INVALID),
         },
-        JsonFunction::Elements | JsonFunction::ElementTexts | JsonFunction::Records
+        JsonFunction::Elements
+        | JsonFunction::ElementTexts
+        | JsonFunction::Records
+        | JsonFunction::Keys
+        | JsonFunction::Fields
+        | JsonFunction::FieldTexts
+        | JsonFunction::Record
             if others.is_empty() =>
         {
-            let Node::Array(items) = whole.node() else {
-                return Err(INVALID);
-            };
-            let entry = |item: JsonRef<'_>| match function {
-                JsonFunction::ElementTexts => Ok(shown(item)),
-                JsonFunction::Records if !matches!(item.node(), Node::Object(_)) => Err(INVALID),
-                _ => Ok(kept(item)),
-            };
-            Value::List(items.map(entry).collect::<Result<_, _>>()?)
+            Value::List(rows(function, whole)?)
         }
-        JsonFunction::Keys | JsonFunction::Fields | JsonFunction::FieldTexts
-            if others.is_empty() =>
-        {
-            let Node::Object(fields) = whole.node() else {
-                return Err(INVALID);
-            };
-            let entry = |(key, value): (&str, JsonRef<'_>)| {
-                let key = Value::Text(key.to_owned());
-                let value = match function {
-                    JsonFunction::Keys => return key,
-                    JsonFunction::FieldTexts => shown(value),
-                    _ => kept(value),
-                };
-                Value::Record(vec![("key".to_owned(), key), ("value".to_owned(), value)])
-            };
-            Value::List(fields.map(entry).collect())
-        }
-        JsonFunction::Record if others.is_empty() => match whole.node() {
-            Node::Object(_) => Value::List(vec![kept(whole)]),
-            _ => return Err(INVALID),
-        },
         JsonFunction::FieldEntries => part(whole, other()?)?.map_or(Value::Null, entries),
+        JsonFunction::PathExists
+        | JsonFunction::PathFinds
+        | JsonFunction::PathMatch
+        | JsonFunction::PathSays
+        | JsonFunction::PathQuery
+        | JsonFunction::PathArray
+        | JsonFunction::PathFirst => walked(function, whole, others)?,
         JsonFunction::TypeOf
         | JsonFunction::Elements
         | JsonFunction::ElementTexts
@@ -164,7 +172,103 @@ fn of_document(
         | JsonFunction::ToJson
         | JsonFunction::Aggregated
         | JsonFunction::AggregatedPairs
-        | JsonFunction::OrNull => return Err(INVALID),
+        | JsonFunction::OrNull
+        | JsonFunction::Pretty
+        | JsonFunction::WithoutNulls
+        | JsonFunction::OfTexts
+        | JsonFunction::BuildFullArray
+        | JsonFunction::BuildFullObject
+        | JsonFunction::IsDocument
+        | JsonFunction::Found
+        | JsonFunction::Value
+        | JsonFunction::Query => return Err(INVALID),
+    })
+}
+
+/// What `function` makes of what a path finds in `whole`. `others` are the path, the object of the
+/// values that its names stand for, and whether to pass over that it does not fit.
+fn walked(
+    function: JsonFunction,
+    whole: JsonRef<'_>,
+    others: &[Value],
+) -> Result<Value, ExprEvaluationError> {
+    let is_operator = matches!(function, JsonFunction::PathFinds | JsonFunction::PathSays);
+    let (path, variables, faults) = match others {
+        [Value::Text(path)] if is_operator => (path, None, Faults::Silent),
+        [Value::Text(path)] => (path, None, Faults::Told),
+        [Value::Text(path), variables] => (path, Some(variables), Faults::Told),
+        [Value::Text(path), variables, Value::Bool(is_silent)] => {
+            let faults = if *is_silent {
+                Faults::Silent
+            } else {
+                Faults::Told
+            };
+            (path, Some(variables), faults)
+        }
+        _ => return Err(INVALID),
+    };
+    let variables = variables.cloned().map(document).transpose()?;
+    let variables = variables.as_ref().map(Json::root);
+    if variables.is_some_and(|all| !matches!(all.node(), Node::Object(_))) {
+        return Err(INVALID);
+    }
+    let path = Path::of(path)?;
+    let walk = Walk::new(&path, whole, variables);
+    if matches!(function, JsonFunction::PathExists | JsonFunction::PathFinds) {
+        return Ok(walk.any(faults)?.map_or(Value::Null, Value::Bool));
+    }
+    let found = walk.all(faults)?;
+    Ok(match function {
+        JsonFunction::PathQuery => Value::List(found.into_iter().map(Value::Json).collect()),
+        JsonFunction::PathFirst => found.into_iter().next().map_or(Value::Null, Value::Json),
+        JsonFunction::PathArray => {
+            let array = Json::array(found.iter().map(Json::root));
+            Value::Json(array.map_err(|_| INVALID)?)
+        }
+        _ => match found.as_slice() {
+            [one] if matches!(one.root().node(), Node::Null) => Value::Null,
+            [one] if let Node::Bool(is_so) = one.root().node() => Value::Bool(is_so),
+            _ if faults == Faults::Silent => Value::Null,
+            _ => return Err(INVALID),
+        },
+    })
+}
+
+/// What `function` gives a row for each of in `whole`: the values of an array, or the fields of an
+/// object.
+fn rows(function: JsonFunction, whole: JsonRef<'_>) -> Result<Vec<Value>, ExprEvaluationError> {
+    Ok(match function {
+        JsonFunction::Elements | JsonFunction::ElementTexts | JsonFunction::Records => {
+            let Node::Array(items) = whole.node() else {
+                return Err(INVALID);
+            };
+            let entry = |item: JsonRef<'_>| match function {
+                JsonFunction::ElementTexts => Ok(shown(item)),
+                JsonFunction::Records if !matches!(item.node(), Node::Object(_)) => Err(INVALID),
+                _ => Ok(kept(item)),
+            };
+            items.map(entry).collect::<Result<_, _>>()?
+        }
+        JsonFunction::Keys | JsonFunction::Fields | JsonFunction::FieldTexts => {
+            let Node::Object(fields) = whole.node() else {
+                return Err(INVALID);
+            };
+            let entry = |(key, value): (&str, JsonRef<'_>)| {
+                let key = Value::Text(key.to_owned());
+                let value = match function {
+                    JsonFunction::Keys => return key,
+                    JsonFunction::FieldTexts => shown(value),
+                    _ => kept(value),
+                };
+                Value::Record(vec![("key".to_owned(), key), ("value".to_owned(), value)])
+            };
+            fields.map(entry).collect()
+        }
+        JsonFunction::Record => match whole.node() {
+            Node::Object(_) => vec![kept(whole)],
+            _ => return Err(INVALID),
+        },
+        _ => return Err(INVALID),
     })
 }
 
@@ -253,6 +357,71 @@ fn set(whole: JsonRef<'_>, others: &[Value]) -> Result<Json, ExprEvaluationError
     whole.map_err(|_| INVALID)
 }
 
+/// `jsonb_insert(whole, path, value [, whether after what is there])`
+fn inserted(whole: JsonRef<'_>, others: &[Value]) -> Result<Json, ExprEvaluationError> {
+    let (path, value, beside) = match others {
+        [path, value] | [path, value, Value::Bool(false)] => (path, value, Beside::Before),
+        [path, value, Value::Bool(true)] => (path, value, Beside::After),
+        _ => return Err(INVALID),
+    };
+    let value = document(value.clone())?;
+    let path = texts(std::slice::from_ref(path))?;
+    let whole = whole.insert(&path, value.root(), beside);
+    whole.map_err(|_| INVALID)
+}
+
+fn is_null(value: &Value) -> bool {
+    *value == Value::Null
+}
+
+/// The keys and the values in `values`, but for those whose value is a NULL.
+fn without_empty(values: &[Value]) -> Vec<Value> {
+    let pairs = values.chunks(2);
+    let full = pairs.filter(|pair| !pair.get(1).is_some_and(is_null));
+    full.flatten().cloned().collect()
+}
+
+/// The object of the texts in `arguments`: an array of keys and values one after the other or
+/// two by two, or one of the keys and one of the values.
+fn of_texts(arguments: &[Value]) -> Result<Value, ExprEvaluationError> {
+    match arguments {
+        [Value::List(all)] if all.iter().any(|entry| matches!(entry, Value::List(_))) => {
+            paired(all)
+        }
+        [Value::List(all)] => built(all),
+        [Value::List(keys), Value::List(values)] if keys.len() == values.len() => {
+            let both = keys.iter().zip(values);
+            let both: Vec<_> = both
+                .flat_map(|(key, value)| [key, value])
+                .cloned()
+                .collect();
+            built(&both)
+        }
+        _ => Err(INVALID),
+    }
+}
+
+/// Whether the first of `arguments` is a document, or spells one, of the kind that the second
+/// names, or of any.
+fn is_document(arguments: &[Value]) -> Result<bool, ExprEvaluationError> {
+    let (value, wanted) = match arguments {
+        [value] => (value, None),
+        [value, Value::Text(wanted)] => (value, Some(wanted.as_str())),
+        _ => return Err(INVALID),
+    };
+    if !matches!(value, Value::Json(_) | Value::Text(_)) {
+        return Err(INVALID);
+    }
+    let Ok(whole) = document(value.clone()) else {
+        return Ok(false);
+    };
+    Ok(match (wanted, kind(whole.root())) {
+        (None, _) => true,
+        (Some("scalar"), kind) => !["array", "object"].contains(&kind),
+        (Some(wanted), kind) => wanted == kind,
+    })
+}
+
 fn kind(whole: JsonRef<'_>) -> &'static str {
     match whole.node() {
         Node::Null => "null",
@@ -276,11 +445,14 @@ fn array(values: &[Value]) -> Result<Value, ExprEvaluationError> {
 fn paired(pairs: &[Value]) -> Result<Value, ExprEvaluationError> {
     let mut values = Vec::new();
     for pair in pairs {
-        let Value::Json(pair) = pair else {
-            return Err(INVALID);
-        };
-        let part = |place| pair.root().item(place).map(kept).ok_or(INVALID);
-        values.extend([part(0)?, part(1)?]);
+        match pair {
+            Value::List(pair) if pair.len() == 2 => values.extend(pair.iter().cloned()),
+            Value::Json(pair) => {
+                let part = |place| pair.root().item(place).map(kept).ok_or(INVALID);
+                values.extend([part(0)?, part(1)?]);
+            }
+            _ => return Err(INVALID),
+        }
     }
     built(&values)
 }
@@ -614,5 +786,105 @@ mod tests {
         assert_eq!(of("b"), Ok(text("{1,2}")));
         assert_eq!(of("c"), Ok(Value::Null));
         assert_eq!(of("d"), Ok(Value::Null));
+    }
+
+    #[test]
+    fn a_value_is_put_beside_another() {
+        // The answers are those of PostgreSQL 16.
+        for (path, after, made) in [
+            (&["a", "0"][..], false, r#"{"a": [9, 1, 2]}"#),
+            (&["a", "0"], true, r#"{"a": [1, 9, 2]}"#),
+            (&["a", "-1"], true, r#"{"a": [1, 2, 9]}"#),
+            (&["a", "-1"], false, r#"{"a": [1, 9, 2]}"#),
+            (&["a", "7"], false, r#"{"a": [1, 2, 9]}"#),
+            (&["a", "-7"], false, r#"{"a": [9, 1, 2]}"#),
+            (&["b"], false, r#"{"a": [1, 2], "b": 9}"#),
+            (&["b", "c"], false, r#"{"a": [1, 2]}"#),
+            (&[], false, r#"{"a": [1, 2]}"#),
+            (&["a"], false, "invalid"),
+            (&["a", "x"], false, "invalid"),
+        ] {
+            let mut given = vec![text(r#"{"a": [1, 2]}"#), list(path), text("9")];
+            if !after {
+                assert_eq!(shown(F::Insert, &given), made, "{path:?}");
+            }
+            given.push(Value::Bool(after));
+            assert_eq!(shown(F::Insert, &given), made, "{path:?} {after}");
+        }
+        assert_eq!(shown(F::Insert, &[text("[1]"), list(&["0"])]), "invalid");
+    }
+
+    #[test]
+    fn a_document_loses_its_nulls_and_is_laid_out() {
+        let whole = text(r#"[null, {"a": null, "b": [null, {"c": null}]}]"#);
+        let rest = r#"[null, {"b": [null, {}]}]"#;
+        assert_eq!(shown(F::WithoutNulls, &[whole]), rest);
+        assert_eq!(shown(F::WithoutNulls, &[text("null")]), "null");
+        let laid = "{\n    \"a\": [\n        1,\n        {\n        }\n    ],\n    \"b\": \"x\"\n}";
+        let whole = text(r#"{"a": [1, {}], "b": "x"}"#);
+        assert_eq!(shown(F::Pretty, std::slice::from_ref(&whole)), laid);
+        for function in [F::Pretty, F::WithoutNulls] {
+            assert_eq!(shown(function, &[whole.clone(), text("a")]), "invalid");
+        }
+    }
+
+    #[test]
+    fn a_document_is_built_of_texts_or_of_what_is_there() {
+        let pair = |key, value| Value::List(vec![text(key), text(value)]);
+        let pairs = Value::List(vec![pair("a", "1"), pair("b", "2")]);
+        let (keys, values) = (list(&["a", "b"]), list(&["1", "2"]));
+        let made = r#"{"a": "1", "b": "2"}"#;
+        assert_eq!(shown(F::OfTexts, &[list(&["a", "1", "b", "2"])]), made);
+        assert_eq!(shown(F::OfTexts, &[pairs]), made);
+        assert_eq!(shown(F::OfTexts, &[keys.clone(), values]), made);
+        assert_eq!(shown(F::OfTexts, &[list(&[])]), "{}");
+        let odd = Value::List(vec![list(&["a", "1", "2"])]);
+        for given in [
+            vec![odd],
+            vec![keys.clone(), list(&["1"])],
+            vec![list(&["a"])],
+        ] {
+            assert_eq!(shown(F::OfTexts, &given), "invalid", "{given:?}");
+        }
+
+        let (one, null) = (Value::Int64(1), Value::Null);
+        let given = [one.clone(), null.clone(), text("x")];
+        assert_eq!(shown(F::BuildFullArray, &given), r#"[1, "x"]"#);
+        let given = [text("a"), one, text("b"), null.clone()];
+        assert_eq!(shown(F::BuildFullObject, &given), r#"{"a": 1}"#);
+        assert_eq!(
+            shown(F::BuildFullObject, &[null.clone(), text("b")]),
+            "invalid"
+        );
+        assert_eq!(shown(F::BuildFullObject, &[text("a")]), "invalid");
+    }
+
+    #[test]
+    fn a_text_spells_a_document_of_a_kind() {
+        for (spelt, kinds) in [
+            ("1", &["scalar"][..]),
+            ("null", &["scalar"]),
+            ("[1]", &["array"]),
+            ("{}", &["object"]),
+        ] {
+            assert_eq!(shown(F::IsDocument, &[text(spelt)]), "true", "{spelt}");
+            for kind in ["scalar", "array", "object"] {
+                let is_one = if kinds.contains(&kind) {
+                    "true"
+                } else {
+                    "false"
+                };
+                let given = [text(spelt), text(kind)];
+                assert_eq!(shown(F::IsDocument, &given), is_one, "{spelt} {kind}");
+            }
+        }
+        for spelt in ["", "{", "x"] {
+            assert_eq!(shown(F::IsDocument, &[text(spelt)]), "false", "{spelt}");
+        }
+        assert_eq!(shown(F::IsDocument, &[Value::Json(Json::null())]), "true");
+        assert_eq!(shown(F::IsDocument, &[Value::Null]), "NULL");
+        assert_eq!(shown(F::IsDocument, &[Value::Int64(5)]), "invalid");
+        let given = [text("1"), text("scalar"), text("x")];
+        assert_eq!(shown(F::IsDocument, &given), "invalid");
     }
 }

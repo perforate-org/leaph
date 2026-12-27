@@ -12,8 +12,8 @@ use leaph_gql::token::Span;
 use leaph_gql::type_check::{GraphTypePropertySchema, NoSchema, PropertySchema};
 use leaph_sql::schema::{
     AlterTable, Column, ColumnChange, ColumnDefault, Constraint, CreateIndex, Dependents,
-    Direction, Generated, Mode, Nullability, OnDelete, OnExisting, OnMissing, Rule, SchemaChange,
-    Shape, Storage, Table, TableChange, Uniqueness,
+    Direction, Generated, Method, Mode, Nullability, OnDelete, OnExisting, OnMissing, Rule,
+    SchemaChange, Shape, Steps, Storage, Table, TableChange, Uniqueness,
 };
 use leaph_sql::{Construct, Lowered, SqlError};
 
@@ -204,6 +204,15 @@ fn a_column_may_be_an_array_or_an_interval() {
 }
 
 #[test]
+fn the_type_of_a_column_may_be_called_as_postgresql_keeps_it() {
+    let kept = created(
+        "CREATE TABLE t (id pg_catalog.int8 PRIMARY KEY, a \"varchar\"(3), b \"pg_catalog\".\"_text\")",
+    );
+    let plain = created("CREATE TABLE t (id bigint PRIMARY KEY, a varchar(3), b text[])");
+    assert_eq!(kept, plain);
+}
+
+#[test]
 fn a_table_level_primary_key_names_one_of_the_columns() {
     let table = created(r#"CREATE TABLE IF NOT EXISTS "Tag" (name text, PRIMARY KEY (NAME))"#);
     assert_eq!(table.name(), "Tag", "a quoted name keeps its case");
@@ -241,9 +250,10 @@ fn serial_and_uuid_defaults_are_generated_by_the_host() {
     );
     assert!(matches!(c.default(), Some(ColumnDefault::Value(_))));
     assert!(matches!(number.value_type(), ValueType::Int64 { .. }));
+    let steps = Steps::of(number.value_type());
     assert_eq!(
         number.default(),
-        Some(&ColumnDefault::Generated(Generated::Serial))
+        Some(&ColumnDefault::Generated(Generated::Serial(steps)))
     );
     assert_eq!(
         code.default(),
@@ -264,7 +274,19 @@ fn an_identity_column_is_generated_and_never_null() {
     let columns: Vec<_> = columns
         .map(|column| (column.default(), column.nullability()))
         .collect();
-    let wanted = [Generated::Serial, Generated::Identity, Generated::Always];
+    let [a, b, c] = table.columns() else {
+        panic!("three columns");
+    };
+    let steps = [a, b, c].map(|column| Steps::of(column.value_type()));
+    assert_eq!(
+        steps.map(|steps| steps.most()),
+        [i64::MAX, i32::MAX.into(), i16::MAX.into()]
+    );
+    let wanted = [
+        Generated::Serial(steps[0]),
+        Generated::Identity(steps[1]),
+        Generated::Always(steps[2]),
+    ];
     let wanted = wanted.map(ColumnDefault::Generated);
     let wanted = wanted
         .iter()
@@ -272,9 +294,8 @@ fn an_identity_column_is_generated_and_never_null() {
     assert_eq!(columns, wanted.collect::<Vec<_>>());
     for refused in [
         "a int GENERATED ALWAYS AS (b + 1) STORED",
-        "a int GENERATED ALWAYS AS IDENTITY (START WITH 5)",
-        "a int GENERATED ALWAYS AS IDENTITY (INCREMENT BY 2)",
-        "a int GENERATED ALWAYS AS IDENTITY (MINVALUE 0)",
+        "a int GENERATED ALWAYS AS IDENTITY (START WITH 5 START WITH 5)",
+        "a int GENERATED ALWAYS AS IDENTITY (OWNED BY t.a)",
         "a smallint GENERATED ALWAYS AS IDENTITY (MAXVALUE 2147483647)",
         "a int GENERATED ALWAYS AS IDENTITY (CYCLE)",
         "a int GENERATED ALWAYS AS IDENTITY (NO START)",
@@ -509,8 +530,7 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         "CREATE TABLE other.p (a int4)",
         "ALTER TABLE p RENAME TO q",
         "ALTER TABLE p ALTER COLUMN a SET STATISTICS 5",
-        "ALTER TABLE p ALTER COLUMN a DROP IDENTITY",
-        "ALTER TABLE p ALTER COLUMN a RESTART",
+        "ALTER TABLE p ALTER COLUMN a SET START WITH 5",
         "ALTER TABLE p ALTER COLUMN a TYPE serial",
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING a::int8",
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING b::int4",
@@ -518,6 +538,10 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING a + 1",
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING 1::int4",
         "CREATE INDEX i ON p USING gin (a)",
+        "CREATE UNIQUE INDEX i ON p USING bm25 (a)",
+        "CREATE INDEX i ON p USING bm25 (a, b)",
+        "CREATE INDEX i ON p USING bm25 (a DESC)",
+        "CREATE INDEX i ON p USING bm25 (a) WITH (text_config = 'english')",
         "CREATE INDEX i ON p (a) WHERE a > 0",
         "CREATE INDEX i ON p (a) INCLUDE (b)",
         "CREATE INDEX i ON p (a int4_ops)",
@@ -526,6 +550,8 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
     }
     for sql in [
         "CREATE INDEX i ON p (lower(a))",
+        "CREATE INDEX i ON p USING bm25 (lower(a))",
+        "CREATE INDEX i ON p USING bm25 ((a || b))",
         "CREATE INDEX i ON p ((a + b))",
     ] {
         assert_eq!(refused(sql), Construct::Expression, "{sql}");
@@ -725,8 +751,11 @@ fn a_table_takes_the_name_that_its_label_has_in_the_graph() {
         },
         SchemaChange::CreateIndex(create) => create.table().to_owned(),
         SchemaChange::DropTable(drop) => drop.table().to_owned(),
-        SchemaChange::DropIndex(drop) => panic!("{drop:?}"),
-        other => panic!("{other:?}"),
+        other @ (SchemaChange::DropIndex(_)
+        | SchemaChange::CreateSequence(_)
+        | SchemaChange::AlterSequence(_)
+        | SchemaChange::DropSequence(_)
+        | _) => panic!("{other:?}"),
     };
     assert_eq!(
         table("CREATE TABLE IF NOT EXISTS person (name text)"),
@@ -896,8 +925,12 @@ fn an_alter_table_says_what_changes_in_order() {
                     };
                     said.to_string()
                 }
-                ColumnChange::Type(other) => panic!("{other:?}"),
-                other => panic!("{other:?}"),
+                other @ (ColumnChange::Type(_)
+                | ColumnChange::Identity(..)
+                | ColumnChange::NoIdentity(_)
+                | ColumnChange::Giving(_)
+                | ColumnChange::Restart(_)
+                | _) => panic!("{other:?}"),
             };
             format!("{} {said}", alter.column())
         }
@@ -920,6 +953,53 @@ fn an_alter_table_says_what_changes_in_order() {
             "at 2020-01-02 00:00:00",
             "at none",
         ]
+    );
+}
+
+#[test]
+fn an_index_finds_rows_by_order_or_by_words() {
+    for (sql, method) in [
+        ("CREATE INDEX i ON p (a)", Method::Ordered),
+        ("CREATE INDEX i ON p USING btree (a)", Method::Ordered),
+        ("CREATE INDEX i ON p USING hash (a)", Method::Ordered),
+        ("CREATE INDEX i ON p USING BM25 (a)", Method::Words),
+    ] {
+        let index = indexed(sql, &NoSchema);
+        assert_eq!(index.method(), method, "{sql}");
+        assert_eq!(index.uniqueness(), Uniqueness::Shared, "{sql}");
+        let columns = index.columns().iter();
+        let columns: Vec<_> = columns.map(leaph_sql::schema::IndexColumn::name).collect();
+        assert_eq!(columns, ["a"], "{sql}");
+    }
+}
+
+#[test]
+fn an_index_of_words_keeps_other_columns_beside_them() {
+    let schema = schema_of(&[created("CREATE TABLE p (a text, \"Owner\" text, at int4)")]);
+    for (sql, included) in [
+        ("CREATE INDEX i ON p USING bm25 (a)", &[][..]),
+        ("CREATE INDEX i ON p USING bm25 (a) INCLUDE (AT)", &["at"]),
+        (
+            "CREATE INDEX i ON p USING bm25 (a) INCLUDE (owner, at)",
+            &["Owner", "at"],
+        ),
+    ] {
+        let index = indexed(sql, &schema);
+        assert_eq!(index.included(), included, "{sql}");
+        assert_eq!(index.columns().len(), 1, "{sql}");
+    }
+    for sql in [
+        "CREATE INDEX i ON p USING bm25 (a) INCLUDE",
+        "CREATE INDEX i ON p USING bm25 (a) INCLUDE ()",
+        "CREATE INDEX i ON p USING bm25 (a) INCLUDE (at DESC)",
+        "CREATE INDEX i ON p USING bm25 (a) INCLUDE (at",
+    ] {
+        let failed = leaph_sql::lower(sql, &NoSchema);
+        assert!(matches!(failed, Err(SqlError::Syntax { .. })), "{sql}");
+    }
+    assert_eq!(
+        refused("CREATE INDEX i ON p USING bm25 (a) INCLUDE (lower(at))"),
+        Construct::Expression
     );
 }
 

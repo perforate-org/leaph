@@ -275,7 +275,7 @@ impl From<'_> {
         let required = |joined: &&Joined<'_>| matches!(joined.presence, Presence::Required);
         let joining = self.joins.iter().filter(required).flat_map(|on| &on.on);
         let facts = joining.chain(&self.filters);
-        let facts = facts.filter(|condition| !condition.expr().has_subquery());
+        let facts = facts.filter(|condition| !condition.expr().has_call());
         let facts = facts.filter_map(|condition| {
             let over = self.over(&condition.over, self.tables.len());
             let scope = Scope::nested(&over, nest.outer);

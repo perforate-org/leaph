@@ -3,6 +3,7 @@
 use leaph_decimal::Decimal;
 use leaph_gql::Value;
 
+use super::figures::Figures;
 use crate::postgres::INVALID;
 use crate::scalar::{ExprEvaluationError, cast_to_decimal};
 
@@ -54,6 +55,8 @@ struct Template {
     pieces: Vec<Piece>,
     width: Width,
     signed: Signed,
+    /// How many digits there are behind a `V`: the number is so many times ten as great.
+    shift: Option<u32>,
 }
 
 const WORDS: &[(&str, Piece)] = &[
@@ -73,19 +76,25 @@ const WORDS: &[(&str, Piece)] = &[
 ];
 
 impl Template {
-    /// `None` of one that asks for what is not here: roman numbers, exponents and shifts.
+    /// `None` of one that asks for [other figures](Figures).
     fn read(spelt: &str) -> Option<Self> {
         let mut template = Self {
             pieces: Vec::new(),
             width: Width::Filled,
             signed: Signed::Before,
+            shift: None,
         };
         let mut rest = spelt;
         'pieces: while let Some(letter) = rest.chars().next() {
-            for unknown in ["RN", "EEEE", "V"] {
-                if super::after(rest, unknown).is_some() {
-                    return None;
-                }
+            if ["RN", "EEEE"]
+                .iter()
+                .any(|figures| super::after(rest, figures).is_some())
+            {
+                return None;
+            }
+            if let Some(more) = super::after(rest, "V") {
+                (template.shift, rest) = (Some(0), more);
+                continue;
             }
             if let Some(more) = super::after(rest, "FM") {
                 (template.width, rest) = (Width::Bare, more);
@@ -106,6 +115,11 @@ impl Template {
                     if matches!(piece, Piece::Sign | Piece::Minus | Piece::Either) {
                         template.signed = Signed::Apart;
                     }
+                    if is_digit(*piece)
+                        && let Some(shift) = &mut template.shift
+                    {
+                        *shift = shift.checked_add(1)?;
+                    }
                     template.pieces.push(*piece);
                     rest = more;
                     continue 'pieces;
@@ -124,7 +138,8 @@ impl Template {
             .pieces
             .iter()
             .filter(|piece| **piece == Piece::Point);
-        (points.count() <= 1).then_some(template)
+        let most = usize::from(template.shift.is_none());
+        (points.count() <= most).then_some(template)
     }
 }
 
@@ -137,10 +152,13 @@ pub(in crate::postgres) fn written(
     number: &Value,
     template: &str,
 ) -> Result<String, ExprEvaluationError> {
-    let template = Template::read(template).ok_or(INVALID)?;
     if !number.is_numeric() {
         return Err(INVALID);
     }
+    if let Some(figures) = Figures::read(template) {
+        return figures.written(number);
+    }
+    let template = Template::read(template).ok_or(INVALID)?;
     let point = template
         .pieces
         .iter()
@@ -152,7 +170,12 @@ pub(in crate::postgres) fn written(
     let places = u32::try_from(places)
         .unwrap_or(u32::MAX)
         .min(Decimal::DIGITS);
-    let number = cast_to_decimal(number)?.round(places);
+    let mut number = cast_to_decimal(number)?;
+    if let Some(shift) = template.shift.filter(|shift| *shift > 0) {
+        let greater = format!("{number}e{shift}").parse();
+        number = greater.map_err(|_| ExprEvaluationError::NumericOverflow)?;
+    }
+    let number = number.round(places);
     let shown = number.abs().shown(places).to_string();
     let (whole, fraction) = shown.split_once('.').unwrap_or((&shown, ""));
     let whole = if whole == "0" { "" } else { whole };
@@ -180,6 +203,166 @@ pub(in crate::postgres) fn written(
             .map_or(0, |place| room - place),
     };
     Ok(row.written(before, behind))
+}
+
+/// The number that `text` has where `template` has its parts. As in PostgreSQL, a letter that is
+/// none of a number is passed over in the place of a digit.
+///
+/// One with more digits before the point than the template has there is
+/// [`ExprEvaluationError::NumericOverflow`].
+pub(in crate::postgres) fn read(
+    text: &str,
+    template: &str,
+) -> Result<Decimal, ExprEvaluationError> {
+    if let Some(figures) = Figures::read(template) {
+        return figures.number(text).ok_or(INVALID);
+    }
+    let template = Template::read(template).ok_or(INVALID)?;
+    let count = |pieces: &[Piece]| pieces.iter().filter(|piece| is_digit(**piece)).count();
+    let mut halves = template.pieces.split(|piece| *piece == Piece::Point);
+    let room = halves.next().map_or(0, count);
+    let mut reading = Reading {
+        rest: text,
+        signed: template.signed,
+        side: None,
+        digits: String::new(),
+        point: if template.pieces.contains(&Piece::Point) {
+            Point::Awaited
+        } else {
+            Point::Never
+        },
+        places: halves.next().map_or(0, count),
+    };
+    for piece in &template.pieces {
+        reading.take(*piece);
+    }
+    let digits = reading.digits.trim_end_matches('.');
+    let number: Decimal = digits.parse().map_err(|_| INVALID)?;
+    let whole = digits.split('.').next().unwrap_or_default();
+    if whole.trim_start_matches('0').len() > room {
+        return Err(ExprEvaluationError::NumericOverflow);
+    }
+    let less = template.shift.map(|shift| format!("{number}e-{shift}"));
+    let number = less.map_or(Ok(number), |less| less.parse().map_err(|_| INVALID))?;
+    Ok(match reading.side {
+        Some(Side::Below) => -number,
+        _ => number,
+    })
+}
+
+/// Whether the point of a number has been read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Point {
+    /// Its template has none.
+    Never,
+    Awaited,
+    /// With so many digits behind it.
+    Read(usize),
+}
+
+/// A number that is being read.
+struct Reading<'a> {
+    rest: &'a str,
+    signed: Signed,
+    side: Option<Side>,
+    /// Its digits and its point.
+    digits: String,
+    point: Point,
+    /// How many digits there may be behind the point.
+    places: usize,
+}
+
+impl Reading<'_> {
+    fn next(&self) -> Option<char> {
+        self.rest.chars().next()
+    }
+
+    fn pass(&mut self) {
+        let mut rest = self.rest.chars();
+        rest.next();
+        self.rest = rest.as_str();
+    }
+
+    /// Reads what `piece` stands for.
+    fn take(&mut self, piece: Piece) {
+        match piece {
+            Piece::Digit | Piece::Zero | Piece::Point => self.digit(),
+            Piece::Comma => {
+                if self.next() == Some(',') {
+                    self.pass();
+                }
+            }
+            Piece::Sign => {
+                self.sign();
+            }
+            Piece::Either | Piece::Minus | Piece::Plus => {
+                if !self.sign() {
+                    self.letter();
+                }
+            }
+            Piece::Currency => self.letter(),
+            Piece::Letter(_) => self.pass(),
+            Piece::Ending(_) => {
+                self.letter();
+                self.letter();
+            }
+        }
+    }
+
+    /// Passes over a letter that a number has none of.
+    fn letter(&mut self) {
+        let is_other = |letter: char| !letter.is_ascii_digit() && !".,+-".contains(letter);
+        if self.next().is_some_and(is_other) {
+            self.pass();
+        }
+    }
+
+    /// Reads a sign, if one comes next and there was none.
+    fn sign(&mut self) -> bool {
+        let side = match self.next() {
+            Some('-') => Side::Below,
+            Some('+') => Side::Above,
+            Some('<') if self.signed == Signed::Angled => Side::Below,
+            _ => return false,
+        };
+        if self.side.is_some() {
+            return false;
+        }
+        self.side = Some(side);
+        self.pass();
+        true
+    }
+
+    fn digit(&mut self) {
+        if self.next() == Some(' ') {
+            self.pass();
+        }
+        if self.point == Point::Read(self.places) {
+            return;
+        }
+        if matches!(self.digits.as_str(), "" | ".") {
+            self.sign();
+        }
+        let Some(letter) = self.next() else {
+            return;
+        };
+        self.pass();
+        if letter == '.' && self.point == Point::Awaited {
+            self.digits.push(letter);
+            self.point = Point::Read(0);
+        }
+        if !letter.is_ascii_digit() {
+            return;
+        }
+        self.digits.push(letter);
+        if let Point::Read(count) = self.point {
+            self.point = Point::Read(count.saturating_add(1));
+        }
+        // One right behind a digit counts where the template has a sign.
+        if self.signed == Signed::Apart {
+            self.sign();
+        }
+    }
 }
 
 /// Which side of zero a number is on.
@@ -334,7 +517,12 @@ mod tests {
     use leaph_decimal::Decimal;
     use leaph_gql::Value;
 
-    use super::written;
+    use super::{INVALID, read, written};
+    use crate::scalar::ExprEvaluationError;
+
+    fn exact(spelt: &str) -> Decimal {
+        spelt.parse().expect("a decimal")
+    }
 
     #[test]
     fn a_number_is_as_its_template_has_it() {
@@ -426,10 +614,133 @@ mod tests {
     }
 
     #[test]
+    fn a_number_is_so_many_times_ten() {
+        for (number, template, text) in [
+            ("12", "99V999", " 12000"),
+            ("12.45", "99V9", " 125"),
+            ("12.45", "999V", "  12"),
+            ("12.456", "FM99V99", "1246"),
+            ("-3.5", "S99V9", " -35"),
+            ("0", "99V999", "     0"),
+        ] {
+            let found = written(&Value::Decimal(exact(number)), template);
+            assert_eq!(found.as_deref(), Ok(text), "{number} {template}");
+        }
+        assert_eq!(read("1234", "99V99"), Ok(exact("12.34")));
+        assert_eq!(read("XIV", "RN"), Ok(exact("14")));
+        assert_eq!(written(&Value::Int64(14), "fmrn").as_deref(), Ok("xiv"));
+    }
+
+    #[test]
     fn a_template_that_is_not_known_is_refused() {
-        for template in ["RN", "9.99EEEE", "99V9", "9.9.9"] {
+        for template in ["RN9", "S9.99EEEE", "99V9.9", "9.9.9"] {
             assert!(written(&Value::Int64(1), template).is_err(), "{template}");
         }
         assert!(written(&Value::Bool(true), "9").is_err());
+    }
+
+    #[test]
+    fn a_number_is_read_as_its_template_has_it() {
+        for (text, template, number) in [
+            ("12,454.8-", "99G999D9S", "-12454.8"),
+            ("1234.5", "9999.9", "1234.5"),
+            ("$1,234.50", "L9,999.99", "1234.50"),
+            ("$1,234.50", "$9,999.99", "1234.50"),
+            ("1.5", "999", "15"),
+            ("-34,338,492", "99G999G999", "-34338492"),
+            ("-34338492", "99G999G999", "-34338492"),
+            ("<564646.654564>", "999999.999999PR", "-564646.654564"),
+            ("0.00001-", "9.999999S", "-0.00001"),
+            ("5.01-", "FM9.999999S", "-5.01"),
+            ("5.01-", "FM9.999999MI", "-5.01"),
+            ("5 4 4 4 4 8 . 7 8", "9 9 9 9 9 9 . 9 9", "544448.78"),
+            (".01", "FM9.99", "0.01"),
+            (".0", "99999999.99999999", "0.0"),
+            ("0", "99.99", "0"),
+            (".-01", "S99.99", "-0.01"),
+            (".01-", "99.99S", "-0.01"),
+            (" . 0 1-", " 9 9 . 9 9 S", "-0.01"),
+            ("34,50", "999,99", "3450"),
+            ("123,000", "999G", "123"),
+            ("123456", "999G999", "123456"),
+            ("$1234.56", "L9,999.99", "1234.56"),
+            ("$1234.56", "L99,999.99", "1234.56"),
+            ("$1,234.56", "L99,999.99", "1234.56"),
+            ("1234.56", "L99,999.99", "1234.56"),
+            ("1,234.56", "L99,999.99", "1234.56"),
+            ("42nd", "99th", "42"),
+            ("  12 ", "999", "12"),
+            ("12a4", "9999", "124"),
+            ("12", "0000", "12"),
+            ("12345", "999", "123"),
+            ("+12", "S99", "12"),
+            ("-12", "S99", "-12"),
+            ("12-", "99MI", "-12"),
+            ("-12", "MI99", "-12"),
+            ("+12", "SG99", "12"),
+            ("12+", "99PL", "12"),
+            ("1 234", "9 999", "1234"),
+            ("1e3", "999", "13"),
+            ("- 12", "999", "-12"),
+            ("--12", "9999", "-12"),
+            ("12.345", "99.9", "12.3"),
+            ("(12)", "(99)", "12"),
+            ("12%", "99%", "12"),
+            ("12%", "999", "12"),
+            ("x12", "\"x\"99", "12"),
+            ("12", "99.99", "12"),
+            ("12.", "99.99", "12"),
+            ("1,2,3", "999", "12"),
+            ("-0.5", "9.9", "-0.5"),
+            ("-.5", "9.9", "-0.5"),
+            ("12 34", "9999", "1234"),
+            ("7", "9", "7"),
+            ("<7>", "9PR", "-7"),
+            ("7", "9PR", "7"),
+            (
+                "1234567890123456789012",
+                "9999999999999999999999",
+                "1234567890123456789012",
+            ),
+            ("12.5", "99D9", "12.5"),
+            ("-12.5", "99D9MI", "-12.5"),
+            ("12.5", "FM99D9", "12.5"),
+            ("5", "MI9", "5"),
+            ("+5", "9", "5"),
+            ("12", "9,9", "12"),
+            ("1,2", "9,9", "12"),
+            ("1.2", "9,9", "1"),
+            ("ab12", "9999", "12"),
+            ("0.5", ".99", "0.5"),
+            ("12-", "99", "12"),
+            ("12-", "99S", "-12"),
+            ("12-", "9 9S", "1"),
+            ("123", "9 9", "13"),
+            (".01-", ".9 9S", "0.0"),
+            ("$34532", "MI99", "34"),
+        ] {
+            let found = read(text, template);
+            assert_eq!(found, Ok(exact(number)), "{text} {template}");
+        }
+        for (text, template) in [
+            ("abc", "999"),
+            ("", "999"),
+            ("USD12", "L99"),
+            ("1.2.3", "9.9.9"),
+            ("12", "RN"),
+            ("-", "9"),
+        ] {
+            let found = read(text, template);
+            assert_eq!(found, Err(INVALID), "{text} {template}");
+        }
+    }
+
+    #[test]
+    fn a_number_has_no_more_digits_than_its_template() {
+        for (text, template) in [("12", ".99"), ("12", "9D9"), ("12", "9D")] {
+            let found = read(text, template);
+            let far = Err(ExprEvaluationError::NumericOverflow);
+            assert_eq!(found, far, "{text} {template}");
+        }
     }
 }

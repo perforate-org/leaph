@@ -4,19 +4,24 @@
 use std::sync::Arc;
 
 use leaph_gql::Value;
-use leaph_gql::ast::{FixpointRows, NullOrder, SetOp, SetQuantifier, SortDirection};
+use leaph_gql::ast::{
+    BinaryOp, CmpOp, FixpointRows, NullOrder, SetOp, SetQuantifier, SortDirection,
+};
 use leaph_gql::json::{JsonFunction, JsonResult};
 
 use super::super::ast::{
-    Argument, Change, DerivedRows, Expr, ExprKind, FromItem, Function, Itself, Join, JoinCondition,
-    JoinKind, Name, OrderKey, Ordinality, Qualifier, Query, Reach, Recursive, SelectItem, TableRef,
-    TableSource, Type,
+    Argument, Aside, DerivedRows, Expr, ExprKind, FromItem, Function, Itself, Join, JoinCondition,
+    JoinKind, Limit, Name, Operator, OrderKey, Ordinality, Qualifier, Query, Reach, Recursive,
+    SelectItem, Spelling, TableRef, TableSource, Ties, Type,
 };
-use super::{Kind, Parser, SYSTEM, Symbol};
+use super::{Kind, Parser, SYSTEM, Symbol, row_in_parentheses};
 use crate::error::{Construct, Location, Misrecursion, SqlError};
 
 /// The keyword that opens a graph table.
 const GRAPH_TABLE: &str = "graph_table";
+
+/// The rows that a path finds in a document.
+const JSON_TABLE: &str = "json_table";
 
 /// What begins a query.
 const QUERIES: &[&str] = &["select", "table", "values", "with"];
@@ -179,15 +184,18 @@ fn whole(rows: DerivedRows, at: Location) -> Box<Query> {
 
 /// `SELECT * FROM first`
 fn every_row_of(first: TableRef, at: Location) -> Box<Query> {
+    let joins = Vec::new();
+    selected(vec![SelectItem::Star], vec![FromItem { first, joins }], at)
+}
+
+/// `SELECT items FROM from`
+pub(super) fn selected(items: Vec<SelectItem>, from: Vec<FromItem>, at: Location) -> Box<Query> {
     Box::new(Query {
         at,
         quantifier: SetQuantifier::None,
         distinct_on: Vec::new(),
-        items: vec![SelectItem::Star],
-        from: vec![FromItem {
-            first,
-            joins: Vec::new(),
-        }],
+        items,
+        from,
         filter: None,
         group_by: None,
         having: None,
@@ -202,6 +210,13 @@ impl Query {
     /// Whether nothing says which of its rows to give in what order.
     const fn is_plain(&self) -> bool {
         self.order_by.is_empty() && self.limit.is_none() && self.offset.is_none()
+    }
+
+    /// Where it is written, unless it stands for rows that no `SELECT` alone gives: that is said
+    /// to be where the first of these is.
+    pub(crate) fn written_at(&self) -> Option<Location> {
+        let first = self.from.first().map(|item| item.first.at);
+        (first != Some(self.at)).then_some(self.at)
     }
 }
 
@@ -219,9 +234,12 @@ impl Parser<'_> {
         if opens == 0 || !QUERIES.iter().any(is_query) {
             return false;
         }
-        let mut depth = 0_usize;
-        let mut ahead = 0_usize;
-        loop {
+        // Each `)` of those that are open is the end of a query, and not of the first operand of
+        // an expression: `((SELECT 1) + 2)` is none.
+        let mut within = opens;
+        let mut depth = opens;
+        let mut ahead = opens;
+        while within > 0 {
             match self.kind(ahead) {
                 Kind::Symbol(Symbol::Open) => depth = depth.saturating_add(1),
                 Kind::Symbol(Symbol::Close) => depth = depth.saturating_sub(1),
@@ -235,10 +253,18 @@ impl Parser<'_> {
                 | Kind::Other(_) => {}
             }
             ahead = ahead.saturating_add(1);
-            if depth == 0 {
-                break;
+            if depth < within {
+                if !self.is_after_query(ahead) {
+                    return false;
+                }
+                within = depth;
             }
         }
+        true
+    }
+
+    /// Whether what is `ahead` may come after a query.
+    fn is_after_query(&self, ahead: usize) -> bool {
         match self.kind(ahead) {
             Kind::Symbol(Symbol::Close | Symbol::Semicolon) | Kind::End => true,
             Kind::Word(word) => AFTER.contains(&word.as_str()),
@@ -259,7 +285,7 @@ impl Parser<'_> {
     /// to be made once: only where there are any, as before a whole statement.
     pub(super) fn with<T>(
         &mut self,
-        mut asides: Option<&mut Vec<Change>>,
+        mut asides: Option<&mut Vec<Aside>>,
         parse: impl FnOnce(&mut Self) -> Result<T, SqlError>,
     ) -> Result<T, SqlError> {
         self.expect("with")?;
@@ -281,7 +307,7 @@ impl Parser<'_> {
     fn common(
         &mut self,
         recursive: Option<()>,
-        asides: Option<&mut Vec<Change>>,
+        asides: Option<&mut Vec<Aside>>,
     ) -> Result<(), SqlError> {
         let name = self.name()?;
         let columns = self.column_names()?;
@@ -319,6 +345,7 @@ impl Parser<'_> {
                 tables: 0,
             },
         );
+        let drawn = self.drawn;
         let mut query = self.deeper(Self::subquery)?;
         let size = Size {
             levels: self.size.levels.saturating_sub(self.depth),
@@ -333,10 +360,18 @@ impl Parser<'_> {
         {
             query = recursion(query, (number, &columns), &reads)?;
         }
+        let rows = if self.drawn == drawn {
+            Named::Query(Arc::from(query))
+        } else {
+            // It has the same rows wherever it is read.
+            let asides = asides.ok_or_else(|| self.unsupported(Construct::With))?;
+            asides.push(Aside::Query(query));
+            Named::Returned(asides.len().saturating_sub(1))
+        };
         self.named.push(Common {
             name,
             columns,
-            rows: Named::Query(Arc::from(query)),
+            rows,
             size,
         });
         Ok(())
@@ -346,7 +381,7 @@ impl Parser<'_> {
     fn aside(
         &mut self,
         (name, recursive): (String, Option<()>),
-        asides: Option<&mut Vec<Change>>,
+        asides: Option<&mut Vec<Aside>>,
     ) -> Result<Named, SqlError> {
         let Some(asides) = asides else {
             return Err(self.unsupported(Construct::With));
@@ -378,7 +413,7 @@ impl Parser<'_> {
         } else {
             Named::Returned(place)
         };
-        asides.push(change);
+        asides.push(Aside::Change(Box::new(change)));
         Ok(rows)
     }
 
@@ -418,7 +453,7 @@ impl Parser<'_> {
     }
 
     /// Counts `more` tables that are read `at`.
-    fn count_tables(&mut self, more: usize, at: Location) -> Result<(), SqlError> {
+    pub(super) fn count_tables(&mut self, more: usize, at: Location) -> Result<(), SqlError> {
         self.size.tables = self.size.tables.saturating_add(more);
         if self.size.tables > Size::MOST_TABLES {
             return Err(SqlError::TooDeep { at });
@@ -441,8 +476,19 @@ impl Parser<'_> {
         if order_by.is_empty() && limit.is_none() && offset.is_none() {
             return Ok(body.into_query(at));
         }
+        let ties = limit.as_ref().map(|limit| limit.ties);
+        if ties == Some(Ties::Kept) && order_by.is_empty() {
+            return Err(SqlError::Ties);
+        }
         let mut query = match body {
-            Body::One(query) if query.is_plain() => query,
+            // The rows beside the last are those that are left once each is given once.
+            Body::One(query)
+                if query.is_plain()
+                    && (ties != Some(Ties::Kept)
+                        || query.quantifier != SetQuantifier::Distinct) =>
+            {
+                query
+            }
             Body::One(query) => whole(DerivedRows::Query(Arc::from(query)), at),
             Body::Rows(rows) => whole(rows, at),
         };
@@ -517,7 +563,7 @@ impl Parser<'_> {
     }
 
     /// `[LIMIT count] [OFFSET count] [FETCH FIRST …] [FOR UPDATE …]`, in any order.
-    fn limits(&mut self) -> Result<(Option<Expr>, Option<Expr>), SqlError> {
+    fn limits(&mut self) -> Result<(Option<Limit>, Option<Expr>), SqlError> {
         let mut limit = None;
         let mut offset = None;
         loop {
@@ -525,7 +571,9 @@ impl Parser<'_> {
                 limit = Some(if self.eat("all") {
                     None
                 } else {
-                    Some(self.expr()?)
+                    let count = self.expr()?;
+                    let ties = Ties::Left;
+                    Some(Limit { count, ties })
                 });
             } else if offset.is_none() && self.eat("offset") {
                 offset = Some(self.expr()?);
@@ -542,8 +590,8 @@ impl Parser<'_> {
         }
     }
 
-    /// `{FIRST | NEXT} [count] {ROW | ROWS} ONLY` after `FETCH`: how many.
-    fn fetched(&mut self) -> Result<Expr, SqlError> {
+    /// `{FIRST | NEXT} [count] {ROW | ROWS} {ONLY | WITH TIES}` after `FETCH`: how many.
+    fn fetched(&mut self) -> Result<Limit, SqlError> {
         if !self.eat("next") {
             self.expect("first")?;
         }
@@ -557,11 +605,14 @@ impl Parser<'_> {
         if !self.eat("rows") {
             self.expect("row")?;
         }
-        if self.is_word(0, "with") {
-            return Err(self.unsupported(Construct::Clause));
-        }
-        self.expect("only")?;
-        Ok(count)
+        let ties = if self.eat("with") {
+            self.expect("ties")?;
+            Ties::Kept
+        } else {
+            self.expect("only")?;
+            Ties::Left
+        };
+        Ok(Limit { count, ties })
     }
 
     /// `{UPDATE | NO KEY UPDATE | SHARE | KEY SHARE} [OF table, …] [NOWAIT | SKIP LOCKED]` after
@@ -664,6 +715,12 @@ impl Parser<'_> {
             return Ok(SelectItem::TableStar(qualifier));
         }
         let expr = self.expr()?;
+        if let Some(row) = row_in_parentheses(&expr)
+            && self.eat_symbol(Symbol::Dot)
+        {
+            self.expect_symbol(Symbol::Star, "*")?;
+            return Ok(SelectItem::TableStar(row));
+        }
         let alias = if self.eat("as") {
             Some(self.label()?)
         } else {
@@ -678,6 +735,15 @@ impl Parser<'_> {
         let is_star = |ahead| matches!(self.kind(ahead), Kind::Symbol(Symbol::Star));
         let is_in_schema = is_dot(1) && is_dot(3) && is_star(4);
         if !self.at_name() || !(is_in_schema || (is_dot(1) && is_star(2))) {
+            return Ok(None);
+        }
+        // `t.* IS NULL` and `t.* = u.*` are of the row as one value.
+        let is_compared = if let Kind::Symbol(symbol) = self.kind(3) {
+            !matches!(symbol, Symbol::Comma | Symbol::Close | Symbol::Semicolon)
+        } else {
+            self.is_word(3, "is")
+        };
+        if !is_in_schema && is_compared {
             return Ok(None);
         }
         let mut names = Vec::new();
@@ -842,12 +908,22 @@ impl Parser<'_> {
         if self.is_word(0, "only") {
             return Err(self.unsupported(Construct::TableFactor));
         }
+        if self.is_word(0, "rows") && self.is_word(1, "from") {
+            let rows = self.rows_from()?;
+            return self.derived_table(at, rows, Reach::Lateral);
+        }
         let first = self.catalog_name()?;
         let (graph, label) = if self.eat_symbol(Symbol::Dot) {
             (Some(first.folded), self.catalog_name()?)
         } else {
             (None, first)
         };
+        if self.is_symbol(Symbol::Open) && graph.is_none() && label.folded == JSON_TABLE {
+            let rows = self.json_table()?;
+            let mut table = self.derived_table(at, rows, Reach::Lateral)?;
+            table.alias = table.alias.or(Some(label.folded));
+            return Ok(table);
+        }
         if self.is_symbol(Symbol::Open) && graph.as_ref().is_none_or(|graph| graph == SYSTEM) {
             let is_of_records = JsonFunction::named(&label.folded)
                 .is_some_and(|function| function.result() == JsonResult::Records);
@@ -885,8 +961,52 @@ impl Parser<'_> {
         if self.is_symbol(Symbol::Open) {
             return Err(SqlError::unsupported(Construct::TableFactor, at));
         }
+        let own = label.written.clone();
         let source = TableSource::Named { graph, label };
-        Ok(TableRef { at, source, alias })
+        let table = TableRef { at, source, alias };
+        if self.eat("tablesample") {
+            return self.sampled(table, own);
+        }
+        Ok(table)
+    }
+
+    /// `{BERNOULLI | SYSTEM} ( percentage )` after a `table` called `own`, which is a query of so
+    /// many of its rows. Each is drawn on its own by either method.
+    fn sampled(&mut self, mut table: TableRef, own: String) -> Result<TableRef, SqlError> {
+        let at = self.at();
+        if !self.eat("bernoulli") && !self.eat("system") {
+            return Err(self.unsupported(Construct::TableFactor));
+        }
+        self.expect_symbol(Symbol::Open, "(")?;
+        let percentage = self.expr()?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        // The same rows again would take the same numbers drawn for each.
+        if self.is_word(0, "repeatable") {
+            return Err(self.unsupported(Construct::TableFactor));
+        }
+        let spoken = |kind| Expr { kind, at };
+        let binary =
+            |left, op, right| spoken(ExprKind::Binary(Box::new(left), op, Box::new(right)));
+        let random = Function::plain(at, Spelling::Call, "random", Vec::new());
+        let drawn = binary(
+            spoken(ExprKind::Function(random)),
+            Operator::Arithmetic(BinaryOp::Mul),
+            spoken(ExprKind::Literal(Value::Int64(100))),
+        );
+        let alias = table.alias.clone().or(Some(own));
+        let first = table.at;
+        table.alias.clone_from(&alias);
+        let mut rows = every_row_of(table, at);
+        rows.filter = Some(binary(drawn, Operator::Compare(CmpOp::Lt), percentage));
+        Ok(TableRef {
+            at: first,
+            source: TableSource::Derived {
+                rows: DerivedRows::Query(Arc::from(rows)),
+                reach: Reach::Alone,
+                columns: Vec::new(),
+            },
+            alias,
+        })
     }
 
     /// `table JOIN table … )`, the tables within parentheses that begin `at`.
@@ -904,17 +1024,36 @@ impl Parser<'_> {
         })
     }
 
-    /// `(argument, …) [WITH ORDINALITY]` after the name of a function in `FROM`. Several arguments
-    /// of `unnest` are as many calls, side by side.
-    fn function_rows(&mut self, name: String, at: Location) -> Result<DerivedRows, SqlError> {
-        let function = self.function(name, at)?;
-        let ordinality = if self.is_word(0, "with") && self.is_word(1, "ordinality") {
+    /// `ROWS FROM (call, …) [WITH ORDINALITY]`: the rows of several functions side by side.
+    fn rows_from(&mut self) -> Result<DerivedRows, SqlError> {
+        self.expect("rows")?;
+        self.expect("from")?;
+        self.expect_symbol(Symbol::Open, "(")?;
+        let functions = self.list(|parser| {
+            let at = parser.at();
+            let name = parser.catalog_name()?;
+            parser.function(name.folded, at)
+        })?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        Ok(DerivedRows::Functions(functions, self.ordinality()))
+    }
+
+    /// `[WITH ORDINALITY]`
+    fn ordinality(&mut self) -> Ordinality {
+        if self.is_word(0, "with") && self.is_word(1, "ordinality") {
             self.bump();
             self.bump();
             Ordinality::Numbered
         } else {
             Ordinality::Plain
-        };
+        }
+    }
+
+    /// `(argument, …) [WITH ORDINALITY]` after the name of a function in `FROM`. Several arguments
+    /// of `unnest` are as many calls, side by side.
+    fn function_rows(&mut self, name: String, at: Location) -> Result<DerivedRows, SqlError> {
+        let function = self.function(name, at)?;
+        let ordinality = self.ordinality();
         if function.name != "unnest" {
             return Ok(DerivedRows::Functions(vec![function], ordinality));
         }

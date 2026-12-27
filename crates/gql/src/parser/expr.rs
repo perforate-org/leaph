@@ -1603,15 +1603,12 @@ impl Parser<'_> {
             if !matches!(self.peek_ahead(1), Some(Token::LParen)) {
                 return Ok(None);
             }
-            let is_binary = matches!(
-                func,
-                AggregateFunc::PercentileCont | AggregateFunc::PercentileDisc
-            );
+            let is_binary = func.takes_two();
             self.advance(); // eat function name
             self.advance(); // eat (
             let distinct = self.parse_set_quantifier();
             let arg = self.parse_expr()?;
-            // Binary set functions (PERCENTILE_CONT/DISC) have a second argument.
+            // Binary set functions (PERCENTILE_CONT/DISC, CORR and its like) have a second argument.
             let arg2 = if is_binary {
                 self.expect_token(&Token::Comma)?;
                 Some(Box::new(self.parse_expr()?))

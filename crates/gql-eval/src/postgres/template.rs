@@ -4,6 +4,7 @@
 //! `FM`, which leaves out what fills it to its width, and be followed by `TH`, the ending of its
 //! number. What has a zone is told by a clock of UTC.
 
+mod figures;
 pub(super) mod number;
 mod read;
 

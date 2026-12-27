@@ -7,7 +7,7 @@ use leaph_gql::postgres::PostgresFunction;
 
 use super::expr::{Scope, compare, is_read};
 use super::function::call;
-
+use super::row::{Fields, where_found};
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast as sql;
 
@@ -44,30 +44,92 @@ impl Scope<'_> {
         Ok(Sought { values, op })
     }
 
-    /// `left op right`, one of which is a tuple.
-    pub(super) fn tuples(
+    /// `left op right`.
+    ///
+    /// Rows are compared by another function, so that what is in `right` takes little of the stack.
+    pub(super) fn compared(
         self,
         left: &sql::Expr,
         op: CmpOp,
         right: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
+        if self.fields(left)?.is_some() || self.fields(right)?.is_some() {
+            return self.compared_by_fields(left, op, right);
+        }
         if !matches!(op, CmpOp::Eq | CmpOp::Ne) {
             refuse_nested(left)?;
             refuse_nested(right)?;
+            self.refuse_row(left)?;
+            self.refuse_row(right)?;
         }
-        Ok(compared(self.pairs(left, right)?, op).kind)
+        Ok(ExprKind::Compare {
+            left: Box::new(self.beside(left, right)?),
+            op,
+            right: Box::new(self.beside(right, left)?),
+        })
     }
 
-    /// The values of two tuples side by side.
+    /// The same where one of them is a row.
+    fn compared_by_fields(
+        self,
+        left: &sql::Expr,
+        op: CmpOp,
+        right: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
+        let is_same = match op {
+            CmpOp::Eq => Some(sql::Negation::Plain),
+            CmpOp::Ne => Some(sql::Negation::Negated),
+            CmpOp::Lt | CmpOp::Le | CmpOp::Gt | CmpOp::Ge => None,
+        };
+        if is_same.is_none() {
+            refuse_nested(left)?;
+            refuse_nested(right)?;
+        }
+        match (self.fields(left)?, self.fields(right)?) {
+            (Some(Fields::Stated(_)), Some(Fields::Stated(_))) => {
+                if is_same.is_none() {
+                    for entry in entries(left).iter().chain(entries(right)) {
+                        self.refuse_row(entry)?;
+                    }
+                }
+                Ok(compared(self.pairs(left, right)?, op).kind)
+            }
+            // In the row of a table what is NULL is the same as what else is.
+            (Some(ours), Some(theirs)) => {
+                let refused = || SqlError::unsupported(Construct::Expression, left.at);
+                let is_same = is_same.ok_or_else(refused)?;
+                let is_distinct = either(self.pairs(left, right)?.map(is_distinct).collect());
+                let whole = match is_same {
+                    sql::Negation::Plain => Expr::new(ExprKind::Not(Box::new(is_distinct))),
+                    sql::Negation::Negated => is_distinct,
+                };
+                Ok(where_found([ours, theirs], whole).kind)
+            }
+            (Some(Fields::Read { .. }), None) | (None, Some(Fields::Read { .. }))
+                if is_same.is_some() =>
+            {
+                Ok(ExprKind::Compare {
+                    left: Box::new(self.beside(left, right)?),
+                    op,
+                    right: Box::new(self.beside(right, left)?),
+                })
+            }
+            (Some(_), None) | (None, Some(_) | None) => {
+                Err(SqlError::unsupported(Construct::Expression, left.at))
+            }
+        }
+    }
+
+    /// The values of two rows side by side.
     fn pairs(
         self,
         left: &sql::Expr,
         right: &sql::Expr,
     ) -> Result<impl DoubleEndedIterator<Item = (Expr, Expr)> + use<>, SqlError> {
-        let (sql::ExprKind::Tuple(ours), sql::ExprKind::Tuple(theirs)) = (&left.kind, &right.kind)
-        else {
+        let (Some(ours), Some(theirs)) = (self.fields(left)?, self.fields(right)?) else {
             return Err(SqlError::unsupported(Construct::Expression, left.at));
         };
+        let (ours, theirs) = (ours.all(), theirs.all());
         if ours.len() != theirs.len() {
             return Err(SqlError::unsupported(Construct::Expression, right.at));
         }
@@ -76,6 +138,27 @@ impl Scope<'_> {
             Ok::<_, SqlError>((self.beside(ours, theirs)?, self.beside(theirs, ours)?))
         });
         Ok(pairs.collect::<Result<Vec<_>, _>>()?.into_iter())
+    }
+
+    /// `value IS [NOT] NULL`, which a row is where each of its values is.
+    pub(super) fn is_null(
+        self,
+        value: &sql::Expr,
+        negation: sql::Negation,
+    ) -> Result<ExprKind, SqlError> {
+        let is = |value: &sql::Expr| {
+            let value = Box::new(self.expr(value)?);
+            Ok(match negation {
+                sql::Negation::Plain => ExprKind::IsNull(value),
+                sql::Negation::Negated => ExprKind::IsNotNull(value),
+            })
+        };
+        let Some(fields) = self.fields(value)? else {
+            return is(value);
+        };
+        let each = fields.all().iter().map(|field| is(field).map(Expr::new));
+        let each = each.collect::<Result<_, SqlError>>()?;
+        Ok(joined(each, ExprKind::And).kind)
     }
 
     /// `tuple [NOT] IN (list)`.
@@ -97,7 +180,7 @@ impl Scope<'_> {
         let any = either(any);
         Ok(match negation {
             sql::Negation::Plain => any.kind,
-            sql::Negation::Negated => negated(any),
+            sql::Negation::Negated => ExprKind::Not(Box::new(any)),
         })
     }
 
@@ -108,20 +191,24 @@ impl Scope<'_> {
         right: &sql::Expr,
         negation: sql::Negation,
     ) -> Result<ExprKind, SqlError> {
-        let is_tuple = |side: &sql::Expr| matches!(side.kind, sql::ExprKind::Tuple(_));
-        let is_distinct = |(one, other): (Expr, Expr)| {
-            Expr::new(call(PostgresFunction::Distinct.name(), vec![one, other]))
-        };
-        let any = if is_tuple(left) || is_tuple(right) {
-            either(self.pairs(left, right)?.map(is_distinct).collect())
-        } else {
-            is_distinct((self.beside(left, right)?, self.beside(right, left)?))
+        let any = match (self.fields(left)?, self.fields(right)?) {
+            (Some(Fields::Stated(_)), _) | (_, Some(Fields::Stated(_))) | (Some(_), Some(_)) => {
+                either(self.pairs(left, right)?.map(is_distinct).collect())
+            }
+            (Some(Fields::Read { .. }) | None, None) | (None, Some(Fields::Read { .. })) => {
+                is_distinct((self.beside(left, right)?, self.beside(right, left)?))
+            }
         };
         Ok(match negation {
             sql::Negation::Plain => any.kind,
-            sql::Negation::Negated => negated(any),
+            sql::Negation::Negated => ExprKind::Not(Box::new(any)),
         })
     }
+}
+
+/// Whether one value is another than the other, where NULL is one too.
+fn is_distinct((one, other): (Expr, Expr)) -> Expr {
+    Expr::new(call(PostgresFunction::Distinct.name(), vec![one, other]))
 }
 
 /// The values of `value`, which is one of its own unless it is a tuple.
@@ -184,13 +271,7 @@ fn compared(mut pairs: impl DoubleEndedIterator<Item = (Expr, Expr)>, op: CmpOp)
 
 /// Whether any of `parts` holds.
 fn either(parts: Vec<Expr>) -> Expr {
-    let is_one = parts.len() == 1;
-    let any = joined(parts, ExprKind::Or);
-    if is_one {
-        any
-    } else {
-        Expr::new(ExprKind::Paren(Box::new(any)))
-    }
+    joined(parts, ExprKind::Or)
 }
 
 /// `parts` with `by` between each two.
@@ -198,17 +279,4 @@ fn joined(parts: Vec<Expr>, by: fn(Box<Expr>, Box<Expr>) -> ExprKind) -> Expr {
     let both = |left, right| Expr::new(by(Box::new(left), Box::new(right)));
     let nothing = || Expr::new(ExprKind::Literal(Value::Bool(true)));
     balanced(parts, both).unwrap_or_else(nothing)
-}
-
-/// `NOT (condition)`
-fn negated(condition: Expr) -> ExprKind {
-    let is_one = matches!(
-        condition.kind,
-        ExprKind::Paren(_) | ExprKind::FunctionCall { .. }
-    );
-    ExprKind::Not(Box::new(if is_one {
-        condition
-    } else {
-        Expr::new(ExprKind::Paren(Box::new(condition)))
-    }))
 }

@@ -94,8 +94,68 @@ fn signs_bind_as_tight_as_in_postgresql() {
         ("1 << 2 + 1", "int8shl(1, 2 + 1)"),
         ("5 & 3 # 1", "int8xor(int8and(5, 3), 1)"),
         ("1 << 2 = 4", "int8shl(1, 2) = 4"),
+        ("'a' || 'b' ^@ 'a'", "starts_with('a' || 'b', 'a')"),
     ] {
         same(written, called);
+    }
+}
+
+#[test]
+fn a_document_is_built_with_words() {
+    let sparse = "jsonb_build_object_absent_on_null";
+    for (written, called) in [
+        (
+            "json_object('a': 1, 'b' VALUE 2)",
+            "jsonb_build_object('a', 1, 'b', 2)".to_owned(),
+        ),
+        ("json_object()", "jsonb_build_object()".to_owned()),
+        (
+            "json_object(RETURNING jsonb)",
+            "jsonb_build_object()".to_owned(),
+        ),
+        (
+            "json_object('a': 1 NULL ON NULL)",
+            "jsonb_build_object('a', 1)".to_owned(),
+        ),
+        (
+            "json_object('a': 1 ABSENT ON NULL)",
+            format!("{sparse}('a', 1)"),
+        ),
+        (
+            "json_object('a': 1 ABSENT ON NULL WITHOUT UNIQUE KEYS RETURNING json)",
+            format!("{sparse}('a', 1)"),
+        ),
+        (
+            "json_array(1, 2 NULL ON NULL)",
+            "jsonb_build_array(1, 2)".to_owned(),
+        ),
+        ("json_array(1 ABSENT ON NULL)", "json_array(1)".to_owned()),
+        ("json_array(RETURNING json)", "json_array()".to_owned()),
+        ("'1' IS JSON", "is_json('1')".to_owned()),
+        ("'1' IS JSON VALUE", "is_json('1')".to_owned()),
+        ("'1' IS NOT JSON", "NOT is_json('1')".to_owned()),
+        ("'1' IS JSON SCALAR", "is_json('1', 'scalar')".to_owned()),
+        ("'1' IS JSON ARRAY", "is_json('1', 'array')".to_owned()),
+        (
+            "'1' IS JSON OBJECT WITHOUT UNIQUE",
+            "is_json('1', 'object')".to_owned(),
+        ),
+    ] {
+        same(written, &called);
+    }
+    for wrong in [
+        "json_object('a': 1, 'b')",
+        "json_object('a': 1 NULL ON)",
+        "json_object('a': 1 RETURNING text)",
+        "json_object('a': 1 WITH UNIQUE)",
+        "json_array(1, )",
+        "'1' IS JSON WITH UNIQUE",
+    ] {
+        let read = Parsed::of(&format!("SELECT {wrong}"));
+        assert!(
+            matches!(read, Err(SqlError::Syntax { .. })),
+            "{wrong}: {read:?}"
+        );
     }
 }
 
@@ -126,6 +186,26 @@ fn words_between_are_functions() {
             "make_interval(secs => 1.5, years => 2)",
             "make_interval(2, 0, 0, 0, 0, 0, 1.5)",
         ),
+        (
+            "make_interval(1, 2, days => 3)",
+            "make_interval(1, 2, 0, 3, 0, 0, 0)",
+        ),
+        (
+            "jsonb_path_exists('{}', '$.a', silent => true)",
+            "jsonb_path_exists('{}', '$.a', '{}', true)",
+        ),
+        (
+            "jsonb_path_query_first('{}', path => '$x', vars => '{\"x\": 1}')",
+            "jsonb_path_query_first('{}', '$x', '{\"x\": 1}', false)",
+        ),
+        (
+            "jsonb_set('{}', '{a}', replacement => '1')",
+            "jsonb_set('{}', '{a}', '1', true)",
+        ),
+        (
+            "jsonb_insert('[]', '{0}', '1', insert_after => true)",
+            "jsonb_insert('[]', '{0}', '1', true)",
+        ),
         ("2 BETWEEN ASYMMETRIC 1 AND 3", "2 BETWEEN 1 AND 3"),
         (
             "2 BETWEEN SYMMETRIC 3 AND 1",
@@ -135,6 +215,10 @@ fn words_between_are_functions() {
         same(written, called);
     }
     unread("make_interval(weeks => 1, eras => 2)");
+    unread("make_interval(weeks => 1, weeks => 2)");
+    unread("make_interval(1, years => 2)");
+    unread("jsonb_set('{}', '{a}', create_if_missing => false)");
+    unread("upper(string => 'a')");
     unsupported("(1, 2) OVERLAPS 3", Construct::Expression);
 }
 
@@ -207,6 +291,18 @@ fn a_date_moves_by_days() {
     assert_eq!(columns(&format!("SELECT {many} AS a")), "a: Int32");
 }
 
+/// A chain is followed without going deeper, so half of the usual stack holds the longest.
+#[test]
+fn a_long_chain_takes_no_more_of_the_stack() {
+    let lowered = std::thread::Builder::new().stack_size(1 << 20).spawn(|| {
+        let sum = format!("1{}", " + 1 - 1".repeat(55));
+        assert_eq!(columns(&format!("SELECT {sum} AS a")), "a: Int32");
+        let all = format!("true{}", " AND true OR 1 = 2".repeat(55));
+        assert_eq!(columns(&format!("SELECT {all} AS a")), "a: Bool");
+    });
+    lowered.unwrap().join().unwrap();
+}
+
 #[test]
 fn what_is_there_of_an_operator_has_no_name() {
     assert_eq!(
@@ -257,8 +353,21 @@ fn quoted_literals_are_of_what_a_function_takes() {
         ("'{2}' <@ ARRAY[1]", "'{2}'::int[] <@ ARRAY[1]"),
         ("gcd('4', 6::bigint)", "gcd('4'::bigint, 6::bigint)"),
         ("log(100)", "log10(100)"),
+        ("bit_length('a')", "(octet_length('a') * 8)::int"),
+        ("clock_timestamp()", "now()"),
+        ("statement_timestamp()", "now()"),
+        ("any_value(1)", "min(1)"),
+        ("array_to_json(ARRAY[1])", "to_jsonb(ARRAY[1])"),
     ] {
         same(written, called);
+    }
+    for (items, count) in [
+        ("json_object('{a,1}')", 1),
+        ("jsonb_object('{a}', '{1}')", 2),
+        ("jsonb_insert('{}', '{a}', '{1}')", 1),
+    ] {
+        let read = gql(items);
+        assert_eq!(read.matches("Literal(List(").count(), count, "{read}");
     }
     for (items, days) in [
         ("justify_days('35 days')", 35),
@@ -272,4 +381,123 @@ fn quoted_literals_are_of_what_a_function_takes() {
         let times = read.matches("target: ZonedDateTime").count();
         assert_eq!(times, if days == 2 { 2 } else { 0 }, "{read}");
     }
+}
+
+#[test]
+fn a_type_is_named_as_postgresql_does() {
+    let named = |value: &str, name: &str| {
+        let written = format!("pg_typeof({value})");
+        same(
+            &written,
+            &format!("CASE WHEN {value} IS NULL THEN '{name}' ELSE '{name}' END"),
+        );
+    };
+    for (value, name) in [
+        ("1", "integer"),
+        ("3000000000", "bigint"),
+        ("1::smallint", "smallint"),
+        ("1.5", "numeric"),
+        ("1::real", "real"),
+        ("1::float8", "double precision"),
+        ("true", "boolean"),
+        ("'a'", "unknown"),
+        ("NULL", "unknown"),
+        ("'a'::text", "text"),
+        ("'a'::varchar(3)", "character varying"),
+        ("'a'::char(3)", "character"),
+        ("'a'::bytea", "bytea"),
+        ("'{}'::json", "jsonb"),
+        ("gen_random_uuid()::uuid", "uuid"),
+        ("1::oid", "oid"),
+        ("current_date", "date"),
+        ("localtime", "time without time zone"),
+        ("current_time", "time with time zone"),
+        ("localtimestamp", "timestamp without time zone"),
+        ("now()", "timestamp with time zone"),
+        ("INTERVAL '1 day'", "interval"),
+        ("'{1}'::int[]", "integer[]"),
+        ("'{{1}}'::int[][]", "integer[]"),
+        ("extract(year FROM current_date)", "numeric"),
+        ("date_part('year', current_date)", "double precision"),
+        ("1::float8 / 2", "double precision"),
+        ("sqrt(2)", "double precision"),
+        ("text_score('a'::text, 'a')", "double precision"),
+        ("atan2(1, 2)", "double precision"),
+        ("ceil(1::float8)", "double precision"),
+        ("ceil(1.5)", "numeric"),
+        ("corr(1, 2)", "double precision"),
+        ("regr_count(1, 2)", "bigint"),
+        ("any_value(1)", "integer"),
+        (
+            "date '2020-01-01' + time '10:00'",
+            "timestamp without time zone",
+        ),
+        (
+            "time '10:00' + timestamp '2020-01-01'",
+            "timestamp without time zone",
+        ),
+        ("now() - time '10:00'", "timestamp with time zone"),
+        ("time '10:00' + interval '1 hour'", "time without time zone"),
+        ("time '10:00' - time '08:00'", "interval"),
+        ("time '10:00'", "time without time zone"),
+        ("timetz '10:00+02'", "time with time zone"),
+        ("upper('a'::text)", "text"),
+        ("substr('a'::text, 1)", "text"),
+        ("substr('a'::bytea, 1)", "bytea"),
+        ("bit_length('a'::text)", "integer"),
+    ] {
+        named(value, name);
+    }
+    for unknown in [
+        "pg_typeof()",
+        "pg_typeof(1, 2)",
+        "pg_typeof(*)",
+        "pg_typeof(sqrt(1.5))",
+        "pg_typeof(ceil(2))",
+    ] {
+        let refused = leaph_sql::to_gql(&format!("SELECT {unknown}"), &NoSchema);
+        let is_refused = matches!(
+            refused,
+            Err(SqlError::Unsupported {
+                construct: Construct::Function,
+                ..
+            })
+        );
+        assert!(is_refused, "{unknown}: {refused:?}");
+    }
+}
+
+#[test]
+fn a_time_is_so_long_after_midnight_beside_a_day() {
+    for (written, is_after) in [
+        ("date '2020-01-01' + make_time(1, 2, 3)", true),
+        ("make_time(1, 2, 3) + now()", true),
+        ("now() - make_time(1, 2, 3)", true),
+        ("make_time(1, 2, 3) - now()", false),
+        ("make_time(1, 2, 3) + interval '1 day'", false),
+        ("make_time(1, 2, 3) - make_time(1, 2, 3)", false),
+        ("interval '1 day' - make_time(1, 2, 3)", true),
+        ("interval '1 day' + make_time(1, 2, 3)", false),
+        ("make_time(1, 2, 3) * 2", true),
+        ("0.5 * make_time(1, 2, 3)", true),
+        ("make_time(1, 2, 3) / 2.5", true),
+        ("make_time(1, 2, 3) = interval '1 hour'", true),
+        ("interval '1 hour' > make_time(1, 2, 3)", true),
+        ("make_time(1, 2, 3) = '1:02'", false),
+        ("make_time(1, 2, 3)::interval", true),
+        ("interval '1 hour'::time", true),
+        ("interval '1 hour'::interval", false),
+        ("make_time(1, 2, 3)::time", false),
+    ] {
+        let has_midnight = gql(written).contains("LocalTime(0)");
+        assert_eq!(has_midnight, is_after, "{written}");
+    }
+    assert_eq!(
+        columns(
+            "SELECT time '1:02' * 2 AS a, interval '1 day' - time '1:02' AS b, \
+             date_trunc('hour', time '1:02') AS c, time '1:02'::interval AS d, \
+             interval '1 day' + time '1:02' AS e, interval '1 day'::time AS f"
+        ),
+        "a: Duration, b: Duration, c: Duration, d: Duration, e: Time, f: LocalTime"
+    );
 }

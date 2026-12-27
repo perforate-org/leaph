@@ -5,26 +5,16 @@ use leaph_gql::ast::{BinaryOp, Expr, ExprKind, ValueType};
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::type_check::types::is_temporal_vt;
 
-use super::expr::{Scope, is_quoted};
-use super::function::call;
-use super::shown::wider;
-use crate::catalog::ColumnType;
+use super::expr::{Scope, is_moment, is_quoted};
+use super::function::{call, float};
+use super::known::{Known, known_reckoned};
 use crate::error::SqlError;
 use crate::literal;
 use crate::syntax::ast as sql;
 
-/// What is known of the type of a value.
-#[derive(Clone, Default)]
-pub(super) struct Known {
-    /// The type that it says it is of, as [`Scope::type_of`] has it.
-    pub(super) declared: Option<ValueType>,
-    /// The type of the integer that it is, as [`Scope::width`] has it.
-    pub(super) width: Option<ValueType>,
-}
-
 /// What an operator with a date on either side gives.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Dated {
+pub(super) enum Dated {
     /// How many days there are from the one on the right to the one on the left.
     Between,
     /// The date on the left so many days later or earlier.
@@ -33,15 +23,8 @@ enum Dated {
     MovedRight,
 }
 
-impl Known {
-    /// Whether it says that it is a date.
-    fn is_date(&self) -> bool {
-        self.declared == Some(ValueType::Date)
-    }
-}
-
 /// What `left op right` gives, if there is a date in it and no interval.
-fn dated(
+pub(super) fn dated(
     (left, left_known): (&sql::Expr, &Known),
     op: BinaryOp,
     (right, right_known): (&sql::Expr, &Known),
@@ -59,83 +42,157 @@ fn dated(
     }
 }
 
-impl Scope<'_> {
-    /// What is known of the type of `sql`.
-    ///
-    /// Of what an operator gives, both sides are looked at once for both: were they for each, one
-    /// in another would be twice, and so on.
-    pub(super) fn known(self, sql: &sql::Expr) -> Known {
-        if let sql::ExprKind::Paren(inner) = &sql.kind {
-            return self.known(inner);
-        }
-        let sql::ExprKind::Binary(left, sql::Operator::Arithmetic(op), right) = &sql.kind else {
-            return Known {
-                declared: self.type_of(sql),
-                width: self.width(sql),
-            };
-        };
-        let (of_left, of_right) = (self.known(left), self.known(right));
-        match dated((left, &of_left), *op, (right, &of_right)) {
-            Some(Dated::Between) => {
-                let count = Some(ColumnType::Int4.value_type());
-                return Known {
-                    declared: count.clone(),
-                    width: count,
-                };
-            }
-            Some(Dated::Moved | Dated::MovedRight) => {
-                return Known {
-                    declared: Some(ValueType::Date),
-                    width: None,
-                };
-            }
-            None => {}
-        }
-        let is_null = |side: &sql::Expr| matches!(side.kind, sql::ExprKind::Literal(Value::Null));
-        let width = match (of_left.width, of_right.width) {
-            (Some(one), Some(other)) => wider(one, other),
-            (Some(one), None) if is_null(right) => Some(one),
-            (None, Some(other)) if is_null(left) => Some(other),
-            _ => None,
-        };
-        Known {
-            declared: later((of_left.declared, of_right.declared), *op),
-            width,
-        }
-    }
+/// Which side of an operator is a time of day that is added to a date or a timestamp, taken from
+/// one or from an interval, or multiplied: it is then how long it is after midnight.
+#[derive(Clone, Copy)]
+pub(super) enum Clocked {
+    /// The one on the left.
+    Left,
+    /// The one on the right.
+    Right,
+}
 
+/// Whether it is a time of day without a zone that `known` is of.
+pub(super) fn is_clock(known: &Known) -> bool {
+    matches!(
+        known.declared,
+        Some(ValueType::Time | ValueType::LocalTime { .. })
+    )
+}
+
+/// Whether it is an interval that `known` is of.
+pub(super) fn is_interval(known: &Known) -> bool {
+    known.declared == Some(ValueType::Duration)
+}
+
+/// Which side of `left op right` is such a time, if one is.
+pub(super) fn clocked(left: &Known, op: BinaryOp, right: &Known) -> Option<Clocked> {
+    let is_day = |of: &Known| {
+        let is_day = |of: &ValueType| {
+            matches!(
+                of,
+                ValueType::Date | ValueType::Timestamp | ValueType::LocalDateTime { .. }
+            ) || is_moment(of)
+        };
+        of.declared.as_ref().is_some_and(is_day)
+    };
+    match op {
+        BinaryOp::Add | BinaryOp::Sub if is_clock(right) && is_day(left) => Some(Clocked::Right),
+        BinaryOp::Sub if is_clock(right) && is_interval(left) => Some(Clocked::Right),
+        BinaryOp::Add if is_clock(left) && is_day(right) => Some(Clocked::Left),
+        BinaryOp::Mul | BinaryOp::Div if is_clock(left) && right.number_type().is_some() => {
+            Some(Clocked::Left)
+        }
+        BinaryOp::Mul if left.number_type().is_some() && is_clock(right) => Some(Clocked::Right),
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => None,
+    }
+}
+
+/// What is known of both sides once the one that is `clocked` is an interval.
+pub(super) fn lasting(clocked: Option<Clocked>, left: Known, right: Known) -> (Known, Known) {
+    let interval = Known {
+        declared: Some(ValueType::Duration),
+        width: None,
+    };
+    match clocked {
+        Some(Clocked::Left) => (interval, right),
+        Some(Clocked::Right) => (left, interval),
+        None => (left, right),
+    }
+}
+
+impl Scope<'_> {
     /// `left op right`, where a date that an interval is added to or taken from is the timestamp
     /// of its midnight, as PostgreSQL has it: GQL keeps it a date.
+    ///
+    /// Chains may be long, and are followed without going deeper.
     pub(super) fn arithmetic(
         self,
         left: &sql::Expr,
         op: BinaryOp,
         right: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
-        let (of_left, of_right) = (self.known(left), self.known(right));
-        let (mut from, mut to) = (self.expr(left)?, self.expr(right)?);
-        match dated((left, &of_left), op, (right, &of_right)) {
-            Some(Dated::Between) => {
-                let ends = [from, to].map(|end| literal::beside(end, &ValueType::Date));
-                return Ok(call(PostgresFunction::DaysBetween.name(), ends.into()));
+        let mut links = vec![(left, op, right)];
+        let mut first = left;
+        while let sql::ExprKind::Binary(left, sql::Operator::Arithmetic(op), right) = &first.kind
+            && *op != BinaryOp::Div
+        {
+            links.push((left, *op, right));
+            first = left;
+        }
+        self.refuse_row(first)?;
+        let (mut known, mut made) = (self.known(first), self.expr(first)?);
+        for (left, op, right) in links.into_iter().rev() {
+            self.refuse_row(right)?;
+            let of_right = self.known(right);
+            let of_both = known_reckoned((left, known.clone()), op, (right, of_right.clone()));
+            let right = (right, of_right, self.expr(right)?);
+            made = Expr::new(reckoned((left, known, made), op, right));
+            known = of_both;
+        }
+        Ok(made.kind)
+    }
+}
+
+/// `left op right`, each what it is written as, what is known of it and the expression that it is.
+fn reckoned(
+    (left, of_left, mut from): (&sql::Expr, Known, Expr),
+    op: BinaryOp,
+    (right, of_right, mut to): (&sql::Expr, Known, Expr),
+) -> ExprKind {
+    let clocked = clocked(&of_left, op, &of_right);
+    match clocked {
+        Some(Clocked::Left) => from = since_midnight(from),
+        Some(Clocked::Right) => to = since_midnight(to),
+        None => {}
+    }
+    let (of_left, of_right) = lasting(clocked, of_left, of_right);
+    match dated((left, &of_left), op, (right, &of_right)) {
+        Some(Dated::Between) => {
+            let ends = [from, to].map(|end| literal::beside(end, &ValueType::Date));
+            return call(PostgresFunction::DaysBetween.name(), ends.into());
+        }
+        Some(Dated::Moved) => to = days(to),
+        Some(Dated::MovedRight) => from = days(from),
+        None => {
+            if let Some(own) = quoted(left, op, &of_right) {
+                from = literal::beside(from, &own);
             }
-            Some(Dated::Moved) => to = days(to),
-            Some(Dated::MovedRight) => from = days(from),
-            None => {
-                let is_interval = |of: &Known| of.declared == Some(ValueType::Duration);
-                if of_left.is_date() && is_interval(&of_right) {
-                    from = midnight(from);
-                } else if op == BinaryOp::Add && of_right.is_date() && is_interval(&of_left) {
-                    to = midnight(to);
-                }
+            if let Some(own) = quoted(right, op, &of_left) {
+                to = literal::beside(to, &own);
+            }
+            if of_left.is_date() && is_interval(&of_right) {
+                from = midnight(from);
+            } else if op == BinaryOp::Add && of_right.is_date() && is_interval(&of_left) {
+                to = midnight(to);
             }
         }
-        Ok(ExprKind::BinaryOp {
-            left: Box::new(from),
-            op,
-            right: Box::new(to),
-        })
     }
+    ExprKind::BinaryOp {
+        left: Box::new(from),
+        op,
+        right: Box::new(to),
+    }
+}
+
+/// How long `time` is after midnight.
+pub(super) fn since_midnight(time: Expr) -> Expr {
+    let midnight = Expr::new(ExprKind::Literal(Value::LocalTime(0)));
+    Expr::new(ExprKind::BinaryOp {
+        left: Box::new(time),
+        op: BinaryOp::Sub,
+        right: Box::new(midnight),
+    })
+}
+
+/// The time of day so long after midnight as `interval` says, whole days left out.
+pub(super) fn after_midnight(interval: Expr) -> Expr {
+    let midnight = Expr::new(ExprKind::Literal(Value::LocalTime(0)));
+    Expr::new(ExprKind::BinaryOp {
+        left: Box::new(midnight),
+        op: BinaryOp::Add,
+        right: Box::new(interval),
+    })
 }
 
 /// The interval of so many days as `count` says.
@@ -145,26 +202,59 @@ fn days(count: Expr) -> Expr {
     Expr::new(call(PostgresFunction::IntervalOf.name(), args))
 }
 
-/// The type of what `op` gives of a date or a time and an interval, or of two intervals, or of a
-/// document and what is taken from it.
-fn later((left, right): (Option<ValueType>, Option<ValueType>), op: BinaryOp) -> Option<ValueType> {
-    let left = left?;
-    if left == ValueType::Json {
-        return Some(left);
+/// The type of what `op` gives of a date or a time and an interval, of two times or two intervals,
+/// of an interval and a number, or of a document and what is taken from it.
+pub(super) fn later(
+    (left, of_left): (&sql::Expr, Known),
+    op: BinaryOp,
+    (right, of_right): (&sql::Expr, Known),
+) -> Option<ValueType> {
+    let interval = ValueType::Duration;
+    let quoted = (quoted(left, op, &of_right), quoted(right, op, &of_left));
+    let of_left = of_left.declared.or(quoted.0);
+    let of_right = of_right.declared.or(quoted.1);
+    if of_left == Some(ValueType::Json) {
+        return of_left;
     }
-    let (when, by) = match (right?, op) {
-        (ValueType::Duration, BinaryOp::Add | BinaryOp::Sub) => (left, ValueType::Duration),
-        (right, BinaryOp::Add) => (right, left),
+    if matches!(op, BinaryOp::Mul | BinaryOp::Div) {
+        let is_part = op == BinaryOp::Mul && of_right.as_ref() == Some(&interval);
+        return (is_part || of_left.as_ref() == Some(&interval)).then_some(interval);
+    }
+    let (of_left, of_right) = (of_left?, of_right?);
+    let when = match (of_left == interval, of_right == interval) {
+        (true, true) => return Some(interval),
+        (false, true) => of_left,
+        (true, false) if op == BinaryOp::Add => of_right,
+        (false, false) if op == BinaryOp::Sub => {
+            let is_between = is_temporal_vt(&of_left) && is_temporal_vt(&of_right);
+            return is_between.then_some(interval);
+        }
         _ => return None,
     };
-    if by != ValueType::Duration || !(is_temporal_vt(&when) || when == by) {
+    if when == ValueType::Date {
+        return Some(ValueType::Timestamp);
+    }
+    is_temporal_vt(&when).then_some(when)
+}
+
+/// The type that `sql` is of beside what `other` is known of, if it is a quoted literal: that of
+/// the other, or an interval where nothing else is added to it, or how many times as long one is.
+pub(super) fn quoted(sql: &sql::Expr, op: BinaryOp, other: &Known) -> Option<ValueType> {
+    if !is_quoted(sql) {
         return None;
     }
-    Some(if when == ValueType::Date {
-        ValueType::Timestamp
-    } else {
-        when
-    })
+    if let Some(number) = other.number_type() {
+        return Some(number);
+    }
+    let other = other.declared.as_ref()?;
+    let is_time = is_temporal_vt(other) && *other != ValueType::Date;
+    match op {
+        BinaryOp::Add | BinaryOp::Sub if *other == ValueType::Duration => Some(other.clone()),
+        BinaryOp::Sub if is_time => Some(other.clone()),
+        BinaryOp::Add if is_time => Some(ValueType::Duration),
+        BinaryOp::Mul | BinaryOp::Div if *other == ValueType::Duration => Some(float()),
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => None,
+    }
 }
 
 /// The midnight that `date` starts with.

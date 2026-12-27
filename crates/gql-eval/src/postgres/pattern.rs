@@ -2,6 +2,7 @@
 //! pattern at most.
 
 use std::cell::RefCell;
+use std::ops::Range;
 
 use leaph_gql::Value;
 use leaph_gql::postgres::PostgresFunction;
@@ -60,6 +61,8 @@ pub(super) fn made(
 ) -> Option<Result<Value, ExprEvaluationError>> {
     let of = match function {
         PostgresFunction::MatchCount => count,
+        PostgresFunction::MatchedPart => part,
+        PostgresFunction::MatchedPlace => place,
         PostgresFunction::IsMatch => |text: &str, pattern: &str, rest: &[Value]| {
             let (case, Which::First) = told(flags_of(rest)?)? else {
                 return Err(INVALID);
@@ -111,18 +114,77 @@ fn count(text: &str, pattern: &str, rest: &[Value]) -> Result<Value, ExprEvaluat
     let (case, Which::First) = told(flags_of(flags)?)? else {
         return Err(INVALID);
     };
-    let before = usize::try_from(first)
-        .ok()
-        .and_then(|first| first.checked_sub(1));
-    let before = before.ok_or(INVALID)?;
-    let mut starts = text.char_indices().map(|(start, _)| start);
-    let start = starts.by_ref().chain([text.len()]).nth(before);
-    let Some(start) = start else {
+    let Some(start) = start_of(text, first)? else {
         return Ok(Value::Int32(0));
     };
     let count = with(pattern, case, |pattern| each(pattern, text, start).count())?;
     let count = i32::try_from(count).map_err(|_| ExprEvaluationError::NumericOverflow)?;
     Ok(Value::Int32(count))
+}
+
+/// The byte that the letter at the place `first` of `text`, from 1, begins at, or the end right
+/// after the last; `None` behind that.
+fn start_of(text: &str, first: i64) -> Result<Option<usize>, ExprEvaluationError> {
+    let before = before(first)?;
+    let starts = text.char_indices().map(|(start, _)| start);
+    Ok(starts.chain([text.len()]).nth(before))
+}
+
+/// How many are before the one at `place`, from 1.
+fn before(place: i64) -> Result<usize, ExprEvaluationError> {
+    let place = usize::try_from(place).ok();
+    place.and_then(|place| place.checked_sub(1)).ok_or(INVALID)
+}
+
+/// The integer at `place` in `rest`, or `other` where there is none.
+fn or(rest: &[Value], place: usize, other: i64) -> Result<i64, ExprEvaluationError> {
+    let given = rest.get(place);
+    given.map_or(Ok(other), |given| integer(given).ok_or(INVALID))
+}
+
+/// Where in `text` is what `pattern` finds, from the letter on that `rest` begins with, for the
+/// time that comes next there. With `more`, what follows that in the call: the flags, and the
+/// number of the parentheses that it is about.
+fn nth(
+    (text, pattern): (&str, &str),
+    rest: &[Value],
+    more: &[Value],
+) -> Result<Option<Range<usize>>, ExprEvaluationError> {
+    let (case, Which::First) = told(flags_of(more.get(..1).unwrap_or_default())?)? else {
+        return Err(INVALID);
+    };
+    let which = before(or(rest, 1, 1)?)?;
+    let parentheses = usize::try_from(or(more, 1, 0)?).map_err(|_| INVALID)?;
+    let Some(start) = start_of(text, or(rest, 0, 1)?)? else {
+        return Ok(None);
+    };
+    with(pattern, case, |pattern| {
+        let found = each(pattern, text, start).nth(which)?;
+        found.get(parentheses).map(|found| found.range())
+    })
+}
+
+/// `regexp_substr(text, pattern, …)`: NULL where nothing is found.
+fn part(text: &str, pattern: &str, rest: &[Value]) -> Result<Value, ExprEvaluationError> {
+    let found = nth((text, pattern), rest, rest.get(2..).unwrap_or_default())?;
+    let part = found.and_then(|found| text.get(found));
+    Ok(part.map_or(Value::Null, |part| Value::Text(part.to_owned())))
+}
+
+/// `regexp_instr(text, pattern, …)`: 0 where nothing is found.
+fn place(text: &str, pattern: &str, rest: &[Value]) -> Result<Value, ExprEvaluationError> {
+    let side = or(rest, 2, 0)?;
+    if !(0..=1).contains(&side) {
+        return Err(INVALID);
+    }
+    let found = nth((text, pattern), rest, rest.get(3..).unwrap_or_default())?;
+    let place = found.and_then(|found| {
+        let end = if side == 0 { found.start } else { found.end };
+        text.get(..end)
+    });
+    let place = place.map_or(0, |before| before.chars().count().saturating_add(1));
+    let place = i32::try_from(place).map_err(|_| ExprEvaluationError::NumericOverflow)?;
+    Ok(Value::Int32(place))
 }
 
 /// What [`parts`] gives of the first that `pattern` finds in `text`, or of each where `flags` has
@@ -477,6 +539,73 @@ mod tests {
                 let refused = eval_postgres_function(function, &texts(&given));
                 assert_eq!(refused, Err(ExprEvaluationError::InvalidValue), "{given:?}");
             }
+        }
+    }
+
+    /// What `spelt` has, of which each is an integer or, in quotes, a text.
+    fn given(spelt: &[&str]) -> Vec<Value> {
+        let value = |spelt: &&str| {
+            let number = spelt.parse().map(Value::Int32);
+            number.unwrap_or_else(|_| Value::Text(spelt.trim_matches('\'').to_owned()))
+        };
+        spelt.iter().map(value).collect()
+    }
+
+    #[test]
+    fn a_part_that_a_pattern_finds_is_there_or_null() {
+        // The answers are those of PostgreSQL 16.
+        for (spelt, part) in [
+            (&["foo123bar", "[0-9]+"][..], Some("123")),
+            (&["abcabd", "b.", "1", "2"], Some("bd")),
+            (&["abcabd", "b.", "1", "3"], None),
+            (&["abcabd", "b.", "3"], Some("bd")),
+            (&["abc", "(b)(c)", "1", "1", "''", "2"], Some("c")),
+            (&["abc", "(b)(c)", "1", "1", "''", "0"], Some("bc")),
+            (&["abc", "(b)(c)", "1", "1", "''", "3"], None),
+            (&["ABC", "b", "1", "1", "i"], Some("B")),
+            (&["abc", "x"], None),
+            (&["abc", "b", "5"], None),
+        ] {
+            let found = eval_postgres_function(PostgresFunction::MatchedPart, &given(spelt));
+            let part = part.map_or(Value::Null, |part| Value::Text(part.to_owned()));
+            assert_eq!(found, Ok(part), "{spelt:?}");
+        }
+        for spelt in [
+            &["abc", "b", "0"][..],
+            &["abc", "b", "1", "0"],
+            &["abc", "b", "1", "1", "g"],
+            &["abc", "b", "1", "1", "''", "-1"],
+            &["abc", "b", "x"],
+            &["abc", "b", "1", "x"],
+        ] {
+            let found = eval_postgres_function(PostgresFunction::MatchedPart, &given(spelt));
+            assert_eq!(found, Err(ExprEvaluationError::InvalidValue), "{spelt:?}");
+        }
+    }
+
+    #[test]
+    fn the_place_of_what_a_pattern_finds_is_that_of_a_letter() {
+        // The answers are those of PostgreSQL 16.
+        for (spelt, place) in [
+            (&["abcabc", "b."][..], 2),
+            (&["abcabc", "b.", "1", "2"], 5),
+            (&["abcabc", "b.", "3", "1"], 5),
+            (&["abcabc", "b.", "1", "2", "0"], 5),
+            (&["abcabc", "b.", "1", "2", "1"], 7),
+            (&["ABC", "(b)(c)", "1", "1", "0", "i", "2"], 3),
+            (&["abc", "(b)(c)", "1", "1", "1", "''", "1"], 3),
+            (&["abc", "x"], 0),
+            (&["abc", "(b)", "1", "1", "0", "''", "2"], 0),
+            (&["ab", "(x)?b", "1", "1", "0", "''", "1"], 0),
+            (&["\u{e9}ab", "b"], 3),
+        ] {
+            let found = eval_postgres_function(PostgresFunction::MatchedPlace, &given(spelt));
+            assert_eq!(found, Ok(Value::Int32(place)), "{spelt:?}");
+        }
+        for side in ["2", "-1"] {
+            let spelt = given(&["abc", "b", "1", "1", side]);
+            let found = eval_postgres_function(PostgresFunction::MatchedPlace, &spelt);
+            assert_eq!(found, Err(ExprEvaluationError::InvalidValue), "{side}");
         }
     }
 }

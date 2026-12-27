@@ -61,7 +61,12 @@ fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
         }
         return edge_insert(insert, table, nest, rows);
     }
-    let returning = Returning::of(&insert.returning, rows, (&insert.table, from_ref(&table)))?;
+    let returning = Returning::of(
+        &insert.returning,
+        rows,
+        (&insert.table, from_ref(&table)),
+        nest,
+    )?;
     let columns: Vec<Written> = if insert.columns.is_empty() {
         table
             .properties()?
@@ -79,12 +84,8 @@ fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
     let (mut parts, given) = given(insert, &columns, nest)?;
     #[cfg(feature = "cypher")]
     if let Some(conflict) = &insert.conflict {
-        parts.extend(upsert::upsert(
-            table,
-            conflict,
-            (&columns, given),
-            nest.schema,
-        )?);
+        let conflict = (conflict, insert.overriding);
+        parts.extend(upsert::upsert(table, conflict, (&columns, given), nest)?);
         return Ok((parts, returning));
     }
     let labelling = columns.iter().any(|column| matches!(column, Written::Id));
@@ -121,7 +122,7 @@ fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
     parts.extend(if labelling {
         table.into_label_insert(labelled, returning.rows())?
     } else {
-        table.into_insert(vertices, returning.rows())?
+        table.into_insert(vertices, insert.overriding, returning.rows())?
     });
     Ok((parts, returning))
 }
@@ -154,7 +155,12 @@ fn edge_insert(
     };
     unique(&column_names(&columns))?;
     let (mut parts, given) = given(insert, &columns, nest)?;
-    let returning = Returning::of(&insert.returning, rows, (&insert.table, from_ref(&table)))?;
+    let returning = Returning::of(
+        &insert.returning,
+        rows,
+        (&insert.table, from_ref(&table)),
+        nest,
+    )?;
     let rows = given
         .into_iter()
         .map(|row| {
@@ -191,7 +197,7 @@ fn edge_insert(
         })
         .collect::<Result<_, SqlError>>()?;
     parts.extend(nest.catching_up());
-    parts.extend(table.into_edge_insert(rows, nest.schema, returning.rows())?);
+    parts.extend(table.into_edge_insert(rows, insert.overriding, nest.schema, returning.rows())?);
     Ok((parts, returning))
 }
 
@@ -202,7 +208,8 @@ fn update(update: &sql::Update, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
     let variable = table.variable().to_owned();
     let aim = Aim::at(table.clone(), &update.from, update.filter.as_ref(), nest)?;
     let mut assignments = assigned(&table, &update.assignments, aim.scope(), nest.schema)?;
-    let mut returning = Returning::of(&update.returning, rows, (&update.table, aim.tables()))?;
+    let mut returning =
+        Returning::of(&update.returning, rows, (&update.table, aim.tables()), nest)?;
     let values = assignments.iter_mut().map(|(_, value)| value);
     let mut parts = aim.into_rows(&variable, values, returning.values())?;
     parts.extend(set(&variable, assignments));
@@ -232,7 +239,9 @@ pub(super) fn assigned(
             sql::Assignment::Row(columns, query) => {
                 let values = scope.only_row(query, columns.len())?;
                 for (column, value) in columns.iter().zip(values) {
-                    assigned.push((table.property(column)?, value));
+                    let column = table.property(column)?;
+                    let value = table.stored(&column, value);
+                    assigned.push((column, value));
                 }
             }
         }
@@ -253,7 +262,8 @@ fn delete(delete: &sql::Delete, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
     let label = table.changed_label()?.to_owned();
     let variable = table.variable().to_owned();
     let aim = Aim::at(table.clone(), &delete.using, delete.filter.as_ref(), nest)?;
-    let mut returning = Returning::of(&delete.returning, rows, (&delete.table, aim.tables()))?;
+    let mut returning =
+        Returning::of(&delete.returning, rows, (&delete.table, aim.tables()), nest)?;
     let mut parts = aim.into_rows(&variable, returning.values(), std::iter::empty())?;
     parts.extend(returning.kept());
     if table.is_edge() {

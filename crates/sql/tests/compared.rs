@@ -68,6 +68,25 @@ fn said(plan: &PhysicalPlan) -> String {
         }
         said = told;
     }
+    // `SQL`'s tree does without parentheses, which that of GQL keeps.
+    let kept = "Paren(Expr { span: , kind: ";
+    while let Some((before, rest)) = said.split_once(kept) {
+        let mut depth = 0_i32;
+        let end = rest.find(|letter| {
+            depth += match letter {
+                '(' | '{' | '[' => 1,
+                ')' | '}' | ']' => -1,
+                _ => 0,
+            };
+            depth < 0
+        });
+        let (inner, after) = rest.split_at(end.unwrap());
+        said = format!(
+            "{before}{}{}",
+            inner.trim_end(),
+            after.strip_prefix("})").unwrap()
+        );
+    }
     said
 }
 
@@ -175,7 +194,6 @@ fn a_tuple_is_compared_with_one_like_it() {
         "(age, 1) = (1, 2, 3)",
         "(age, 1) IN (1, 2)",
         "(age, 1) IS DISTINCT FROM 1",
-        "(age, 1)",
         // What is written twice, within what is.
         "((age, 1) < (1, 2), 1) < (true, 1)",
         "(true, 1) < ((age, 1) < (1, 2), 1)",
@@ -226,6 +244,41 @@ fn nulls_are_the_same_where_it_is_asked_what_is_distinct() {
         );
     }
     assert_eq!(columns("SELECT 1 IS DISTINCT FROM 2"), ["?column?"]);
+}
+
+#[test]
+fn the_rows_of_two_tables_are_compared_by_their_columns() {
+    let distinct = "(p.name, p.age) IS DISTINCT FROM (q.name, q.age)";
+    for (rows, columns) in [
+        ("p IS DISTINCT FROM q", distinct),
+        ("p <> q", distinct),
+        ("p.* = (q)", &format!("NOT ({distinct})")),
+        ("p = (q.name, q.age)", &format!("NOT ({distinct})")),
+        ("array_agg(p)", "array_agg(row(p.name, p.age))"),
+        (
+            "array_agg(p.age ORDER BY p DESC)",
+            "array_agg(p.age ORDER BY p.name DESC, p.age DESC)",
+        ),
+        (
+            "rank() OVER (ORDER BY (p.age, q.age))",
+            "rank() OVER (ORDER BY p.age, q.age)",
+        ),
+        ("(p.age)::bool", "(p.age)::bool"),
+        ("(p.age::int)::bool", "p.age::int <> 0"),
+        ("1::bool", "1 <> 0"),
+    ] {
+        alike(
+            &format!("SELECT {rows} AS it FROM person p, person q"),
+            &format!("SELECT {columns} AS it FROM person p, person q"),
+        );
+    }
+    // Nothing is known of a row that a join has not found.
+    same(
+        "SELECT p = q AS it FROM person p LEFT JOIN person q ON p.age = q.age",
+        "MATCH (p:person) OPTIONAL MATCH (q:person) WHERE p.age = q.age \
+         RETURN CASE WHEN q IS NOT NULL \
+         THEN NOT (is_distinct(p.name, q.name) OR is_distinct(p.age, q.age)) END AS it",
+    );
 }
 
 #[test]
@@ -309,6 +362,15 @@ fn what_is_asked_of_groups_is_asked_after_they_are_made() {
 }
 
 #[test]
+fn an_aggregate_is_of_the_nearest_query_whose_columns_it_reads() {
+    same(
+        "SELECT (SELECT max(p.age)) AS most FROM person p",
+        "CALL { MATCH (p:person) RETURN max(p.age) AS __g2_0 } \
+         OPTIONAL CALL { RETURN __g2_0 AS __q1_0 } RETURN __q1_0 AS most",
+    );
+}
+
+#[test]
 fn rows_are_sorted_by_what_is_asked_of_each() {
     same(
         "SELECT p.age FROM person p ORDER BY (SELECT max(c.size) FROM city c WHERE c.name = p.name)",
@@ -355,5 +417,22 @@ fn a_query_says_in_several_ways_how_many_rows_it_gives() {
     ] {
         let error = refused(sql);
         assert!(matches!(error, SqlError::Syntax { .. }), "{sql}: {error}");
+    }
+}
+
+#[cfg(feature = "cypher")]
+#[test]
+fn rows_that_are_drawn_are_the_same_whatever_is_sought_of_them() {
+    let does =
+        |sql: &str| leaph_gql_planner::explain_plan(&leaph_sql::plan(sql, &Places, None).unwrap());
+    let drawn = "SELECT name FROM person ORDER BY random() LIMIT 2";
+    for (sought, instead) in [
+        ("name IN", "name = ANY"),
+        ("name <> ALL", "NOT name = ANY"),
+        ("name NOT IN", "NOT name = ANY"),
+    ] {
+        let sought = does(&format!("SELECT age FROM person WHERE {sought} ({drawn})"));
+        let array = format!("SELECT age FROM person WHERE {instead} (ARRAY({drawn}))");
+        assert_eq!(sought, does(&array));
     }
 }

@@ -8,20 +8,38 @@ use leaph_gql::Value;
 use std::sync::Arc;
 
 use leaph_gql::ast::{
-    BinaryOp, CmpOp, FixpointRows, GraphTable, NullOrder, SetOp, SetQuantifier, SortDirection,
-    TruthValue, UnaryOp, ValueType, WindowFrame,
+    BinaryOp, CmpOp, FixpointRows, GraphTable, NullOrder, Overriding, SetOp, SetQuantifier,
+    SortDirection, TruthValue, UnaryOp, ValueType, WindowFrame,
 };
 use leaph_gql::json::JsonFunction;
+use leaph_gql::postgres::Drawn;
 
 use crate::error::{Location, Misrecursion, SqlError};
 
 /// `[WITH …] statement`
 #[derive(Debug)]
 pub(crate) struct Whole {
-    /// The changes that `WITH` names, in order. What it names of queries stands where it is read.
-    pub(crate) asides: Vec<Change>,
+    /// The changes that `WITH` names, in order, and the queries whose rows are to be the same
+    /// wherever they are read. What it names of other queries stands where it is read.
+    pub(crate) asides: Vec<Aside>,
     /// The statement.
     pub(crate) statement: Statement,
+}
+
+/// What `WITH` names to be done once, before its statement.
+#[derive(Debug)]
+pub(crate) enum Aside {
+    /// A change.
+    Change(Box<Change>),
+    /// A query.
+    Query(Box<Query>),
+}
+
+impl Aside {
+    /// Whether it changes a table.
+    pub(crate) const fn changes(&self) -> bool {
+        matches!(self, Self::Change(_))
+    }
 }
 
 /// One statement.
@@ -41,6 +59,14 @@ pub(crate) enum Statement {
     CreateIndex(CreateIndex),
     /// `DROP INDEX …`
     DropIndex(crate::schema::DropIndex),
+    /// `CREATE SEQUENCE …`
+    CreateSequence(CreateSequence),
+    /// `ALTER SEQUENCE …`
+    AlterSequence(AlterSequence),
+    /// `DROP SEQUENCE …`
+    DropSequence(crate::schema::DropSequence),
+    /// `GRANT …` or `REVOKE …`
+    Grant(Grant),
 }
 
 /// `CREATE [EDGE] TABLE [IF NOT EXISTS] name ( … ) [ON DELETE …] [STRICT]`.
@@ -153,6 +179,54 @@ pub(crate) enum DefaultDef {
     Value(Expr),
     /// A value the host makes.
     Generated(crate::schema::Generated),
+    /// The next number of a sequence of its own, which is said to count so.
+    Numbered(Numbered, crate::schema::Options),
+    /// The next number of the sequence of this name.
+    Next(String),
+}
+
+/// How a column is said to have a sequence of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Numbered {
+    /// By its type: `serial`.
+    Serial,
+    /// `GENERATED … AS IDENTITY`
+    Identity(crate::schema::Giving),
+}
+
+/// `CREATE SEQUENCE [IF NOT EXISTS] name …`.
+#[derive(Debug)]
+pub(crate) struct CreateSequence {
+    /// The name.
+    pub(crate) name: String,
+    /// What `IF NOT EXISTS` asks of an existing sequence.
+    pub(crate) existing: crate::schema::OnExisting,
+    /// The type of its numbers.
+    pub(crate) value_type: ValueType,
+    /// How it counts.
+    pub(crate) options: crate::schema::Options,
+    /// The table and the column that it belongs to.
+    pub(crate) owner: Option<(Name, Name)>,
+}
+
+/// `ALTER SEQUENCE [IF EXISTS] name …`.
+#[derive(Debug)]
+pub(crate) struct AlterSequence {
+    /// The name.
+    pub(crate) name: String,
+    /// What `IF EXISTS` asks of a missing sequence.
+    pub(crate) missing: crate::schema::OnMissing,
+    /// The changes.
+    pub(crate) actions: Vec<SequenceAction>,
+}
+
+/// One change that an `ALTER SEQUENCE` makes.
+#[derive(Debug)]
+pub(crate) enum SequenceAction {
+    /// `RESTART [WITH number]`
+    Restart(Option<i64>),
+    /// `OWNED BY {table.column | NONE}`
+    Owner(Option<(Name, Name)>),
 }
 
 /// `ALTER TABLE name action, …`.
@@ -192,6 +266,14 @@ pub(crate) enum ColumnAction {
     Nullability(crate::schema::Nullability),
     /// `SET DEFAULT …`, or `DROP DEFAULT` with `None`
     Default(Option<DefaultDef>),
+    /// `ADD GENERATED … AS IDENTITY …`
+    Identity(crate::schema::Giving, crate::schema::Options),
+    /// `DROP IDENTITY`
+    NoIdentity(crate::schema::OnMissing),
+    /// `SET GENERATED …`
+    Giving(crate::schema::Giving),
+    /// `RESTART …`
+    Restart(Option<i64>),
 }
 
 /// `DROP TABLE [IF EXISTS] name [CASCADE]`.
@@ -205,15 +287,20 @@ pub(crate) struct DropTable {
     pub(crate) dependents: crate::schema::Dependents,
 }
 
-/// `CREATE [UNIQUE] INDEX [IF NOT EXISTS] [name] ON table (column, …)`.
+/// `CREATE [UNIQUE] INDEX [IF NOT EXISTS] [name] ON table [USING method] (column, …)
+/// [INCLUDE (column, …)]`.
 #[derive(Debug)]
 pub(crate) struct CreateIndex {
     /// The name, when given.
     pub(crate) name: Option<String>,
     /// The table.
     pub(crate) table: Name,
+    /// How it finds rows.
+    pub(crate) method: crate::schema::Method,
     /// The columns, each with the way its values go and where its nulls are.
     pub(crate) columns: Vec<(Name, crate::schema::Direction, Option<NullOrder>)>,
+    /// The columns it keeps beside those.
+    pub(crate) included: Vec<Name>,
     /// `UNIQUE` or not.
     pub(crate) uniqueness: crate::schema::Uniqueness,
     /// What `IF NOT EXISTS` asks of an existing index.
@@ -244,9 +331,27 @@ pub(crate) struct Query {
     /// The `ORDER BY` keys.
     pub(crate) order_by: Vec<OrderKey>,
     /// `LIMIT`.
-    pub(crate) limit: Option<Expr>,
+    pub(crate) limit: Option<Limit>,
     /// `OFFSET`.
     pub(crate) offset: Option<Expr>,
+}
+
+/// How many rows a query gives at most.
+#[derive(Debug)]
+pub(crate) struct Limit {
+    /// So many.
+    pub(crate) count: Expr,
+    /// Whether it also gives those that are sorted beside the last of them.
+    pub(crate) ties: Ties,
+}
+
+/// Whether the rows that are sorted beside the last that a query gives are given too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ties {
+    /// They are not (`LIMIT`, and `FETCH FIRST … ROWS ONLY`).
+    Left,
+    /// They are (`FETCH FIRST … ROWS WITH TIES`).
+    Kept,
 }
 
 /// `GROUP BY [ALL | DISTINCT] …`
@@ -274,6 +379,13 @@ pub(crate) enum SelectItem {
     Star,
     /// `table.*`
     TableStar(Qualifier),
+}
+
+impl SelectItem {
+    /// Whether it [has a call](Expr::has_call).
+    pub(crate) fn has_call(&self) -> bool {
+        matches!(self, Self::Expr { expr, .. } if expr.has_call())
+    }
 }
 
 /// A `FROM` item and the tables joined to it.
@@ -407,6 +519,8 @@ pub(crate) struct Insert {
     pub(crate) table: TableRef,
     /// The columns named, if any.
     pub(crate) columns: Vec<Name>,
+    /// `OVERRIDING {SYSTEM | USER} VALUE`.
+    pub(crate) overriding: Overriding,
     /// What it adds.
     pub(crate) rows: InsertRows,
     /// `ON CONFLICT`.
@@ -468,9 +582,13 @@ impl Expr {
         test(self) || self.children().into_iter().any(|child| child.any(test))
     }
 
-    /// Whether a subquery is in this expression.
-    pub(crate) fn has_subquery(&self) -> bool {
+    /// Whether a subquery is in this expression, or a function that gives each row a value of its
+    /// own: a call before what reads it gives what either comes to.
+    pub(crate) fn has_call(&self) -> bool {
         self.any(&|expr| {
+            if let ExprKind::Function(function) = &expr.kind {
+                return Drawn::named(&function.name).is_some();
+            }
             matches!(
                 expr.kind,
                 ExprKind::Exists(_)
@@ -558,6 +676,14 @@ pub(crate) struct Name {
 }
 
 impl Name {
+    /// `"name"`
+    pub(crate) fn quoted(name: &str) -> Self {
+        Self {
+            folded: name.to_owned(),
+            written: name.to_owned(),
+        }
+    }
+
     /// Whether `catalog`, a name the graph holds, is this name.
     pub(crate) fn names(&self, catalog: &str) -> bool {
         self.folded.eq_ignore_ascii_case(catalog)
@@ -671,13 +797,13 @@ pub(crate) enum ExprKind {
     Subquery(Box<Query>),
     /// `ARRAY(SELECT …)`: the values of all its rows.
     Rows(Box<Query>),
-    /// `left op ANY | ALL (array)`, which is a list predicate of GQL's `cypher` dialect.
+    /// `left test ANY | ALL (array)`, which is a list predicate of GQL's `cypher` dialect.
     #[cfg(feature = "cypher")]
     Quantified {
         /// The value compared with each element.
         left: Box<Expr>,
-        /// The comparison.
-        op: CmpOp,
+        /// What is asked of the two.
+        test: Test,
         /// How many of them must hold.
         quantity: Quantity,
         /// The elements.
@@ -698,6 +824,16 @@ pub(crate) enum ExprKind {
         /// `NOT LIKE` or not.
         negation: Negation,
     },
+}
+
+/// What is asked of a value and each element of an array.
+#[cfg(feature = "cypher")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Test {
+    /// `= <> < <= > >=`
+    Compare(CmpOp),
+    /// `[NOT] LIKE | ILIKE`
+    Like(LetterCase, Negation),
 }
 
 /// Whether the bounds of a `BETWEEN` may be the other way round.
@@ -815,7 +951,7 @@ impl Function {
     }
 
     /// The expressions that it is given.
-    fn exprs(&self) -> impl Iterator<Item = &Expr> {
+    pub(crate) fn exprs(&self) -> impl Iterator<Item = &Expr> {
         let args = self.args.iter().filter_map(|arg| match arg {
             Argument::Star => None,
             Argument::Value(value) => Some(value),
@@ -889,7 +1025,7 @@ pub(crate) enum DerivedRows {
     Recursive(Box<Recursive>),
     /// The newest rows of the [`Recursive`] query around it.
     Newest(Itself),
-    /// What a change that `WITH` names returns, by its place in [`Whole::asides`].
+    /// The rows of what `WITH` names to be done once, by its place in [`Whole::asides`].
     Returned(usize),
     /// What functions give, side by side: `unnest(…) [WITH ORDINALITY]`.
     Functions(Vec<Function>, Ordinality),
@@ -978,4 +1114,41 @@ pub(crate) enum InsertRows {
     Values(Vec<Vec<Option<Expr>>>),
     /// Those of a query.
     Query(Box<Query>),
+}
+
+/// `GRANT …` or `REVOKE …`.
+#[derive(Debug)]
+pub(crate) struct Grant {
+    /// Which of the two.
+    pub(crate) action: crate::granting::Action,
+    /// The privileges.
+    pub(crate) privileges: Vec<PrivilegeDef>,
+    /// What they are on.
+    pub(crate) on: GrantOn,
+    /// Whom they are for.
+    pub(crate) whom: Vec<crate::granting::Grantee>,
+}
+
+/// One privilege that a `GRANT` names, with the columns that it names: none for all of them.
+#[derive(Debug)]
+pub(crate) enum PrivilegeDef {
+    /// `ALL [PRIVILEGES]`: each of the others.
+    All(Vec<Name>),
+    /// `SELECT`
+    Select(Vec<Name>),
+    /// `INSERT`
+    Insert(Vec<Name>),
+    /// `UPDATE`
+    Update(Vec<Name>),
+    /// `DELETE`, which is of a whole row.
+    Delete,
+}
+
+/// What a `GRANT` is on.
+#[derive(Debug)]
+pub(crate) enum GrantOn {
+    /// `[TABLE] name, … [WHERE condition]`
+    Tables(Vec<TableRef>, Option<Expr>),
+    /// `ALL TABLES IN SCHEMA public`
+    All,
 }

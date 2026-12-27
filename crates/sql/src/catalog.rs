@@ -8,10 +8,13 @@
 //! Every column is there under the name and with the type that PostgreSQL 16 gives it, so that a
 //! statement which reads one that a host knows nothing of gets a NULL and no error.
 
+mod named;
 mod tables;
 
 use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::type_check::PropertySchema;
+
+pub use self::named::{name_parts, own_name};
 
 /// The schema of PostgreSQL that a client finds its own tables in, which is no graph that a
 /// statement would have to name.
