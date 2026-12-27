@@ -30,8 +30,9 @@ pub struct First {
     pub most: usize,
 }
 
-/// Those of `rows`, each with what it is ordered by, that `first` asks for, in `order`, those alike
-/// as they came: no more than about twice as many are held on the way, but for peers.
+/// Those of `rows`, each with what it is ordered by, that `first` asks for, or all if there is none,
+/// in `order`, those alike as they came: no more than about twice as many as are asked for are held
+/// on the way, but for peers.
 ///
 /// # Errors
 ///
@@ -40,9 +41,9 @@ pub struct First {
 pub fn first_rows<T, E: From<Incomparable>>(
     rows: impl IntoIterator<Item = Result<(T, Vec<Value>), E>>,
     order: &[SortKey],
-    first: First,
+    first: Option<First>,
 ) -> Result<Vec<T>, E> {
-    let mut kept = Kept::none(Some(first));
+    let mut kept = Kept::none(first);
     for row in rows {
         kept.add(row?, order)?;
     }
@@ -168,11 +169,12 @@ mod tests {
     use super::{First, Incomparable, first_rows};
     use crate::sort_order::SortKey;
 
-    /// The places of the first `most` of `keys`.
-    fn firsts(keys: &[Value], most: usize) -> Result<Vec<usize>, Incomparable> {
+    /// The places of the first `most` of `keys`, or of all.
+    fn firsts(keys: &[Value], most: Option<usize>) -> Result<Vec<usize>, Incomparable> {
         let rows = keys.iter().map(|key| vec![key.clone()]).enumerate().map(Ok);
         let by = Ranking::RowNumber;
-        first_rows(rows, &[SortKey::default()], First { by, most })
+        let first = most.map(|most| First { by, most });
+        first_rows(rows, &[SortKey::default()], first)
     }
 
     #[test]
@@ -187,9 +189,10 @@ mod tests {
             let mut sorted: Vec<_> = (0..keys.len()).collect();
             sorted.sort_by_key(|at| keys[*at]);
             let keys: Vec<_> = keys.into_iter().map(Value::Int64).collect();
+            assert_eq!(firsts(&keys, None).as_ref(), Ok(&sorted));
             for most in [0, 1, 2, 31, 40, 1000, usize::MAX] {
                 let expected: Vec<_> = sorted.iter().copied().take(most).collect();
-                assert_eq!(firsts(&keys, most), Ok(expected), "{most} of {count}");
+                assert_eq!(firsts(&keys, Some(most)), Ok(expected), "{most} of {count}");
             }
         }
     }
@@ -197,6 +200,6 @@ mod tests {
     #[test]
     fn rows_that_do_not_compare_have_no_first() {
         let keys = [Value::Int64(1), Value::Text("a".into())];
-        assert!(firsts(&keys, 1).is_err());
+        assert!(firsts(&keys, Some(1)).is_err());
     }
 }
