@@ -150,7 +150,7 @@ fn groups_are_made_before_the_windows_over_them() {
 fn windows_come_before_what_is_made_of_all_rows() {
     has(
         "SELECT DISTINCT ON (boss) name, count(*) OVER (PARTITION BY boss) FROM person",
-        &["Window(__w0 BY [person.boss] ORDER [])", "Collect()"],
+        &["Window(__w0 BY [person.boss] ORDER [])", "Window(__f"],
     );
     // A condition on the rows of a query with a window is asked of them after it.
     has(

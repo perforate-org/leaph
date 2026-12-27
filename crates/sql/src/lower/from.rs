@@ -1009,7 +1009,7 @@ fn written<'q>(
 }
 
 /// The `LET` that names each of `values`, if there is one.
-fn named(values: Vec<(Expr, String)>) -> Option<SimpleQueryStatement> {
+pub(super) fn named(values: Vec<(Expr, String)>) -> Option<SimpleQueryStatement> {
     let bindings = values.into_iter().map(|(value, variable)| LetBinding {
         span: Span::DUMMY,
         variable,

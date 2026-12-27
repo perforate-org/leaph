@@ -7,7 +7,7 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
-use leaph_gql::ast::{AggregateFunc, ExprKind, Keyword, SortDirection, Statement, ValueType};
+use leaph_gql::ast::{AggregateFunc, Expr, ExprKind, Keyword, SortDirection, Statement, ValueType};
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::plan::PlanOp;
 use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema};
@@ -700,28 +700,46 @@ fn what_is_collected_is_in_order() {
 
 #[test]
 fn the_first_of_each_is_kept() {
-    let sql = "SELECT DISTINCT ON (name) name, age + 1 AS next FROM person \
-               ORDER BY name, tags DESC LIMIT 3";
-    let found = orders(sql);
-    let [keys] = found.as_slice() else {
-        panic!("{found:?}");
+    let does = |sql: &str| {
+        let plan = build_statement_plan_with_schema(&lowered(sql).0, None, &People).unwrap();
+        let mut ops = plan.ops().iter();
+        let window = ops.find_map(|op| {
+            if let PlanOp::Window { window, first } = op {
+                Some((window.clone(), first.clone()))
+            } else {
+                None
+            }
+        });
+        let (window, first) = window.unwrap();
+        assert_eq!(first.unwrap().most, Expr::int(1));
+        assert!(matches!(ops.next(), Some(PlanOp::Filter { .. })), "{sql}");
+        let order = window
+            .order_by
+            .map_or(Vec::new(), |order_by| order_by.items);
+        let order = order.into_iter().map(|key| (key.expr, key.direction));
+        (window.partition_by, order.collect::<Vec<_>>())
     };
-    let read: Vec<_> = keys
-        .iter()
-        .map(|(key, direction)| {
-            let ExprKind::PropertyAccess { property, .. } = key else {
-                panic!("{key:?}");
-            };
-            (property.as_str(), *direction)
+    let read = |property: &str| {
+        Expr::new(ExprKind::PropertyAccess {
+            expr: Box::new(Expr::new(ExprKind::Variable("person".to_owned()))),
+            property: property.to_owned(),
         })
-        .collect();
-    assert_eq!(read, [("name", None), ("tags", Some(SortDirection::Desc))]);
+    };
+    let descending = Some(SortDirection::Desc);
+    assert_eq!(
+        does(
+            "SELECT DISTINCT ON (name) name, age + 1 AS next FROM person \
+             ORDER BY name, tags DESC LIMIT 3"
+        ),
+        (
+            vec![read("name")],
+            vec![(read("name"), None), (read("tags"), descending)]
+        )
+    );
     // Without an order any of them is.
-    same(
-        "SELECT DISTINCT ON (name) age FROM person",
-        "CALL { MATCH (person:person) \
-         RETURN array_subscript(collect_list({f0: person.age}), 1) AS __f0 GROUP BY person.name } \
-         RETURN __f0.f0 AS age",
+    assert_eq!(
+        does("SELECT DISTINCT ON (name) age FROM person"),
+        (vec![read("name")], vec![])
     );
     unsupported(
         "SELECT DISTINCT ON (name) count(*) FROM person GROUP BY name",

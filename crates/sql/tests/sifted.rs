@@ -92,10 +92,15 @@ fn groupings_have_the_keys_that_all_of_them_have() {
 
 #[test]
 fn the_first_of_each_is_found_before_it_is_asked() {
-    let (call, is_within) = call_of(
-        "SELECT s.name FROM (SELECT DISTINCT ON (p.team) p.team, p.name FROM person p \
-         ORDER BY p.team, p.name) AS s WHERE s.name = 'x'",
-    );
-    assert!(is_within, "{call}");
-    assert!(call.find("Aggregate(").unwrap() < call.find("Filter(").unwrap());
+    let firsts = |condition: &str| {
+        let (call, is_within) = call_of(&format!(
+            "SELECT s.name FROM (SELECT DISTINCT ON (p.team) p.team, p.name FROM person p \
+             ORDER BY p.team, p.name) AS s WHERE {condition}"
+        ));
+        assert!(is_within, "{call}");
+        let (before, after) = call.split_once("Window(").expect(&call);
+        [before, after].map(|part| part.matches("Filter(").count())
+    };
+    assert_eq!(firsts("s.team = 'x'"), [1, 1]);
+    assert_eq!(firsts("s.name = 'x'"), [0, 2]);
 }

@@ -271,13 +271,12 @@ fn query_in(
     };
     parts.extend(windows.into_statements());
     if !keys.is_empty() {
-        let read = (selected.items.as_mut_slice(), order_by.as_mut());
-        parts = vec![distinct::first_of_each(
-            parts,
+        parts.extend(distinct::first_of_each(
             keys,
-            read,
+            order_by.as_ref(),
+            &selected.items,
             nest.tally.take(),
-        )];
+        ));
     }
     if is_shown {
         selected.show();
