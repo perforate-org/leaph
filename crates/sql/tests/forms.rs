@@ -703,9 +703,12 @@ fn the_first_of_each_is_kept() {
     let does = |sql: &str| {
         let plan = build_statement_plan_with_schema(&lowered(sql).0, None, &People).unwrap();
         let mut ops = plan.ops().iter();
-        let window = ops.find_map(|op| match op {
-            PlanOp::Window { window, first } => Some((window.clone(), first.clone())),
-            _ => None,
+        let window = ops.find_map(|op| {
+            if let PlanOp::Window { window, first } = op {
+                Some((window.clone(), first.clone()))
+            } else {
+                None
+            }
         });
         let (window, first) = window.unwrap();
         assert_eq!(first.unwrap().most, Expr::int(1));
