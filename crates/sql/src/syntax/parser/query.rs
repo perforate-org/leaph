@@ -1068,6 +1068,9 @@ impl Parser<'_> {
     /// `(argument, …) [WITH ORDINALITY]` after the name of a function in `FROM`. Several arguments
     /// of `unnest` are as many calls, side by side.
     fn function_rows(&mut self, name: String, at: Location) -> Result<DerivedRows, SqlError> {
+        if name == "pg_options_to_table" {
+            return self.options(at);
+        }
         let function = self.function(name, at)?;
         let ordinality = self.ordinality();
         if function.name != "unnest" {
@@ -1098,6 +1101,57 @@ impl Parser<'_> {
         };
         let functions = args.into_iter().map(each).collect();
         Ok(DerivedRows::Functions(functions, ordinality))
+    }
+
+    /// `(texts)` after `pg_options_to_table`: the name and the value of each, which `=` is between.
+    fn options(&mut self, at: Location) -> Result<DerivedRows, SqlError> {
+        self.expect_symbol(Symbol::Open, "(")?;
+        let texts = self.expr()?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        let of = |kind| Expr { kind, at };
+        let call = |name, args| {
+            let function = Function::plain(at, Spelling::Call, name, args);
+            of(ExprKind::Function(function))
+        };
+        let option = || {
+            of(ExprKind::Column {
+                table: None,
+                column: Name::quoted("option"),
+            })
+        };
+        let text = |text: &str| of(ExprKind::Literal(Value::Text(text.to_owned())));
+        let place = call("strpos", vec![option(), text("=")]);
+        // There is no value where there is none.
+        let place = call(
+            "nullif",
+            vec![place, of(ExprKind::Literal(Value::Int64(0)))],
+        );
+        let one = of(ExprKind::Literal(Value::Int64(1)));
+        let plus = Operator::Arithmetic(BinaryOp::Add);
+        let after = of(ExprKind::Binary(Box::new(place), plus, Box::new(one)));
+        let name = call("split_part", {
+            let first = of(ExprKind::Literal(Value::Int64(1)));
+            vec![option(), text("="), first]
+        });
+        let value = call("substr", vec![option(), after]);
+        let items = [("option_name", name), ("option_value", value)];
+        let items = items.map(|(alias, expr)| SelectItem::Expr {
+            expr,
+            alias: Some(alias.to_owned()),
+        });
+        let each = Function::plain(at, Spelling::Call, "unnest", vec![texts]);
+        let first = TableRef {
+            at,
+            source: TableSource::Derived {
+                rows: DerivedRows::Functions(vec![each], Ordinality::Plain),
+                reach: Reach::Lateral,
+                columns: vec![Name::quoted("option")],
+            },
+            alias: Some(String::from("option")),
+        };
+        let joins = Vec::new();
+        let query = selected(items.into(), vec![FromItem { first, joins }], at);
+        Ok(DerivedRows::Query(Arc::from(query)))
     }
 
     /// `(document) [AS] [alias] (column type, …)` after the `name` of a function of records.

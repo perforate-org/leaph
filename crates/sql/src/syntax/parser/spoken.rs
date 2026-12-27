@@ -4,7 +4,7 @@ use leaph_gql::Value;
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 
-use super::{Level, Parser, operated};
+use super::{Level, Parser, SYSTEM, operated};
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast::{Expr, ExprKind, Function, Negation, Spelling};
 use crate::syntax::lexer::{Kind, Symbol};
@@ -84,10 +84,29 @@ impl Parser<'_> {
             "trim" => self.trimmed()?,
             "json_array" => self.json_array()?,
             "json_object" => self.json_object()?,
+            "current_schemas" => ("current_schemas", self.searched()?),
             _ => return Ok(None),
         };
         self.expect_symbol(Symbol::Close, ")")?;
         Ok(Some((name, args)))
+    }
+
+    /// `whether the system's own counts`: an array of the schemas that names are looked for in, with
+    /// NULL for each that is none of them, and that NULL, which is to be taken out.
+    fn searched(&mut self) -> Result<Vec<Expr>, SqlError> {
+        let at = self.at();
+        let of = |kind| Expr { kind, at };
+        let with = self.expr()?;
+        let system = of(ExprKind::Literal(Value::Text(SYSTEM.to_owned())));
+        let system = ExprKind::Case {
+            operand: None,
+            whens: vec![(with, system)],
+            otherwise: None,
+        };
+        let own = Function::plain(at, Spelling::Call, "current_schema", Vec::new());
+        let all = vec![of(system), of(ExprKind::Function(own))];
+        let none = of(ExprKind::Literal(Value::Null));
+        Ok(vec![of(ExprKind::Array(all)), none])
     }
 
     /// Whether the next argument is given by the name of what it is for.

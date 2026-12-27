@@ -24,6 +24,10 @@ impl Parser<'_> {
             "deallocate" => Self::deallocate,
             "close" => Self::close,
             "unlisten" => Self::unlisten,
+            "prepare" => Self::prepare,
+            "execute" => Self::execute,
+            "lock" => Self::lock_tables,
+            "alter" if self.is_of_owner() => Self::own,
             _ => return Ok(None),
         };
         self.bump();

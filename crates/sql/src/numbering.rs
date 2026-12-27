@@ -20,6 +20,8 @@ pub struct Recall {
 pub(crate) enum Asked {
     /// A number of it that nobody else has, or that it goes on from another.
     Drawn,
+    /// `pg_sequence_last_value`: the one that it gave last to anyone.
+    Kept,
     /// `currval`: the one that it gave last.
     Current,
     /// `lastval`: the one that any gave last.
@@ -32,9 +34,14 @@ impl Asked {
         match name {
             "currval" => Some(Self::Current),
             "lastval" => Some(Self::Last),
-            name => Drawn::named(name)
-                .is_some_and(Drawn::is_of_sequence)
-                .then_some(Self::Drawn),
+            name => {
+                let drawn = Drawn::named(name).filter(|drawn| drawn.is_of_sequence())?;
+                Some(if drawn.is_change() {
+                    Self::Drawn
+                } else {
+                    Self::Kept
+                })
+            }
         }
     }
 }

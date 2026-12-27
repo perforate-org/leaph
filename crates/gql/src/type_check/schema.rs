@@ -158,7 +158,7 @@ impl From<Drawn> for ProcedureSignature {
         Self {
             params: match drawn {
                 Drawn::RandomUuid | Drawn::TimelyUuid | Drawn::Random => Vec::new(),
-                Drawn::Next => vec![sequence()],
+                Drawn::Next | Drawn::Last => vec![sequence()],
                 Drawn::Set => vec![sequence(), number(), is_given()],
             },
             yields: vec![(Drawn::VALUE.to_owned(), drawn.into())],
@@ -174,7 +174,7 @@ impl From<Drawn> for ValueType {
             Drawn::Random => Self::Float64 {
                 keyword: Keyword::new("FLOAT64"),
             },
-            Drawn::Next | Drawn::Set => Self::Int64 {
+            Drawn::Next | Drawn::Set | Drawn::Last => Self::Int64 {
                 keyword: Keyword::new("INT64"),
             },
         }

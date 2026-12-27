@@ -41,6 +41,38 @@ pub enum Session {
     Discard,
     /// `DEALLOCATE name`, or all of them without one.
     Deallocate(Option<String>),
+    /// `PREPARE name [(type, …)] AS statement`.
+    Prepare {
+        /// What [`Self::Execute`] calls it.
+        name: String,
+        /// A query whose one row has the `oid` of each type that a parameter is said to be of, in
+        /// their order; none where none is.
+        types: Option<String>,
+        /// The statement.
+        statement: String,
+    },
+    /// `EXECUTE name [(value, …)]`, of what was prepared.
+    Execute {
+        /// What it is called.
+        name: String,
+        /// A query whose one row has the values of its parameters, in their order; none where none
+        /// is given.
+        values: Option<String>,
+    },
+    /// `LOCK [TABLE] name, … IN ACCESS SHARE MODE [NOWAIT]`: that they stay what they are, which
+    /// they do for a transaction that reads them as of one moment. The other modes keep others
+    /// from the rows, and are not read.
+    Lock {
+        /// A query that fails where one of them is not there.
+        tables: String,
+    },
+    /// `ALTER kind name OWNER TO role`.
+    Own {
+        /// A query that fails where what it is of is not there; none for a database.
+        of: Option<String>,
+        /// Whose it is to be; none for whoever asks, as `CURRENT_USER` says.
+        owner: Option<String>,
+    },
     /// `CLOSE name`, of a cursor, or all of them without one.
     Close(Option<String>),
     /// `UNLISTEN name`, or all of them without one.

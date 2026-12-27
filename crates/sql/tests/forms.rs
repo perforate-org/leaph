@@ -1514,8 +1514,8 @@ fn every_client_is_read() {
         }
         read += 1;
     }
-    assert_eq!(read, 110);
-    assert_eq!(leaph_sql::catalog::tables().len(), 122);
+    assert_eq!(read, 161);
+    assert_eq!(leaph_sql::catalog::tables().len(), 123);
 }
 
 #[test]
@@ -1649,6 +1649,38 @@ fn a_sequence_is_asked_once_for_each_row() {
         "SELECT currval()",
         "SELECT lastval('s')",
         "SELECT setval('s', age, true), max(age) FROM person",
+    ] {
+        assert!(leaph_sql::lower(sql, &People).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn what_a_dump_reads_besides_tables() {
+    same(
+        "SELECT pg_catalog.pg_is_in_recovery() AS a",
+        "RETURN FALSE AS a",
+    );
+    let schemas = "SELECT array_remove(ARRAY[CASE WHEN true THEN 'pg_catalog' END, \
+                   current_schema()], NULL) AS current_schemas";
+    assert_eq!(does("SELECT current_schemas(true)"), does(schemas));
+    same(
+        "SELECT pg_sequence_last_value('s') AS a",
+        "CALL pg_sequence_last_value(['s']) YIELD value AS __q0 RETURN __q0 AS a",
+    );
+    let options = "SELECT * FROM (SELECT split_part(o, '=', 1) AS option_name, \
+                   substr(o, nullif(strpos(o, '='), 0) + 1) AS option_value \
+                   FROM unnest(ARRAY['a=b=c', 'd']) o(o)) p";
+    let asked = "SELECT * FROM pg_options_to_table(ARRAY['a=b=c', 'd'])";
+    assert_eq!(does(asked), does(options));
+    for sql in [
+        "SELECT pg_is_in_recovery(1)",
+        "SELECT current_schemas()",
+        "SELECT current_schemas(true, false)",
+        "SELECT pg_sequence_last_value()",
+        "SELECT pg_sequence_last_value('s', 1)",
+        "SELECT * FROM pg_options_to_table()",
+        "SELECT * FROM pg_options_to_table(ARRAY['a'], ARRAY['b'])",
+        "SELECT pg_options_to_table(ARRAY['a'])",
     ] {
         assert!(leaph_sql::lower(sql, &People).is_err(), "{sql}");
     }

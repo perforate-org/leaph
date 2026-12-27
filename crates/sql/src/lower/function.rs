@@ -862,6 +862,12 @@ impl Called {
                 Self::Scalar(Scalar::Said(|| setting(Setting::Database)))
             }
             "current_schema" => Self::Scalar(Scalar::Said(|| setting(Setting::Schema))),
+            // The parser gives it all that may be.
+            "current_schemas" => Self::Scalar(Scalar::Postgres(PostgresFunction::Without)),
+            // What says so is a copy that follows another server.
+            "pg_is_in_recovery" => {
+                Self::Scalar(Scalar::Said(|| ExprKind::Literal(Value::Bool(false))))
+            }
             // Every text is in it.
             "getdatabaseencoding" => Self::Scalar(Scalar::Said(|| {
                 said(ExprKind::Literal(Value::Text("UTF8".into())), text())

@@ -3,7 +3,8 @@
 use leaph_gql::ast::ValueType;
 use leaph_gql::type_check::{PropertySchema, Type};
 use leaph_sql::{
-    Access, Construct, Effect, Hold, LockAct, Parsed, Session, SetTo, SqlError, Term, Turn, split,
+    Access, Construct, Effect, Hold, LockAct, Parsed, Session, SetOf, SetTo, SqlError, Term, Turn,
+    split,
 };
 
 /// Declares nothing.
@@ -198,6 +199,7 @@ fn an_interval_of_a_zone_is_of_hours_and_minutes() {
 fn sets(sql: &str) -> Result<Vec<String>, SqlError> {
     let parsed = Parsed::of(sql)?;
     let said = parsed.sets().iter().map(|set| match &set.to {
+        SetTo::Text(text) if set.of == SetOf::Known => format!("{}?={text}", set.name),
         SetTo::Text(text) => format!("{}={text}", set.name),
         SetTo::Parameter(name) => format!("{}=${name}", set.name),
         SetTo::First => set.name.clone(),
@@ -218,6 +220,10 @@ fn a_query_may_set_what_the_connection_is_set_to() {
             "SELECT pg_catalog.set_config('search_path', $1, false), SET_CONFIG('a.b', NULL, true)",
             &["search_path=$1", "a.b"],
         ),
+        (
+            "SELECT set_config(name, 'view', false) FROM pg_settings WHERE name = 'jit'",
+            &["jit?=view"],
+        ),
     ] {
         assert_eq!(sets(sql).unwrap(), expected, "{sql}");
     }
@@ -229,6 +235,15 @@ fn a_query_may_set_what_the_connection_is_set_to() {
         "SELECT set_config('jit', 'off', false) FROM person",
         "SELECT set_config('jit', 'off', false) WHERE false",
         "SELECT set_config('jit', 'off', false) LIMIT 0",
+        "SELECT set_config(name, 'off', false) FROM pg_settings",
+        "SELECT set_config(name, 'off', false) FROM pg_settings WHERE setting = 'jit'",
+        "SELECT set_config(name, 'off', false) FROM pg_settings WHERE name = $1",
+        "SELECT set_config(name, 'off', false) FROM pg_settings WHERE name > 'jit'",
+        "SELECT set_config(name, 'off', false) FROM pg_settings WHERE name = 'jit' LIMIT 0",
+        "SELECT set_config(name, setting, false) FROM pg_settings WHERE name = 'jit'",
+        "SELECT set_config(setting, 'off', false) FROM pg_settings WHERE name = 'jit'",
+        "SELECT set_config(name, 'off', false) FROM pg_class WHERE name = 'jit'",
+        "SELECT set_config(p.name, 'off', false) FROM pg_settings p, person WHERE p.name = 'jit'",
         "SELECT 1 WHERE set_config('jit', 'off', false) = 'off'",
         "SELECT set_config('jit', 'off', false), (SELECT set_config('jit', 'on', false))",
         "UPDATE person SET name = set_config('jit', 'off', false)",
@@ -463,4 +478,109 @@ fn a_query_that_takes_a_number_writes() {
     ] {
         assert_eq!(Parsed::of(sql).unwrap().effect(), effect, "{sql}");
     }
+}
+
+#[test]
+fn a_statement_is_prepared_in_sql() {
+    let prepare = |name: &str, types: Option<&str>, statement: &str| Session::Prepare {
+        name: name.to_owned(),
+        types: types.map(str::to_owned),
+        statement: statement.to_owned(),
+    };
+    for (sql, expected) in [
+        (
+            "PREPARE One AS SELECT $1 ;",
+            prepare("one", None, "SELECT $1"),
+        ),
+        (
+            "PREPARE \"One\"(int, pg_catalog.oid, varchar(3)[], \"My\") AS\n INSERT INTO t VALUES ($1)",
+            prepare(
+                "One",
+                Some(
+                    "SELECT 'int'::regtype::oid, 'pg_catalog.oid'::regtype::oid, \
+                     'varchar(3)[]'::regtype::oid, '\"My\"'::regtype::oid",
+                ),
+                "INSERT INTO t VALUES ($1)",
+            ),
+        ),
+    ] {
+        assert_eq!(read(sql), expected, "{sql}");
+    }
+    let execute = |values: Option<&str>| Session::Execute {
+        name: String::from("one"),
+        values: values.map(str::to_owned),
+    };
+    assert_eq!(read("EXECUTE one"), execute(None));
+    assert_eq!(
+        read("EXECUTE one(1 + 2, 'a')"),
+        execute(Some("SELECT 1 + 2, 'a'"))
+    );
+    for sql in [
+        "PREPARE TRANSACTION 'a'",
+        "PREPARE one AS",
+        "PREPARE one SELECT 1",
+        "PREPARE one() AS SELECT 1",
+        "PREPARE one(int,) AS SELECT 1",
+        "PREPARE one(varchar(3) AS SELECT 1",
+        "EXECUTE one()",
+        "EXECUTE one(1",
+        "EXECUTE one(1) x",
+    ] {
+        let _error = Session::of(sql).unwrap_err();
+    }
+}
+
+#[test]
+fn what_a_statement_is_of_is_asked_for() {
+    for sql in [
+        "LOCK TABLE public.a, ONLY \"It's\" IN ACCESS SHARE MODE",
+        "LOCK public.a, \"It's\" IN ACCESS SHARE MODE NOWAIT",
+    ] {
+        let tables = "SELECT 'public.a'::regclass, '\"It''s\"'::regclass".to_owned();
+        assert_eq!(read(sql), Session::Lock { tables }, "{sql}");
+    }
+    let own = |of: Option<&str>, owner: Option<&str>| Session::Own {
+        of: of.map(str::to_owned),
+        owner: owner.map(str::to_owned),
+    };
+    for (sql, expected) in [
+        (
+            "ALTER TABLE ONLY public.a OWNER TO Me",
+            own(Some("SELECT 'public.a'::regclass"), Some("me")),
+        ),
+        (
+            "ALTER MATERIALIZED VIEW a OWNER TO current_user",
+            own(Some("SELECT 'a'::regclass"), None),
+        ),
+        (
+            "ALTER SEQUENCE a OWNER TO \"Me\"",
+            own(Some("SELECT 'a'::regclass"), Some("Me")),
+        ),
+        (
+            "ALTER TYPE public.a OWNER TO SESSION_USER",
+            own(Some("SELECT 'public.a'::regtype"), None),
+        ),
+        (
+            "ALTER SCHEMA public OWNER TO me",
+            own(Some("SELECT 'public'::regnamespace"), Some("me")),
+        ),
+        ("ALTER DATABASE d OWNER TO me", own(None, Some("me"))),
+    ] {
+        assert_eq!(read(sql), expected, "{sql}");
+    }
+    for sql in [
+        "LOCK TABLE a",
+        "LOCK TABLE a IN SHARE MODE",
+        "LOCK TABLE a IN ACCESS EXCLUSIVE MODE",
+        "LOCK TABLE a IN ACCESS SHARE MODE WAIT",
+        "ALTER FUNCTION a OWNER TO me",
+        "ALTER TABLE IF EXISTS a OWNER TO me",
+        "ALTER TABLE a OWNER TO me, b",
+    ] {
+        let _error = Session::of(sql).unwrap_err();
+    }
+    assert_eq!(
+        Session::of("ALTER TABLE a ADD COLUMN owner text").unwrap(),
+        None
+    );
 }

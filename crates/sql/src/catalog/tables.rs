@@ -869,6 +869,20 @@ pub(super) const TABLES: &[SystemTable] = &[
     },
     SystemTable {
         namespace: System,
+        name: "pg_seclabels",
+        columns: &[
+            ("objoid", Object),
+            ("classoid", Object),
+            ("objsubid", Int4),
+            ("objtype", Text),
+            ("objnamespace", Object),
+            ("objname", Text),
+            ("provider", Text),
+            ("label", Text),
+        ],
+    },
+    SystemTable {
+        namespace: System,
         name: "pg_sequence",
         columns: &[
             ("seqrelid", Object),

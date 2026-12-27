@@ -1156,6 +1156,9 @@ pub enum Drawn {
     /// `setval(sequence, number, is_given)`: the number, after which the sequence goes on: with it
     /// if it was not given yet.
     Set,
+    /// `pg_sequence_last_value(sequence)`: the last number that a sequence gave to anyone, or NULL
+    /// while it has given none.
+    Last,
 }
 
 impl Drawn {
@@ -1171,6 +1174,7 @@ impl Drawn {
             "random" => Some(Self::Random),
             "nextval" => Some(Self::Next),
             "setval" => Some(Self::Set),
+            "pg_sequence_last_value" => Some(Self::Last),
             _ => None,
         }
     }
@@ -1184,16 +1188,23 @@ impl Drawn {
             Self::Random => "random",
             Self::Next => "nextval",
             Self::Set => "setval",
+            Self::Last => "pg_sequence_last_value",
         }
     }
 
-    /// Whether it is of a sequence, which is another afterwards.
+    /// Whether it is of a sequence.
     #[must_use]
     pub const fn is_of_sequence(self) -> bool {
         match self {
-            Self::Next | Self::Set => true,
+            Self::Next | Self::Set | Self::Last => true,
             Self::RandomUuid | Self::TimelyUuid | Self::Random => false,
         }
+    }
+
+    /// Whether the sequence that it is of is another afterwards.
+    #[must_use]
+    pub const fn is_change(self) -> bool {
+        matches!(self, Self::Next | Self::Set)
     }
 }
 
@@ -1259,6 +1270,9 @@ pub enum CatalogFunction {
     IsVisible,
     /// `has_table_privilege(…)` and its like for the other kinds of objects.
     HasPrivilege,
+    /// `acldefault(kind, owner)`: what may be done with an object of a kind that nobody granted or
+    /// revoked anything of.
+    DefaultPrivileges,
     /// `pg_encoding_to_char(encoding)`
     EncodingName,
     /// `pg_char_to_encoding(name)`, which is -1 for a name of none.
@@ -1351,6 +1365,7 @@ const CATALOG: &[(CatalogFunction, &[&str])] = &[
             "has_type_privilege",
         ],
     ),
+    (CatalogFunction::DefaultPrivileges, &["acldefault"]),
     (CatalogFunction::EncodingName, &["pg_encoding_to_char"]),
     (CatalogFunction::EncodingNumber, &["pg_char_to_encoding"]),
     (
@@ -1526,6 +1541,7 @@ impl CatalogFunction {
             | Self::NamespaceNamed
             | Self::FunctionNamed => PostgresResult::Object,
             Self::PartitionAncestors => PostgresResult::Objects,
+            Self::DefaultPrivileges => PostgresResult::Texts,
             Self::IsVisible | Self::HasPrivilege | Self::IsPublishable => PostgresResult::Truth,
             Self::EncodingNumber => PostgresResult::Count,
             Self::Size => PostgresResult::Integer,
@@ -1606,6 +1622,7 @@ mod tests {
             Drawn::Random,
             Drawn::Next,
             Drawn::Set,
+            Drawn::Last,
         ] {
             assert_eq!(Drawn::named(drawn.name()), Some(drawn));
         }
