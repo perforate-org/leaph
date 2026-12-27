@@ -116,15 +116,11 @@ pub fn store(value: Value, declared: &ValueType) -> Result<Value, NotStored> {
         ValueType::Bytes { max_length } | ValueType::Varbinary { max_length, .. } => {
             bytes(value, None, *max_length)
         }
-        ValueType::Uuid => match value {
-            Value::Uuid(_) => Ok(value),
-            Value::Text(text) => text
-                .trim()
-                .parse()
-                .map_err(|_| NotStored::Mistyped)
-                .map(Value::Uuid),
+        ValueType::Enumerated(of) => match value {
+            Value::Text(text) if of.has(&text) => Ok(Value::Text(text)),
             _ => Err(NotStored::Mistyped),
         },
+        ValueType::Uuid => uuid(value),
         ValueType::Json => match value {
             Value::Json(_) => Ok(value),
             Value::Text(text) => text
@@ -189,6 +185,18 @@ pub fn store(value: Value, declared: &ValueType) -> Result<Value, NotStored> {
         | ValueType::Float256
         | ValueType::FloatPrecision { .. }
         | ValueType::Decimal { .. } => number(value, declared, Rounding::Allowed),
+    }
+}
+
+/// `value` as a UUID.
+fn uuid(value: Value) -> Result<Value, NotStored> {
+    match value {
+        Value::Uuid(_) => Ok(value),
+        Value::Text(text) => {
+            let read = text.trim().parse();
+            read.map_err(|_| NotStored::Mistyped).map(Value::Uuid)
+        }
+        _ => Err(NotStored::Mistyped),
     }
 }
 

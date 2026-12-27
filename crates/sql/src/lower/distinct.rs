@@ -12,6 +12,7 @@ use super::from::named;
 use super::tally::Tally;
 use super::{return_item, variable};
 use crate::error::SqlError;
+use crate::label::change_ranked;
 
 /// Which of its rows a query gives, where the numbers of these are to be known for that.
 pub(super) struct Chosen {
@@ -109,9 +110,11 @@ impl Part {
 fn sorted(order_by: Option<&OrderByClause>, items: &[ReturnItem]) -> Option<OrderByClause> {
     let mut order_by = order_by.cloned();
     for key in order_by.iter_mut().flat_map(|order_by| &mut order_by.items) {
-        if let Some(item) = items.iter().find(|item| is_named(item, &key.expr)) {
-            key.expr = item.expr.clone();
-        }
+        change_ranked(&mut key.expr, |key| {
+            if let Some(item) = items.iter().find(|item| is_named(item, key)) {
+                *key = item.expr.clone();
+            }
+        });
     }
     order_by
 }

@@ -54,6 +54,7 @@ impl Scope<'_> {
 )]
 fn written(value_type: &ValueType) -> Option<String> {
     let name = match value_type {
+        ValueType::Enumerated(of) => of.name(),
         ValueType::Bool { .. } => "boolean",
         ValueType::String { .. } => "text",
         ValueType::Varchar { .. } => "character varying",

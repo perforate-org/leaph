@@ -1,6 +1,6 @@
 //! Queries that are read by a name.
 
-use leaph_gql::ast::{Keyword, ValueType};
+use leaph_gql::ast::{Enumeration, Keyword, ValueType};
 use leaph_gql::type_check::PropertySchema;
 use leaph_sql::schema::{Commented, Dependents, OnMissing, OnView, SchemaChange};
 use leaph_sql::{Effect, Lowered, Parsed, SqlError, Verb, View, Views};
@@ -38,6 +38,10 @@ impl Views for Named {
         let (_, query, columns) = views.find(|(known, ..)| known.eq_ignore_ascii_case(name))?;
         let columns = columns.iter().map(|column| (*column).to_owned());
         Some(View::new((*query).to_owned(), columns.collect()))
+    }
+
+    fn enumeration(&self, _: &str) -> Option<Enumeration> {
+        None
     }
 }
 
@@ -216,6 +220,10 @@ fn a_view_knows_the_columns_that_there_were_when_it_was_made() {
                 }
                 _ => None,
             }
+        }
+
+        fn enumeration(&self, _: &str) -> Option<Enumeration> {
+            None
         }
     }
 

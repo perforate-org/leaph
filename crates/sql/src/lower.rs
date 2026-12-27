@@ -16,6 +16,7 @@ mod function;
 mod grant;
 mod grouping;
 mod known;
+mod label;
 mod recursive;
 pub(crate) mod returning;
 mod row;
@@ -57,6 +58,7 @@ use self::table::{Naming, Presence};
 use self::tally::Tally;
 use self::window::{Carried, Carrying, Windows};
 use crate::error::{Construct, Location, Misrecursion, SqlError};
+use crate::label::ranked;
 use crate::schema::SchemaChange;
 use crate::syntax::ast as sql;
 use crate::{Lowered, Source};
@@ -130,6 +132,9 @@ pub(crate) fn statement(
         | sql::Statement::DropSequence(_)
         | sql::Statement::CreateView(_)
         | sql::Statement::DropView(_)
+        | sql::Statement::CreateType(_)
+        | sql::Statement::AlterType(_)
+        | sql::Statement::DropType(_)
         | sql::Statement::Comment(_) => return Err(SqlError::SchemaStatement),
         sql::Statement::Grant(_) => return Err(SqlError::GrantStatement),
     };
@@ -170,6 +175,9 @@ fn schema_change(
         sql::Statement::DropSequence(drop) => Ok(Some(SchemaChange::DropSequence(drop.clone()))),
         sql::Statement::CreateView(create) => Ok(Some(SchemaChange::CreateView(create.clone()))),
         sql::Statement::DropView(drop) => Ok(Some(SchemaChange::DropView(drop.clone()))),
+        sql::Statement::CreateType(create) => Ok(Some(SchemaChange::CreateType(create.clone()))),
+        sql::Statement::AlterType(alter) => Ok(Some(SchemaChange::AlterType(alter.clone()))),
+        sql::Statement::DropType(drop) => Ok(Some(SchemaChange::DropType(drop.clone()))),
         sql::Statement::Comment(comment) => ddl::comment(comment, schema).map(Some),
         sql::Statement::Query(_) | sql::Statement::Change(_) | sql::Statement::Grant(_) => Ok(None),
     }
@@ -890,6 +898,26 @@ impl Selected {
         self.computed(key, scope)
     }
 
+    /// The type of what the `ORDER BY` key `key` [reads](Self::sorted_by).
+    fn type_by(&self, key: &sql::Expr, scope: Scope<'_>) -> Option<ValueType> {
+        let mut names = self.names.iter();
+        let heading = if let sql::ExprKind::Literal(Value::Int64(position)) = &key.kind {
+            names.nth(usize::try_from(*position).ok()?.checked_sub(1)?)
+        } else if let sql::ExprKind::Column {
+            table: None,
+            column,
+        } = &key.kind
+        {
+            names.find(|heading| heading.name == column.folded)
+        } else {
+            None
+        };
+        match heading {
+            Some(heading) => heading.look.value_type.clone(),
+            None => scope.type_of(key),
+        }
+    }
+
     /// `sql`, or the alias of the returned item that computes it, if any.
     fn computed(&self, sql: &sql::Expr, scope: Scope<'_>) -> Result<Expr, SqlError> {
         let lowered = scope.expr(sql)?;
@@ -968,13 +996,17 @@ impl Selected {
         let mut items = Vec::with_capacity(keys.len());
         for key in keys {
             let Some(fields) = self.row(&key.expr, scope)? else {
-                items.push(sort_item(self.sorted_by(&key.expr, scope)?, key));
+                let value = self.sorted_by(&key.expr, scope)?;
+                let declared = self.type_by(&key.expr, scope);
+                items.push(sort_item(ranked(value, declared.as_ref()), key));
                 continue;
             };
             // The first value of a row that is another decides.
             for field in fields.all() {
                 scope.refuse_row(field)?;
-                items.push(sort_item(self.computed(field, scope)?, key));
+                let value = self.computed(field, scope)?;
+                let value = ranked(value, scope.type_of(field).as_ref());
+                items.push(sort_item(value, key));
             }
         }
         Ok(OrderByClause {
@@ -1050,7 +1082,7 @@ fn has_aggregate(expr: &Expr) -> bool {
 const NAMELESS: &str = "?column?";
 
 /// The name that `target` has in the system tables; that of its entries, if it is an array.
-fn type_name(target: &sql::Type) -> &'static str {
+fn type_name(target: &sql::Type) -> &str {
     match target {
         sql::Type::Value(target) => value_type_name(target),
         sql::Type::Object(registry) | sql::Type::Objects(registry) => match registry {
@@ -1062,7 +1094,7 @@ fn type_name(target: &sql::Type) -> &'static str {
     }
 }
 
-fn value_type_name(target: &ValueType) -> &'static str {
+fn value_type_name(target: &ValueType) -> &str {
     #[expect(clippy::wildcard_enum_match_arm, reason = "SQL has no other types")]
     match target {
         ValueType::NotNull(inner) => value_type_name(inner),
@@ -1085,6 +1117,7 @@ fn value_type_name(target: &ValueType) -> &'static str {
         ValueType::Duration => "interval",
         ValueType::Json => "jsonb",
         ValueType::Uuid => "uuid",
+        ValueType::Enumerated(of) => of.name(),
         _ => "text",
     }
 }

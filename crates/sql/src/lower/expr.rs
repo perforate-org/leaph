@@ -18,6 +18,7 @@ use super::table::{Column, Sight, Table};
 use super::window::{Carrying, Windowing, Windows, reads};
 use super::{Kind, has_aggregate};
 use crate::error::{Construct, Location, SqlError};
+use crate::label::ranked;
 use crate::literal;
 use crate::syntax::ast as sql;
 
@@ -535,14 +536,16 @@ impl<'a> Scope<'a> {
                 for each in [expr, low, high] {
                     self.refuse_row(each)?;
                 }
-                let ends = (self.beside(low, expr)?, self.beside(high, expr)?);
+                let of = self.common_of([&**expr, &**low, &**high]);
+                let end = |end| Ok::<_, SqlError>(ranked(self.beside(end, expr)?, of.as_ref()));
+                let ends = (end(low)?, end(high)?);
                 // Without a list to hold it, what is computed is written twice.
                 #[cfg(not(feature = "cypher"))]
                 if expr.any(&|sql| matches!(sql.kind, sql::ExprKind::Between { .. })) {
                     return Err(SqlError::unsupported(Construct::Expression, sql.at));
                 }
                 let common = self.common_of([&**low, &**high]);
-                let expr = self.of_common(expr, common.as_ref())?;
+                let expr = ranked(self.of_common(expr, common.as_ref())?, of.as_ref());
                 let within = between(expr, ends, *symmetry);
                 match negation {
                     sql::Negation::Plain => within,
@@ -894,6 +897,9 @@ impl<'a> Scope<'a> {
             self.expr(array)?
         };
         let each = self.type_of(array).as_ref().and_then(entry);
+        if !matches!(test, sql::Test::Compare(CmpOp::Eq | CmpOp::Ne)) {
+            self.refuse_labels(left)?;
+        }
         let left = Box::new(self.of_common(left, each.as_ref())?);
         let right = Box::new(Expr::new(ExprKind::Variable(String::from(EACH))));
         let predicate = match test {

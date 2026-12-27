@@ -313,10 +313,7 @@ impl Scope<'_> {
                 } else {
                     value
                 };
-                Ok(ExprKind::Cast {
-                    expr: Box::new(value),
-                    target: target.clone(),
-                })
+                Ok(literal::cast(value, target.clone()).kind)
             }
             sql::Type::Object(registry) => {
                 let is_object = self.type_of(inner) == Some(ColumnType::Object.value_type());

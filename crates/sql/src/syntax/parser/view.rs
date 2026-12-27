@@ -121,6 +121,7 @@ impl Parser<'_> {
             outside.recursions = parser.recursions;
             outside.drawn = outside.drawn.saturating_add(parser.drawn);
             outside.mentions.tables.append(&mut parser.mentions.tables);
+            outside.mentions.types.append(&mut parser.mentions.types);
             Ok(query)
         })?;
         let known = self.known.get(&name.folded);

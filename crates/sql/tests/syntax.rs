@@ -258,7 +258,7 @@ fn case_cast_and_modulo() {
     assert!(matches!(expr.kind, ExprKind::Cast { .. }), "{expr:?}");
     assert!(matches!(
         refused("SELECT CAST(x AS nosuchtype) FROM t"),
-        SqlError::Type { .. }
+        SqlError::NoType(name) if name == "nosuchtype"
     ));
     let expr = returned("SELECT x % 2 + mod(x, 3) AS m FROM t");
     let ExprKind::BinaryOp { left, right, .. } = expr.kind else {

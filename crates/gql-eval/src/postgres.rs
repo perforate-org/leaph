@@ -9,6 +9,7 @@ mod array;
 mod bytes;
 mod digest;
 mod hash;
+mod label;
 mod math;
 mod number;
 mod ordered;
@@ -151,6 +152,7 @@ const FAMILIES: &[Family] = &[
     when::made,
     array::made,
     ordered::made,
+    label::made,
 ];
 
 /// What `function`, which takes a NULL for more than that nothing is known, makes of `arguments`.

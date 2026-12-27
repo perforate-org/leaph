@@ -9,6 +9,7 @@ mod asked;
 mod change;
 mod copying;
 mod ddl;
+mod enumeration;
 mod grant;
 mod grouping;
 mod numbering;
@@ -33,6 +34,7 @@ use super::ast::{
     Ordering, Over, Qualifier, Quantity, Registry, Spelling, Statement, Symmetry, Type, Whole,
 };
 use super::lexer::{self, Kind, Symbol, Token};
+use crate::catalog::OWN_SCHEMA;
 use crate::copying::CopyStatement;
 use crate::error::{Construct, Location, SqlError};
 use crate::locks::{self, Lock, LockAct};
@@ -1447,7 +1449,9 @@ impl Parser<'_> {
             return Ok(target);
         }
         let first = self.next;
-        self.name()?;
+        if self.name()? == OWN_SCHEMA && self.eat_symbol(Symbol::Dot) {
+            self.name()?;
+        }
         if self.is_symbol(Symbol::Open) {
             let mut depth = 0_usize;
             loop {
@@ -1490,7 +1494,7 @@ impl Parser<'_> {
     }
 
     /// The value type written in the tokens from index `first` up to the next token.
-    fn value_type(&self, first: usize) -> Result<ValueType, SqlError> {
+    fn value_type(&mut self, first: usize) -> Result<ValueType, SqlError> {
         let at = self
             .tokens
             .get(first)
@@ -1500,7 +1504,17 @@ impl Parser<'_> {
             expected: "a type",
             found: describe(self.kind(0)),
         })?;
-        value_type(text).map_err(|source| SqlError::Type { at, source })
+        let text = text.to_owned();
+        // GQL reads `public.mood` as a type of a host, whichever schema it is of.
+        if let Some(declared) = self.type_of_own_schema(&text)? {
+            return Ok(declared);
+        }
+        match value_type(&text) {
+            Ok(found) => Ok(found),
+            Err(source) => self
+                .declared_type(&text)?
+                .ok_or(SqlError::Type { at, source }),
+        }
     }
 
     /// What is written in the tokens from index `first` up to the next token.

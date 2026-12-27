@@ -9,6 +9,7 @@ use super::expr::{Scope, compare, is_read};
 use super::function::call;
 use super::row::{Fields, where_found};
 use crate::error::{Construct, SqlError};
+use crate::label::ranked;
 use crate::syntax::ast as sql;
 
 /// What is looked for among the rows of a subquery: `values op ANY (SELECT …)`.
@@ -40,6 +41,9 @@ impl Scope<'_> {
         let values = values.collect::<Result<Vec<_>, _>>()?;
         if !matches!(op, CmpOp::Eq | CmpOp::Ne) {
             refuse_nested(value)?;
+            for entry in entries(value) {
+                self.refuse_labels(entry)?;
+            }
         }
         Ok(Sought { values, op })
     }
@@ -62,11 +66,28 @@ impl Scope<'_> {
             self.refuse_row(left)?;
             self.refuse_row(right)?;
         }
+        let (left, right) = self.sides(left, op, right)?;
         Ok(ExprKind::Compare {
-            left: Box::new(self.beside(left, right)?),
+            left: Box::new(left),
             op,
-            right: Box::new(self.beside(right, left)?),
+            right: Box::new(right),
         })
+    }
+
+    /// `left` and `right`, each beside the other, as `op` compares them: where it goes by which is
+    /// less, labels are their places.
+    fn sides(
+        self,
+        left: &sql::Expr,
+        op: CmpOp,
+        right: &sql::Expr,
+    ) -> Result<(Expr, Expr), SqlError> {
+        let sides = (self.beside(left, right)?, self.beside(right, left)?);
+        if matches!(op, CmpOp::Eq | CmpOp::Ne) {
+            return Ok(sides);
+        }
+        let of = self.common_of([left, right]);
+        Ok((ranked(sides.0, of.as_ref()), ranked(sides.1, of.as_ref())))
     }
 
     /// The same where one of them is a row.
@@ -92,13 +113,17 @@ impl Scope<'_> {
                         self.refuse_row(entry)?;
                     }
                 }
-                Ok(compared(self.pairs(left, right)?, op).kind)
+                Ok(compared(self.pairs(left, op, right)?, op).kind)
             }
             // In the row of a table what is NULL is the same as what else is.
             (Some(ours), Some(theirs)) => {
                 let refused = || SqlError::unsupported(Construct::Expression, left.at);
                 let is_same = is_same.ok_or_else(refused)?;
-                let is_distinct = either(self.pairs(left, right)?.map(is_distinct).collect());
+                let is_distinct = either(
+                    self.pairs(left, CmpOp::Eq, right)?
+                        .map(is_distinct)
+                        .collect(),
+                );
                 let whole = match is_same {
                     sql::Negation::Plain => Expr::new(ExprKind::Not(Box::new(is_distinct))),
                     sql::Negation::Negated => is_distinct,
@@ -120,10 +145,11 @@ impl Scope<'_> {
         }
     }
 
-    /// The values of two rows side by side.
+    /// The values of two rows side by side, as `op` compares them.
     fn pairs(
         self,
         left: &sql::Expr,
+        op: CmpOp,
         right: &sql::Expr,
     ) -> Result<impl DoubleEndedIterator<Item = (Expr, Expr)> + use<>, SqlError> {
         let (Some(ours), Some(theirs)) = (self.fields(left)?, self.fields(right)?) else {
@@ -134,9 +160,7 @@ impl Scope<'_> {
             return Err(SqlError::unsupported(Construct::Expression, right.at));
         }
         let pairs = ours.iter().zip(theirs);
-        let pairs = pairs.map(|(ours, theirs)| {
-            Ok::<_, SqlError>((self.beside(ours, theirs)?, self.beside(theirs, ours)?))
-        });
+        let pairs = pairs.map(|(ours, theirs)| self.sides(ours, op, theirs));
         Ok(pairs.collect::<Result<Vec<_>, _>>()?.into_iter())
     }
 
@@ -170,7 +194,7 @@ impl Scope<'_> {
     ) -> Result<ExprKind, SqlError> {
         let mut any = Vec::with_capacity(list.len());
         for other in list {
-            let pairs: Vec<_> = self.pairs(tuple, other)?.collect();
+            let pairs: Vec<_> = self.pairs(tuple, CmpOp::Eq, other)?.collect();
             // It is written once for each of the list.
             if list.len() > 1 && !pairs.iter().all(|(own, _)| is_read(own)) {
                 return Err(SqlError::unsupported(Construct::Expression, tuple.at));
@@ -193,7 +217,11 @@ impl Scope<'_> {
     ) -> Result<ExprKind, SqlError> {
         let any = match (self.fields(left)?, self.fields(right)?) {
             (Some(Fields::Stated(_)), _) | (_, Some(Fields::Stated(_))) | (Some(_), Some(_)) => {
-                either(self.pairs(left, right)?.map(is_distinct).collect())
+                either(
+                    self.pairs(left, CmpOp::Eq, right)?
+                        .map(is_distinct)
+                        .collect(),
+                )
             }
             (Some(Fields::Read { .. }) | None, None) | (None, Some(Fields::Read { .. })) => {
                 is_distinct((self.beside(left, right)?, self.beside(right, left)?))

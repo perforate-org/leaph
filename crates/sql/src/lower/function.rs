@@ -14,11 +14,14 @@ use leaph_gql_planner::plan::TextMatch;
 
 use super::Kind;
 use super::expr::{Scope, entry};
+use super::known::value;
+use super::label::OfType;
 use super::shown::Shown;
 use super::type_name::TYPE_OF;
 use super::window::Ranked;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, Miswindow, SqlError};
+use crate::label::{self, ranked};
 use crate::literal;
 use crate::locks::LockAct;
 use crate::numbering::Asked;
@@ -26,7 +29,7 @@ use crate::session::Setting;
 use crate::syntax::ast as sql;
 
 /// The functions that give the first or the last of some values.
-const EXTREMES: &[&str] = &["greatest", "least", "max", "min"];
+pub(super) const EXTREMES: &[&str] = &["greatest", "least", "max", "min"];
 
 impl Scope<'_> {
     /// A function call: an aggregate, a scalar function, or one that gives several rows.
@@ -44,6 +47,22 @@ impl Scope<'_> {
 
     /// The same of the rows here, where it is an aggregate.
     pub(super) fn function_here(
+        self,
+        function: &sql::Function,
+        call: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
+        if let Some(of_type) = OfType::named(&function.name) {
+            return self.labels(of_type, function, call);
+        }
+        let made = self.function_made(function, call)?;
+        Ok(match self.extreme_of(function) {
+            Some(of) => label::at_place(made, &of),
+            None => made,
+        })
+    }
+
+    /// The same, but the place of a label where it is the least or the greatest of some.
+    fn function_made(
         self,
         function: &sql::Function,
         call: &sql::Expr,
@@ -278,6 +297,7 @@ impl Scope<'_> {
             }
             all => all,
         };
+        let ranks = self.extreme_of(function).map(ValueType::Enumerated);
         let values = args.iter().enumerate();
         let values = values.map(|(place, argument)| match argument {
             sql::Argument::Star => Err(SqlError::unsupported(Construct::Function, at)),
@@ -301,12 +321,13 @@ impl Scope<'_> {
             }
             sql::Argument::Value(value) => {
                 if is_of_one(function) {
-                    return self.of_common(value, common.as_ref());
+                    let value = self.of_common(value, common.as_ref())?;
+                    return Ok(ranked(value, ranks.as_ref()));
                 }
                 let value = self.expr(value)?;
                 Ok(match common.clone().or_else(|| wanted(function, place)) {
                     Some(common) => literal::beside(value, &common),
-                    None => value,
+                    None => ranked(value, ranks.as_ref()),
                 })
             }
         });
@@ -403,13 +424,15 @@ impl Scope<'_> {
     /// What puts the distinct values of `function` in their own order, which is that of `values`
     /// but for the rows of a table: PostgreSQL sorts them to tell which are distinct.
     fn own_order(self, function: &sql::Function, values: &[Expr]) -> Vec<Expr> {
-        let mut args = function.args.iter();
-        let has_row = args.any(|argument| match argument {
-            sql::Argument::Value(value) => self.shown(value).is_of_rows(),
-            sql::Argument::Star => false,
-        });
+        let args = || function.args.iter().filter_map(value);
+        let has_row = args().any(|value| self.shown(value).is_of_rows());
         match function.duplicates {
-            sql::Duplicates::Distinct if !has_row => values.to_vec(),
+            sql::Duplicates::Distinct if !has_row => {
+                let values = values.iter().cloned().zip(args());
+                values
+                    .map(|(value, sql)| ranked(value, self.type_of(sql).as_ref()))
+                    .collect()
+            }
             sql::Duplicates::Distinct | sql::Duplicates::All => Vec::new(),
         }
     }
