@@ -138,7 +138,7 @@ impl Template {
             .pieces
             .iter()
             .filter(|piece| **piece == Piece::Point);
-        let most = if template.shift.is_some() { 0 } else { 1 };
+        let most = usize::from(template.shift.is_none());
         (points.count() <= most).then_some(template)
     }
 }

@@ -114,6 +114,7 @@ pub mod catalog;
 mod error;
 pub mod granting;
 mod literal;
+mod locks;
 mod lower;
 pub mod schema;
 mod session;
@@ -121,6 +122,7 @@ mod sets;
 mod syntax;
 
 pub use error::{Construct, Location, Misrecursion, Miswindow, SqlError};
+pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use session::{Access, Session, Setting, split};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -181,6 +183,8 @@ pub struct Parsed {
     source: Option<Source>,
     /// What it sets of the connection.
     sets: Vec<Set>,
+    /// The locks that it takes or gives back.
+    locks: Vec<Lock>,
 }
 
 /// What `set_config` in a statement sets of the connection that it is sent on.
@@ -280,12 +284,15 @@ impl Parsed {
             return Err(SqlError::StatementCount { found });
         };
         let sets = sets::of(&whole, &script.setters)?;
+        let (at, locks): (Vec<_>, Vec<_>) = script.locks.into_iter().unzip();
+        let _each_once = sets::once(&whole, &at)?;
         Ok(Self {
             whole,
             rows: lower::returning::Rows::Any,
             parameters: script.parameters,
             source: script.source,
             sets,
+            locks,
         })
     }
 
@@ -327,6 +334,13 @@ impl Parsed {
     #[must_use]
     pub fn sets(&self) -> &[Set] {
         &self.sets
+    }
+
+    /// The locks that it takes or gives back, for a host to see to before it asks the statement, in
+    /// this order.
+    #[must_use]
+    pub fn locks(&self) -> &[Lock] {
+        &self.locks
     }
 
     /// What it is for.
@@ -398,6 +412,12 @@ impl Parsed {
         };
         let program = program(statement);
         let mut parameters = guess_parameter_types_with_schema(&program, schema);
+        for lock in &self.locks {
+            if !lock.keys.is_empty() {
+                let keys = Self::of(&lock.keys)?.shape(schema)?;
+                parameters.extend(keys.parameters);
+            }
+        }
         for name in &self.parameters {
             let _known = parameters.entry(name.clone()).or_insert(Type::Unknown);
         }

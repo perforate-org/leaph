@@ -1,30 +1,39 @@
-//! What a statement sets of the connection, by `set_config`.
+//! What a statement does to the connection: what it sets of it, by `set_config`, and which locks
+//! it takes for it.
 
 use leaph_gql::Value;
-use leaph_gql::postgres::CatalogFunction;
 
 use crate::syntax::ast::{Argument, Expr, ExprKind, Function, Query, SelectItem, Statement, Whole};
 use crate::{Construct, Location, Set, SetTo, SqlError};
 
 /// What `whole` sets, where `setters` are all calls of `set_config` in it.
+pub(crate) fn of(whole: &Whole, setters: &[Location]) -> Result<Vec<Set>, SqlError> {
+    let calls = once(whole, setters)?;
+    let sets = calls.into_iter().map(|call| {
+        let set = set(call);
+        set.ok_or_else(|| SqlError::unsupported(Construct::Function, call.at))
+    });
+    sets.collect()
+}
+
+/// The calls in `whole` that are `at` these places, each of which is made once.
 ///
 /// Each must be a column of its own, of a query that gives one row whatever there is: elsewhere it
-/// could be called for some rows, and those are not known here.
-pub(crate) fn of(whole: &Whole, setters: &[Location]) -> Result<Vec<Set>, SqlError> {
+/// could be made for some rows, and those are not known here.
+pub(crate) fn once<'w>(whole: &'w Whole, at: &[Location]) -> Result<Vec<&'w Function>, SqlError> {
     let query = if let Statement::Query(query) = &whole.statement {
         Some(query).filter(|query| is_one_row(query))
     } else {
         None
     };
     let columns = query.into_iter().flat_map(|query| &query.items);
-    let mut calls = columns.filter_map(called);
-    let mut sets = Vec::new();
-    for at in setters {
-        let call = calls.next().filter(|call| call.at == *at);
-        let set = call.and_then(set);
-        sets.push(set.ok_or_else(|| SqlError::unsupported(Construct::Function, *at))?);
-    }
-    Ok(sets)
+    let calls: Vec<_> = columns.filter_map(called).collect();
+    let made = at.iter().map(|at| {
+        let call = calls.iter().find(|call| call.at == *at);
+        call.copied()
+            .ok_or_else(|| SqlError::unsupported(Construct::Function, *at))
+    });
+    made.collect()
 }
 
 /// Whether `query` gives one row whatever there is.
@@ -36,16 +45,16 @@ fn is_one_row(query: &Query) -> bool {
         && query.offset.is_none()
 }
 
-/// The call of `set_config` that `item` is.
+/// The call that `item` is.
 fn called(item: &SelectItem) -> Option<&Function> {
     let SelectItem::Expr { expr, .. } = item else {
         return None;
     };
-    let ExprKind::Function(function) = &expr.kind else {
-        return None;
-    };
-    let is_setter = CatalogFunction::named(&function.name) == Some(CatalogFunction::SetSetting);
-    is_setter.then_some(function)
+    if let ExprKind::Function(function) = &expr.kind {
+        Some(function)
+    } else {
+        None
+    }
 }
 
 /// What `call` sets.

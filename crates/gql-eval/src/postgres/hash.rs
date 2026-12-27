@@ -43,8 +43,13 @@ fn words(block: &[u8; BLOCK]) -> [u32; 3] {
     std::array::from_fn(|place| words.get(place).map_or(0, |word| u32::from_le_bytes(*word)))
 }
 
-const fn added([a, b, c]: [u32; 3], [x, y, z]: [u32; 3]) -> [u32; 3] {
-    [a.wrapping_add(x), b.wrapping_add(y), c.wrapping_add(z)]
+const fn added([a, b, c]: [u32; 3], more: [u32; 3]) -> [u32; 3] {
+    let [with_a, with_b, with_c] = more;
+    [
+        a.wrapping_add(with_a),
+        b.wrapping_add(with_b),
+        c.wrapping_add(with_c),
+    ]
 }
 
 /// The state between two blocks.
