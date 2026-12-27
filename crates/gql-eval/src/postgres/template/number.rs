@@ -3,6 +3,7 @@
 use leaph_decimal::Decimal;
 use leaph_gql::Value;
 
+use super::figures::Figures;
 use crate::postgres::INVALID;
 use crate::scalar::{ExprEvaluationError, cast_to_decimal};
 
@@ -54,6 +55,8 @@ struct Template {
     pieces: Vec<Piece>,
     width: Width,
     signed: Signed,
+    /// How many digits there are behind a `V`: the number is so many times ten as great.
+    shift: Option<u32>,
 }
 
 const WORDS: &[(&str, Piece)] = &[
@@ -73,19 +76,25 @@ const WORDS: &[(&str, Piece)] = &[
 ];
 
 impl Template {
-    /// `None` of one that asks for what is not here: roman numbers, exponents and shifts.
+    /// `None` of one that asks for [other figures](Figures).
     fn read(spelt: &str) -> Option<Self> {
         let mut template = Self {
             pieces: Vec::new(),
             width: Width::Filled,
             signed: Signed::Before,
+            shift: None,
         };
         let mut rest = spelt;
         'pieces: while let Some(letter) = rest.chars().next() {
-            for unknown in ["RN", "EEEE", "V"] {
-                if super::after(rest, unknown).is_some() {
-                    return None;
-                }
+            if ["RN", "EEEE"]
+                .iter()
+                .any(|figures| super::after(rest, figures).is_some())
+            {
+                return None;
+            }
+            if let Some(more) = super::after(rest, "V") {
+                (template.shift, rest) = (Some(0), more);
+                continue;
             }
             if let Some(more) = super::after(rest, "FM") {
                 (template.width, rest) = (Width::Bare, more);
@@ -106,6 +115,11 @@ impl Template {
                     if matches!(piece, Piece::Sign | Piece::Minus | Piece::Either) {
                         template.signed = Signed::Apart;
                     }
+                    if is_digit(*piece)
+                        && let Some(shift) = &mut template.shift
+                    {
+                        *shift = shift.checked_add(1)?;
+                    }
                     template.pieces.push(*piece);
                     rest = more;
                     continue 'pieces;
@@ -124,7 +138,8 @@ impl Template {
             .pieces
             .iter()
             .filter(|piece| **piece == Piece::Point);
-        (points.count() <= 1).then_some(template)
+        let most = if template.shift.is_some() { 0 } else { 1 };
+        (points.count() <= most).then_some(template)
     }
 }
 
@@ -137,10 +152,13 @@ pub(in crate::postgres) fn written(
     number: &Value,
     template: &str,
 ) -> Result<String, ExprEvaluationError> {
-    let template = Template::read(template).ok_or(INVALID)?;
     if !number.is_numeric() {
         return Err(INVALID);
     }
+    if let Some(figures) = Figures::read(template) {
+        return figures.written(number);
+    }
+    let template = Template::read(template).ok_or(INVALID)?;
     let point = template
         .pieces
         .iter()
@@ -152,7 +170,12 @@ pub(in crate::postgres) fn written(
     let places = u32::try_from(places)
         .unwrap_or(u32::MAX)
         .min(Decimal::DIGITS);
-    let number = cast_to_decimal(number)?.round(places);
+    let mut number = cast_to_decimal(number)?;
+    if let Some(shift) = template.shift.filter(|shift| *shift > 0) {
+        let greater = format!("{number}e{shift}").parse();
+        number = greater.map_err(|_| ExprEvaluationError::NumericOverflow)?;
+    }
+    let number = number.round(places);
     let shown = number.abs().shown(places).to_string();
     let (whole, fraction) = shown.split_once('.').unwrap_or((&shown, ""));
     let whole = if whole == "0" { "" } else { whole };
@@ -191,6 +214,9 @@ pub(in crate::postgres) fn read(
     text: &str,
     template: &str,
 ) -> Result<Decimal, ExprEvaluationError> {
+    if let Some(figures) = Figures::read(template) {
+        return figures.number(text).ok_or(INVALID);
+    }
     let template = Template::read(template).ok_or(INVALID)?;
     let count = |pieces: &[Piece]| pieces.iter().filter(|piece| is_digit(**piece)).count();
     let mut halves = template.pieces.split(|piece| *piece == Piece::Point);
@@ -216,6 +242,8 @@ pub(in crate::postgres) fn read(
     if whole.trim_start_matches('0').len() > room {
         return Err(ExprEvaluationError::NumericOverflow);
     }
+    let less = template.shift.map(|shift| format!("{number}e-{shift}"));
+    let number = less.map_or(Ok(number), |less| less.parse().map_err(|_| INVALID))?;
     Ok(match reading.side {
         Some(Side::Below) => -number,
         _ => number,
@@ -586,8 +614,26 @@ mod tests {
     }
 
     #[test]
+    fn a_number_is_so_many_times_ten() {
+        for (number, template, text) in [
+            ("12", "99V999", " 12000"),
+            ("12.45", "99V9", " 125"),
+            ("12.45", "999V", "  12"),
+            ("12.456", "FM99V99", "1246"),
+            ("-3.5", "S99V9", " -35"),
+            ("0", "99V999", "     0"),
+        ] {
+            let found = written(&Value::Decimal(exact(number)), template);
+            assert_eq!(found.as_deref(), Ok(text), "{number} {template}");
+        }
+        assert_eq!(read("1234", "99V99"), Ok(exact("12.34")));
+        assert_eq!(read("XIV", "RN"), Ok(exact("14")));
+        assert_eq!(written(&Value::Int64(14), "fmrn").as_deref(), Ok("xiv"));
+    }
+
+    #[test]
     fn a_template_that_is_not_known_is_refused() {
-        for template in ["RN", "9.99EEEE", "99V9", "9.9.9"] {
+        for template in ["RN9", "S9.99EEEE", "99V9.9", "9.9.9"] {
             assert!(written(&Value::Int64(1), template).is_err(), "{template}");
         }
         assert!(written(&Value::Bool(true), "9").is_err());

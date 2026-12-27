@@ -135,6 +135,10 @@ pub enum PostgresFunction {
     Without,
     /// `array_replace(array, entry, by)`
     EntryReplaced,
+    /// `array_sort(array [, descending [, nulls_first]])`
+    Ordered,
+    /// `array_reverse(array)`
+    Backward,
     /// `array_position(array, entry)`: the first place that it is at.
     PlaceOf,
     /// `array_positions(array, entry)`: each place that it is at.
@@ -202,6 +206,14 @@ pub enum PostgresFunction {
     Sha384,
     /// `sha512(bytes)`
     Sha512,
+    /// `crc32(bytes)`
+    Checksum,
+    /// `crc32c(bytes)`
+    ChecksumCastagnoli,
+    /// `hashtext(text)`: a hash of 32 bits.
+    Hash,
+    /// `hashtextextended(text, seed)`: one of 64.
+    LongHash,
     /// `integer # integer`
     BitXor,
     /// `~ integer`
@@ -637,6 +649,42 @@ const FUNCTIONS: &[(
         "array_replace",
         3..=3,
         PostgresResult::Array,
+    ),
+    (
+        PostgresFunction::Ordered,
+        "array_sort",
+        1..=3,
+        PostgresResult::Array,
+    ),
+    (
+        PostgresFunction::Backward,
+        "array_reverse",
+        1..=1,
+        PostgresResult::Array,
+    ),
+    (
+        PostgresFunction::Checksum,
+        "crc32",
+        1..=1,
+        PostgresResult::Integer,
+    ),
+    (
+        PostgresFunction::ChecksumCastagnoli,
+        "crc32c",
+        1..=1,
+        PostgresResult::Integer,
+    ),
+    (
+        PostgresFunction::Hash,
+        "hashtext",
+        1..=1,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::LongHash,
+        "hashtextextended",
+        2..=2,
+        PostgresResult::Integer,
     ),
     (
         PostgresFunction::PlaceOf,

@@ -730,13 +730,13 @@ pub(crate) enum ExprKind {
     Subquery(Box<Query>),
     /// `ARRAY(SELECT …)`: the values of all its rows.
     Rows(Box<Query>),
-    /// `left op ANY | ALL (array)`, which is a list predicate of GQL's `cypher` dialect.
+    /// `left test ANY | ALL (array)`, which is a list predicate of GQL's `cypher` dialect.
     #[cfg(feature = "cypher")]
     Quantified {
         /// The value compared with each element.
         left: Box<Expr>,
-        /// The comparison.
-        op: CmpOp,
+        /// What is asked of the two.
+        test: Test,
         /// How many of them must hold.
         quantity: Quantity,
         /// The elements.
@@ -757,6 +757,16 @@ pub(crate) enum ExprKind {
         /// `NOT LIKE` or not.
         negation: Negation,
     },
+}
+
+/// What is asked of a value and each element of an array.
+#[cfg(feature = "cypher")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Test {
+    /// `= <> < <= > >=`
+    Compare(CmpOp),
+    /// `[NOT] LIKE | ILIKE`
+    Like(LetterCase, Negation),
 }
 
 /// Whether the bounds of a `BETWEEN` may be the other way round.

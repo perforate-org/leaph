@@ -1230,7 +1230,7 @@ impl Parser<'_> {
     ) -> Result<ExprKind, SqlError> {
         Ok(ExprKind::Quantified {
             left,
-            op,
+            test: super::ast::Test::Compare(op),
             quantity,
             array,
         })
@@ -1245,7 +1245,8 @@ impl Parser<'_> {
         Err(SqlError::unsupported(Construct::Expression, at))
     }
 
-    /// `[NOT] LIKE | ILIKE pattern [ESCAPE escape]` after `left`.
+    /// `[NOT] LIKE | ILIKE pattern [ESCAPE escape]` after `left`, or `ANY | SOME | ALL ( array |
+    /// SELECT … )` in the place of the pattern.
     #[cfg(feature = "cypher")]
     fn like(&mut self, left: Expr, negation: Negation) -> Result<ExprKind, SqlError> {
         let case = if self.eat("ilike") {
@@ -1254,6 +1255,24 @@ impl Parser<'_> {
             self.bump();
             LetterCase::Sensitive
         };
+        if let Some(quantity) = self.quantity() {
+            let at = self.at();
+            self.bump();
+            self.bump();
+            let kind = if self.at_query() {
+                ExprKind::Rows(self.subquery()?)
+            } else {
+                let array = self.expr()?;
+                self.expect_symbol(Symbol::Close, ")")?;
+                array.kind
+            };
+            return Ok(ExprKind::Quantified {
+                left: Box::new(left),
+                test: super::ast::Test::Like(case, negation),
+                quantity,
+                array: Box::new(Expr { kind, at }),
+            });
+        }
         let pattern = self.operation(Level::Other)?;
         let escape = self
             .eat("escape")

@@ -1,11 +1,13 @@
 //! Arrays made of others, and what they have in them. The places are counted from 1.
 
 use leaph_gql::Value;
+use leaph_gql::ast::{NullOrder, SortDirection};
 use leaph_gql::postgres::PostgresFunction;
 
 use super::{INVALID, LONGEST};
 use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, compare_property_values};
+use crate::sort_order::{SortKey, try_sort_by};
 
 /// The entries of an array, of which a NULL has none.
 fn entries(array: &Value) -> Result<&[Value], ExprEvaluationError> {
@@ -249,6 +251,29 @@ pub(super) fn replaced(
     Ok(Value::List(all.cloned().collect()))
 }
 
+/// `all` in order, or with the greatest first where the first of `rest` says so. The second says
+/// whether `NULL` is first, as it is where the greatest is unless it says otherwise.
+pub(super) fn sorted(all: &[Value], rest: &[Value]) -> Result<Value, ExprEvaluationError> {
+    let (is_descending, are_nulls_first) = match rest {
+        [] => (false, false),
+        [Value::Bool(is_descending)] => (*is_descending, *is_descending),
+        [Value::Bool(is_descending), Value::Bool(are_nulls_first)] => {
+            (*is_descending, *are_nulls_first)
+        }
+        _ => return Err(INVALID),
+    };
+    let key = SortKey::new(
+        is_descending.then_some(SortDirection::Desc),
+        Some(if are_nulls_first {
+            NullOrder::First
+        } else {
+            NullOrder::Last
+        }),
+    );
+    let sorted = try_sort_by(all.to_vec(), |one, other| key.compare(one, other));
+    sorted.map(Value::List).map_err(|_| INVALID)
+}
+
 #[cfg(test)]
 mod tests {
     use leaph_gql::Value;
@@ -271,6 +296,25 @@ mod tests {
                 list(&[1, 2]),
             ),
             (F::Appended, vec![null.clone(), one.clone()], list(&[1])),
+            (F::Backward, vec![list(&[1, 3, 2])], list(&[2, 3, 1])),
+            (F::Ordered, vec![list(&[1, 3, 2])], list(&[1, 2, 3])),
+            (
+                F::Ordered,
+                vec![
+                    Value::List(vec![one.clone(), null.clone(), Value::Int64(2)]),
+                    Value::Bool(true),
+                ],
+                Value::List(vec![null.clone(), Value::Int64(2), one.clone()]),
+            ),
+            (
+                F::Ordered,
+                vec![
+                    Value::List(vec![null.clone(), one.clone(), Value::Int64(2)]),
+                    Value::Bool(true),
+                    Value::Bool(false),
+                ],
+                Value::List(vec![Value::Int64(2), one.clone(), null.clone()]),
+            ),
             (
                 F::Appended,
                 vec![list(&[]), null.clone()],

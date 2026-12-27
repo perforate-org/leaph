@@ -595,7 +595,9 @@ fn wanted(function: &sql::Function, place: usize) -> Option<ValueType> {
             | PostgresFunction::Sha224
             | PostgresFunction::Sha256
             | PostgresFunction::Sha384
-            | PostgresFunction::Sha512,
+            | PostgresFunction::Sha512
+            | PostgresFunction::Checksum
+            | PostgresFunction::ChecksumCastagnoli,
             0,
         ) => Some(ColumnType::Bytes.value_type()),
         (PostgresFunction::Filled, 1) => Some(array_of(ColumnType::Int4.value_type())),

@@ -585,10 +585,10 @@ impl<'a> Scope<'a> {
             #[cfg(feature = "cypher")]
             sql::ExprKind::Quantified {
                 left,
-                op,
+                test,
                 quantity,
                 array,
-            } => self.quantified((left, *op), *quantity, array)?,
+            } => self.quantified((left, *test), *quantity, array)?,
             #[cfg(feature = "cypher")]
             sql::ExprKind::Like {
                 expr,
@@ -882,7 +882,7 @@ impl<'a> Scope<'a> {
     #[cfg(feature = "cypher")]
     fn quantified(
         self,
-        (left, op): (&sql::Expr, CmpOp),
+        (left, test): (&sql::Expr, sql::Test),
         quantity: sql::Quantity,
         array: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
@@ -896,6 +896,10 @@ impl<'a> Scope<'a> {
         let each = self.type_of(array).as_ref().and_then(entry);
         let left = Box::new(self.of_common(left, each.as_ref())?);
         let right = Box::new(Expr::new(ExprKind::Variable(String::from(EACH))));
+        let predicate = match test {
+            sql::Test::Compare(op) => ExprKind::Compare { left, op, right },
+            sql::Test::Like(case, negation) => like((left, right), None, case, negation),
+        };
         Ok(ExprKind::ListPredicate {
             quantifier: match quantity {
                 sql::Quantity::Any => ListQuantifier::Any,
@@ -903,7 +907,7 @@ impl<'a> Scope<'a> {
             },
             variable: String::from(EACH),
             list: Box::new(list),
-            predicate: Box::new(Expr::new(ExprKind::Compare { left, op, right })),
+            predicate: Box::new(Expr::new(predicate)),
         })
     }
 
@@ -918,17 +922,30 @@ impl<'a> Scope<'a> {
         case: sql::LetterCase,
         negation: sql::Negation,
     ) -> Result<ExprKind, SqlError> {
-        use leaph_gql::ast::StringPredicateKind;
-        Ok(ExprKind::StringPredicate {
-            expr: self.boxed(expr)?,
-            kind: match case {
-                sql::LetterCase::Sensitive => StringPredicateKind::Like,
-                sql::LetterCase::Insensitive => StringPredicateKind::ILike,
-            },
-            pattern: self.boxed(pattern)?,
-            negated: matches!(negation, sql::Negation::Negated),
-            escape: escape.map(|escape| self.boxed(escape)).transpose()?,
-        })
+        let both = (self.boxed(expr)?, self.boxed(pattern)?);
+        let escape = escape.map(|escape| self.boxed(escape)).transpose()?;
+        Ok(like(both, escape, case, negation))
+    }
+}
+
+/// Whether the first of two texts is like the second, or is not.
+#[cfg(feature = "cypher")]
+fn like(
+    (expr, pattern): (Box<Expr>, Box<Expr>),
+    escape: Option<Box<Expr>>,
+    case: sql::LetterCase,
+    negation: sql::Negation,
+) -> ExprKind {
+    use leaph_gql::ast::StringPredicateKind;
+    ExprKind::StringPredicate {
+        expr,
+        kind: match case {
+            sql::LetterCase::Sensitive => StringPredicateKind::Like,
+            sql::LetterCase::Insensitive => StringPredicateKind::ILike,
+        },
+        pattern,
+        negated: matches!(negation, sql::Negation::Negated),
+        escape,
     }
 }
 
