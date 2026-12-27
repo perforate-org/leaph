@@ -11,7 +11,7 @@ use super::query::SearchStatement;
 /// The operand of a SQL/PGQ `GRAPH_TABLE ( … )` table function:
 /// `[graph [,]] MATCH <graph pattern> COLUMNS ( <item> [AS <name>], … )`.
 ///
-/// The graph name is optional so a host can default it (for example to the namespace's implicit
+/// The graph name is optional so a host can default it (for example to the space's implicit
 /// graph). The pattern's `WHERE` belongs to [`GraphPattern::where_clause`]; each column is a
 /// [`ReturnItem`] evaluated once per match.
 #[derive(Clone, Debug, PartialEq)]
