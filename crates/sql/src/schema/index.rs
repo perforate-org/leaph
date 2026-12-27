@@ -4,13 +4,14 @@ use leaph_gql::ast::NullOrder;
 
 use super::{OnExisting, OnMissing, Uniqueness};
 
-/// `CREATE [UNIQUE] INDEX [name] ON table [USING method] (column, …)`.
+/// `CREATE [UNIQUE] INDEX [name] ON table [USING method] (column, …) [INCLUDE (column, …)]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CreateIndex {
     pub(crate) name: Option<String>,
     pub(crate) table: String,
     pub(crate) method: Method,
     pub(crate) columns: Vec<IndexColumn>,
+    pub(crate) included: Vec<String>,
     pub(crate) uniqueness: Uniqueness,
     pub(crate) existing: OnExisting,
 }
@@ -38,6 +39,13 @@ impl CreateIndex {
     #[must_use]
     pub fn columns(&self) -> &[IndexColumn] {
         &self.columns
+    }
+
+    /// The columns that an index of words keeps beside those, so that it can tell which rows a
+    /// condition of theirs is met by. No row is found by what they say alone.
+    #[must_use]
+    pub fn included(&self) -> &[String] {
+        &self.included
     }
 
     /// Whether two rows may have the same in all of the columns.

@@ -693,7 +693,7 @@ impl Parser<'_> {
     // ---- Indexes ----
 
     /// `[UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS] [name] ON [ONLY] table [USING method]
-    /// (column, …)`, after `CREATE`. Every index is made while others write.
+    /// (column, …) [INCLUDE (column, …)]`, after `CREATE`. Every index is made while others write.
     fn create_index(&mut self) -> Result<CreateIndex, SqlError> {
         let uniqueness = if self.eat("unique") {
             Uniqueness::Unique
@@ -722,6 +722,10 @@ impl Parser<'_> {
         };
         self.expect_symbol(Symbol::Close, ")")?;
         self.refuse_nulls()?;
+        let included = match method {
+            Method::Words if self.eat("include") => self.included_columns()?,
+            Method::Ordered | Method::Words => Vec::new(),
+        };
         if self.is_any(&["include", "tablespace", "where", "with"]) {
             return Err(self.unsupported(Construct::Clause));
         }
@@ -730,6 +734,7 @@ impl Parser<'_> {
             table,
             method,
             columns,
+            included,
             uniqueness,
             existing,
         })
@@ -748,6 +753,22 @@ impl Parser<'_> {
         }
         self.bump();
         Ok(Method::Ordered)
+    }
+
+    /// `(column, …)`, after `INCLUDE`.
+    fn included_columns(&mut self) -> Result<Vec<Name>, SqlError> {
+        self.expect_symbol(Symbol::Open, "(")?;
+        let columns = self.list(Self::included_column)?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        Ok(columns)
+    }
+
+    /// One that has no order either.
+    fn included_column(&mut self) -> Result<Name, SqlError> {
+        if self.is_symbol(Symbol::Open) || matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
+            return Err(self.unsupported(Construct::Expression));
+        }
+        self.catalog_name()
     }
 
     /// The one column of an index of words, which has no order.

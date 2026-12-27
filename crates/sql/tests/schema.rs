@@ -947,6 +947,36 @@ fn an_index_finds_rows_by_order_or_by_words() {
 }
 
 #[test]
+fn an_index_of_words_keeps_other_columns_beside_them() {
+    let schema = schema_of(&[created("CREATE TABLE p (a text, \"Owner\" text, at int4)")]);
+    for (sql, included) in [
+        ("CREATE INDEX i ON p USING bm25 (a)", &[][..]),
+        ("CREATE INDEX i ON p USING bm25 (a) INCLUDE (AT)", &["at"]),
+        (
+            "CREATE INDEX i ON p USING bm25 (a) INCLUDE (owner, at)",
+            &["Owner", "at"],
+        ),
+    ] {
+        let index = indexed(sql, &schema);
+        assert_eq!(index.included(), included, "{sql}");
+        assert_eq!(index.columns().len(), 1, "{sql}");
+    }
+    for sql in [
+        "CREATE INDEX i ON p USING bm25 (a) INCLUDE",
+        "CREATE INDEX i ON p USING bm25 (a) INCLUDE ()",
+        "CREATE INDEX i ON p USING bm25 (a) INCLUDE (at DESC)",
+        "CREATE INDEX i ON p USING bm25 (a) INCLUDE (at",
+    ] {
+        let failed = leaph_sql::lower(sql, &NoSchema);
+        assert!(matches!(failed, Err(SqlError::Syntax { .. })), "{sql}");
+    }
+    assert_eq!(
+        refused("CREATE INDEX i ON p USING bm25 (a) INCLUDE (lower(at))"),
+        Construct::Expression
+    );
+}
+
+#[test]
 fn an_index_is_of_columns_in_an_order() {
     let schema = schema_of(&[created(r#"CREATE TABLE "Person" (name text, age int4)"#)]);
     let index = indexed(
