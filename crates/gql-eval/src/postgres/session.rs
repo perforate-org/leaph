@@ -123,8 +123,16 @@ impl SessionZone {
                 if spelling::says_zone(&spelt) {
                     return eval_cast_expr(Value::Text(spelt), target).map(in_utc);
                 }
+                let (spelt, zone) = match named_zone(&spelt) {
+                    Some((spelt, zone)) => (spelt.to_owned(), Some(Zone::of(&zone)?)),
+                    None => (spelt, None),
+                };
                 let read = eval_cast_expr(Value::Text(spelt), target)?;
-                self.moment(Moment::of(&read).ok_or(INVALID)?.local())
+                let shown = Moment::of(&read).ok_or(INVALID)?.local();
+                match zone {
+                    Some(zone) => zone.converted(&shown),
+                    None => self.moment(shown),
+                }
             }
             (value, ValueType::ZonedDateTime { .. } | ValueType::DateTime) => {
                 eval_cast_expr(self.moment(value)?, target).map(in_utc)
@@ -356,6 +364,14 @@ fn in_utc(value: Value) -> Value {
     }
 }
 
+/// `spelt` without the name of a place that ends it, `Asia/Tokyo`, and that name.
+fn named_zone(spelt: &str) -> Option<(&str, Value)> {
+    let (when, zone) = spelt.trim_end().rsplit_once(' ')?;
+    let is_place =
+        zone.contains('/') && zone.starts_with(|first: char| first.is_ascii_alphabetic());
+    is_place.then(|| (when, Value::Text(zone.to_owned())))
+}
+
 #[cfg(feature = "zones")]
 #[cfg(test)]
 mod tests {
@@ -424,10 +440,18 @@ mod tests {
             ("2026-11-01 01:30", "2026-11-01 01:30:00-05"),
             ("2026-01-01 03:00Z", "2025-12-31 22:00:00-05"),
             ("2026-01-01 03:00+09", "2025-12-31 13:00:00-05"),
+            ("2026-01-01 03:00 Asia/Tokyo", "2025-12-31 13:00:00-05"),
+            ("Jul 1, 2026 12:00 Europe/Paris ", "2026-07-01 06:00:00-04"),
+            ("7/1/2026", "2026-07-01 00:00:00-04"),
         ] {
             assert_eq!(said(at(spelt)), wanted, "{spelt}");
             assert!(matches!(at(spelt), Value::ZonedDateTime(_, _, 0)));
         }
+        let nowhere = session().cast(
+            text("2026-01-01 03:00 Asia/Nowhere"),
+            &kind("ZONED DATETIME"),
+        );
+        assert_eq!(nowhere, Err(ExprEvaluationError::UnknownTimeZone));
     }
 
     #[test]

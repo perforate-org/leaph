@@ -10,7 +10,7 @@ use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_string_vt;
 
-use super::day::quoted;
+use super::day::{is_clock, is_interval, quoted, since_midnight};
 use super::function::{call, is_aggregate, json, makes_array, text, texts};
 use super::shown::is_written;
 use super::subquery::{Given, Subqueries};
@@ -620,6 +620,9 @@ impl<'a> Scope<'a> {
             {
                 return self.arithmetic(left, op, right);
             }
+            if let sql::Operator::Compare(op) = op {
+                return self.compared(left, op, right);
+            }
             return self.unchained(left, op, right);
         };
         let mut links = vec![(make, right)];
@@ -648,7 +651,11 @@ impl<'a> Scope<'a> {
             sql::Operator::Arithmetic(BinaryOp::Div) => {
                 self.refuse_row(left)?;
                 self.refuse_row(right)?;
-                let (left, right) = self.numbers(left, right)?;
+                let is_clock = is_clock(&self.known(left));
+                let (mut left, right) = self.numbers(left, right)?;
+                if is_clock {
+                    left = since_midnight(left);
+                }
                 Ok(call(PostgresFunction::Quotient.name(), vec![left, right]))
             }
             sql::Operator::Arithmetic(op) => self.arithmetic(left, op, right),
@@ -764,7 +771,11 @@ impl<'a> Scope<'a> {
     /// `sql`, which is compared with `other`: a quoted literal is of the type of that.
     pub(super) fn beside(self, sql: &sql::Expr, other: &sql::Expr) -> Result<Expr, SqlError> {
         let value = Self::beside_shown(self.expr(sql)?, self.shown(other));
-        Ok(match self.known(other).beside() {
+        let other = self.known(other);
+        if is_interval(&other) && is_clock(&self.known(sql)) {
+            return Ok(since_midnight(value));
+        }
+        Ok(match other.beside() {
             Some(declared)
                 if self
                     .type_of(sql)

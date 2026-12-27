@@ -755,6 +755,9 @@ fn infer_beginning(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
         // In a zone, it is a moment.
         Some(_) if args.len() > 2 => zoned,
         Some(Type::Scalar(ValueType::Date)) => zoned,
+        Some(Type::Scalar(ValueType::Time | ValueType::LocalTime { .. })) => {
+            Type::Scalar(ValueType::Duration)
+        }
         Some(when) => when,
         None => Type::Unknown,
     }

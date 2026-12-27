@@ -45,7 +45,32 @@ impl Scope<'_> {
     }
 
     /// `left op right`.
+    ///
+    /// Rows are compared by another function, so that what is in `right` takes little of the stack.
     pub(super) fn compared(
+        self,
+        left: &sql::Expr,
+        op: CmpOp,
+        right: &sql::Expr,
+    ) -> Result<ExprKind, SqlError> {
+        if self.fields(left)?.is_some() || self.fields(right)?.is_some() {
+            return self.compared_by_fields(left, op, right);
+        }
+        if !matches!(op, CmpOp::Eq | CmpOp::Ne) {
+            refuse_nested(left)?;
+            refuse_nested(right)?;
+            self.refuse_row(left)?;
+            self.refuse_row(right)?;
+        }
+        Ok(ExprKind::Compare {
+            left: Box::new(self.beside(left, right)?),
+            op,
+            right: Box::new(self.beside(right, left)?),
+        })
+    }
+
+    /// The same where one of them is a row.
+    fn compared_by_fields(
         self,
         left: &sql::Expr,
         op: CmpOp,
@@ -80,19 +105,17 @@ impl Scope<'_> {
                 };
                 Ok(where_found([ours, theirs], whole).kind)
             }
-            (Some(Fields::Stated(_)), None) | (None, Some(Fields::Stated(_))) => {
-                Err(SqlError::unsupported(Construct::Expression, left.at))
-            }
-            (Some(Fields::Read { .. }), None) | (None, Some(Fields::Read { .. }) | None) => {
-                if is_same.is_none() {
-                    self.refuse_row(left)?;
-                    self.refuse_row(right)?;
-                }
+            (Some(Fields::Read { .. }), None) | (None, Some(Fields::Read { .. }))
+                if is_same.is_some() =>
+            {
                 Ok(ExprKind::Compare {
                     left: Box::new(self.beside(left, right)?),
                     op,
                     right: Box::new(self.beside(right, left)?),
                 })
+            }
+            (Some(_), None) | (None, Some(_) | None) => {
+                Err(SqlError::unsupported(Construct::Expression, left.at))
             }
         }
     }

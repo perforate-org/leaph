@@ -476,8 +476,28 @@ fn a_time_is_so_long_after_midnight_beside_a_day() {
         ("make_time(1, 2, 3) - now()", false),
         ("make_time(1, 2, 3) + interval '1 day'", false),
         ("make_time(1, 2, 3) - make_time(1, 2, 3)", false),
+        ("interval '1 day' - make_time(1, 2, 3)", true),
+        ("interval '1 day' + make_time(1, 2, 3)", false),
+        ("make_time(1, 2, 3) * 2", true),
+        ("0.5 * make_time(1, 2, 3)", true),
+        ("make_time(1, 2, 3) / 2.5", true),
+        ("make_time(1, 2, 3) = interval '1 hour'", true),
+        ("interval '1 hour' > make_time(1, 2, 3)", true),
+        ("make_time(1, 2, 3) = '1:02'", false),
+        ("make_time(1, 2, 3)::interval", true),
+        ("interval '1 hour'::time", true),
+        ("interval '1 hour'::interval", false),
+        ("make_time(1, 2, 3)::time", false),
     ] {
         let has_midnight = gql(written).contains("LocalTime(0)");
         assert_eq!(has_midnight, is_after, "{written}");
     }
+    assert_eq!(
+        columns(
+            "SELECT time '1:02' * 2 AS a, interval '1 day' - time '1:02' AS b, \
+             date_trunc('hour', time '1:02') AS c, time '1:02'::interval AS d, \
+             interval '1 day' + time '1:02' AS e, interval '1 day'::time AS f"
+        ),
+        "a: Duration, b: Duration, c: Duration, d: Duration, e: Time, f: LocalTime"
+    );
 }
