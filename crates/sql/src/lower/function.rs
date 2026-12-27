@@ -964,6 +964,7 @@ pub(super) fn named_columns(name: &str) -> Vec<(&'static str, ValueType)> {
         return Vec::new();
     };
     match function.result() {
+        JsonResult::Documents if function == JsonFunction::PathQuery => Vec::new(),
         JsonResult::Documents => vec![("value", ValueType::Json)],
         JsonResult::Texts if function == JsonFunction::ElementTexts => vec![("value", text())],
         JsonResult::Fields => vec![("key", text()), ("value", ValueType::Json)],

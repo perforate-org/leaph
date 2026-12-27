@@ -9,8 +9,56 @@ use crate::error::{Construct, SqlError};
 use crate::syntax::ast::{Expr, ExprKind, Function, Negation, Spelling};
 use crate::syntax::lexer::{Kind, Symbol};
 
-/// The names of the arguments of `make_interval`.
-const PARTS: &[&str] = &["years", "months", "weeks", "days", "hours", "mins", "secs"];
+/// The name of an argument and what it is where it is not given, if it need not be.
+type Known = (&'static str, Option<fn() -> Value>);
+
+const ZERO: Option<fn() -> Value> = Some(|| Value::Int64(0));
+const NO: Option<fn() -> Value> = Some(|| Value::Bool(false));
+const YES: Option<fn() -> Value> = Some(|| Value::Bool(true));
+
+/// The arguments of `make_interval`.
+const PARTS: &[Known] = &[
+    ("years", ZERO),
+    ("months", ZERO),
+    ("weeks", ZERO),
+    ("days", ZERO),
+    ("hours", ZERO),
+    ("mins", ZERO),
+    ("secs", ZERO),
+];
+
+/// The arguments of the functions of JSON documents that take a path.
+const PATH: &[Known] = &[
+    ("target", None),
+    ("path", None),
+    ("vars", Some(|| Value::Text("{}".to_owned()))),
+    ("silent", NO),
+];
+
+/// The arguments of the function called `name`, where they may be given by their names.
+fn known(name: &str) -> &'static [Known] {
+    match name {
+        "make_interval" => PARTS,
+        "jsonb_path_exists"
+        | "jsonb_path_match"
+        | "jsonb_path_query"
+        | "jsonb_path_query_array"
+        | "jsonb_path_query_first" => PATH,
+        "jsonb_set" => &[
+            ("jsonb_in", None),
+            ("path", None),
+            ("replacement", None),
+            ("create_if_missing", YES),
+        ],
+        "jsonb_insert" => &[
+            ("jsonb_in", None),
+            ("path", None),
+            ("replacement", None),
+            ("insert_after", NO),
+        ],
+        _ => &[],
+    }
+}
 
 /// What a document that is built has of a NULL.
 #[derive(Clone, Copy)]
@@ -36,7 +84,6 @@ impl Parser<'_> {
             "trim" => self.trimmed()?,
             "json_array" => self.json_array()?,
             "json_object" => self.json_object()?,
-            "make_interval" if self.is_given_by_name() => ("make_interval", self.by_name(PARTS)?),
             _ => return Ok(None),
         };
         self.expect_symbol(Symbol::Close, ")")?;
@@ -44,28 +91,34 @@ impl Parser<'_> {
     }
 
     /// Whether the next argument is given by the name of what it is for.
-    fn is_given_by_name(&self) -> bool {
+    pub(super) fn is_given_by_name(&self) -> bool {
         matches!(self.kind(1), Kind::Symbol(Symbol::Arrow))
     }
 
-    /// `name => number, …` in the order of `names`, with 0 for what is not given.
-    fn by_name(&mut self, names: &[&str]) -> Result<Vec<Expr>, SqlError> {
+    /// `name => value, …`, the arguments of `function` after the first `count`, in the order that
+    /// it takes them and with what is not given.
+    pub(super) fn by_name(&mut self, function: &str, count: usize) -> Result<Vec<Expr>, SqlError> {
         let at = self.at();
-        let nothing = |_: &&str| Expr {
-            kind: ExprKind::Literal(Value::Int64(0)),
-            at,
-        };
-        let mut args: Vec<_> = names.iter().map(nothing).collect();
+        let known = known(function).get(count..).unwrap_or_default();
+        let mut args: Vec<_> = known.iter().map(|_| None).collect();
         self.list(|parser| {
             let error = parser.error("the name of an argument");
             let name = parser.name()?;
-            let place = names.iter().position(|known| *known == name);
-            let arg = place.and_then(|place| args.get_mut(place)).ok_or(error)?;
+            let place = known.iter().position(|(known, _)| *known == name);
+            let arg = place.and_then(|place| args.get_mut(place));
+            let arg = arg.filter(|arg| arg.is_none()).ok_or(error)?;
             parser.expect_symbol(Symbol::Arrow, "=>")?;
-            *arg = parser.expr()?;
+            *arg = Some(parser.expr()?);
             Ok(())
         })?;
-        Ok(args)
+        let omitted = |of: fn() -> Value| Expr {
+            kind: ExprKind::Literal(of()),
+            at,
+        };
+        let args = args.into_iter().zip(known);
+        let args = args.map(|(given, (_, other))| given.or_else(|| other.map(omitted)));
+        let args: Option<_> = args.collect();
+        args.ok_or_else(|| self.error("all arguments"))
     }
 
     /// `[value, …] [NULL | ABSENT ON NULL] [RETURNING json | jsonb]`

@@ -1395,6 +1395,8 @@ fn the_operators_of_documents_are_their_functions() {
         ("doc #>> $1", "jsonb_extract_path_text(doc, $1)"),
         ("doc @> $1", "jsonb_contains(doc, $1)"),
         ("$1 <@ doc", "jsonb_contained($1, doc)"),
+        ("doc @? '$.a'", "jsonb_path_exists_opr(doc, '$.a')"),
+        ("doc @@ '$.a == 1'", "jsonb_path_match_opr(doc, '$.a == 1')"),
         ("doc ? 'a'", "jsonb_exists(doc, 'a')"),
         ("doc ?& '{a}'", "jsonb_exists_all(doc, '{a}')"),
         ("doc #- '{a}'", "jsonb_delete_path(doc, '{a}')"),

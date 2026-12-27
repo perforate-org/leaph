@@ -115,6 +115,8 @@ const JSON: &[(&str, JsonFunction)] = &[
     ("#>", JsonFunction::Extract),
     ("#-", JsonFunction::DeletePath),
     ("@>", JsonFunction::Contains),
+    ("@?", JsonFunction::PathFinds),
+    ("@@", JsonFunction::PathSays),
     ("<@", JsonFunction::Contained),
     ("?|", JsonFunction::ExistsAny),
     ("?&", JsonFunction::ExistsAll),

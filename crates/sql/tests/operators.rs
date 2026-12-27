@@ -186,6 +186,26 @@ fn words_between_are_functions() {
             "make_interval(secs => 1.5, years => 2)",
             "make_interval(2, 0, 0, 0, 0, 0, 1.5)",
         ),
+        (
+            "make_interval(1, 2, days => 3)",
+            "make_interval(1, 2, 0, 3, 0, 0, 0)",
+        ),
+        (
+            "jsonb_path_exists('{}', '$.a', silent => true)",
+            "jsonb_path_exists('{}', '$.a', '{}', true)",
+        ),
+        (
+            "jsonb_path_query_first('{}', path => '$x', vars => '{\"x\": 1}')",
+            "jsonb_path_query_first('{}', '$x', '{\"x\": 1}', false)",
+        ),
+        (
+            "jsonb_set('{}', '{a}', replacement => '1')",
+            "jsonb_set('{}', '{a}', '1', true)",
+        ),
+        (
+            "jsonb_insert('[]', '{0}', '1', insert_after => true)",
+            "jsonb_insert('[]', '{0}', '1', true)",
+        ),
         ("2 BETWEEN ASYMMETRIC 1 AND 3", "2 BETWEEN 1 AND 3"),
         (
             "2 BETWEEN SYMMETRIC 3 AND 1",
@@ -195,6 +215,10 @@ fn words_between_are_functions() {
         same(written, called);
     }
     unread("make_interval(weeks => 1, eras => 2)");
+    unread("make_interval(weeks => 1, weeks => 2)");
+    unread("make_interval(1, years => 2)");
+    unread("jsonb_set('{}', '{a}', create_if_missing => false)");
+    unread("upper(string => 'a')");
     unsupported("(1, 2) OVERLAPS 3", Construct::Expression);
 }
 
