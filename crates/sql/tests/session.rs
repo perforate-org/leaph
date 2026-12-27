@@ -305,7 +305,7 @@ fn a_query_may_take_a_lock() {
             )),
             [(
                 act,
-                "SELECT CAST((hashtext('a, b')) AS INTEGER), CAST(($1 ) AS INTEGER)".to_owned()
+                "SELECT CAST((hashtext('a, b')) AS INTEGER), CAST(($1) AS INTEGER)".to_owned()
             )],
             "{name}"
         );
