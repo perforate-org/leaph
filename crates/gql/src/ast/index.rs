@@ -10,10 +10,10 @@ use crate::types::EdgeDirection;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "one comes and one goes")]
 pub enum IndexStatement {
-    /// `CREATE INDEX <name> [IF NOT EXISTS] FOR <pattern> ON (…)` or
+    /// `CREATE [TEXT] INDEX <name> [IF NOT EXISTS] FOR <pattern> ON (…)` or
     /// `CREATE CONSTRAINT <name> [IF NOT EXISTS] FOR (v:Label) REQUIRE v.property IS UNIQUE`.
     Create(CreateIndex),
-    /// `DROP INDEX <name> [IF EXISTS]` or `DROP CONSTRAINT <name> [IF EXISTS]`.
+    /// `DROP [TEXT] INDEX <name> [IF EXISTS]` or `DROP CONSTRAINT <name> [IF EXISTS]`.
     Drop(DropIndex),
 }
 
@@ -23,6 +23,8 @@ pub enum IndexStatement {
 pub enum IndexKind {
     /// `INDEX`: it finds elements by a property.
     Index,
+    /// `TEXT INDEX`: it finds nodes by the words in a property.
+    Text,
     /// `CONSTRAINT`: no two elements have the same value of a property.
     Unique,
 }
@@ -32,7 +34,7 @@ pub enum IndexKind {
 pub struct CreateIndex {
     /// The statement.
     pub span: Span,
-    /// Whether it is an index or a constraint.
+    /// Which index it is, or that it is a constraint.
     pub kind: IndexKind,
     /// What it is to be called.
     pub name: String,
@@ -49,7 +51,7 @@ pub struct CreateIndex {
 pub struct DropIndex {
     /// The statement.
     pub span: Span,
-    /// Whether it is an index or a constraint.
+    /// Which index it is, or that it is a constraint.
     pub kind: IndexKind,
     /// What it is called.
     pub name: String,
@@ -57,7 +59,7 @@ pub struct DropIndex {
     pub if_exists: bool,
 }
 
-/// The elements that an index is of. A constraint is of nodes.
+/// The elements that an index is of. A text index or a constraint is of nodes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,

@@ -12,7 +12,7 @@ use super::{Level, Parser};
 use crate::catalog::OWN_SCHEMA;
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{
-    Action, Checked, Dependents, Direction, DropConstraint, DropIndex, Generated, Mode,
+    Action, Checked, Dependents, Direction, DropConstraint, DropIndex, Generated, Method, Mode,
     Nullability, OnDelete, OnExisting, OnMissing, Storage, Uniqueness,
 };
 
@@ -47,6 +47,9 @@ const CONSTRAINTS: &[&str] = &[
 
 /// The ways of keeping an index whose order is this one's.
 const METHODS: &[&str] = &["btree", "hash"];
+
+/// The way of keeping one that finds rows by words, as PostgreSQL's extensions call it.
+const BY_WORDS: &str = "bm25";
 
 /// The operator classes that go by the bytes of a text, as every index here does.
 const BY_BYTES: &[&str] = &[
@@ -708,14 +711,15 @@ impl Parser<'_> {
         self.expect("on")?;
         let _alone = self.eat("only");
         let table = self.own_name()?;
-        if self.eat("using") {
-            if !self.is_any(METHODS) {
-                return Err(self.unsupported(Construct::Clause));
-            }
-            self.bump();
+        let method = self.index_method()?;
+        if method == Method::Words && uniqueness == Uniqueness::Unique {
+            return Err(self.unsupported(Construct::Clause));
         }
         self.expect_symbol(Symbol::Open, "(")?;
-        let columns = self.list(Self::index_column)?;
+        let columns = match method {
+            Method::Ordered => self.list(Self::index_column)?,
+            Method::Words => vec![(self.words_column()?, Direction::Ascending, None)],
+        };
         self.expect_symbol(Symbol::Close, ")")?;
         self.refuse_nulls()?;
         if self.is_any(&["include", "tablespace", "where", "with"]) {
@@ -724,10 +728,38 @@ impl Parser<'_> {
         Ok(CreateIndex {
             name,
             table,
+            method,
             columns,
             uniqueness,
             existing,
         })
+    }
+
+    /// `[USING method]`.
+    fn index_method(&mut self) -> Result<Method, SqlError> {
+        if !self.eat("using") {
+            return Ok(Method::default());
+        }
+        if self.eat(BY_WORDS) {
+            return Ok(Method::Words);
+        }
+        if !self.is_any(METHODS) {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        self.bump();
+        Ok(Method::Ordered)
+    }
+
+    /// The one column of an index of words, which has no order.
+    fn words_column(&mut self) -> Result<Name, SqlError> {
+        if self.is_symbol(Symbol::Open) || matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
+            return Err(self.unsupported(Construct::Expression));
+        }
+        let name = self.catalog_name()?;
+        if !self.is_symbol(Symbol::Close) {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        Ok(name)
     }
 
     /// `column [operator class] [ASC | DESC] [NULLS {FIRST | LAST}]`.

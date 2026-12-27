@@ -12,8 +12,8 @@ use leaph_gql::token::Span;
 use leaph_gql::type_check::{GraphTypePropertySchema, NoSchema, PropertySchema};
 use leaph_sql::schema::{
     AlterTable, Column, ColumnChange, ColumnDefault, Constraint, CreateIndex, Dependents,
-    Direction, Generated, Mode, Nullability, OnDelete, OnExisting, OnMissing, Rule, SchemaChange,
-    Shape, Storage, Table, TableChange, Uniqueness,
+    Direction, Generated, Method, Mode, Nullability, OnDelete, OnExisting, OnMissing, Rule,
+    SchemaChange, Shape, Storage, Table, TableChange, Uniqueness,
 };
 use leaph_sql::{Construct, Lowered, SqlError};
 
@@ -518,6 +518,10 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING a + 1",
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING 1::int4",
         "CREATE INDEX i ON p USING gin (a)",
+        "CREATE UNIQUE INDEX i ON p USING bm25 (a)",
+        "CREATE INDEX i ON p USING bm25 (a, b)",
+        "CREATE INDEX i ON p USING bm25 (a DESC)",
+        "CREATE INDEX i ON p USING bm25 (a) WITH (text_config = 'english')",
         "CREATE INDEX i ON p (a) WHERE a > 0",
         "CREATE INDEX i ON p (a) INCLUDE (b)",
         "CREATE INDEX i ON p (a int4_ops)",
@@ -526,6 +530,8 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
     }
     for sql in [
         "CREATE INDEX i ON p (lower(a))",
+        "CREATE INDEX i ON p USING bm25 (lower(a))",
+        "CREATE INDEX i ON p USING bm25 ((a || b))",
         "CREATE INDEX i ON p ((a + b))",
     ] {
         assert_eq!(refused(sql), Construct::Expression, "{sql}");
@@ -921,6 +927,23 @@ fn an_alter_table_says_what_changes_in_order() {
             "at none",
         ]
     );
+}
+
+#[test]
+fn an_index_finds_rows_by_order_or_by_words() {
+    for (sql, method) in [
+        ("CREATE INDEX i ON p (a)", Method::Ordered),
+        ("CREATE INDEX i ON p USING btree (a)", Method::Ordered),
+        ("CREATE INDEX i ON p USING hash (a)", Method::Ordered),
+        ("CREATE INDEX i ON p USING BM25 (a)", Method::Words),
+    ] {
+        let index = indexed(sql, &NoSchema);
+        assert_eq!(index.method(), method, "{sql}");
+        assert_eq!(index.uniqueness(), Uniqueness::Shared, "{sql}");
+        let columns = index.columns().iter();
+        let columns: Vec<_> = columns.map(leaph_sql::schema::IndexColumn::name).collect();
+        assert_eq!(columns, ["a"], "{sql}");
+    }
 }
 
 #[test]

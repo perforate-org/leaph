@@ -28,7 +28,7 @@ pub use self::alter::{
     DropTable, TableChange,
 };
 pub use self::constraint::{Action, Check, Checked, Constraint, Reference, Rule};
-pub use self::index::{CreateIndex, Direction, DropIndex, IndexColumn};
+pub use self::index::{CreateIndex, Direction, DropIndex, IndexColumn, Method};
 use crate::SqlError;
 
 /// One change to a graph's schema.
