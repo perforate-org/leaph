@@ -265,8 +265,8 @@ pub(crate) enum DefaultDef {
     Value(Expr, String),
     /// A value the host makes.
     Generated(crate::schema::Generated),
-    /// The next number of a sequence of its own, which is said to count so.
-    Numbered(Numbered, crate::schema::Options),
+    /// The next number of a sequence of its own, which is said to count so, and to be called this.
+    Numbered(Numbered, crate::schema::Options, Option<String>),
     /// The next number of the sequence of this name.
     Next(String),
 }
@@ -355,7 +355,11 @@ pub(crate) enum ColumnAction {
     /// `SET DEFAULT …`, or `DROP DEFAULT` with `None`
     Default(Option<DefaultDef>),
     /// `ADD GENERATED … AS IDENTITY …`
-    Identity(crate::schema::Giving, crate::schema::Options),
+    Identity(
+        crate::schema::Giving,
+        crate::schema::Options,
+        Option<String>,
+    ),
     /// `DROP IDENTITY`
     NoIdentity(crate::schema::OnMissing),
     /// `SET GENERATED …`

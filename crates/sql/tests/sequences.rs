@@ -230,13 +230,14 @@ fn said(sql: &str) -> ColumnChange {
 #[test]
 fn a_column_may_have_a_sequence_later() {
     let alter = |said: &str| format!("ALTER TABLE ONLY public.person ALTER COLUMN id {said}");
-    let ColumnChange::Identity(Giving::Always, steps) = said(&alter(
+    let ColumnChange::Identity(Giving::Always, steps, called) = said(&alter(
         "ADD GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME public.person_id_seq START WITH 10 \
          INCREMENT BY 1 NO MINVALUE NO MAXVALUE CACHE 1)",
     )) else {
         panic!("an identity");
     };
     assert_eq!(told(steps), [10, 1, 1, i32::MAX.into()]);
+    assert_eq!(called.as_deref(), Some("person_id_seq"));
     for (stated, wanted) in [
         (
             "DROP IDENTITY IF EXISTS",

@@ -360,8 +360,8 @@ fn column_change(
             let stated = stated.map(|stated| default(stated, value_type));
             ColumnChange::Default(stated.transpose()?)
         }
-        sql::ColumnAction::Identity(giving, options) => {
-            ColumnChange::Identity(*giving, steps(*options, value_type)?)
+        sql::ColumnAction::Identity(giving, options, called) => {
+            ColumnChange::Identity(*giving, steps(*options, value_type)?, called.clone())
         }
         sql::ColumnAction::NoIdentity(missing) => ColumnChange::NoIdentity(*missing),
         sql::ColumnAction::Giving(giving) => ColumnChange::Giving(*giving),
@@ -428,6 +428,10 @@ fn column(definition: &sql::ColumnDef) -> Result<Column, SqlError> {
         value_type: definition.value_type.clone(),
         nullability: definition.nullability,
         default: default.transpose()?,
+        sequence: match stated {
+            Some(sql::DefaultDef::Numbered(_, _, called)) => called.clone(),
+            Some(_) | None => None,
+        },
         storage: definition.storage,
     })
 }
@@ -447,7 +451,7 @@ fn default(
             ColumnDefault::Value(Preset::new(value, written.clone()))
         }
         sql::DefaultDef::Generated(generated) => ColumnDefault::Generated(*generated),
-        sql::DefaultDef::Numbered(by, options) => {
+        sql::DefaultDef::Numbered(by, options, _) => {
             let steps = steps(*options, value_type)?;
             ColumnDefault::Generated(match by {
                 sql::Numbered::Serial => Generated::Serial(steps),

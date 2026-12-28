@@ -784,31 +784,42 @@ fn a_table_takes_the_name_that_its_label_has_in_the_graph() {
 
 #[test]
 fn an_identity_may_say_of_its_sequence_what_it_does_anyway() {
+    let said = |sql: &str| {
+        let table = created(sql);
+        let [column] = table.columns() else {
+            panic!("{sql}: {table:?}");
+        };
+        let called = column.sequence().map(ToOwned::to_owned);
+        (column.default().cloned(), called)
+    };
     let plain = |value_type: &str| {
         let sql = format!("CREATE TABLE p (a {value_type} GENERATED ALWAYS AS IDENTITY)");
-        format!("{:?}", created(&sql))
+        said(&sql).0
     };
-    for (value_type, options) in [
+    for (value_type, options, called) in [
         (
             "int",
             "sequence name \"p_a_seq\" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 \
              START WITH 1 CACHE 1",
+            Some("p_a_seq"),
         ),
-        ("smallint", "INCREMENT 1 START 1 MAXVALUE 32767 CACHE 20"),
+        (
+            "smallint",
+            "INCREMENT 1 START 1 MAXVALUE 32767 CACHE 20",
+            None,
+        ),
         (
             "bigint",
             "SEQUENCE NAME public.s MAXVALUE 9223372036854775807",
+            Some("s"),
         ),
-        ("int", "NO MINVALUE NO MAXVALUE NO CYCLE"),
+        ("int", "NO MINVALUE NO MAXVALUE NO CYCLE", None),
     ] {
         let sql = format!(
             "CREATE TABLE p (a {value_type} GENERATED ALWAYS AS IDENTITY ({options}) NOT NULL)"
         );
-        assert_eq!(
-            format!("{:?}", created(&sql)),
-            plain(value_type),
-            "{options}"
-        );
+        let called = called.map(ToOwned::to_owned);
+        assert_eq!(said(&sql), (plain(value_type), called), "{options}");
     }
 }
 

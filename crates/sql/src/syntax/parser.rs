@@ -200,10 +200,9 @@ pub(crate) fn naming(condition: &str, column: &str) -> Result<Vec<Range<usize>>,
                 return false;
             };
             // What says whose it is comes before it, each name with a dot.
-            let before =
-                table
-                    .as_ref()
-                    .map_or(0, |table| if table.schema.is_some() { 4 } else { 2 });
+            let before = table
+                .as_ref()
+                .map_or(0, |table| if table.schema.is_some() { 4 } else { 2 });
             let first = place.checked_sub(before);
             let first = first.and_then(|first| parser.tokens.get(first));
             of.names(column) && first.is_some_and(|first| first.at == expr.at)

@@ -514,6 +514,7 @@ pub struct Column {
     pub(crate) value_type: ValueType,
     pub(crate) nullability: Nullability,
     pub(crate) default: Option<ColumnDefault>,
+    pub(crate) sequence: Option<String>,
     pub(crate) storage: Storage,
 }
 
@@ -540,6 +541,12 @@ impl Column {
     #[must_use]
     pub const fn default(&self) -> Option<&ColumnDefault> {
         self.default.as_ref()
+    }
+
+    /// What `SEQUENCE NAME` says that the sequence of its own is called.
+    #[must_use]
+    pub fn sequence(&self) -> Option<&str> {
+        self.sequence.as_deref()
     }
 
     /// Where the values are stored.

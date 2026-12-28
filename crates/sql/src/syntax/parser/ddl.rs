@@ -329,7 +329,7 @@ impl Parser<'_> {
                 Some(_) => Nullability::NotNull,
                 None => Nullability::Nullable,
             },
-            default: generated.map(|by| DefaultDef::Numbered(by, Options::default())),
+            default: generated.map(|by| DefaultDef::Numbered(by, Options::default(), None)),
             storage: Storage::Record,
         };
         loop {
@@ -355,9 +355,9 @@ impl Parser<'_> {
                 if column.default.is_some() {
                     return Err(self.unsupported(Construct::Constraint));
                 }
-                let (giving, options) = self.identity()?;
+                let (giving, options, called) = self.identity()?;
                 let by = Numbered::Identity(giving);
-                column.default = Some(DefaultDef::Numbered(by, options));
+                column.default = Some(DefaultDef::Numbered(by, options, called));
                 column.nullability = Nullability::NotNull;
             } else if self.is_any(UNREAD) {
                 return Err(self.unsupported(Construct::Constraint));
@@ -537,19 +537,24 @@ impl Parser<'_> {
 
     /// `GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY [(option …)]`. A column computed from others is
     /// not supported.
-    fn identity(&mut self) -> Result<(Giving, Options), SqlError> {
+    fn identity(&mut self) -> Result<(Giving, Options, Option<String>), SqlError> {
         let giving = self.giving()?;
         self.expect("as")?;
         if self.is_symbol(Symbol::Open) || !self.eat("identity") {
             return Err(self.unsupported(Construct::Constraint));
         }
-        let mut options = Options::default();
+        let (mut options, mut called) = (Options::default(), None);
         if self.eat_symbol(Symbol::Open) {
             while !self.eat_symbol(Symbol::Close) {
-                self.identity_option(&mut options)?;
+                if self.eat("sequence") {
+                    self.expect("name")?;
+                    called = Some(self.own_name()?.folded);
+                } else if !self.sequence_option(&mut options)? {
+                    return Err(self.error("an option of the sequence"));
+                }
             }
         }
-        Ok((giving, options))
+        Ok((giving, options, called))
     }
 
     /// `GENERATED {ALWAYS | BY DEFAULT}`.
@@ -561,18 +566,6 @@ impl Parser<'_> {
         self.expect("by")?;
         self.expect("default")?;
         Ok(Giving::ByDefault)
-    }
-
-    /// One option of the sequence of an identity column. That is called by the names of the table
-    /// and the column, whatever `SEQUENCE NAME` says.
-    fn identity_option(&mut self, options: &mut Options) -> Result<(), SqlError> {
-        if self.eat("sequence") {
-            self.expect("name")?;
-            let _name = self.own_name()?;
-        } else if !self.sequence_option(options)? {
-            return Err(self.error("an option of the sequence"));
-        }
-        Ok(())
     }
 
     /// A new UUID, if that is next: also `(gen_random_uuid())::text`, since the column's own type
@@ -727,8 +720,8 @@ impl Parser<'_> {
     fn column_action(&mut self, column: &Name) -> Result<ColumnAction, SqlError> {
         let refused = self.unsupported(Construct::Clause);
         if self.eat("add") {
-            let (giving, options) = self.identity()?;
-            return Ok(ColumnAction::Identity(giving, options));
+            let (giving, options, called) = self.identity()?;
+            return Ok(ColumnAction::Identity(giving, options, called));
         }
         if self.eat("restart") {
             return Ok(ColumnAction::Restart(self.restart()?));
