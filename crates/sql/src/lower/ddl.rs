@@ -547,6 +547,7 @@ pub(crate) fn comment(
         sql::Commented::Sequence(name) => Commented::Sequence(name.folded.clone()),
         sql::Commented::View(name) => Commented::View(name.folded.clone()),
         sql::Commented::Type(name) => Commented::Type(name.folded.clone()),
+        sql::Commented::Schema(name) => Commented::Schema(name.clone()),
     };
     let text = comment.text.clone().filter(|text| !text.is_empty());
     Ok(SchemaChange::Comment(Comment { on, text }))

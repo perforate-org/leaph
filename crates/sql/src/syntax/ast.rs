@@ -159,6 +159,8 @@ pub(crate) enum Commented {
     View(Name),
     /// `TYPE name`
     Type(Name),
+    /// `SCHEMA name`
+    Schema(String),
 }
 
 /// `CREATE [EDGE] TABLE [IF NOT EXISTS] name ( … ) [ON DELETE …] [STRICT]`.

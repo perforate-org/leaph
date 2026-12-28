@@ -216,7 +216,7 @@ impl Parser<'_> {
         Ok((table, self.catalog_name()?))
     }
 
-    /// `ON {TABLE | INDEX | SEQUENCE | VIEW | TYPE} name IS …`, `ON COLUMN table.column IS …` or `ON CONSTRAINT
+    /// `ON {TABLE | INDEX | SEQUENCE | VIEW | TYPE | SCHEMA} name IS …`, `ON COLUMN table.column IS …` or `ON CONSTRAINT
     /// name ON table IS …`, after `COMMENT`.
     pub(super) fn comment(&mut self) -> Result<Comment, SqlError> {
         self.expect("on")?;
@@ -239,6 +239,8 @@ impl Parser<'_> {
             Commented::View(self.own_name()?)
         } else if self.eat("type") {
             Commented::Type(self.own_name()?)
+        } else if self.eat("schema") {
+            Commented::Schema(self.catalog_name()?.folded)
         } else {
             return Err(refused);
         };
