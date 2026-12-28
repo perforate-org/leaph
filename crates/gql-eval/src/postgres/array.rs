@@ -29,12 +29,29 @@ pub(super) fn after(entry: &Value, array: &Value) -> Result<Value, ExprEvaluatio
     Ok(Value::List([first, entries(array)?].concat()))
 }
 
-/// The entries of `one` and of `other`; NULL of two that are.
+/// The entries of `one` and of `other`, or one of them as an entry of the other where that has a
+/// dimension more; NULL of two that are.
 pub(super) fn joined(one: &Value, other: &Value) -> Result<Value, ExprEvaluationError> {
     if [one, other] == [&Value::Null; 2] {
         return Ok(Value::Null);
     }
-    followed(one, entries(other)?)
+    let depths = [one, other].map(|array| Ok(lengths(entries(array)?).count()));
+    match depths {
+        [Err(refused), _] | [_, Err(refused)] => Err(refused),
+        // One that has nothing has no dimensions.
+        [Ok(0), _] | [_, Ok(0)] => followed(one, entries(other)?),
+        [Ok(depth), Ok(more)] if depth == more => followed(one, entries(other)?),
+        [Ok(depth), Ok(more)] if depth.checked_sub(more) == Some(1) => {
+            followed(one, std::slice::from_ref(other))
+        }
+        [Ok(depth), Ok(more)] if more.checked_sub(depth) == Some(1) => after(one, other),
+        [Ok(_), Ok(_)] => Err(INVALID),
+    }
+}
+
+/// The entries of `all` in each of its dimensions, as an array of one.
+pub(super) fn flattened(all: &[Value]) -> Value {
+    Value::List(flat(all).cloned().collect())
 }
 
 /// How many entries there are, or those of the arrays that are its entries.
@@ -79,6 +96,10 @@ pub(super) fn searched(
         return Ok(Value::Null);
     }
     let all = entries(array)?;
+    if lengths(all).count() > 1 {
+        // An entry has no one place there, and leaves a hole.
+        return Err(INVALID);
+    }
     let mut places = (1_i32..)
         .zip(all)
         .filter(|(_, entry)| is_same(entry, sought))
@@ -284,6 +305,37 @@ mod tests {
 
     fn list(all: &[i64]) -> Value {
         Value::List(all.iter().copied().map(Value::Int64).collect())
+    }
+
+    #[test]
+    fn an_array_may_have_several_dimensions() {
+        let square = |all: &[&[i64]]| Value::List(all.iter().copied().map(list).collect());
+        let two = square(&[&[1, 2], &[3, 4]]);
+        let of = |function, given: &[&Value]| {
+            let given: Vec<_> = given.iter().copied().cloned().collect();
+            eval_postgres_function(function, &given)
+        };
+        for (one, other, made) in [
+            (&two, &list(&[5, 6]), square(&[&[1, 2], &[3, 4], &[5, 6]])),
+            (&list(&[5, 6]), &two, square(&[&[5, 6], &[1, 2], &[3, 4]])),
+            (&two, &two, square(&[&[1, 2], &[3, 4], &[1, 2], &[3, 4]])),
+            (&two, &list(&[]), two.clone()),
+            (&list(&[]), &two, two.clone()),
+            (&two, &Value::Null, two.clone()),
+        ] {
+            assert_eq!(of(F::Catenated, &[one, other]), Ok(made));
+        }
+        let cube = Value::List(vec![two.clone()]);
+        for (one, other) in [(&cube, &list(&[1])), (&list(&[1]), &cube)] {
+            let refused = of(F::Catenated, &[one, other]);
+            assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
+        }
+        assert_eq!(of(F::Flattened, &[&cube]), Ok(list(&[1, 2, 3, 4])));
+        assert_eq!(of(F::Flattened, &[&list(&[1, 2])]), Ok(list(&[1, 2])));
+        for function in [F::PlaceOf, F::PlacesOf, F::Without] {
+            let refused = of(function, &[&two, &Value::Int64(1)]);
+            assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
+        }
     }
 
     #[test]

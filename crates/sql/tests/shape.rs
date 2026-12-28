@@ -275,6 +275,12 @@ fn a_function_says_what_it_gives() {
         ("'{{1,2},{3,4}}'::int[]", "int4[][]"),
         ("ARRAY[ARRAY[1, 2]]::text[]", "text[][]"),
         ("ARRAY[1, 2]::text[]", "text[]"),
+        ("ARRAY[ARRAY[1, 2]] || ARRAY[3, 4]", "int4[][]"),
+        ("ARRAY[3, 4] || '{{1,2}}'::int[]", "int4[][]"),
+        ("'{{1,2}}'::int[]::text[]", "text[][]"),
+        ("array_cat(ARRAY[1], ARRAY[ARRAY[2]])", "int4[][]"),
+        ("unnest('{{1,2}}'::int[])", "int4"),
+        ("unnest(ARRAY[ARRAY['a']])", "text"),
         (
             "date_bin('1 hour', born::timestamp, '2026-01-01'::timestamp)",
             "timestamp",

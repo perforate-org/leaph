@@ -260,6 +260,7 @@ fn of_one(function: PostgresFunction, arguments: &[Value]) -> Result<Value, Expr
         (PostgresFunction::Written, [value, digits]) => {
             text::cast(value, integer(digits).ok_or(INVALID)?).map(Value::Text)
         }
+        (PostgresFunction::Flattened, [Value::List(all)]) => Ok(array::flattened(all)),
         (PostgresFunction::Cardinality, [Value::List(all)]) => array::cardinality(all),
         (PostgresFunction::Shaped, [value, Value::Text(template)]) => if value.is_numeric() {
             template::number::written(value, template)
