@@ -58,14 +58,19 @@ fn a_field_of_a_document_is_what_a_path_of_one_finds() {
             "d.data #> ARRAY['a'::text] #> ARRAY['0'::text] #> ARRAY['b'::text]",
         ),
         (
-            "d.data[d.data['at']]",
-            "d.data #> ARRAY[(d.data #> ARRAY['at'::text])::text]",
+            "d.data[d.data ->> 'at']",
+            "d.data #> ARRAY[(d.data ->> 'at')::text]",
         ),
     ] {
         let of = "FROM (SELECT '{}'::jsonb AS data) AS d";
         let [is, wanted] = [written, called].map(|one| gql(&format!("{one} AS x {of}")));
         assert_eq!(is, wanted, "{written} is {called}");
     }
+    for place in ["true", "1.5", "'{}'::jsonb"] {
+        let items = format!("('{{}}'::jsonb)[{place}]");
+        unsupported(&items, Construct::Expression);
+    }
+    unsupported("('{}'::jsonb)[1:2]", Construct::Function);
     // An array has places alone.
     let of_array = gql("(ARRAY[1, 2])[1]");
     assert!(of_array.contains("array_subscript"), "{of_array}");

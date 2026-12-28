@@ -137,9 +137,10 @@ impl Scope<'_> {
                 let values = self.values(function, call.at)?;
                 Ok(before(super::function::call(place.name(), values)))
             }
-            // Its places are counted from another than those of an array.
+            // Its places are counted from another than those of an array, and a document has no
+            // part of an array.
             Called::Scalar(Scalar::Postgres(PostgresFunction::Slice))
-                if self.is_of_vector(function) =>
+                if self.is_of_vector(function) || self.is_of_document(function) =>
             {
                 Err(refused())
             }
@@ -258,6 +259,14 @@ impl Scope<'_> {
     fn is_of_vector(self, function: &sql::Function) -> bool {
         let first = function.args.first();
         matches!(first, Some(sql::Argument::Value(array)) if self.is_vector(array))
+    }
+
+    /// Whether the first argument of `function` is a document.
+    fn is_of_document(self, function: &sql::Function) -> bool {
+        let Some(sql::Argument::Value(first)) = function.args.first() else {
+            return false;
+        };
+        matches!(self.type_of(first), Some(ValueType::Json))
     }
 
     /// The arguments of `function`, which are values. What SQL shows by a name is one where a

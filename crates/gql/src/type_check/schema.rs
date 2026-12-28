@@ -54,6 +54,22 @@ pub trait PropertySchema {
             .collect()
     }
 
+    /// Those of [`PropertySchema::node_unique_keys`] of which each vertex with `label` has every
+    /// property, so that they tell all vertices apart. The default goes by what
+    /// [`PropertySchema::node_property_types`] says is required.
+    fn node_whole_keys(&self, label: &str) -> Vec<Vec<String>> {
+        let declared = self.node_property_types(&[label.to_owned()]);
+        let primary = self.node_key(label);
+        let is_there = |name: &String| {
+            let mut declared = declared.iter();
+            primary.as_ref() == Some(name)
+                || declared.any(|(property, _, required)| *required && property == name)
+        };
+        let mut keys = self.node_unique_keys(label);
+        keys.retain(|key| key.iter().all(is_there));
+        keys
+    }
+
     /// The one of [`PropertySchema::node_unique_keys`] that is of just these `properties`, in
     /// whichever order they are.
     fn node_unique_key(&self, label: &str, properties: &[String]) -> Option<Vec<String>> {

@@ -1481,18 +1481,11 @@ impl Table {
         let Some(label) = self.vertex_label() else {
             return false;
         };
-        let columns = schema.node_property_types(std::slice::from_ref(label));
-        let primary = schema.node_key(label);
-        let is_there = |name: &String| {
-            let mut columns = columns.iter();
-            primary.as_ref() == Some(name)
-                || columns.any(|(column, _, required)| *required && column == name)
-        };
         let is_so = |name: &String| {
             let (expr, property) = (row(), name.clone());
-            is_there(name) && is_fixed(&Expr::new(ExprKind::PropertyAccess { expr, property }))
+            is_fixed(&Expr::new(ExprKind::PropertyAccess { expr, property }))
         };
-        let mut keys = schema.node_unique_keys(label).into_iter();
+        let mut keys = schema.node_whole_keys(label).into_iter();
         keys.any(|key| key.iter().all(is_so))
     }
 
