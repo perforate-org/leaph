@@ -46,7 +46,10 @@ impl Parser<'_> {
             InsertRows::Values(self.rows(Self::or_default)?)
         };
         #[cfg(feature = "cypher")]
-        let conflict = self.is_word(0, "on").then(|| self.conflict()).transpose()?;
+        let conflict = self
+            .is_word(0, "on")
+            .then(|| self.conflict().map(Box::new))
+            .transpose()?;
         Ok(Insert {
             table,
             columns,
@@ -149,8 +152,8 @@ impl Parser<'_> {
         is_given.then(|| self.expr()).transpose()
     }
 
-    /// `ON CONFLICT [(column, …) | ON CONSTRAINT name] DO {NOTHING | UPDATE SET column = value, …
-    /// [WHERE …]}`. A condition on the columns is not supported.
+    /// `ON CONFLICT [(key, …) [WHERE condition] | ON CONSTRAINT name] DO {NOTHING | UPDATE SET
+    /// column = value, … [WHERE …]}`.
     #[cfg(feature = "cypher")]
     fn conflict(&mut self) -> Result<OnConflict, SqlError> {
         let at = self.at();
@@ -158,10 +161,13 @@ impl Parser<'_> {
         self.expect("conflict")?;
         let mut key = None;
         if self.eat_symbol(Symbol::Open) {
-            key = Some(ConflictKey::Columns(self.list(Self::catalog_name)?));
+            let keys = self.list(Self::index_key)?;
             if !self.eat_symbol(Symbol::Close) {
                 return Err(self.unsupported(Construct::Clause));
             }
+            let among = self.eat("where").then(|| self.written(Self::expr));
+            let among = among.transpose()?;
+            key = Some(ConflictKey::Keys(keys, among));
         } else if self.eat("on") {
             self.expect("constraint")?;
             key = Some(ConflictKey::Constraint(self.catalog_name()?));

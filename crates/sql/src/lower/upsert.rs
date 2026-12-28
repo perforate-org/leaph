@@ -8,11 +8,14 @@
 //! the row that is there already is found by its key first.
 
 use leaph_gql::ast::{
-    CmpOp, ConflictAction, Expr, ExprKind, InsertConflict, Overriding, PropertySetting, SetItem,
-    SimpleQueryStatement, ValueType,
+    CmpOp, ConflictAction, ConflictKey, Expr, ExprKind, InsertConflict, Overriding,
+    PropertySetting, SetItem, SimpleQueryStatement, ValueType,
 };
 use leaph_gql::token::Span;
+use leaph_gql::type_check::{Arbiter, PropertySchema};
+use leaph_gql_planner::Given;
 
+use super::ddl::Own;
 use super::expr::{Scope, compare};
 use super::subquery::Subqueries;
 use super::table::{Presence, Table, Written};
@@ -47,32 +50,15 @@ pub(super) fn upsert(
         Written::Id | Written::Src | Written::Dst => Err(refused()),
     });
     let names = names.collect::<Result<Vec<_>, _>>()?;
-    let key = conflict.key.as_ref().map(|key| {
-        let columns = match key {
-            sql::ConflictKey::Columns(columns) => columns,
-            sql::ConflictKey::Constraint(name) => {
-                let key = schema.node_constraint(label, &name.folded);
-                return key.ok_or_else(|| SqlError::NoConstraint {
-                    table: table.name().to_owned(),
-                    name: name.written.clone(),
-                });
-            }
-        };
-        let columns = columns.iter().map(|name| table.property(name));
-        let columns = columns.collect::<Result<Vec<_>, _>>()?;
-        let key = schema.node_unique_key(label, &columns);
-        key.ok_or_else(|| SqlError::NotUnique {
-            table: table.name().to_owned(),
-            columns,
-        })
-    });
+    let key = conflict.key.as_ref();
+    let key = key.map(|key| Key::of(&table, label, key, schema));
     let key = key.transpose()?;
     let (bound, given) = one_row(&table, &names, rows).ok_or_else(refused)?;
-    let excluded = with_defaults(
-        &given,
-        schema.node_property_defaults(std::slice::from_ref(label)),
-    );
-    let tables = [table, Table::bound("excluded".to_owned(), excluded)];
+    let label = std::slice::from_ref(label);
+    let all = with_defaults(&given, schema.node_property_defaults(label));
+    let all = Given::new(schema, label, all);
+    let excluded = Table::bound("excluded".to_owned(), all.values().to_vec());
+    let tables = [table, excluded];
     let mut asked = Vec::new();
     let (action, set) = match &conflict.action {
         sql::ConflictAction::Nothing => (ConflictAction::Nothing, Vec::new()),
@@ -97,7 +83,7 @@ pub(super) fn upsert(
                 let [table, excluded] = &tables;
                 let there = table.bound_to(THERE.to_owned());
                 asked = there.clone().into_match(
-                    Some(by_key(key, &given).ok_or_else(refused)?),
+                    Some(key.is_met(&given, &all).ok_or_else(refused)?),
                     Presence::Optional,
                 );
                 let asking = Subqueries::new(nest);
@@ -121,7 +107,7 @@ pub(super) fn upsert(
         value,
     });
     let conflict = InsertConflict {
-        key,
+        key: key.map(Key::into_gql),
         action,
         overriding,
     };
@@ -141,35 +127,119 @@ pub(super) fn never(table: &Table, conflict: &sql::OnConflict) -> Result<(), Sql
             }
         };
     };
-    let columns = match key {
-        sql::ConflictKey::Columns(columns) => columns.iter(),
-        sql::ConflictKey::Constraint(name) => {
-            return Err(SqlError::NoConstraint {
-                table: table.name().to_owned(),
-                name: name.written.clone(),
-            });
+    Err(match key {
+        sql::ConflictKey::Keys(keys, _) => {
+            for key in keys {
+                if let sql::IndexKeyDef::Column(name) = key {
+                    let _known = table.written(name)?;
+                }
+            }
+            not_unique(table, keys)
         }
-    };
-    let columns = columns.map(|name| Ok(table.written(name)?.name().to_owned()));
-    Err(SqlError::NotUnique {
-        table: table.name().to_owned(),
-        columns: columns.collect::<Result<_, SqlError>>()?,
+        sql::ConflictKey::Constraint(name) => no_constraint(table, name),
     })
 }
 
-/// Whether a row bound to [`THERE`] has the values of the columns `key` that `given` says; `None` if
-/// one is left to its default.
-fn by_key(key: &[String], given: &[(String, Expr)]) -> Option<Expr> {
-    let same = key.iter().map(|column| {
-        let (_, value) = given.iter().find(|(name, _)| name == column)?;
-        let own = Expr::new(ExprKind::PropertyAccess {
-            expr: Box::new(variable(THERE.to_owned())),
-            property: column.clone(),
-        });
-        Some(compare(own, CmpOp::Eq, value.clone()))
+fn not_unique(table: &Table, keys: &[sql::IndexKeyDef]) -> SqlError {
+    let keys = keys.iter().map(|key| match key {
+        sql::IndexKeyDef::Column(name) => name.written.clone(),
+        sql::IndexKeyDef::Computed(formula) => formula.written.clone(),
     });
-    let same = same.collect::<Option<Vec<_>>>()?.into_iter();
-    same.reduce(|all, next| Expr::new(ExprKind::And(Box::new(all), Box::new(next))))
+    SqlError::NotUnique {
+        table: table.name().to_owned(),
+        columns: keys.collect(),
+    }
+}
+
+fn no_constraint(table: &Table, name: &sql::Name) -> SqlError {
+    SqlError::NoConstraint {
+        table: table.name().to_owned(),
+        name: name.written.clone(),
+    }
+}
+
+/// What tells apart the rows that an `ON CONFLICT` goes by.
+enum Key {
+    /// All rows, by these columns.
+    Columns(Vec<String>),
+    /// Those that this says, by what it says.
+    Arbiter(Arbiter),
+}
+
+impl Key {
+    /// The one of `table`, whose rows are the vertices with `label`, that `stated` asks for.
+    fn of(
+        table: &Table,
+        label: &str,
+        stated: &sql::ConflictKey,
+        schema: &dyn PropertySchema,
+    ) -> Result<Self, SqlError> {
+        let (keys, among) = match stated {
+            sql::ConflictKey::Keys(keys, among) => (keys, among),
+            sql::ConflictKey::Constraint(name) => {
+                if let Some(columns) = schema.node_constraint(label, &name.folded) {
+                    return Ok(Self::Columns(columns));
+                }
+                let mut arbiters = schema.node_arbiters(label).into_iter();
+                let arbiter = arbiters.find(|arbiter| arbiter.name == name.folded);
+                let arbiter = arbiter.ok_or_else(|| no_constraint(table, name));
+                return arbiter.map(Self::Arbiter);
+            }
+        };
+        let own = Own::of(label, schema);
+        let parts = keys.iter().map(|key| match key {
+            sql::IndexKeyDef::Column(name) => Ok(variable(table.property(name)?)),
+            sql::IndexKeyDef::Computed(formula) => {
+                Ok(own.formula(formula, formula.value.at)?.value)
+            }
+        });
+        let parts = parts.collect::<Result<Vec<_>, SqlError>>()?;
+        let columns = parts.iter().map(|part| {
+            let ExprKind::Variable(column) = &part.kind else {
+                return None;
+            };
+            Some(column.clone())
+        });
+        let columns = columns.collect::<Option<Vec<_>>>();
+        if let Some(key) = columns.and_then(|columns| schema.node_unique_key(label, &columns)) {
+            return Ok(Self::Columns(key));
+        }
+        let among = among.as_ref();
+        let among = among.map(|among| own.formula(among, among.value.at));
+        let among = among.transpose()?.map(|among| among.value);
+        let arbiter = schema.node_arbiter(label, &parts, among.as_ref());
+        let arbiter = arbiter.ok_or_else(|| not_unique(table, keys));
+        arbiter.map(Self::Arbiter)
+    }
+
+    /// Whether a row bound to [`THERE`] is the one that this does not tell from a new one, of which
+    /// the statement gives the values `given` and all are `all`; `None` if one that is needed is
+    /// left to its default.
+    fn is_met(&self, given: &[(String, Expr)], all: &Given) -> Option<Expr> {
+        let key = match self {
+            Self::Columns(key) => key,
+            Self::Arbiter(arbiter) => return all.conflicts(arbiter, THERE),
+        };
+        let same = key.iter().map(|column| {
+            let is_known = given.iter().any(|(name, _)| name == column) || all.is_computed(column);
+            let value = all.value(column).filter(|_| is_known)?;
+            let own = Expr::new(ExprKind::PropertyAccess {
+                expr: Box::new(variable(THERE.to_owned())),
+                property: column.clone(),
+            });
+            Some(compare(own, CmpOp::Eq, value.clone()))
+        });
+        let same = same.collect::<Option<Vec<_>>>()?.into_iter();
+        same.reduce(|all, next| Expr::new(ExprKind::And(Box::new(all), Box::new(next))))
+    }
+
+    /// As GQL states it.
+    fn into_gql(self) -> ConflictKey {
+        match self {
+            Self::Columns(columns) => ConflictKey::Properties(columns),
+            Self::Arbiter(arbiter) => ConflictKey::Constraint(arbiter.name),
+        }
+    }
 }
 
 /// The value that each of `names` has in any of `rows`, and the statement that binds the rows if

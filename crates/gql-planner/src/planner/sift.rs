@@ -22,7 +22,7 @@ use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 
 use super::match_plan::{flatten_conjunction, grouping_keys};
-use crate::expr_alias::map_immediate_children_expr;
+use crate::expr_alias::with_variables;
 use crate::expr_children::for_each_immediate_child_expr;
 use crate::pushdown::collect_variables_ref;
 use crate::variable_refs::graph_pattern_bound_names;
@@ -182,8 +182,8 @@ impl Term {
     fn past_let(&mut self, bound: &LetStatement) -> Way {
         let mut condition = self.condition.clone();
         for binding in bound.bindings.iter().rev() {
-            condition = replaced(&condition, &|name| {
-                (binding.variable == name).then_some(&binding.value)
+            condition = with_variables(&condition, &|name| {
+                (binding.variable == name).then(|| binding.value.clone())
             });
         }
         let Some(before) = Self::of(condition) else {
@@ -261,7 +261,9 @@ impl Term {
         if !self.reads.iter().all(|name| column(name).is_some()) {
             return None;
         }
-        let within = replaced(&self.condition, &|name| column(name).map(|item| &item.expr));
+        let within = with_variables(&self.condition, &|name| {
+            column(name).map(|item| item.expr.clone())
+        });
         if having.is_some() && !cannot_fail(&within) {
             return None;
         }
@@ -421,15 +423,6 @@ fn changes(body: &CompositeQueryExpr) -> bool {
             | SimpleQueryStatement::Focused { .. } => true,
             other => other.is_data_modification(),
         })
-}
-
-/// `expr` with what `value` has for a variable in its place. No [movable](is_movable) expression
-/// binds a variable of its own.
-fn replaced<'a>(expr: &Expr, value: &impl Fn(&str) -> Option<&'a Expr>) -> Expr {
-    if let ExprKind::Variable(name) = &expr.kind {
-        return value(name).unwrap_or(expr).clone();
-    }
-    map_immediate_children_expr(expr, |child| replaced(child, value))
 }
 
 /// Whether `expr` is one of `keys`, or made of nothing but those.

@@ -829,10 +829,7 @@ fn format_op(op: &PlanOp) -> String {
                 match by {
                     MergeBy::Pattern => String::from("Merge"),
                     MergeBy::Keys { keys, met } => {
-                        let keys: Vec<_> = keys
-                            .iter()
-                            .map(|key| format!("({})", key.join(", ")))
-                            .collect();
+                        let keys: Vec<_> = keys.iter().map(format_row_key).collect();
                         format!("Insert on conflict of {} {met:?}", keys.join(", "))
                     }
                 },
@@ -1248,6 +1245,18 @@ fn format_set_op(op: &leaph_gql::ast::SetOp) -> &str {
         SetOp::IntersectAll => "INTERSECT ALL",
         SetOp::IntersectDistinct => "INTERSECT DISTINCT",
         SetOp::Otherwise => "OTHERWISE",
+    }
+}
+
+fn format_row_key(key: &RowKey) -> String {
+    let parts = key.parts.iter().map(|part| match part {
+        KeyPart::Property(name) => name.to_string(),
+        KeyPart::Computed(value) => format_expr(value),
+    });
+    let parts = parts.collect::<Vec<_>>().join(", ");
+    match &key.among {
+        Some(among) => format!("({parts}) where {}", format_expr(among)),
+        None => format!("({parts})"),
     }
 }
 

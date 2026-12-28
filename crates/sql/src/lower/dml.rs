@@ -56,7 +56,7 @@ fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
     let table = Table::changed(&insert.table, nest.schema)?;
     if table.is_edge() {
         #[cfg(feature = "cypher")]
-        if let Some(conflict) = &insert.conflict {
+        if let Some(conflict) = insert.conflict.as_deref() {
             upsert::never(&table, conflict)?;
         }
         return edge_insert(insert, table, nest, rows);
@@ -83,7 +83,7 @@ fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
     unique(&column_names(&columns))?;
     let (mut parts, given) = given(insert, &columns, nest)?;
     #[cfg(feature = "cypher")]
-    if let Some(conflict) = &insert.conflict {
+    if let Some(conflict) = insert.conflict.as_deref() {
         let conflict = (conflict, insert.overriding);
         parts.extend(upsert::upsert(table, conflict, (&columns, given), nest)?);
         return Ok((parts, returning));

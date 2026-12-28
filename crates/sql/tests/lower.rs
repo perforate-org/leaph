@@ -5,7 +5,10 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
-use leaph_gql::ast::{ExprKind, Keyword, SimpleQueryStatement, Statement, ValueType};
+use leaph_gql::ast::{Expr, ExprKind, Keyword, SimpleQueryStatement, Statement, ValueType};
+use leaph_gql::format::{FormatOptions, format_expr, format_program};
+#[cfg(feature = "cypher")]
+use leaph_gql::type_check::Arbiter;
 use leaph_gql::type_check::{NoSchema, PropertySchema};
 use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema, explain_plan};
 use leaph_sql::{Construct, Effect, Lowered, Parsed, Setting, SqlError};
@@ -2089,6 +2092,11 @@ fn a_row_that_may_be_there_is_gone_by_a_unique_column() {
         "INSERT INTO person (email, name) VALUES ('a@x', 'Ann') ON CONFLICT (email) DO NOTHING",
         "INSERT (person:person {email: 'a@x', name: 'Ann'}) ON CONFLICT (email) DO NOTHING",
     );
+    // All rows are told apart, so those of the condition are.
+    same_plan(
+        "INSERT INTO person (name) VALUES ('Ann') ON CONFLICT (name) WHERE age > 1 DO NOTHING",
+        "INSERT (person:person {name: 'Ann'}) ON CONFLICT (name) DO NOTHING",
+    );
     same_plan(
         "INSERT INTO person (age, city) VALUES (1, 'Oslo') ON CONFLICT (city, age) DO NOTHING",
         "INSERT (person:person {age: 1, city: 'Oslo'}) ON CONFLICT (age, city) DO NOTHING",
@@ -2143,6 +2151,206 @@ fn what_is_asked_of_a_row_that_is_there_is_asked_before_it_is_changed() {
     assert!(matches!(err, SqlError::Unsupported { .. }), "{err}");
 }
 
+/// `member(id, email, gone, low)`, whose `low` is `lower(email)`, with `id` as the key and the
+/// unique indexes `low_key` of `low`, `here` of `lower(email)` among those that are not gone, and
+/// `pair` of `id % 10` and `gone`.
+#[cfg(feature = "cypher")]
+struct Members;
+
+#[cfg(feature = "cypher")]
+impl Members {
+    /// The expressions of `index`, `(key, …) [WHERE condition]`.
+    fn index(name: &str, index: &str) -> Arbiter {
+        use leaph_sql::schema::{IndexKey, SchemaChange};
+        let index = format!("CREATE UNIQUE INDEX {name} ON member {index}");
+        let lowered = leaph_sql::lower(&index, &Typed).unwrap();
+        let Lowered::Schema(SchemaChange::CreateIndex(index)) = lowered else {
+            panic!("an index");
+        };
+        let parts = index.columns().iter().map(|column| match column.key() {
+            IndexKey::Column(name) => Expr::new(ExprKind::Variable(name.clone())),
+            IndexKey::Computed(formula) => formula.value().clone(),
+            other => panic!("{other:?}"),
+        });
+        Arbiter {
+            name: name.to_owned(),
+            parts: parts.collect(),
+            among: index.condition().map(|among| among.value().clone()),
+        }
+    }
+}
+
+/// The types of [`Members`] alone.
+#[cfg(feature = "cypher")]
+struct Typed;
+
+#[cfg(feature = "cypher")]
+impl PropertySchema for Typed {
+    fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        let text = ValueType::String {
+            min_length: None,
+            max_length: None,
+        };
+        let int = ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        };
+        let gone = ValueType::Bool {
+            keyword: Keyword::new("BOOL"),
+        };
+        let columns = [
+            ("id", int),
+            ("email", text.clone()),
+            ("gone", gone),
+            ("low", text),
+        ];
+        let is_member = labels.iter().any(|label| label == "member");
+        let columns = columns.into_iter().filter(|_| is_member);
+        columns
+            .map(|(name, declared)| (name.to_owned(), declared, false))
+            .collect()
+    }
+
+    fn node_labels(&self) -> Vec<String> {
+        vec!["member".to_owned()]
+    }
+
+    fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+}
+
+#[cfg(feature = "cypher")]
+impl PropertySchema for Members {
+    fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        Typed.node_property_types(labels)
+    }
+
+    fn node_labels(&self) -> Vec<String> {
+        Typed.node_labels()
+    }
+
+    fn edge_property_types(&self, label: &str) -> Vec<(String, ValueType, bool)> {
+        Typed.edge_property_types(label)
+    }
+
+    fn node_unique_keys(&self, _label: &str) -> Vec<Vec<String>> {
+        vec![vec!["id".to_owned()], vec!["low".to_owned()]]
+    }
+
+    fn node_arbiters(&self, _label: &str) -> Vec<Arbiter> {
+        vec![
+            Self::index("here", "(lower(email)) WHERE NOT gone"),
+            Self::index("pair", "((id % 10), gone)"),
+        ]
+    }
+
+    fn node_property_formulas(&self, _label: &str) -> Vec<(String, Expr)> {
+        let mut low = Self::index("low", "(lower(email))").parts;
+        vec![("low".to_owned(), low.remove(0))]
+    }
+}
+
+/// The unique keys that the insert `plan` goes by.
+#[cfg(feature = "cypher")]
+fn keys_of(plan: &PhysicalPlan) -> String {
+    use leaph_gql_planner::plan::{KeyPart, MergeBy, PlanOp};
+    let written = |value: &Expr| format_expr(value, &FormatOptions::default()).unwrap();
+    let keys = plan.ops().iter().find_map(|op| {
+        let PlanOp::Merge { by, .. } = op else {
+            return None;
+        };
+        let MergeBy::Keys { keys, .. } = by else {
+            return None;
+        };
+        Some(keys)
+    });
+    let keys = keys.unwrap().iter().map(|key| {
+        let parts = key.parts.iter().map(|part| match part {
+            KeyPart::Property(name) => name.to_string(),
+            KeyPart::Computed(value) => written(value),
+        });
+        let parts = parts.collect::<Vec<_>>().join(", ");
+        let among = key.among.as_ref();
+        let among = among.map_or_else(String::new, |among| format!(" where {}", written(among)));
+        format!("({parts}){among}")
+    });
+    keys.collect::<Vec<_>>().join(", ")
+}
+
+#[cfg(feature = "cypher")]
+#[test]
+fn a_row_may_be_told_from_some_others_by_what_its_columns_come_to() {
+    let insert = "INSERT INTO member (id, email) VALUES (1, 'A')";
+    let lower = "LOWER(CAST('A' AS STRING))";
+    let here = format!("({lower}) where NOT CAST(NULL AS BOOL)");
+    let pair = "(MOD(CAST(1 AS INT64), 10), CAST(NULL AS BOOL))";
+    for (rest, keys) in [
+        (
+            "(lower(email)) WHERE NOT gone DO UPDATE SET id = excluded.id",
+            here.clone(),
+        ),
+        (
+            "ON CONSTRAINT HERE DO UPDATE SET id = excluded.id",
+            here.clone(),
+        ),
+        // Whichever way round.
+        (
+            "(gone, (id % 10)) DO UPDATE SET email = excluded.low",
+            pair.to_owned(),
+        ),
+        ("(low) DO NOTHING", format!("({lower})")),
+        // Any of them.
+        ("DO NOTHING", format!("(id), ({lower}), {here}, {pair}")),
+    ] {
+        let sql = format!("{insert} ON CONFLICT {rest}");
+        let plan = leaph_sql::plan(&sql, &Members, None).unwrap();
+        assert_eq!(keys_of(&plan), keys, "{rest}");
+    }
+
+    // What is asked of the row that is there finds it by the same.
+    let asked = leaph_sql::to_gql(
+        &format!(
+            "{insert} ON CONFLICT (lower(email)) WHERE NOT gone \
+             DO UPDATE SET id = (SELECT max(m.id) FROM member m WHERE m.email = member.email)"
+        ),
+        &Members,
+    );
+    let mut program = leaph_gql::parser::parse("RETURN 1").unwrap();
+    if let Some(body) = &mut program.transaction_activity.as_mut().unwrap().body {
+        body.first = asked.unwrap();
+    }
+    let asked = format_program(&program, &FormatOptions::default()).unwrap();
+    let asked = asked.split_whitespace().collect::<Vec<_>>().join(" ");
+    let there = "LOWER(__there.email) = LOWER(CAST('A' AS STRING)) AND NOT __there.gone \
+                 AND NOT CAST(NULL AS BOOL)";
+    assert!(asked.contains(there), "{asked}");
+
+    for (rest, why) in [
+        (
+            "(lower(email)) DO NOTHING",
+            "no unique constraint on (lower(email)) of member",
+        ),
+        (
+            "(lower(email)) WHERE gone DO NOTHING",
+            "no unique constraint on (lower(email))",
+        ),
+        (
+            "(upper(email)) DO NOTHING",
+            "no unique constraint on (upper(email))",
+        ),
+        (
+            "((id % 10)) DO NOTHING",
+            "no unique constraint on ((id % 10))",
+        ),
+        ("ON CONSTRAINT gone DO NOTHING", "constraint \"gone\""),
+        ("(lower($1)) DO NOTHING", "support"),
+    ] {
+        let refused = leaph_sql::plan(&format!("{insert} ON CONFLICT {rest}"), &Members, None);
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains(why), "{rest}: {refused}");
+    }
+}
+
 #[cfg(feature = "cypher")]
 #[test]
 fn a_new_edge_never_conflicts() {
@@ -2152,7 +2360,7 @@ fn a_new_edge_never_conflicts() {
     };
     let told = |rest| explain_plan(&plan(rest).unwrap());
     assert_eq!(told("ON CONFLICT DO NOTHING"), told(""));
-    for key in ["src, dst", "since"] {
+    for key in ["src, dst", "since", "lower(since)"] {
         for action in ["NOTHING", "UPDATE SET since = 1"] {
             let err = plan(&format!("ON CONFLICT ({key}) DO {action}")).unwrap_err();
             let why = format!("no unique constraint on ({key}) of lives_in");
@@ -2173,11 +2381,7 @@ fn a_new_edge_never_conflicts() {
 fn conflicts_that_no_column_tells_of_are_refused() {
     let refused = |sql: &str| leaph_sql::plan(sql, &People, None).unwrap_err();
     let insert = "INSERT INTO person (name, age) VALUES ('Ann', 1) ON CONFLICT";
-    for rest in [
-        "(name) WHERE age > 1 DO NOTHING",
-        "DO UPDATE SET age = 2",
-        "(name) DO UPDATE SET (age) = (2)",
-    ] {
+    for rest in ["DO UPDATE SET age = 2", "(name) DO UPDATE SET (age) = (2)"] {
         let err = refused(&format!("{insert} {rest}"));
         let is_clause = matches!(&err, SqlError::Unsupported { construct, .. }
             if *construct == Construct::Clause);

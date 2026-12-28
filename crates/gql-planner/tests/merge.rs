@@ -8,10 +8,10 @@
 )]
 
 use leaph_gql::Value;
-use leaph_gql::ast::{Expr, ExprKind, StatementBlock, ValueType};
+use leaph_gql::ast::{BinaryOp, Expr, ExprKind, StatementBlock, ValueType};
 use leaph_gql::parser::{parse, parse_cypher};
-use leaph_gql::type_check::PropertySchema;
-use leaph_gql_planner::plan::PhysicalPlan;
+use leaph_gql::type_check::{Arbiter, PropertySchema};
+use leaph_gql_planner::plan::{KeyPart, MergeBy, PhysicalPlan, PlanOp, RowKey};
 use leaph_gql_planner::stats::TableStats;
 use leaph_gql_planner::wire::{physical_plan_from_wire, physical_plan_to_wire};
 use leaph_gql_planner::{build_block_plan, build_block_plan_with_schema, explain_plan};
@@ -216,4 +216,119 @@ fn a_key_of_several_properties_is_met_by_all_of_them() {
     // One that is not given is a null, which is like no other.
     let half = steps("INSERT (p:P {first: 'Ann'}) ON CONFLICT (first, last) DO NOTHING RETURN p.x");
     assert_eq!(half, steps("INSERT (p:P {first: 'Ann'}) RETURN p.x"));
+}
+
+/// As [`People`], but no two that are `here` have the same `x + 1`, and `id` is worked out of `x`.
+struct Told;
+
+impl PropertySchema for Told {
+    fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        People.node_property_types(labels)
+    }
+
+    fn node_unique_keys(&self, label: &str) -> Vec<Vec<String>> {
+        People.node_unique_keys(label)
+    }
+
+    fn node_arbiters(&self, _label: &str) -> Vec<Arbiter> {
+        vec![Arbiter {
+            name: "next".to_owned(),
+            parts: vec![after("x")],
+            among: Some(Expr::new(ExprKind::Variable("here".to_owned()))),
+        }]
+    }
+
+    fn node_constraint(&self, _label: &str, name: &str) -> Option<Vec<String>> {
+        (name == "email_key").then(|| vec!["email".to_owned()])
+    }
+
+    fn node_property_formulas(&self, _label: &str) -> Vec<(String, Expr)> {
+        vec![("id".to_owned(), after("x"))]
+    }
+
+    fn edge_property_types(&self, label: &str) -> Vec<(String, ValueType, bool)> {
+        People.edge_property_types(label)
+    }
+}
+
+/// One more than `property`.
+fn after(property: &str) -> Expr {
+    Expr::new(ExprKind::BinaryOp {
+        left: Box::new(Expr::new(ExprKind::Variable(property.to_owned()))),
+        op: BinaryOp::Add,
+        right: Box::new(Expr::int(1)),
+    })
+}
+
+/// The keys of `Insert on conflict` that `query` goes by, and the variables that they bind.
+fn keys(query: &str) -> Result<(Vec<RowKey>, String), String> {
+    let block = block(parse(query).unwrap());
+    let plan = build_block_plan_with_schema(&block, None, &Told);
+    let plan = plan.map_err(|error| error.to_string())?;
+    let back = physical_plan_from_wire(&physical_plan_to_wire(&plan).unwrap()).unwrap();
+    let keys = back.ops().iter().find_map(|op| {
+        let PlanOp::Merge { by, .. } = op else {
+            return None;
+        };
+        let MergeBy::Keys { keys, .. } = by else {
+            return None;
+        };
+        Some(keys.clone())
+    });
+    Ok((keys.unwrap(), explain_plan(&back)))
+}
+
+#[test]
+fn an_insert_on_conflict_goes_by_what_tells_some_apart() {
+    let given = |property: &str, value: i64| {
+        let ExprKind::BinaryOp { op, right, .. } = after(property).kind else {
+            unreachable!("a sum");
+        };
+        Expr::new(ExprKind::BinaryOp {
+            left: Box::new(Expr::int(value)),
+            op,
+            right,
+        })
+    };
+    let next = RowKey {
+        parts: vec![KeyPart::Computed(given("x", 4))],
+        among: Some(Expr::new(ExprKind::Literal(Value::Bool(true)))),
+    };
+    let id = RowKey {
+        parts: vec![KeyPart::Computed(given("x", 4))],
+        among: None,
+    };
+    let email = RowKey {
+        parts: vec![KeyPart::Property("email".into())],
+        among: None,
+    };
+    let insert = "{x: 4, here: TRUE, email: 'a'}) ON CONFLICT";
+    let (named, plan) = keys(&format!(
+        "INSERT (p:P {insert} ON CONSTRAINT next DO NOTHING"
+    ))
+    .unwrap();
+    assert_eq!(named, std::slice::from_ref(&next));
+    assert!(plan.contains("[NodeScan(p, label=P)"), "{plan}");
+    // A node without a name is looked for by one.
+    let (named, plan) = keys(&format!(
+        "INSERT (:P {insert} ON CONSTRAINT next DO NOTHING"
+    ))
+    .unwrap();
+    assert_eq!(named, std::slice::from_ref(&next));
+    assert!(plan.contains("[NodeScan(__conflict0_0, label=P)"), "{plan}");
+    let (named, _) = keys(&format!(
+        "INSERT (p:P {insert} ON CONSTRAINT email_key DO NOTHING"
+    ))
+    .unwrap();
+    assert_eq!(named, std::slice::from_ref(&email));
+    let (any, plan) = keys(&format!("INSERT (p:P {insert} DO NOTHING")).unwrap();
+    assert_eq!(any, [id, email, next]);
+    for variable in ["(p, ", "(__conflict0_1, ", "(__conflict0_2, "] {
+        assert!(plan.contains(variable), "{plan}");
+    }
+    let none = keys(&format!(
+        "INSERT (p:P {insert} ON CONSTRAINT last DO NOTHING"
+    ))
+    .unwrap_err();
+    assert!(none.contains("`last` is none"), "{none}");
 }

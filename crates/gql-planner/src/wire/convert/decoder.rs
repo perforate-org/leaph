@@ -2,8 +2,9 @@ use leaph_gql::ast::{Expr, OrderByClause};
 use leaph_gql::types::LabelExpr;
 
 use crate::plan::{
-    AggregateSpec, Delivery, EdgeLabelRef, FirstRows, GroupingSet, InlineProcedureScope,
-    NodeLabelRef, PlanOp, ProjectColumn, PropertyAssignment, SemiHop, SetPlanItem, Str, WcojEdge,
+    AggregateSpec, Delivery, EdgeLabelRef, FirstRows, GroupingSet, InlineProcedureScope, KeyPart,
+    MergeBy, NodeLabelRef, OnConflict, PlanOp, ProjectColumn, PropertyAssignment, RowKey, SemiHop,
+    SetPlanItem, Str, WcojEdge,
 };
 use leaph_gql::ast::LetBinding;
 use leaph_gql::token::Span;
@@ -43,6 +44,30 @@ impl<'a> Decoder<'a> {
 
     fn opt_expr(&self, id: Option<u32>) -> Result<Option<Expr>, String> {
         id.map(|i| self.expr(i)).transpose()
+    }
+
+    fn decode_merge_by(&self, by: &MergeByWire) -> Result<MergeBy, String> {
+        let (keys, met) = match by {
+            MergeByWire::Pattern => return Ok(MergeBy::Pattern),
+            MergeByWire::Skip(keys) => (keys, OnConflict::Skip),
+            MergeByWire::Update(keys) => (keys, OnConflict::Update),
+        };
+        let part = |part: &KeyPartWire| {
+            Ok(match part {
+                KeyPartWire::Property(name) => KeyPart::Property(rc_str(name)),
+                KeyPartWire::Computed(value) => KeyPart::Computed(self.expr(*value)?),
+            })
+        };
+        let keys = keys.iter().map(|key| {
+            Ok(RowKey {
+                parts: key.parts.iter().map(part).collect::<Result<_, String>>()?,
+                among: self.opt_expr(key.among)?,
+            })
+        });
+        Ok(MergeBy::Keys {
+            keys: keys.collect::<Result<_, String>>()?,
+            met,
+        })
     }
 
     fn label_expr(&self, id: u32) -> Result<LabelExpr, String> {
@@ -541,7 +566,7 @@ impl<'a> Decoder<'a> {
                 on_match,
                 on_create,
             } => PlanOp::Merge {
-                by: by.into(),
+                by: self.decode_merge_by(by)?,
                 matcher: self.decode_ops(matcher)?,
                 on_match: self.decode_ops(on_match)?,
                 on_create: self.decode_ops(on_create)?,

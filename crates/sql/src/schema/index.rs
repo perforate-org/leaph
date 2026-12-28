@@ -2,9 +2,10 @@
 
 use leaph_gql::ast::NullOrder;
 
-use super::{OnExisting, Uniqueness};
+use super::{Formula, OnExisting, Uniqueness};
 
-/// `CREATE [UNIQUE] INDEX [name] ON table [USING method] (column, …) [INCLUDE (column, …)]`.
+/// `CREATE [UNIQUE] INDEX [name] ON table [USING method] ({column | (expr)}, …)
+/// [INCLUDE (column, …)] [WHERE condition]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CreateIndex {
     pub(crate) name: Option<String>,
@@ -12,6 +13,7 @@ pub struct CreateIndex {
     pub(crate) method: Method,
     pub(crate) columns: Vec<IndexColumn>,
     pub(crate) included: Vec<String>,
+    pub(crate) condition: Option<Formula>,
     pub(crate) uniqueness: Uniqueness,
     pub(crate) existing: OnExisting,
 }
@@ -48,6 +50,13 @@ impl CreateIndex {
         &self.included
     }
 
+    /// The condition on the rows in the index, if it has not all of the table's: one for which it is
+    /// not true is not there, and may have what another has.
+    #[must_use]
+    pub const fn condition(&self) -> Option<&Formula> {
+        self.condition.as_ref()
+    }
+
     /// Whether two rows may have the same in all of the columns.
     #[must_use]
     pub const fn uniqueness(&self) -> Uniqueness {
@@ -72,19 +81,29 @@ pub enum Method {
     Words,
 }
 
-/// A column that an index is in the order of.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What an index is in the order of.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum IndexKey {
+    /// A column.
+    Column(String),
+    /// What the columns of a row come to.
+    Computed(Formula),
+}
+
+/// A column of an index, and how its values go.
+#[derive(Clone, Debug, PartialEq)]
 pub struct IndexColumn {
-    pub(crate) name: String,
+    pub(crate) key: IndexKey,
     pub(crate) direction: Direction,
     pub(crate) nulls: Option<NullOrder>,
 }
 
 impl IndexColumn {
-    /// The column.
+    /// What it has of each row.
     #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
+    pub const fn key(&self) -> &IndexKey {
+        &self.key
     }
 
     /// Which way its values go.

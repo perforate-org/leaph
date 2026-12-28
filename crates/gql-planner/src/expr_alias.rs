@@ -469,6 +469,15 @@ pub fn map_immediate_children_expr(expr: &Expr, mut map_child: impl FnMut(&Expr)
     Expr { span, kind }
 }
 
+/// `expr`, which binds no variable of its own, with what `value` has for a variable in its place.
+#[must_use]
+pub fn with_variables(expr: &Expr, value: &impl Fn(&str) -> Option<Expr>) -> Expr {
+    if let ExprKind::Variable(name) = &expr.kind {
+        return value(name).unwrap_or_else(|| expr.clone());
+    }
+    map_immediate_children_expr(expr, |child| with_variables(child, value))
+}
+
 /// Replace [`ExprKind::Variable`] references that name a `RETURN` / `SELECT` column alias with
 /// that column's expression (after recursively rewriting children).
 ///

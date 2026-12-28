@@ -104,10 +104,39 @@ pub enum Session {
         /// What to tell them: an empty text where nothing is said.
         payload: String,
     },
+    /// `EXPLAIN [(option, …)] statement`: how the statement is answered.
+    Explain {
+        /// Whether it is answered, to tell of that.
+        outcome: Outcome,
+        /// How the plan is written.
+        format: PlanFormat,
+        /// The statement.
+        statement: String,
+    },
     /// `LISTEN channel`
     Listen(String),
     /// `UNLISTEN name`, or all of them without one.
     Unlisten(Option<String>),
+}
+
+/// What `EXPLAIN` tells of a statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no other")]
+pub enum Outcome {
+    /// What is expected of it, without doing it.
+    Expected,
+    /// What came of it as well, once it is done: `ANALYZE`.
+    Actual,
+}
+
+/// How `EXPLAIN` writes a plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PlanFormat {
+    /// A row of text for each line.
+    Text,
+    /// One JSON document.
+    Json,
 }
 
 /// Until when a cursor is kept.

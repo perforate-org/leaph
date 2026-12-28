@@ -75,7 +75,7 @@ pub enum Part {
     Constraint(String),
 }
 
-/// The text `condition` of a [`Check`](super::Check), where the column that the first of `names`
+/// The text `condition` of a [`Check`](super::Rule::Check), where the column that the first of `names`
 /// calls is called the second. What else has that name in it, such as a type or a function, keeps
 /// it.
 ///

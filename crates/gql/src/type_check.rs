@@ -42,7 +42,7 @@ pub use phase_b::{
     infer_parameter_types_with_schema, infer_statement_block_binding_kinds,
     infer_statement_block_binding_kinds_with_schema, type_check_phase_b,
 };
-pub use schema::{NoSchema, ProcedureSignature, PropertySchema};
+pub use schema::{Arbiter, NoSchema, ProcedureSignature, PropertySchema};
 pub use types::{EdgeTypeInfo, NodeTypeInfo, PathTypeInfo, Type};
 
 use env::TypeEnv;

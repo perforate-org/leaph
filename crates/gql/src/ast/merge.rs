@@ -49,7 +49,7 @@ pub enum MergeBy {
     Conflict(InsertConflict),
 }
 
-/// `ON CONFLICT [(<property name>, …)] DO {NOTHING | UPDATE SET … [WHERE …]}`, after an `INSERT` of
+/// `ON CONFLICT [(<property name>, …) | ON CONSTRAINT <name>] DO {NOTHING | UPDATE SET … [WHERE …]}`, after an `INSERT` of
 /// one node, as PostgreSQL has it.
 ///
 /// A row conflicts whose node would share the values of a unique key with one that is there, or
@@ -61,13 +61,25 @@ pub enum MergeBy {
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
 )]
 pub struct InsertConflict {
-    /// The properties of the unique key to go by, in any order; each key that the labels have
-    /// without one.
-    pub key: Option<Vec<String>>,
+    /// The unique key to go by; each that the labels have without one.
+    pub key: Option<ConflictKey>,
     /// What becomes of a row that conflicts.
     pub action: ConflictAction,
     /// What becomes of a value given to a property that the host numbers itself.
     pub overriding: Overriding,
+}
+
+/// Which unique key an `ON CONFLICT` goes by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum ConflictKey {
+    /// `(<property name>, …)`: that of these properties, in any order.
+    Properties(Vec<String>),
+    /// `ON CONSTRAINT <name>`: the [arbiter](crate::type_check::Arbiter) that the host calls so.
+    Constraint(String),
 }
 
 /// What becomes of a row that conflicts.

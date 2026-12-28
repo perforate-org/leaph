@@ -16,6 +16,7 @@ mod comment;
 mod constraint;
 mod dropped;
 mod enumeration;
+mod formula;
 mod index;
 mod rename;
 mod sequence;
@@ -35,10 +36,11 @@ pub use self::alter::{
     TableChange,
 };
 pub use self::comment::{Comment, Commented};
-pub use self::constraint::{Action, Check, Checked, Constraint, Reference, Rule};
+pub use self::constraint::{Action, Checked, Constraint, Reference, Rule};
 pub use self::dropped::{Dependents, Dropped, OnMissing};
 pub use self::enumeration::{AlterType, CreateType, LabelPlace, TypeChange};
-pub use self::index::{CreateIndex, Direction, IndexColumn, Method};
+pub use self::formula::Formula;
+pub use self::index::{CreateIndex, Direction, IndexColumn, IndexKey, Method};
 pub use self::rename::{Part, Relation, Rename, recalled};
 pub(crate) use self::sequence::Options;
 pub use self::sequence::{AlterSequence, CreateSequence, Owner, SequenceChange, Steps};
@@ -568,11 +570,11 @@ impl Column {
     }
 }
 
-/// What a graph type says of `default`: nothing of a value that the host generates.
+/// What a graph type says of `default`: nothing of a value that the host generates or works out.
 fn stated(default: Option<&ColumnDefault>) -> Option<Expr> {
     match default? {
         ColumnDefault::Value(preset) => Some(preset.value().clone()),
-        ColumnDefault::Generated(_) | ColumnDefault::Next(_) => None,
+        ColumnDefault::Generated(_) | ColumnDefault::Next(_) | ColumnDefault::Computed(_) => None,
     }
 }
 
@@ -608,6 +610,9 @@ pub enum ColumnDefault {
     Generated(Generated),
     /// The next number of the sequence of this name: `DEFAULT nextval('name')`.
     Next(String),
+    /// What the row's other columns come to whenever it is written, and no row may give another:
+    /// `GENERATED ALWAYS AS (expr) STORED`.
+    Computed(Formula),
 }
 
 /// An expression that is the default of a column.

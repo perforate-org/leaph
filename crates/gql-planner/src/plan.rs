@@ -537,7 +537,7 @@ fn ops_contain_search(ops: &[PlanOp]) -> bool {
 // ════════════════════════════════════════════════════════════════════════════════
 
 /// What a [`PlanOp::Merge`] goes by.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MergeBy {
     /// The whole pattern, as `MERGE` does.
     Pattern,
@@ -546,11 +546,30 @@ pub enum MergeBy {
     /// whose vertex would share all values of one with that of a row before it conflicts too; a
     /// null is shared with none.
     Keys {
-        /// The names of the properties of each, at least one of one.
-        keys: Vec<Vec<Str>>,
+        /// Each, at least one of one part.
+        keys: Vec<RowKey>,
         /// What becomes of a row that conflicts.
         met: OnConflict,
     },
+}
+
+/// What tells the vertex that a row inserts from others.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowKey {
+    /// What no two vertices have all alike.
+    pub parts: Vec<KeyPart>,
+    /// What is true of the row if its vertex is one of those that are told apart, unless they all
+    /// are.
+    pub among: Option<Expr>,
+}
+
+/// One of the values that tell the vertex of a row from others.
+#[derive(Clone, Debug, PartialEq)]
+pub enum KeyPart {
+    /// What the vertex is inserted with under this property.
+    Property(Str),
+    /// What this comes to for the row.
+    Computed(Expr),
 }
 
 /// What becomes of a row that conflicts.

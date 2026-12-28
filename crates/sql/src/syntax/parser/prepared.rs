@@ -159,7 +159,7 @@ impl Parser<'_> {
     }
 
     /// All that is left of the statement, which has to be something: `what`.
-    fn rest(&mut self, what: &'static str) -> Result<String, SqlError> {
+    pub(super) fn rest(&mut self, what: &'static str) -> Result<String, SqlError> {
         let first = self.next;
         if matches!(self.kind(0), Kind::End) {
             return Err(self.error(what));

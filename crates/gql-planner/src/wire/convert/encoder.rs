@@ -2,8 +2,8 @@ use leaph_gql::ast::{Expr, OrderByClause};
 use leaph_gql::types::LabelExpr;
 
 use crate::plan::{
-    AggregateSpec, InlineProcedureScope, PlanOp, ProjectColumn, PropertyAssignment, SetPlanItem,
-    ShortestPathCost, WcojEdge,
+    AggregateSpec, InlineProcedureScope, KeyPart, MergeBy, OnConflict, PlanOp, ProjectColumn,
+    PropertyAssignment, SetPlanItem, ShortestPathCost, WcojEdge,
 };
 
 use super::helpers::{
@@ -35,6 +35,29 @@ impl Encoder {
 
     fn intern_exprs(&mut self, exprs: &[Expr]) -> Result<Vec<u32>, String> {
         exprs.iter().map(|e| self.intern_expr(e)).collect()
+    }
+
+    fn encode_merge_by(&mut self, by: &MergeBy) -> Result<MergeByWire, String> {
+        let MergeBy::Keys { keys, met } = by else {
+            return Ok(MergeByWire::Pattern);
+        };
+        let mut wire = Vec::with_capacity(keys.len());
+        for key in keys {
+            let parts = key.parts.iter().map(|part| {
+                Ok(match part {
+                    KeyPart::Property(name) => KeyPartWire::Property(name.to_string()),
+                    KeyPart::Computed(value) => KeyPartWire::Computed(self.intern_expr(value)?),
+                })
+            });
+            let parts = parts.collect::<Result<_, String>>()?;
+            let among = key.among.as_ref();
+            let among = among.map(|among| self.intern_expr(among)).transpose()?;
+            wire.push(RowKeyWire { parts, among });
+        }
+        Ok(match met {
+            OnConflict::Skip => MergeByWire::Skip(wire),
+            OnConflict::Update => MergeByWire::Update(wire),
+        })
     }
 
     fn intern_label_expr(&mut self, expr: &LabelExpr) -> Result<u32, String> {
@@ -512,7 +535,7 @@ impl Encoder {
                 on_match,
                 on_create,
             } => PlanOpWire::Merge {
-                by: by.into(),
+                by: self.encode_merge_by(by)?,
                 matcher: self.encode_ops(matcher)?,
                 on_match: self.encode_ops(on_match)?,
                 on_create: self.encode_ops(on_create)?,

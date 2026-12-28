@@ -2445,9 +2445,19 @@ impl Formatter<'_> {
         items: &[SetItem],
     ) -> Result<String, FormatError> {
         let mut text = format!("{} {}", self.kw("ON"), self.kw("CONFLICT"));
-        if let Some(key) = &conflict.key {
-            let key: Vec<_> = key.iter().map(|property| self.ident(property)).collect();
-            push_fmt(&mut text, format_args!(" ({})", key.join(", ")));
+        match &conflict.key {
+            Some(ConflictKey::Properties(key)) => {
+                let key: Vec<_> = key.iter().map(|property| self.ident(property)).collect();
+                push_fmt(&mut text, format_args!(" ({})", key.join(", ")));
+            }
+            Some(ConflictKey::Constraint(name)) => {
+                let (on, name) = (self.kw("ON"), self.ident(name));
+                push_fmt(
+                    &mut text,
+                    format_args!(" {on} {} {name}", self.kw("CONSTRAINT")),
+                );
+            }
+            None => {}
         }
         push_fmt(&mut text, format_args!(" {} ", self.kw("DO")));
         match &conflict.action {
