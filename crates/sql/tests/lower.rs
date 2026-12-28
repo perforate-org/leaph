@@ -5,7 +5,10 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
-use leaph_gql::ast::{Expr, ExprKind, Keyword, SimpleQueryStatement, Statement, ValueType};
+#[cfg(feature = "cypher")]
+use leaph_gql::ast::Expr;
+use leaph_gql::ast::{ExprKind, Keyword, SimpleQueryStatement, Statement, ValueType};
+#[cfg(feature = "cypher")]
 use leaph_gql::format::{FormatOptions, format_expr, format_program};
 #[cfg(feature = "cypher")]
 use leaph_gql::type_check::Arbiter;
@@ -47,6 +50,10 @@ impl PropertySchema for People {
     fn node_constraint(&self, label: &str, name: &str) -> Option<Vec<String>> {
         let owned = |key: [&str; 2]| key.map(str::to_owned).to_vec();
         (label == "person" && name == "person_age_city_key").then(|| owned(["age", "city"]))
+    }
+
+    fn node_unfilled_properties(&self, _label: &str) -> Vec<String> {
+        vec!["city".to_owned()]
     }
 
     fn node_labels(&self) -> Vec<String> {
@@ -1407,8 +1414,8 @@ fn the_operators_of_documents_are_their_functions() {
         ("doc -> 0", "json_array_element(doc, 0)"),
         ("doc ->> 'a'", "jsonb_object_field_text(doc, 'a')"),
         ("doc ?| '{a,b}'", "jsonb_exists_any(doc, '{a,b}')"),
-        ("doc #> $1", "jsonb_extract_path(doc, $1)"),
-        ("doc #>> $1", "jsonb_extract_path_text(doc, $1)"),
+        ("doc #> $1", "jsonb_extract_path(doc, $1::text[])"),
+        ("doc #>> $1", "jsonb_extract_path_text(doc, $1::text[])"),
         ("doc @> $1", "jsonb_contains(doc, $1)"),
         ("$1 <@ doc", "jsonb_contained($1, doc)"),
         ("doc @? '$.a'", "jsonb_path_exists_opr(doc, '$.a')"),
@@ -1460,6 +1467,30 @@ fn the_operators_of_documents_are_their_functions() {
         let sql = format!("SELECT {path} AS value FROM event");
         let gql = leaph_sql::to_gql(&sql, &Events).unwrap();
         assert!(format!("{gql:?}").contains("List(len=2)"), "{path}");
+    }
+}
+
+#[test]
+fn a_parameter_that_is_only_good_as_an_array_is_one() {
+    for (left, op) in [
+        ("doc #> ", ""),
+        ("doc #>> ", ""),
+        ("doc #- ", ""),
+        ("doc ?| ", ""),
+        ("doc ?& ", ""),
+        ("jsonb_set(doc, ", ", '1')"),
+        ("jsonb_insert(doc, ", ", '1')"),
+        ("jsonb_object(", ")"),
+        ("ARRAY[name] || ", ""),
+        ("ARRAY[name] @> ", ""),
+        ("ARRAY[name] = ", ""),
+        ("array_cat(ARRAY[name], ", ")"),
+    ] {
+        let plan = |given: &str| {
+            let sql = format!("SELECT {left}{given}{op} AS value FROM event");
+            format!("{:?}", leaph_sql::to_gql(&sql, &Events).unwrap())
+        };
+        assert_eq!(plan("$1"), plan("$1::text[]"), "{left}$1{op}");
     }
 }
 
@@ -2124,6 +2155,12 @@ fn a_row_that_may_be_there_is_gone_by_a_unique_column() {
         "FOR __row IN [{name: CAST($1 AS STRING), age: 1}, {name: 'Bob', age: CAST($2 AS INT64)}] \
          INSERT (person:person {name: __row.name, age: __row.age}) ON CONFLICT (name) \
          DO UPDATE SET person.age = __row.age",
+    );
+    // What nothing fills would have been NULL.
+    same_plan(
+        "INSERT INTO person AS p (name) VALUES ('Ann') ON CONFLICT (name) \
+         DO UPDATE SET city = excluded.city",
+        "INSERT (p:person {name: 'Ann'}) ON CONFLICT (name) DO UPDATE SET p.city = NULL",
     );
     same_plan(
         "INSERT INTO person (name) SELECT q.city FROM person q ON CONFLICT (name) DO NOTHING",

@@ -3,8 +3,13 @@
 //! They mean nothing to a planner. A host that serves SQL to clients that hold a connection
 //! reads each statement with [`Session::of`] first, and with [`crate::Parsed`] when it is none.
 
+mod block;
+mod conditions;
+
 use std::fmt;
 
+pub(crate) use self::block::Caught;
+pub use self::block::{Block, Handler, Level, Step};
 use crate::SqlError;
 use crate::syntax;
 
@@ -113,6 +118,10 @@ pub enum Session {
         /// The statement.
         statement: String,
     },
+    /// `DO 'BEGIN … END'`
+    Do(Block),
+    /// `CREATE EXTENSION name`: that what PostgreSQL has in one of that name is there.
+    Extend(String),
     /// `LISTEN channel`
     Listen(String),
     /// `UNLISTEN name`, or all of them without one.

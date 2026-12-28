@@ -140,7 +140,8 @@ pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use lower::type_name::type_name;
 pub use numbering::Recall;
 pub use session::{
-    Access, Held, Motion, Outcome, Owned, Passed, PlanFormat, Session, Setting, split,
+    Access, Block, Handler, Held, Level, Motion, Outcome, Owned, Passed, PlanFormat, Session,
+    Setting, Step, split,
 };
 pub use views::{Mentions, View, Views};
 

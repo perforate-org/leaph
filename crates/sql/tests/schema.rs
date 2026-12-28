@@ -12,8 +12,9 @@ use leaph_gql::token::Span;
 use leaph_gql::type_check::{GraphTypePropertySchema, NoSchema, PropertySchema};
 use leaph_sql::schema::{
     AlterTable, Column, ColumnChange, ColumnDefault, Constraint, CreateIndex, Dependents,
-    Direction, Formula, Generated, IndexKey, Method, Mode, Nullability, OnDelete, OnExisting,
-    OnMissing, Rule, SchemaChange, Shape, Steps, Storage, Table, TableChange, Uniqueness,
+    Direction, Formula, Generated, IndexKey, Method, Mode, Nullability, Nulls, OnDelete,
+    OnExisting, OnMissing, Rule, SchemaChange, Shape, Steps, Storage, Table, TableChange,
+    Uniqueness,
 };
 use leaph_sql::{Construct, Lowered, SqlError};
 
@@ -53,7 +54,13 @@ fn indexed(sql: &str, schema: &dyn PropertySchema) -> CreateIndex {
 fn shown(constraint: &Constraint) -> String {
     let rule = match constraint.rule() {
         Rule::Primary(columns) => format!("key {}", columns.join(" ")),
-        Rule::Unique(columns) => format!("unique {}", columns.join(" ")),
+        Rule::Unique(columns, nulls) => {
+            let alike = match nulls {
+                Nulls::Distinct => "",
+                Nulls::Alike => ", null as well,",
+            };
+            format!("unique{alike} {}", columns.join(" "))
+        }
         Rule::References(reference) => format!(
             "{} names {}.{} {:?} {:?}",
             reference.columns().join(" "),
@@ -214,6 +221,18 @@ fn the_type_of_a_column_may_be_called_as_postgresql_keeps_it() {
 }
 
 #[test]
+fn an_array_may_be_written_as_the_standard_writes_it() {
+    let plain = created("CREATE TABLE t (id int PRIMARY KEY, a varchar(3)[], b int[] NOT NULL)");
+    let sql = "CREATE TABLE t (id int PRIMARY KEY, a varchar(3) array, b int ARRAY[4] NOT NULL)";
+    assert_eq!(created(sql), plain);
+    let one = |sql: &str| format!("{:?}", leaph_sql::to_gql(sql, &NoSchema).unwrap());
+    for (standard, own) in [("text ARRAY", "text[]"), ("int array[2]", "int[2]")] {
+        let given = |of: &str| one(&format!("SELECT $1::{of} AS a, CAST('{{}}' AS {of}) AS b"));
+        assert_eq!(given(standard), given(own), "{standard}");
+    }
+}
+
+#[test]
 fn a_table_level_primary_key_names_one_of_the_columns() {
     let table = created(r#"CREATE TABLE IF NOT EXISTS "Tag" (name text, PRIMARY KEY (NAME))"#);
     assert_eq!(table.name(), "Tag", "a quoted name keeps its case");
@@ -231,7 +250,7 @@ fn serial_and_uuid_defaults_are_generated_by_the_host() {
         "CREATE TABLE ticket (
            n bigserial PRIMARY KEY,
            code text DEFAULT gen_random_uuid(),
-           a uuid DEFAULT uuidv4(),
+           a uuid DEFAULT uuid_generate_v4(),
            b UUID NOT NULL DEFAULT uuidv7(),
            c uuid DEFAULT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
          )",
@@ -521,8 +540,6 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         "CREATE TABLE p (a int4, CHECK (a > 0) DEFERRABLE)",
         "CREATE TABLE p (a text COLLATE \"C\")",
         "CREATE TABLE p (LIKE q)",
-        "CREATE TABLE p (a int4 UNIQUE NULLS NOT DISTINCT)",
-        "CREATE TABLE p (a int4, UNIQUE NULLS NOT DISTINCT (a))",
         "CREATE TABLE p (a int4 REFERENCES q (a) MATCH FULL)",
         "CREATE TABLE p (a int4 REFERENCES q (a) ON DELETE SET NULL (a))",
         "ALTER TABLE p ADD COLUMN a int4 PRIMARY KEY",
@@ -1033,7 +1050,7 @@ fn an_index_is_of_columns_in_an_order() {
         &schema,
     );
     assert_eq!((index.name(), index.table()), (Some("I"), "Person"));
-    assert_eq!(index.uniqueness(), Uniqueness::Unique);
+    assert_eq!(index.uniqueness(), Uniqueness::Unique(Nulls::Distinct));
     assert_eq!(index.existing(), OnExisting::Keep);
     let columns = index.columns().iter();
     let columns: Vec<_> = columns
@@ -1209,4 +1226,43 @@ fn a_new_uuid_may_be_made_a_text() {
         assert_eq!(a.default(), Some(&made), "{written}");
         assert_eq!(a.nullability(), Nullability::NotNull, "{written}");
     }
+}
+
+#[test]
+fn nulls_may_be_alike_to_what_is_unique() {
+    let table = created(
+        "CREATE TABLE t (a int UNIQUE NULLS NOT DISTINCT, b int UNIQUE NULLS DISTINCT, c int UNIQUE,
+           UNIQUE NULLS NOT DISTINCT (b, c), UNIQUE NULLS DISTINCT (a, c))",
+    );
+    let kept = kept(&table);
+    let kept: Vec<_> = kept.iter().map(String::as_str).collect();
+    assert_eq!(
+        kept,
+        [
+            "-: unique, null as well, a Each",
+            "-: unique b Each",
+            "-: unique c Each",
+            "-: unique, null as well, b c Each",
+            "-: unique a c Each",
+        ]
+    );
+    let schema = schema_of(&[created("CREATE TABLE t (a int)")]);
+    for (sql, uniqueness) in [
+        (
+            "CREATE UNIQUE INDEX ON t (a) NULLS NOT DISTINCT WHERE a > 1",
+            Uniqueness::Unique(Nulls::Alike),
+        ),
+        (
+            "CREATE UNIQUE INDEX ON t (a) NULLS DISTINCT",
+            Uniqueness::Unique(Nulls::Distinct),
+        ),
+        (
+            "CREATE INDEX ON t (a) NULLS NOT DISTINCT",
+            Uniqueness::Shared,
+        ),
+    ] {
+        assert_eq!(indexed(sql, &schema).uniqueness(), uniqueness, "{sql}");
+    }
+    let wrong = leaph_sql::lower("CREATE TABLE t (a int UNIQUE NULLS NOT)", &NoSchema);
+    assert!(wrong.is_err());
 }

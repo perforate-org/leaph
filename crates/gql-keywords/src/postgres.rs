@@ -1155,7 +1155,7 @@ const IN_SQL: &[(&str, PostgresFunction)] = &[
 /// expression for that. It is a procedure, `CALL random() YIELD value`, which binds one for each row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drawn {
-    /// `gen_random_uuid()`, or `uuidv4()`: a UUID of random bits.
+    /// `gen_random_uuid()`, `uuidv4()` or `uuid_generate_v4()`: a UUID of random bits.
     RandomUuid,
     /// `uuidv7()`: a UUID that sorts by when it was made.
     TimelyUuid,
@@ -1182,7 +1182,7 @@ impl Drawn {
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         match name {
-            "gen_random_uuid" | "uuidv4" => Some(Self::RandomUuid),
+            "gen_random_uuid" | "uuidv4" | "uuid_generate_v4" => Some(Self::RandomUuid),
             "uuidv7" => Some(Self::TimelyUuid),
             "random" => Some(Self::Random),
             "nextval" => Some(Self::Next),

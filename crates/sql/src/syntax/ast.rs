@@ -226,8 +226,8 @@ impl ConstraintDef {
 pub(crate) enum RuleDef {
     /// `PRIMARY KEY (a, …)`
     Primary(Vec<Name>),
-    /// `UNIQUE (a, …)`
-    Unique(Vec<Name>),
+    /// `UNIQUE [NULLS [NOT] DISTINCT] (a, …)`
+    Unique(Vec<Name>, crate::schema::Nulls),
     /// `FOREIGN KEY (a, …) REFERENCES …`
     References(ReferenceDef),
     /// `CHECK (condition)`
