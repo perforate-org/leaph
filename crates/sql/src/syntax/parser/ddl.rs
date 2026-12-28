@@ -9,13 +9,15 @@ use super::super::ast::{
     Numbered, ReferenceDef, RuleDef, Statement, TableShape, Type,
 };
 use super::super::lexer::{Kind, Symbol};
-use super::{Level, Parser};
-use crate::catalog::OWN_SCHEMA;
+use super::{Level, Names, Parser};
+use crate::catalog::{Namespace, OWN_SCHEMA};
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{
-    Action, Checked, Dependents, Direction, DropConstraint, Generated, Giving, Method, Mode,
-    Nullability, Nulls, OnDelete, OnExisting, OnMissing, Options, Relation, Storage, Uniqueness,
+    Action, Checked, CreateSchema, Dependents, Direction, DropConstraint, Generated, Giving,
+    Method, Mode, Nullability, Nulls, OnDelete, OnExisting, OnMissing, Options, Relation, Storage,
+    Uniqueness,
 };
+use crate::views::{Naming, Place, Placed};
 
 /// Words after a column's type that end it: what may be said of the column.
 const TYPE_ENDS: &[&str] = &[
@@ -71,6 +73,10 @@ impl Parser<'_> {
             Ok(Statement::CreateView(self.create_view()?))
         } else if self.eat("type") {
             Ok(Statement::CreateType(self.create_type()?))
+        } else if self.eat("schema") {
+            let existing = self.if_not_exists()?;
+            let name = self.catalog_name()?.folded;
+            Ok(Statement::CreateSchema(CreateSchema { name, existing }))
         } else if self.is_word(0, "policy") {
             Err(self.unsupported(Construct::Policy))
         } else {
@@ -90,6 +96,13 @@ impl Parser<'_> {
             self.dropped().map(Statement::DropView)
         } else if self.eat("type") {
             self.dropped().map(Statement::DropType)
+        } else if self.eat("schema") {
+            let missing = self.if_exists();
+            Ok(Statement::DropSchema(Dropped {
+                missing,
+                names: self.list(Self::catalog_name)?,
+                dependents: self.dependents(),
+            }))
         } else if self.eat("table") {
             self.dropped().map(Statement::DropTable)
         } else {
@@ -118,6 +131,7 @@ impl Parser<'_> {
             ("index", Relation::Index),
             ("sequence", Relation::Sequence),
             ("view", Relation::View),
+            ("schema", Relation::Schema),
         ]
         .into_iter();
         let Some((_, of)) = of.find(|(word, _)| self.eat(word)) else {
@@ -129,24 +143,74 @@ impl Parser<'_> {
         match of {
             Relation::Table => Ok(Statement::AlterTable(self.alter_table()?)),
             Relation::Sequence => Ok(Statement::AlterSequence(self.alter_sequence()?)),
-            Relation::Index | Relation::View => Err(refused),
+            Relation::Index | Relation::View | Relation::Schema => Err(refused),
         }
     }
 
-    /// The name of a table, an index or a sequence: `[public.]name`.
+    /// The name of a table, an index or a sequence that is there: `[schema.]name`.
     pub(super) fn own_name(&mut self) -> Result<Name, SqlError> {
+        self.host_name(Naming::There)
+    }
+
+    /// The same of one that the statement makes.
+    pub(super) fn new_name(&mut self) -> Result<Name, SqlError> {
+        self.host_name(Naming::New)
+    }
+
+    fn host_name(&mut self, naming: Naming) -> Result<Name, SqlError> {
         let refused = self.unsupported(Construct::Clause);
-        let name = self.catalog_name()?;
-        if !self.eat_symbol(Symbol::Dot) {
-            Ok(name)
-        } else if name.folded == OWN_SCHEMA {
-            self.catalog_name()
-        } else {
-            Err(refused)
+        let (schema, name) = self.graph_and_label()?;
+        let made = self.made.as_ref().filter(|(said, _)| *said == name.folded);
+        if let Some((_, made)) = made.filter(|_| schema.is_none()) {
+            return Ok(made.clone());
+        }
+        if let Some((name, _)) = self.placed(schema.as_deref(), &name, naming) {
+            return Ok(name);
+        }
+        match (naming, schema) {
+            (_, Some(schema)) if Namespace::named(&schema).is_some() => Err(refused),
+            (Naming::New, schema) => Err(SqlError::NoSchema(schema)),
+            // Nothing is there, which may be as well.
+            (Naming::There, Some(schema)) => {
+                let (_, label) = Placed::within(&schema, &name.folded).into_parts();
+                Ok(Name::quoted(&label))
+            }
+            (Naming::There, None) => Err(SqlError::UnknownTable(name.folded)),
         }
     }
 
-    /// The name of a column of a table: `[public.]table.column`.
+    /// What the host calls what is called `name`, of the `schema` if that is said, and which
+    /// schema that is; `None` when `schema` is none of the host's own.
+    pub(super) fn placed(
+        &self,
+        schema: Option<&str>,
+        name: &Name,
+        naming: Naming,
+    ) -> Option<(Name, String)> {
+        let Place::Host(placed) = self.place(schema, name, naming) else {
+            return None;
+        };
+        let (schema, label) = placed.into_parts();
+        let name = if label == name.folded {
+            name.clone()
+        } else {
+            Name::quoted(&label)
+        };
+        Some((name, schema))
+    }
+
+    /// Where the host has what is called `name`, of the `schema` if that is said. What is of a
+    /// schema of the system is in none of the host's own.
+    pub(super) fn place(&self, schema: Option<&str>, name: &Name, naming: Naming) -> Place {
+        // A query that was kept says the schema of all that is not in the first.
+        let schema = schema.or((self.names == Names::Kept).then_some(OWN_SCHEMA));
+        if schema.and_then(Namespace::named).is_some() {
+            return Place::Graph;
+        }
+        self.views.placed(schema, &name.folded, naming)
+    }
+
+    /// The name of a column of a table: `[schema.]table.column`.
     pub(super) fn own_column(&mut self) -> Result<(Name, Name), SqlError> {
         // The last is the column, so that a schema is there where there are three.
         let has_schema = matches!(self.kind(3), Kind::Symbol(Symbol::Dot));
@@ -159,7 +223,7 @@ impl Parser<'_> {
         Ok((table, self.catalog_name()?))
     }
 
-    /// `ON {TABLE | INDEX | SEQUENCE | VIEW | TYPE} name IS …`, `ON COLUMN table.column IS …` or `ON CONSTRAINT
+    /// `ON {TABLE | INDEX | SEQUENCE | VIEW | TYPE | SCHEMA} name IS …`, `ON COLUMN table.column IS …` or `ON CONSTRAINT
     /// name ON table IS …`, after `COMMENT`.
     pub(super) fn comment(&mut self) -> Result<Comment, SqlError> {
         self.expect("on")?;
@@ -182,6 +246,8 @@ impl Parser<'_> {
             Commented::View(self.own_name()?)
         } else if self.eat("type") {
             Commented::Type(self.own_name()?)
+        } else if self.eat("schema") {
+            Commented::Schema(self.catalog_name()?.folded)
         } else {
             return Err(refused);
         };
@@ -254,7 +320,13 @@ impl Parser<'_> {
         }
         self.expect("table")?;
         let existing = self.if_not_exists()?;
-        let name = self.own_name()?;
+        let is_bare = !matches!(self.kind(1), Kind::Symbol(Symbol::Dot));
+        let said = self.kind(0).clone();
+        let name = self.new_name()?;
+        if let (true, Kind::Word(said) | Kind::Quoted(said)) = (is_bare, said) {
+            // Its schema is the first that a name is looked for in.
+            self.made = Some((said, name.clone()));
+        }
         self.expect_symbol(Symbol::Open, "(")?;
         let mut connections = Vec::new();
         let mut columns = Vec::new();
@@ -437,7 +509,7 @@ impl Parser<'_> {
     ) -> Result<FormulaDef, SqlError> {
         let first = self.next;
         let value = read(self)?;
-        let written = self.written_since(first).unwrap_or_default().to_owned();
+        let written = self.kept_since(first);
         Ok(FormulaDef { value, written })
     }
 
@@ -573,7 +645,7 @@ impl Parser<'_> {
             while !self.eat_symbol(Symbol::Close) {
                 if self.eat("sequence") {
                     self.expect("name")?;
-                    called = Some(self.own_name()?.folded);
+                    called = Some(self.new_name()?.folded);
                 } else if !self.sequence_option(&mut options)? {
                     return Err(self.error("an option of the sequence"));
                 }

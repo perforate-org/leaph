@@ -71,6 +71,10 @@ pub(crate) enum Statement {
     DropView(Dropped),
     /// `CREATE TYPE …`
     CreateType(crate::schema::CreateType),
+    /// `CREATE SCHEMA`
+    CreateSchema(crate::schema::CreateSchema),
+    /// `DROP SCHEMA`
+    DropSchema(Dropped),
     /// `ALTER TYPE …`
     AlterType(crate::schema::AlterType),
     /// `DROP TYPE …`
@@ -105,6 +109,8 @@ pub(crate) struct Rename {
 pub(crate) enum RenamedPart {
     /// It itself.
     Whole,
+    /// The schema that it is in.
+    Schema,
     /// A column.
     Column(Name),
     /// A constraint.
@@ -153,6 +159,8 @@ pub(crate) enum Commented {
     View(Name),
     /// `TYPE name`
     Type(Name),
+    /// `SCHEMA name`
+    Schema(String),
 }
 
 /// `CREATE [EDGE] TABLE [IF NOT EXISTS] name ( … ) [ON DELETE …] [STRICT]`.

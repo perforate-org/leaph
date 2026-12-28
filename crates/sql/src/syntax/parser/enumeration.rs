@@ -5,14 +5,24 @@ use std::collections::BTreeSet;
 use leaph_gql::ast::{Enumeration, Keyword, ValueType};
 
 use super::{Kind, Parser, Symbol};
-use crate::catalog::OWN_SCHEMA;
+use crate::catalog::Namespace;
 use crate::error::{Construct, SqlError};
 use crate::schema::{AlterType, CreateType, LabelPlace, TypeChange};
+use crate::views::Naming;
+
+/// How a type is to be written for it to be one of the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Spelt {
+    /// With its schema.
+    Whole,
+    /// With or without.
+    Either,
+}
 
 impl Parser<'_> {
     /// `name AS ENUM ( ['label', …] )`, after `CREATE TYPE`.
     pub(super) fn create_type(&mut self) -> Result<CreateType, SqlError> {
-        let name = self.own_name()?.folded;
+        let name = self.new_name()?.folded;
         self.expect("as")?;
         if !self.is_word(0, "enum") {
             return Err(self.unsupported(Construct::Type));
@@ -63,6 +73,9 @@ impl Parser<'_> {
                 self.expect("to")?;
                 TypeChange::Rename(self.catalog_name()?.folded)
             }
+        } else if self.eat("set") {
+            self.expect("schema")?;
+            TypeChange::Move(self.catalog_name()?.folded)
         } else {
             return Err(self.unsupported(Construct::Clause));
         };
@@ -78,28 +91,31 @@ impl Parser<'_> {
         Ok(text)
     }
 
-    /// The same of `text` that says that it is of the schema of the host's own.
-    pub(super) fn type_of_own_schema(&mut self, text: &str) -> Result<Option<ValueType>, SqlError> {
+    /// The type that `text` is the name of, if it is `[schema.]name [[]]…` and no more: one that the
+    /// host declares, or an array of it. `first` is the token that it begins with.
+    pub(super) fn declared_type(
+        &mut self,
+        (text, first): (&str, usize),
+        spelt: Spelt,
+    ) -> Result<Option<ValueType>, SqlError> {
         let mut parser = Parser::new(text, self.views)?;
-        let is_own = parser
-            .catalog_name()
-            .is_ok_and(|name| name.folded == OWN_SCHEMA)
-            && parser.is_symbol(Symbol::Dot);
-        if is_own {
-            self.declared_type(text)
-        } else {
-            Ok(None)
-        }
-    }
-
-    /// The type that `text` is the name of, if it is `[public.]name [[]]…` and no more: one that the
-    /// host declares, or an array of it.
-    pub(super) fn declared_type(&mut self, text: &str) -> Result<Option<ValueType>, SqlError> {
-        let mut parser = Parser::new(text, self.views)?;
-        let Ok(name) = parser.own_name() else {
+        let Ok((schema, name)) = parser.graph_and_label() else {
             return Ok(None);
         };
+        if schema.is_none() && spelt == Spelt::Whole {
+            return Ok(None);
+        }
+        let Some((name, own)) = self.placed(schema.as_deref(), &name, Naming::There) else {
+            // Those of the system are for GQL to read.
+            let elsewhere = schema.filter(|schema| Namespace::named(schema).is_none());
+            return elsewhere.map_or(Ok(None), |schema| {
+                Err(SqlError::NoType(format!("{schema}.{}", name.folded)))
+            });
+        };
         let name = name.folded;
+        if schema.is_none() {
+            self.is_bare(first, own);
+        }
         let mut dimensions = 0_u8;
         while parser.eat_symbol(Symbol::OpenArray) && parser.eat_symbol(Symbol::CloseArray) {
             dimensions = dimensions.saturating_add(1);

@@ -61,7 +61,7 @@ use crate::error::{Construct, Location, Misrecursion, SqlError};
 use crate::label::ranked;
 use crate::schema::SchemaChange;
 use crate::syntax::ast as sql;
-use crate::{Lowered, Source};
+use crate::{Lowered, Placed, Source};
 
 /// What a statement was lowered to.
 pub(crate) struct Stated {
@@ -135,6 +135,8 @@ pub(crate) fn statement(
         | sql::Statement::CreateType(_)
         | sql::Statement::AlterType(_)
         | sql::Statement::DropType(_)
+        | sql::Statement::CreateSchema(_)
+        | sql::Statement::DropSchema(_)
         | sql::Statement::Comment(_)
         | sql::Statement::Rename(_)
         | sql::Statement::Truncate(_) => return Err(SqlError::SchemaStatement),
@@ -182,6 +184,10 @@ fn schema_change(
         sql::Statement::CreateType(create) => Ok(Some(SchemaChange::CreateType(create.clone()))),
         sql::Statement::AlterType(alter) => Ok(Some(SchemaChange::AlterType(alter.clone()))),
         sql::Statement::DropType(drop) => Ok(Some(SchemaChange::DropType(ddl::dropped(drop)))),
+        sql::Statement::CreateSchema(create) => {
+            Ok(Some(SchemaChange::CreateSchema(create.clone())))
+        }
+        sql::Statement::DropSchema(drop) => Ok(Some(SchemaChange::DropSchema(ddl::dropped(drop)))),
         sql::Statement::Comment(comment) => ddl::comment(comment, schema).map(Some),
         sql::Statement::Rename(rename) => ddl::rename(rename, schema).map(Some),
         sql::Statement::Truncate(truncate) => ddl::truncate(truncate, schema).map(Some),
@@ -1164,7 +1170,7 @@ fn column_name(expr: &sql::Expr) -> String {
             );
             Some(column_name(inner))
                 .filter(|name| is_named && name != NAMELESS)
-                .unwrap_or_else(|| type_name(target).to_owned())
+                .unwrap_or_else(|| Placed::name(type_name(target)).to_owned())
         }
         sql::ExprKind::Case { .. } => String::from("case"),
         sql::ExprKind::Array(_) | sql::ExprKind::Rows(_) => String::from("array"),

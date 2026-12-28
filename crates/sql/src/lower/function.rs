@@ -225,7 +225,8 @@ impl Scope<'_> {
         let array = match several {
             Several::Entries => {
                 let [array] = <[Expr; 1]>::try_from(values).map_err(|_| refused())?;
-                let array = literal::listed(array, &texts());
+                // A parameter may be an array of anything.
+                let array = literal::said(array, &texts());
                 let of = function.args.first().and_then(value);
                 let of = of.and_then(|of| self.type_of(of));
                 in_one(array, of.as_ref())

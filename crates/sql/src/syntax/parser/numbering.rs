@@ -3,7 +3,7 @@
 
 use leaph_gql::Value;
 use leaph_gql::ast::{Keyword, ValueType};
-use leaph_gql::postgres::Drawn;
+use leaph_gql::postgres::{Drawn, quoted_name};
 
 use super::super::ast::{
     AlterSequence, CreateSequence, Expr, ExprKind, Function, Name, SequenceAction, Spelling,
@@ -11,10 +11,11 @@ use super::super::ast::{
 use super::super::lexer::{Kind, Symbol};
 use super::Parser;
 use crate::Effect;
-use crate::catalog::own_name;
+use crate::catalog::{OWN_SCHEMA, name_parts};
 use crate::error::{Construct, Location, SqlError};
 use crate::numbering::{Asked, Recall};
 use crate::schema::Options;
+use crate::views::Naming;
 
 /// What may be said of a sequence that this front end does not read.
 const UNREAD: &[&str] = &["cycle", "logged", "owner", "rename", "set"];
@@ -24,7 +25,7 @@ impl Parser<'_> {
     pub(super) fn create_sequence(&mut self) -> Result<CreateSequence, SqlError> {
         let existing = self.if_not_exists()?;
         let mut create = CreateSequence {
-            name: self.own_name()?.folded,
+            name: self.new_name()?.folded,
             existing,
             value_type: ValueType::Int64 {
                 keyword: Keyword::new("INT64"),
@@ -205,6 +206,7 @@ impl Parser<'_> {
             self.bump();
             self.bump();
             let table = self.expr()?;
+            let table = self.with_schema(table);
             self.expect_symbol(Symbol::Comma, ",")?;
             let column = self.expr()?;
             self.expect_symbol(Symbol::Close, ")")?;
@@ -219,9 +221,27 @@ impl Parser<'_> {
             self.type_schema();
             self.expect("regclass")?;
             let kind = ExprKind::Literal(Value::Text(name));
-            return Ok(vec![Expr { kind, at }]);
+            return Ok(vec![self.with_schema(Expr { kind, at })]);
         }
-        Ok(vec![self.expr()?])
+        let name = self.expr()?;
+        Ok(vec![self.with_schema(name)])
+    }
+
+    /// `name`, which says its schema where it is a text that does not and that is not `public`.
+    fn with_schema(&self, name: Expr) -> Expr {
+        let said = text(&name).and_then(|said| name_parts(&said));
+        let own = match said.as_deref() {
+            Some([own]) => Name::quoted(own),
+            _ => return name,
+        };
+        match self.placed(None, &own, Naming::There) {
+            Some((_, schema)) if schema != OWN_SCHEMA => {
+                let whole = [&schema, &own.folded].map(|part| quoted_name(part));
+                let kind = ExprKind::Literal(Value::Text(whole.join(".")));
+                Expr { kind, at: name.at }
+            }
+            _ => name,
+        }
     }
 
     /// The parameter that stands for the last number that the sequence which `names` name gave to
@@ -248,10 +268,20 @@ impl Parser<'_> {
         let names = self.sequence()?;
         self.expect_symbol(Symbol::Close, ")")?;
         let name = match &*names {
-            [name] => text(name).and_then(|name| own_name(&name)),
+            [name] => text(name).and_then(|name| self.named_in(&name)),
             _ => None,
         };
         name.map(Some).ok_or(refused)
+    }
+
+    /// What the host calls what the name `text` is of.
+    fn named_in(&self, text: &str) -> Option<String> {
+        let mut parts = name_parts(text)?;
+        let name = Name::quoted(&parts.pop()?);
+        let schema = parts.pop();
+        let is_name = parts.is_empty();
+        let placed = self.placed(schema.as_deref(), &name, Naming::There)?;
+        is_name.then_some(placed.0.folded)
     }
 }
 

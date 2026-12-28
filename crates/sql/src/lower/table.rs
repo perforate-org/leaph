@@ -784,7 +784,7 @@ impl Table {
         let is_there = qualifier.schema.as_ref().is_none_or(|schema| {
             let own = self
                 .system
-                .map_or(OWN_SCHEMA, |table| table.namespace().name());
+                .map_or_else(|| self.schema(), |table| table.namespace().name());
             schema == own
                 || self
                     .graph()
@@ -1299,6 +1299,18 @@ impl Table {
             }),
             Source::Label { .. } | Source::Graph { .. } | Source::Derived { .. } => false,
         })
+    }
+
+    /// The schema that the host has it in under the name that the statement has for it.
+    fn schema(&self) -> &str {
+        let label = match &self.source {
+            Source::Label { label, .. } | Source::Edge { label, .. } => label,
+            Source::Graph { .. } | Source::Derived { .. } => return OWN_SCHEMA,
+        };
+        let schema = label
+            .strip_suffix(&self.name)
+            .and_then(|schema| schema.strip_suffix('.'));
+        schema.unwrap_or(OWN_SCHEMA)
     }
 
     /// The graph the query names for this table, if any.

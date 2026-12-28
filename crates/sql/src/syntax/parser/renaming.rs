@@ -21,6 +21,7 @@ impl Parser<'_> {
         };
         after += usize::from(is_symbol(after, Symbol::Star));
         self.is_word(after, "rename")
+            || self.is_word(after, "set") && self.is_word(after + 1, "schema")
     }
 
     /// `[IF EXISTS] [ONLY] name [*] RENAME …`, after `ALTER {TABLE | INDEX | SEQUENCE | VIEW}`.
@@ -29,11 +30,25 @@ impl Parser<'_> {
         if of == Relation::Table {
             self.eat("only");
         }
-        let name = self.own_name()?;
+        let name = if of == Relation::Schema {
+            self.catalog_name()?
+        } else {
+            self.own_name()?
+        };
         if of == Relation::Table {
             self.eat_symbol(Symbol::Star);
         }
         let refused = self.unsupported(Construct::Clause);
+        if of != Relation::Schema && self.eat("set") {
+            self.expect("schema")?;
+            return Ok(Rename {
+                of,
+                name,
+                missing,
+                part: RenamedPart::Schema,
+                to: self.catalog_name()?,
+            });
+        }
         self.expect("rename")?;
         let has_columns = matches!(of, Relation::Table | Relation::View);
         let part = if self.is_word(0, "to") {

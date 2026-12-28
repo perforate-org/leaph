@@ -50,4 +50,6 @@ pub enum Commented {
     View(String),
     /// `TYPE name`
     Type(String),
+    /// `SCHEMA name`
+    Schema(String),
 }

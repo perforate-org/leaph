@@ -143,7 +143,7 @@ pub use session::{
     Access, Block, Handler, Held, Level, Motion, Outcome, Owned, Passed, PlanFormat, Session,
     Setting, Step, split,
 };
-pub use views::{Mentions, View, Views};
+pub use views::{Mentions, Naming, Place, Placed, View, Views};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -299,6 +299,12 @@ pub enum Verb {
     AlterType,
     /// `DROP TYPE`
     DropType,
+    /// `CREATE SCHEMA`
+    CreateSchema,
+    /// `ALTER SCHEMA`
+    AlterSchema,
+    /// `DROP SCHEMA`
+    DropSchema,
     /// `COMMENT ON`
     Comment,
     /// `ALTER INDEX`
@@ -333,6 +339,9 @@ impl fmt::Display for Verb {
             Self::CreateType => "CREATE TYPE",
             Self::AlterType => "ALTER TYPE",
             Self::DropType => "DROP TYPE",
+            Self::CreateSchema => "CREATE SCHEMA",
+            Self::AlterSchema => "ALTER SCHEMA",
+            Self::DropSchema => "DROP SCHEMA",
             Self::Comment => "COMMENT",
             Self::AlterIndex => "ALTER INDEX",
             Self::AlterView => "ALTER VIEW",
@@ -424,12 +433,15 @@ impl Parsed {
             syntax::ast::Statement::CreateType(_) => Verb::CreateType,
             syntax::ast::Statement::AlterType(_) => Verb::AlterType,
             syntax::ast::Statement::DropType(_) => Verb::DropType,
+            syntax::ast::Statement::CreateSchema(_) => Verb::CreateSchema,
+            syntax::ast::Statement::DropSchema(_) => Verb::DropSchema,
             syntax::ast::Statement::Comment(_) => Verb::Comment,
             syntax::ast::Statement::Rename(rename) => match rename.of {
                 schema::Relation::Table => Verb::AlterTable,
                 schema::Relation::Index => Verb::AlterIndex,
                 schema::Relation::Sequence => Verb::AlterSequence,
                 schema::Relation::View => Verb::AlterView,
+                schema::Relation::Schema => Verb::AlterSchema,
             },
             syntax::ast::Statement::Truncate(_) => Verb::Truncate,
             syntax::ast::Statement::Grant(grant) => match grant.action {
@@ -487,6 +499,9 @@ impl Parsed {
             | Verb::CreateType
             | Verb::AlterType
             | Verb::DropType
+            | Verb::CreateSchema
+            | Verb::AlterSchema
+            | Verb::DropSchema
             | Verb::Comment
             | Verb::AlterIndex
             | Verb::AlterView
@@ -514,6 +529,8 @@ impl Parsed {
             | syntax::ast::Statement::CreateType(_)
             | syntax::ast::Statement::AlterType(_)
             | syntax::ast::Statement::DropType(_)
+            | syntax::ast::Statement::CreateSchema(_)
+            | syntax::ast::Statement::DropSchema(_)
             | syntax::ast::Statement::Comment(_)
             | syntax::ast::Statement::Rename(_)
             | syntax::ast::Statement::Truncate(_)

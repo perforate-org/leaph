@@ -18,6 +18,7 @@ mod dropped;
 mod enumeration;
 mod formula;
 mod index;
+mod namespace;
 mod rename;
 mod sequence;
 mod truncate;
@@ -41,6 +42,7 @@ pub use self::dropped::{Dependents, Dropped, OnMissing};
 pub use self::enumeration::{AlterType, CreateType, LabelPlace, TypeChange};
 pub use self::formula::Formula;
 pub use self::index::{CreateIndex, Direction, IndexColumn, IndexKey, Method};
+pub use self::namespace::CreateSchema;
 pub use self::rename::{Part, Relation, Rename, recalled};
 pub(crate) use self::sequence::Options;
 pub use self::sequence::{AlterSequence, CreateSequence, Owner, SequenceChange, Steps};
@@ -78,6 +80,10 @@ pub enum SchemaChange {
     AlterType(AlterType),
     /// `DROP TYPE`: stop declaring it.
     DropType(Dropped),
+    /// `CREATE SCHEMA`: give names a place of their own.
+    CreateSchema(CreateSchema),
+    /// `DROP SCHEMA`: take it away.
+    DropSchema(Dropped),
     /// `COMMENT ON`: say something of what is declared.
     Comment(Comment),
     /// `ALTER … RENAME`: call something else what is declared, or a part of it.
@@ -150,6 +156,8 @@ impl SchemaChange {
             | Self::CreateType(_)
             | Self::AlterType(_)
             | Self::DropType(_)
+            | Self::CreateSchema(_)
+            | Self::DropSchema(_)
             | Self::Comment(_)
             | Self::Rename(_)
             | Self::Truncate(_) => Ok(Vec::new()),

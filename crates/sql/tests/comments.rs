@@ -52,6 +52,7 @@ fn a_comment_is_on_what_is_declared_by_the_name_that_it_has() {
         ),
         ("INDEX public.found", Commented::Index("found".to_owned())),
         ("SEQUENCE \"S\"", Commented::Sequence("S".to_owned())),
+        ("SCHEMA \"Shop\"", Commented::Schema("Shop".to_owned())),
     ];
     for (on, wanted) in cases {
         for (said, text) in [

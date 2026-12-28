@@ -57,6 +57,9 @@ pub enum SqlError {
     /// A type that neither SQL nor the host has.
     #[error("type \"{0}\" does not exist")]
     NoType(String),
+    /// A schema that the host has not, or none that what has no schema of its own could go into.
+    #[error("{}", no_schema(.0.as_deref()))]
+    NoSchema(Option<String>),
     /// What a block is to go on from, by a name that nothing fails by.
     #[error("unrecognized exception condition \"{0}\"")]
     NoCondition(String),
@@ -498,4 +501,12 @@ impl fmt::Display for Construct {
             Self::Policy => "a policy, for which there is GRANT … ON table WHERE condition TO …,",
         })
     }
+}
+
+/// What is wrong where there is no schema called `name`, or none at all.
+fn no_schema(name: Option<&str>) -> String {
+    name.map_or_else(
+        || "no schema has been selected to create in".to_owned(),
+        |name| format!("schema \"{name}\" does not exist"),
+    )
 }

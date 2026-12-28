@@ -555,7 +555,7 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         Construct::Constraint
     );
     for sql in [
-        "CREATE TABLE other.p (a int4)",
+        "CREATE TABLE pg_catalog.p (a int4)",
         "ALTER TABLE p ALTER COLUMN a SET STATISTICS 5",
         "ALTER TABLE p ALTER COLUMN a SET START WITH 5",
         "ALTER TABLE p ALTER COLUMN a TYPE serial",

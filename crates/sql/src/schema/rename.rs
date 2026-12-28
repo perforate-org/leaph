@@ -6,7 +6,8 @@ use super::OnMissing;
 use crate::SqlError;
 use crate::syntax;
 
-/// `ALTER {TABLE | INDEX | SEQUENCE | VIEW} [IF EXISTS] name RENAME …`.
+/// `ALTER {TABLE | INDEX | SEQUENCE | VIEW} [IF EXISTS] name {RENAME … | SET SCHEMA …}` or
+/// `ALTER SCHEMA name RENAME …`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rename {
     pub(crate) of: Relation,
@@ -61,6 +62,8 @@ pub enum Relation {
     Sequence,
     /// `VIEW`
     View,
+    /// `SCHEMA`, which is none but is renamed as one.
+    Schema,
 }
 
 /// What a [`Rename`] gives the name to.
@@ -69,6 +72,8 @@ pub enum Relation {
 pub enum Part {
     /// The relation itself: `RENAME TO name`.
     Whole,
+    /// The schema that it is in: `SET SCHEMA name`.
+    Schema,
     /// A column of it: `RENAME [COLUMN] this TO name`.
     Column(String),
     /// A constraint of it: `RENAME CONSTRAINT this TO name`.
