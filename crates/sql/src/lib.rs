@@ -589,14 +589,14 @@ impl Parsed {
 
 /// The type of a column that is `inferred` of the GQL, and that SQL has `said`.
 ///
-/// What SQL says goes where nothing is known otherwise, and for integers: a literal is of 32 bits
-/// in SQL, where that is enough, and of 64 in GQL.
+/// What SQL says goes where nothing is known otherwise or the GQL gives one of several types, and
+/// for integers: a literal is of 32 bits in SQL, where that is enough, and of 64 in GQL.
 fn column_type(inferred: Type, said: Option<ValueType>) -> Type {
     let Some(said) = said else {
         return inferred;
     };
     match inferred {
-        Type::Unknown => Type::from_value_type(&said),
+        Type::Unknown | Type::Union(_) => Type::from_value_type(&said),
         Type::NonNull(inner) => Type::NonNull(Box::new(column_type(*inner, Some(said)))),
         Type::Scalar(ValueType::Int64 { .. }) if is_integer_vt(&said) => {
             Type::from_value_type(&said)
@@ -608,7 +608,6 @@ fn column_type(inferred: Type, said: Option<ValueType>) -> Type {
             Type::TypedList(Box::new(column_type(*entry, Some(*element_type))))
         }
         inferred @ (Type::Scalar(_)
-        | Type::Union(_)
         | Type::Never
         | Type::Node(_)
         | Type::Edge(_)

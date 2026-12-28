@@ -5,11 +5,12 @@ use leaph_gql::ast::{BinaryOp, Expr, ExprKind, ValueType};
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::type_check::types::is_temporal_vt;
 
-use super::expr::{Scope, is_moment, is_quoted};
+use super::expr::{Scope, is_quoted};
 use super::function::{call, float};
 use super::known::{Known, known_reckoned};
 use crate::error::SqlError;
 use crate::literal;
+use crate::literal::is_moment;
 use crate::syntax::ast as sql;
 
 /// What an operator with a date on either side gives.

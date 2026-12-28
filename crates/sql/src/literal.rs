@@ -2,7 +2,7 @@
 
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ExprKind, ValueType};
-use leaph_gql::spelling::read;
+use leaph_gql::spelling::{as_deep, read};
 use leaph_gql::type_check::types::{is_decimal_vt, is_float_vt, is_integer_vt};
 
 use crate::label::{labelled, within};
@@ -32,6 +32,11 @@ pub(crate) fn beside(value: Expr, other: &ValueType) -> Expr {
 
 /// `value` as a `target`. That of an enumerated type is a text that is one of its labels.
 pub(crate) fn cast(value: Expr, target: ValueType) -> Expr {
+    let target = if let ExprKind::Literal(literal) = &value.kind {
+        as_deep(&target, literal)
+    } else {
+        target
+    };
     let Some(of) = within(&target) else {
         return Expr::new(ExprKind::Cast {
             expr: Box::new(value),
@@ -69,7 +74,7 @@ fn spelt(declared: &ValueType) -> ValueType {
 }
 
 /// `value`, which is of the type `own` where it says one, as one of some values that have the type
-/// `common`: a quoted literal is of that, and so is a number that is of another kind.
+/// `common`: a quoted literal is of that, and so is a number that is of another kind, and a date or a time.
 pub(crate) fn alike(value: Expr, own: Option<&ValueType>, common: &ValueType) -> Expr {
     let is_number = |of: &ValueType| is_integer_vt(of) || is_decimal_vt(of) || is_float_vt(of);
     let has_fraction = is_decimal_vt(common) || is_float_vt(common);
@@ -82,7 +87,30 @@ pub(crate) fn alike(value: Expr, own: Option<&ValueType>, common: &ValueType) ->
             target: unbounded(common),
         });
     }
+    if own.is_some_and(|own| is_wider(common, own)) {
+        return cast(value, common.clone());
+    }
     beside(value, common)
+}
+
+/// Whether a value of the type `declared` is a moment, which clocks show by their zones.
+pub(crate) const fn is_moment(declared: &ValueType) -> bool {
+    matches!(
+        declared,
+        ValueType::DateTime | ValueType::ZonedDateTime { .. }
+    )
+}
+
+/// Whether a date or a time of the type `other` is one of the type `declared` beside one of that: a
+/// date is the timestamp of its midnight, and a timestamp the moment when the clocks show it.
+pub(crate) fn is_wider(declared: &ValueType, other: &ValueType) -> bool {
+    let is_local =
+        |of: &ValueType| matches!(of, ValueType::Timestamp | ValueType::LocalDateTime { .. });
+    let is_moment = is_moment(declared);
+    if *other == ValueType::Date {
+        return is_moment || is_local(declared);
+    }
+    is_moment && is_local(other)
 }
 
 /// `declared` without a length or a number of digits, also of what is in an array.

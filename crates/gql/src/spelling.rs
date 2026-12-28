@@ -13,6 +13,7 @@ mod written;
 use crate::Value;
 use crate::ast::ValueType;
 
+pub use array::as_deep;
 pub use clock::says_zone;
 pub use unescaped::unescape;
 pub use written::{write, write_offset, write_on_clock};
@@ -20,8 +21,8 @@ pub use written::{write, write_offset, write_on_clock};
 /// What `spelt` says as a `declared` in words that only PostgreSQL has, if it is in such.
 ///
 /// It is a value for a `CAST` or a store assignment to `declared` to go on with, and not always
-/// one of that type yet: the entries of an array are texts, and a timestamp is a text that GQL
-/// reads.
+/// one of that type yet: the entries of an array are texts, or arrays as [`as_deep`] tells, and a
+/// timestamp is a text that GQL reads.
 #[must_use]
 pub fn read(spelt: &str, declared: &ValueType) -> Option<Value> {
     #[expect(

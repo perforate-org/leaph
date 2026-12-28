@@ -19,13 +19,14 @@ use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_planner::{collect_expr_variables, for_each_immediate_child_expr};
 
 use super::derived::Bound;
-use super::expr::{entry, is_moment, nullable};
+use super::expr::{entry, nullable};
 use super::returning::{self, Added, Rows};
 use super::shown::{Look, Shown, is_of_integers, nearest, object};
 use super::system;
 use crate::catalog::{OWN_SCHEMA, SystemTable};
 use crate::error::{Construct, Location, SqlError};
 use crate::literal;
+use crate::literal::is_moment;
 use crate::syntax::ast as sql;
 
 /// A `FROM` item: a vertex label, an edge label or a graph table, read by one name.

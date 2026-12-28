@@ -8,7 +8,7 @@ use leaph_gql::type_check::types::{
 };
 
 use super::day::{Dated, clocked, dated, lasting, later};
-use super::expr::{Scope, entry, is_moment, is_quoted, is_whole, nullable};
+use super::expr::{Scope, entry, is_quoted, is_whole, nullable};
 use super::function::{
     Bits, GROUPING, array_of, float, gives_array, gives_one, of_bits, result, text, type_given,
     zoned_datetime,
@@ -17,6 +17,7 @@ use super::label::OfType;
 use super::shown::{Look, wider};
 use super::window::Ranked;
 use crate::catalog::ColumnType;
+use crate::literal::{is_moment, is_wider};
 use crate::syntax::ast as sql;
 
 /// What is known of the type of a value.
@@ -119,7 +120,8 @@ impl Known {
 }
 
 /// The type that values of `types` have in common, if each of them says one: of numbers that are not
-/// of one, what an operator makes of them, and of others the first.
+/// of one, what an operator makes of them, of dates and times the one that the others are too,
+/// and of others the first.
 pub(super) fn common_type(types: impl IntoIterator<Item = Option<ValueType>>) -> Option<ValueType> {
     let mut types = types.into_iter();
     let first = types.next()??;
@@ -127,6 +129,9 @@ pub(super) fn common_type(types: impl IntoIterator<Item = Option<ValueType>>) ->
         let other = other?;
         if one == other {
             return Some(one);
+        }
+        if is_wider(&other, &one) {
+            return Some(other);
         }
         let both = Known::of(one.clone()).reckoned(&Known::of(other));
         Some(both.beside().unwrap_or(one))
@@ -288,8 +293,16 @@ impl Scope<'_> {
             if is_number && !is_integer && known.declared != one.declared {
                 return known.reckoned(&one);
             }
+            let is_later = match (&known.declared, &one.declared) {
+                (Some(known), Some(one)) => is_wider(one, known),
+                (None, _) | (_, None) => false,
+            };
             Known {
-                declared: known.declared.or(one.declared),
+                declared: if is_later {
+                    one.declared
+                } else {
+                    known.declared.or(one.declared)
+                },
                 width: known
                     .width
                     .zip(one.width)

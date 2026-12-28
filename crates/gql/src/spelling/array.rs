@@ -17,6 +17,36 @@ pub(super) fn read(spelt: &str, element: &ValueType) -> Option<Value> {
     letters.next().is_none().then_some(all)
 }
 
+/// The type of `value` where it is `declared` as an array: PostgreSQL says the same type of those of
+/// one dimension and of more, and GQL has lists of lists.
+#[must_use]
+pub fn as_deep(declared: &ValueType, value: &Value) -> ValueType {
+    match (declared, value) {
+        (ValueType::NotNull(inner), value) => ValueType::NotNull(Box::new(as_deep(inner, value))),
+        (
+            ValueType::List {
+                keyword,
+                element_type,
+                max_length,
+            },
+            Value::List(entries),
+        ) => {
+            let inner = entries.iter().find(|entry| matches!(entry, Value::List(_)));
+            let Some(inner) = inner else {
+                return declared.clone();
+            };
+            let is_told = matches!(**element_type, ValueType::List { .. });
+            let of = if is_told { element_type } else { declared };
+            ValueType::List {
+                keyword: keyword.clone(),
+                element_type: Box::new(as_deep(of, inner)),
+                max_length: *max_length,
+            }
+        }
+        _ => declared.clone(),
+    }
+}
+
 /// The array that begins here, up to the brace that ends it.
 fn array(letters: &mut Letters<'_>, element: &ValueType) -> Option<Value> {
     letters.next_if_eq(&'{')?;
@@ -44,6 +74,10 @@ fn entry(letters: &mut Letters<'_>, element: &ValueType) -> Option<Value> {
     }
     if let ValueType::List { element_type, .. } = element {
         return array(letters, element_type);
+    }
+    // An array of any number of dimensions is of one type.
+    if letters.peek() == Some(&'{') {
+        return array(letters, element);
     }
     let spelt = if letters.next_if_eq(&'"').is_some() {
         within_quotes(letters)?
@@ -89,7 +123,7 @@ fn unquoted(letters: &mut Letters<'_>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::read;
+    use super::{as_deep, read};
     use crate::Value;
     use crate::ast::ValueType;
     use crate::parser::parse_value_type;
@@ -125,11 +159,30 @@ mod tests {
     #[test]
     fn what_is_no_array_is_refused() {
         for spelt in [
-            "", "a", "{", "{a", "{a}}", "{a,}", "{,a}", "{a\"b\"}", "{\"a\"b}", "{\"a}", "{{a}}",
+            "", "a", "{", "{a", "{a}}", "{a,}", "{,a}", "{a\"b\"}", "{\"a\"b}", "{\"a}", "{{a}",
             "{a\\", "a}",
         ] {
             assert_eq!(read(spelt, &list("STRING")), None, "{spelt}");
         }
+    }
+
+    #[test]
+    fn an_array_is_as_deep_as_it_is_written() {
+        for (spelt, declared, deep) in [
+            ("{1}", "LIST<INT32>", "LIST<INT32>"),
+            ("{NULL,{1}}", "LIST<INT32>", "LIST<LIST<INT32>>"),
+            ("{{{1}}}", "LIST<INT32>", "LIST<LIST<LIST<INT32>>>"),
+            ("{{1}}", "LIST<LIST<INT32>>", "LIST<LIST<INT32>>"),
+        ] {
+            let declared = list(declared);
+            let value = crate::spelling::read(spelt, &declared).unwrap();
+            assert_eq!(as_deep(&declared, &value), list(deep), "{spelt}");
+        }
+        let one = ValueType::NotNull(Box::new(list("LIST<INT32>")));
+        let deep = as_deep(&one, &Value::List(vec![Value::List(Vec::new())]));
+        let two = list("LIST<LIST<INT32>>");
+        assert_eq!(deep, ValueType::NotNull(Box::new(two)));
+        assert_eq!(as_deep(&ValueType::Date, &Value::Null), ValueType::Date);
     }
 
     #[test]
