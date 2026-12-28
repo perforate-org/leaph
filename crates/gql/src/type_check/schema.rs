@@ -36,6 +36,12 @@ pub trait PropertySchema {
         Vec::new()
     }
 
+    /// The defaults that the host gives a vertex with `labels` by itself, where they are the same
+    /// however often they are read: the planner only reads them. The default declares none.
+    fn node_steady_defaults(&self, _labels: &[String]) -> Vec<(String, Expr)> {
+        Vec::new()
+    }
+
     /// The declared default of each property of an edge with `label`, as for
     /// [`Self::node_property_defaults`].
     fn edge_property_defaults(&self, _label: &str) -> Vec<(String, Expr)> {

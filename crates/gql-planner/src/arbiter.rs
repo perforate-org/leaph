@@ -11,13 +11,13 @@ use crate::expr_alias::with_variables;
 pub struct Given {
     values: Vec<(String, Expr)>,
     types: Vec<(String, ValueType)>,
-    /// The names of those that the host works out of the others.
+    /// The names of those that the host gives by itself.
     computed: Vec<String>,
 }
 
 impl Given {
-    /// Those of a vertex with `labels` that is inserted with `values`, defaults among them: these,
-    /// and what the host works out of them.
+    /// Those of a vertex with `labels` that is inserted with `values`: these, the defaults that the
+    /// host gives by itself, and what it works out of all of them.
     #[must_use]
     pub fn new(
         schema: &dyn PropertySchema,
@@ -30,12 +30,19 @@ impl Given {
             types: types.map(|(name, declared, _)| (name, declared)).collect(),
             computed: Vec::new(),
         };
+        for (name, value) in schema.node_steady_defaults(labels) {
+            if given.value(&name).is_none() {
+                given.computed.push(name.clone());
+                given.values.push((name, value));
+            }
+        }
         let formulas = labels.iter();
         let formulas = formulas.flat_map(|label| schema.node_property_formulas(label));
         let computed: Vec<_> = formulas
             .map(|(name, formula)| (name, given.applied(&formula)))
             .collect();
-        given.computed = computed.iter().map(|(name, _)| name.clone()).collect();
+        let names = computed.iter().map(|(name, _)| name.clone());
+        given.computed.extend(names);
         given.values.extend(computed);
         given
     }
@@ -53,7 +60,7 @@ impl Given {
         values.find_map(|(name, value)| (name == property).then_some(value))
     }
 
-    /// Whether the host works `property` out of the others.
+    /// Whether the host gives `property` by itself.
     #[must_use]
     pub fn is_computed(&self, property: &str) -> bool {
         self.computed.iter().any(|name| name == property)
