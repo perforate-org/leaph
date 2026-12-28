@@ -97,6 +97,15 @@ pub enum Session {
     },
     /// `CLOSE name`, of a cursor, or all of them without one.
     Close(Option<String>),
+    /// `NOTIFY channel [, 'payload']`
+    Notify {
+        /// Whom to tell.
+        channel: String,
+        /// What to tell them: an empty text where nothing is said.
+        payload: String,
+    },
+    /// `LISTEN channel`
+    Listen(String),
     /// `UNLISTEN name`, or all of them without one.
     Unlisten(Option<String>),
 }

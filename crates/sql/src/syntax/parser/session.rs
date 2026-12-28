@@ -26,6 +26,8 @@ impl Parser<'_> {
             "fetch" => |parser: &mut Self| parser.fetch(Passed::Sent),
             "move" => |parser: &mut Self| parser.fetch(Passed::Counted),
             "close" => Self::close,
+            "notify" => Self::notify,
+            "listen" => |parser: &mut Self| parser.name().map(Session::Listen),
             "unlisten" => Self::unlisten,
             "prepare" => Self::prepare,
             "execute" => Self::execute,
@@ -213,6 +215,16 @@ impl Parser<'_> {
             return Ok(Session::Close(None));
         }
         self.name().map(|name| Session::Close(Some(name)))
+    }
+
+    fn notify(&mut self) -> Result<Session, SqlError> {
+        let channel = self.name()?;
+        let payload = if self.eat_symbol(Symbol::Comma) {
+            self.quoted()?
+        } else {
+            String::new()
+        };
+        Ok(Session::Notify { channel, payload })
     }
 
     fn unlisten(&mut self) -> Result<Session, SqlError> {

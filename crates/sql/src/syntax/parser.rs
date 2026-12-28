@@ -1199,11 +1199,16 @@ impl Parser<'_> {
     fn typed_text(&mut self) -> Result<ExprKind, SqlError> {
         let target = self.postfix_type()?;
         let at = self.at();
+        let kind = ExprKind::Literal(Value::Text(self.quoted()?));
+        Ok(cast(Expr { kind, at }, target))
+    }
+
+    /// `'text'`
+    fn quoted(&mut self) -> Result<String, SqlError> {
         let Kind::Text(text) = self.bump() else {
             return Err(self.error("a text"));
         };
-        let kind = ExprKind::Literal(Value::Text(text));
-        Ok(cast(Expr { kind, at }, target))
+        Ok(text)
     }
 
     /// `[…]` after `ARRAY`: its entries, which may be such arrays without that word.
@@ -1657,8 +1662,11 @@ impl Parser<'_> {
         if let Some(numbering) = self.numbering(&name, at)? {
             return Ok(numbering);
         }
-        if Drawn::named(&name).is_some() {
+        if let Some(drawn) = Drawn::named(&name) {
             self.drawn = self.drawn.saturating_add(1);
+            if drawn.is_change() {
+                self.effect = Effect::Writes;
+            }
         }
         if let Some(function) = CatalogFunction::named(&name) {
             self.source = Some(Source::System);

@@ -249,7 +249,7 @@ pub enum SetTo {
 pub enum Effect {
     /// It reads.
     Reads,
-    /// It adds, changes or removes rows, or takes a number of a sequence.
+    /// It adds, changes or removes rows, takes a number of a sequence, or notifies somebody.
     Writes,
     /// It changes the schema.
     Defines,

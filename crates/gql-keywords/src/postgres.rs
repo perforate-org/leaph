@@ -1161,6 +1161,9 @@ pub enum Drawn {
     /// `pg_sequence_last_value(sequence)`: the last number that a sequence gave to anyone, or NULL
     /// while it has given none.
     Last,
+    /// `pg_notify(channel, payload)`: nothing, an empty text. Whoever listens on the channel is
+    /// told of the payload once the statement is done for good.
+    Notify,
 }
 
 impl Drawn {
@@ -1177,6 +1180,7 @@ impl Drawn {
             "nextval" => Some(Self::Next),
             "setval" => Some(Self::Set),
             "pg_sequence_last_value" => Some(Self::Last),
+            "pg_notify" => Some(Self::Notify),
             _ => None,
         }
     }
@@ -1191,6 +1195,7 @@ impl Drawn {
             Self::Next => "nextval",
             Self::Set => "setval",
             Self::Last => "pg_sequence_last_value",
+            Self::Notify => "pg_notify",
         }
     }
 
@@ -1199,14 +1204,15 @@ impl Drawn {
     pub const fn is_of_sequence(self) -> bool {
         match self {
             Self::Next | Self::Set | Self::Last => true,
-            Self::RandomUuid | Self::TimelyUuid | Self::Random => false,
+            Self::RandomUuid | Self::TimelyUuid | Self::Random | Self::Notify => false,
         }
     }
 
-    /// Whether the sequence that it is of is another afterwards.
+    /// Whether it does something beside giving a value: the sequence that it is of is another
+    /// afterwards, or somebody is told.
     #[must_use]
     pub const fn is_change(self) -> bool {
-        matches!(self, Self::Next | Self::Set)
+        matches!(self, Self::Next | Self::Set | Self::Notify)
     }
 }
 
@@ -1625,6 +1631,7 @@ mod tests {
             Drawn::Next,
             Drawn::Set,
             Drawn::Last,
+            Drawn::Notify,
         ] {
             assert_eq!(Drawn::named(drawn.name()), Some(drawn));
         }

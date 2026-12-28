@@ -238,4 +238,12 @@ fn what_is_drawn_has_a_type() {
         .map(|column| (column.name.as_str(), &column.value_type))
         .collect();
     assert_eq!(columns, [("gen_random_uuid", &uuid), ("uuidv7", &uuid)]);
+    let shape = Parsed::of("SELECT pg_notify($1, $2)").unwrap();
+    let shape = shape.shape(&Firm).unwrap();
+    let text = Type::from_value_type(&ValueType::String {
+        min_length: None,
+        max_length: None,
+    });
+    assert_eq!(shape.columns[0].value_type, text);
+    assert_eq!(shape.parameters.len(), 2);
 }
