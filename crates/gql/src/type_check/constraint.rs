@@ -6,13 +6,13 @@
 //! from validation and enables future cross-expression type propagation.
 
 use crate::ast::*;
-use crate::postgres::PostgresFunction;
+use crate::postgres::{PostgresFunction, PostgresResult};
 use crate::token::Span;
 use crate::types::LabelExpr;
 use std::collections::BTreeMap;
 
 use super::env::{TypeEnv, WarningKind};
-use super::infer::{infer_expr, with_scale};
+use super::infer::{infer_expr, postgres_result, with_scale};
 use super::types::*;
 
 /// Which schema table an inline pattern property belongs to.
@@ -137,15 +137,81 @@ impl ConstraintSet {
         }
     }
 
-    /// Takes the types of `left` and `right`, which `op` reckons with, for likely ones of each
-    /// other where they are numbers.
-    fn record_operands(&mut self, env: &TypeEnv<'_>, left: &Expr, right: &Expr) {
+    /// Takes for the likely type of `left` and of `right` the one that `op` reckons with beside the
+    /// other, which is a number or a time.
+    fn record_operands(&mut self, env: &TypeEnv<'_>, left: &Expr, op: BinaryOp, right: &Expr) {
         for (one, other) in [(left, right), (right, left)] {
             let ty = infer_expr(env, other);
-            if is_numeric(unwrap_nonnull(&ty)) {
-                self.record_likely_type(one, any_scale(unwrap_nonnull(&ty).clone()));
+            if let Some(ty) = operand_beside(unwrap_nonnull(&ty), op) {
+                self.record_likely_type(one, ty);
             }
         }
+    }
+
+    /// Takes the type of the first of `all` that has one for the likely type of the others, all of
+    /// which are of one type.
+    fn record_alike<'e>(&mut self, env: &TypeEnv<'_>, all: impl IntoIterator<Item = &'e Expr>) {
+        let all: Vec<_> = all.into_iter().collect();
+        if all.iter().all(|expr| parameter_name(expr).is_none()) {
+            return;
+        }
+        let mut types = all.iter().map(|expr| infer_expr(env, expr));
+        let Some(ty) = types.find(is_told) else {
+            return;
+        };
+        for expr in all {
+            self.record_likely_type(expr, any_scale(unwrap_nonnull(&ty).clone()));
+        }
+    }
+
+    /// Takes for the likely type of each of `args` what `function` has at its place.
+    fn record_arguments(&mut self, env: &TypeEnv<'_>, function: PostgresFunction, args: &[Expr]) {
+        for (place, arg) in args.iter().enumerate() {
+            if parameter_name(arg).is_none() {
+                continue;
+            }
+            match function.argument(place, args.len()) {
+                None => {}
+                Some(PostgresResult::Common) => self.record_alike(env, args),
+                Some(PostgresResult::Element) => {
+                    let mut types = args.iter().map(|arg| infer_expr(env, arg));
+                    let entry = types.find_map(|ty| match strip_nonnull(ty) {
+                        Type::TypedList(entry) => Some(*entry),
+                        _ => None,
+                    });
+                    if let Some(entry) = entry.filter(is_told) {
+                        self.record_likely_type(arg, any_scale(strip_nonnull(entry)));
+                    }
+                }
+                Some(own) => self.record_likely_type(arg, postgres_result(own, env, &[])),
+            }
+        }
+    }
+
+    /// `expr` is only good as a truth value.
+    fn collect_from_condition(&mut self, env: &TypeEnv<'_>, expr: &Expr) {
+        self.collect_from_expr_constraints(env, expr);
+        let truth = postgres_result(PostgresResult::Truth, env, &[]);
+        self.record_likely_type(expr, truth);
+        let id = self.alloc(infer_expr(env, expr));
+        self.add(TypedConstraint::MustBeBoolean {
+            expr: id,
+            span: expr.span,
+        });
+    }
+
+    /// `expr` is one of the truth values that `AND`, `OR`, `XOR` and `NOT` are of.
+    fn collect_from_truth(&mut self, env: &TypeEnv<'_>, expr: &Expr) {
+        self.collect_from_expr_constraints(env, expr);
+        let truth = postgres_result(PostgresResult::Truth, env, &[]);
+        self.record_likely_type(expr, truth);
+    }
+
+    /// `expr` is a number of which a function of floats is.
+    fn collect_from_number(&mut self, env: &TypeEnv<'_>, expr: &Expr) {
+        self.collect_from_expr_constraints(env, expr);
+        let float = postgres_result(PostgresResult::Float, env, &[]);
+        self.record_likely_type(expr, float);
     }
 
     /// `count`, of a `LIMIT` or an `OFFSET`, is a whole number.
@@ -278,16 +344,15 @@ impl ConstraintSet {
     }
 
     fn record_parameter_constraint(&mut self, env: &TypeEnv<'_>, left: &Expr, right: &Expr) {
-        let Some((name, other)) =
-            parameter_and_other(left, right).or_else(|| parameter_and_other(right, left))
-        else {
-            return;
-        };
-        let ty = infer_expr(env, other);
-        if is_unknown(&ty) || is_null(&ty) || is_never(&ty) {
-            return;
+        for (one, other) in [(left, right), (right, left)] {
+            let Some(name) = parameter_name(one) else {
+                continue;
+            };
+            let ty = infer_expr(env, other);
+            if !(is_unknown(&ty) || is_null(&ty) || is_never(&ty)) {
+                self.merge_parameter_type(name, any_scale(ty));
+            }
         }
-        self.merge_parameter_type(name, any_scale(ty));
     }
 
     /// A parameter that is the `list` whose each element, `variable`, `predicate` compares with
@@ -299,6 +364,11 @@ impl ConstraintSet {
         (variable, list): (&str, &Expr),
         predicate: &Expr,
     ) {
+        if let ExprKind::And(left, right) | ExprKind::Or(left, right) = &predicate.kind {
+            self.collect_from_each(env, (variable, list), left);
+            self.collect_from_each(env, (variable, list), right);
+            return;
+        }
         let ExprKind::Compare { left, right, .. } = &predicate.kind else {
             return;
         };
@@ -310,8 +380,8 @@ impl ConstraintSet {
             (true, true) | (false, false) => return,
         };
         self.collect_from_expr_constraints(env, other);
-        if let Type::TypedList(each) = infer_expr(env, list) {
-            self.record_likely_type(other, any_scale(*each));
+        if let Type::TypedList(each) = strip_nonnull(infer_expr(env, list)) {
+            self.record_likely_type(other, any_scale(strip_nonnull(*each)));
         }
         let ty = infer_expr(env, other);
         let element = unwrap_nonnull(&ty);
@@ -374,21 +444,11 @@ impl ConstraintSet {
             SimpleQueryStatement::Match(m) => {
                 self.collect_from_graph_pattern(env, &m.pattern);
                 if let Some(ref where_expr) = m.pattern.where_clause {
-                    self.collect_from_expr_constraints(env, where_expr);
-                    let id = self.alloc(infer_expr(env, where_expr));
-                    self.add(TypedConstraint::MustBeBoolean {
-                        expr: id,
-                        span: where_expr.span,
-                    });
+                    self.collect_from_condition(env, where_expr);
                 }
             }
             SimpleQueryStatement::Filter(f) => {
-                self.collect_from_expr_constraints(env, &f.condition);
-                let id = self.alloc(infer_expr(env, &f.condition));
-                self.add(TypedConstraint::MustBeBoolean {
-                    expr: id,
-                    span: f.condition.span,
-                });
+                self.collect_from_condition(env, &f.condition);
             }
             SimpleQueryStatement::Let(l) => {
                 for binding in &l.bindings {
@@ -407,12 +467,7 @@ impl ConstraintSet {
                     self.collect_from_expr_constraints(env, operand);
                 }
                 if let Some(filter) = s.provider.filter() {
-                    self.collect_from_expr_constraints(env, filter);
-                    let id = self.alloc(infer_expr(env, filter));
-                    self.add(TypedConstraint::MustBeBoolean {
-                        expr: id,
-                        span: filter.span,
-                    });
+                    self.collect_from_condition(env, filter);
                 }
             }
             SimpleQueryStatement::InlineProcedureCall(ipc) => {
@@ -519,12 +574,7 @@ impl ConstraintSet {
     }
 
     fn collect_from_element_where(&mut self, env: &TypeEnv<'_>, clause: &Expr) {
-        self.collect_from_expr_constraints(env, clause);
-        let id = self.alloc(infer_expr(env, clause));
-        self.add(TypedConstraint::MustBeBoolean {
-            expr: id,
-            span: clause.span,
-        });
+        self.collect_from_condition(env, clause);
     }
 
     /// Collect constraints from inline pattern property values.
@@ -571,12 +621,7 @@ impl ConstraintSet {
                         self.collect_from_expr_constraints(env, &item.expr);
                     }
                     if let Some(h) = having {
-                        self.collect_from_expr_constraints(env, h);
-                        let id = self.alloc(infer_expr(env, h));
-                        self.add(TypedConstraint::MustBeBoolean {
-                            expr: id,
-                            span: h.span,
-                        });
+                        self.collect_from_condition(env, h);
                     }
                     let limit = limit.as_ref().map(|limit| &limit.count);
                     let offset = offset.as_ref().map(|offset| &offset.count);
@@ -598,12 +643,7 @@ impl ConstraintSet {
                         self.collect_from_expr_constraints(env, &item.expr);
                     }
                     if let Some(h) = having {
-                        self.collect_from_expr_constraints(env, h);
-                        let id = self.alloc(infer_expr(env, h));
-                        self.add(TypedConstraint::MustBeBoolean {
-                            expr: id,
-                            span: h.span,
-                        });
+                        self.collect_from_condition(env, h);
                     }
                     let limit = limit.as_ref().map(|limit| &limit.count);
                     let offset = offset.as_ref().map(|offset| &offset.count);
@@ -626,7 +666,7 @@ impl ConstraintSet {
     ) {
         self.collect_from_expr_constraints(env, left);
         self.collect_from_expr_constraints(env, right);
-        self.record_operands(env, left, right);
+        self.record_operands(env, left, op, right);
         let lt = self.alloc(infer_expr(env, left));
         let rt = self.alloc(infer_expr(env, right));
         self.add(TypedConstraint::Arithmetic {
@@ -684,6 +724,11 @@ impl ConstraintSet {
                 for arg in args {
                     self.collect_from_expr_constraints(env, arg);
                 }
+                if let [name] = name.parts.as_slice()
+                    && let Some(function) = PostgresFunction::named(name)
+                {
+                    self.record_arguments(env, function, args);
+                }
                 let arg_ids: Vec<TypeVarId> = args
                     .iter()
                     .map(|a| self.alloc(infer_expr(env, a)))
@@ -708,18 +753,14 @@ impl ConstraintSet {
                     self.collect_from_expr_constraints(env, e);
                 }
                 if let Some(f) = filter {
-                    let id = self.alloc(infer_expr(env, f));
-                    self.add(TypedConstraint::MustBeBoolean {
-                        expr: id,
-                        span: f.span,
-                    });
+                    self.collect_from_condition(env, f);
                 }
             }
             ExprKind::And(l, r) | ExprKind::Or(l, r) | ExprKind::Xor(l, r) => {
-                self.collect_from_expr_constraints(env, l);
-                self.collect_from_expr_constraints(env, r);
+                self.collect_from_truth(env, l);
+                self.collect_from_truth(env, r);
             }
-            ExprKind::Not(inner) => self.collect_from_expr_constraints(env, inner),
+            ExprKind::Not(inner) => self.collect_from_truth(env, inner),
             ExprKind::CaseSimple {
                 operand,
                 when_clauses,
@@ -728,37 +769,49 @@ impl ConstraintSet {
                 self.collect_from_expr_constraints(env, operand);
                 for wc in when_clauses {
                     self.collect_from_expr_constraints(env, &wc.condition);
-                    self.collect_from_expr_constraints(env, &wc.result);
                 }
-                if let Some(e) = else_clause {
-                    self.collect_from_expr_constraints(env, e);
-                }
+                let tried = when_clauses.iter().map(|wc| &wc.condition);
+                self.record_alike(env, std::iter::once(&**operand).chain(tried));
+                self.collect_from_results(env, when_clauses, else_clause.as_deref());
             }
             ExprKind::CaseSearched {
                 when_clauses,
                 else_clause,
             } => {
                 for wc in when_clauses {
-                    self.collect_from_expr_constraints(env, &wc.condition);
-                    let id = self.alloc(infer_expr(env, &wc.condition));
-                    self.add(TypedConstraint::MustBeBoolean {
-                        expr: id,
-                        span: wc.condition.span,
-                    });
-                    self.collect_from_expr_constraints(env, &wc.result);
+                    self.collect_from_condition(env, &wc.condition);
                 }
-                if let Some(e) = else_clause {
-                    self.collect_from_expr_constraints(env, e);
-                }
+                self.collect_from_results(env, when_clauses, else_clause.as_deref());
             }
-            ExprKind::Coalesce(exprs) => {
-                for e in exprs {
-                    self.collect_from_expr_constraints(env, e);
-                }
+            // UnaryOp type checking handled in Phase A.
+            ExprKind::UnaryOp { expr: inner, .. }
+            | ExprKind::Abs(inner)
+            | ExprKind::Floor(inner)
+            | ExprKind::Ceil(inner)
+            | ExprKind::Sqrt(inner)
+            | ExprKind::Exp(inner)
+            | ExprKind::Ln(inner)
+            | ExprKind::Log10(inner)
+            | ExprKind::Sin(inner)
+            | ExprKind::Cos(inner)
+            | ExprKind::Tan(inner)
+            | ExprKind::Asin(inner)
+            | ExprKind::Acos(inner)
+            | ExprKind::Atan(inner)
+            | ExprKind::Degrees(inner)
+            | ExprKind::Radians(inner)
+            | ExprKind::Cot(inner)
+            | ExprKind::Sinh(inner)
+            | ExprKind::Cosh(inner)
+            | ExprKind::Tanh(inner) => self.collect_from_number(env, inner),
+            ExprKind::Mod(l, r) | ExprKind::Log(l, r) | ExprKind::Power(l, r) => {
+                self.collect_from_expr_constraints(env, l);
+                self.collect_from_expr_constraints(env, r);
+                self.record_alike(env, [&**l, &**r]);
             }
-            ExprKind::UnaryOp { expr: inner, .. } => {
-                self.collect_from_expr_constraints(env, inner);
-                // UnaryOp type checking handled in Phase A.
+            ExprKind::Left(text, count) | ExprKind::Right(text, count) => {
+                self.collect_from_expr_constraints(env, text);
+                self.collect_from_count(env, count);
             }
             ExprKind::StringPredicate {
                 expr: target,
@@ -779,12 +832,22 @@ impl ConstraintSet {
                 self.collect_from_expr_constraints(env, expr);
                 for one in list {
                     self.collect_from_expr_constraints(env, one);
-                    self.record_parameter_constraint(env, expr, one);
+                }
+                if let Some(name) = parameter_name(expr) {
+                    let types = list.iter().map(|one| infer_expr(env, one));
+                    if let Some(ty) = widest(types) {
+                        self.merge_parameter_type(name, any_scale(ty));
+                    }
+                } else {
+                    for one in list {
+                        self.record_parameter_constraint(env, expr, one);
+                    }
                 }
             }
-            ExprKind::Concat(l, r) | ExprKind::NullIf(l, r) => {
+            ExprKind::NullIf(l, r) => {
                 self.collect_from_expr_constraints(env, l);
                 self.collect_from_expr_constraints(env, r);
+                self.record_alike(env, [&**l, &**r]);
             }
             ExprKind::Cast {
                 expr: inner,
@@ -793,43 +856,14 @@ impl ConstraintSet {
                 self.collect_from_expr_constraints(env, inner);
                 self.record_likely_type(inner, Type::from_value_type(target));
             }
-            ExprKind::PropertyAccess { expr: inner, .. }
-            | ExprKind::Paren(inner)
-            | ExprKind::IsLabeled { expr: inner, .. }
-            | ExprKind::IsTyped { expr: inner, .. }
-            | ExprKind::IsDirected { expr: inner, .. }
-            | ExprKind::IsNormalized { expr: inner, .. }
-            | ExprKind::PropertyExists { expr: inner, .. }
-            | ExprKind::IsTruth { expr: inner, .. } => {
-                self.collect_from_expr_constraints(env, inner);
-            }
-            ExprKind::IsSourceOf { node, edge, .. } | ExprKind::IsDestOf { node, edge, .. } => {
-                self.collect_from_expr_constraints(env, node);
-                self.collect_from_expr_constraints(env, edge);
-            }
-            ExprKind::ListLiteral(elems) | ExprKind::ListConstructor { items: elems, .. } => {
+            ExprKind::IsTruth { expr: inner, .. } => self.collect_from_truth(env, inner),
+            ExprKind::Coalesce(elems)
+            | ExprKind::ListLiteral(elems)
+            | ExprKind::ListConstructor { items: elems, .. } => {
                 for e in elems {
                     self.collect_from_expr_constraints(env, e);
                 }
-            }
-            ExprKind::RecordLiteral(fields) | ExprKind::RecordConstructor(fields) => {
-                for (_, v) in fields {
-                    self.collect_from_expr_constraints(env, v);
-                }
-            }
-            ExprKind::LetIn {
-                bindings,
-                expr: body,
-            } => {
-                for b in bindings {
-                    self.collect_from_expr_constraints(env, &b.value);
-                }
-                self.collect_from_expr_constraints(env, body);
-            }
-            ExprKind::AllDifferent(exprs) | ExprKind::Same(exprs) => {
-                for e in exprs {
-                    self.collect_from_expr_constraints(env, e);
-                }
+                self.record_alike(env, elems);
             }
             #[cfg(feature = "cypher")]
             ExprKind::ListPredicate {
@@ -844,10 +878,24 @@ impl ConstraintSet {
             ExprKind::ExistsSubquery(cq) | ExprKind::ValueSubquery(cq) => {
                 self.collect_from_composite_query(env, cq);
             }
-            _ => {
-                // Leaf nodes: Literal, Variable, Parameter, etc.
-            }
+            _ => for_each_immediate_child_expr(expr, |child| {
+                self.collect_from_expr_constraints(env, child);
+            }),
         }
+    }
+
+    /// The results of `whens` and `otherwise`, which a `CASE` gives one of, are of one type.
+    fn collect_from_results(
+        &mut self,
+        env: &TypeEnv<'_>,
+        whens: &[WhenClause],
+        otherwise: Option<&Expr>,
+    ) {
+        let results = || whens.iter().map(|wc| &wc.result).chain(otherwise);
+        for result in results() {
+            self.collect_from_expr_constraints(env, result);
+        }
+        self.record_alike(env, results());
     }
 
     /// Solve all collected constraints and emit warnings into `env`.
@@ -1006,6 +1054,46 @@ impl ConstraintSet {
     }
 }
 
+/// Whether `ty` tells what a value is.
+fn is_told(ty: &Type) -> bool {
+    let ty = unwrap_nonnull(ty);
+    !(is_unknown(ty) || is_null(ty) || is_never(ty) || matches!(ty, Type::Union(_)))
+}
+
+/// The first of `types` that tells what a value is or, of numbers, the one that they all are.
+fn widest(types: impl IntoIterator<Item = Type>) -> Option<Type> {
+    let told = types.into_iter().filter(is_told).map(strip_nonnull);
+    told.reduce(|widest, ty| match (&widest, &ty) {
+        (Type::Scalar(one), Type::Scalar(other)) => {
+            numeric_promotion(one, other).map_or(widest, Type::Scalar)
+        }
+        _ => widest,
+    })
+}
+
+/// The type of what `op` reckons with beside one of the type `other`: the same, but a span of time
+/// is added to a time, and times a number.
+fn operand_beside(other: &Type, op: BinaryOp) -> Option<Type> {
+    let float = || {
+        Type::Scalar(ValueType::Float64 {
+            keyword: Keyword::new("FLOAT64"),
+        })
+    };
+    match (other, op) {
+        (other, _) if is_numeric(other) => Some(any_scale(other.clone())),
+        (Type::Scalar(ValueType::Duration), BinaryOp::Mul | BinaryOp::Div) => Some(float()),
+        (Type::Scalar(ValueType::Date), _) => None,
+        (Type::Scalar(other), BinaryOp::Add) if is_temporal_vt(other) => {
+            Some(Type::Scalar(ValueType::Duration))
+        }
+        (Type::Scalar(ValueType::Duration), BinaryOp::Add | BinaryOp::Sub) => {
+            Some(Type::Scalar(ValueType::Duration))
+        }
+        (Type::Scalar(own), BinaryOp::Sub) if is_temporal_vt(own) => Some(other.clone()),
+        _ => None,
+    }
+}
+
 /// The type of how many rows there are to be.
 fn count_type() -> Type {
     Type::Scalar(ValueType::Int64 {
@@ -1020,8 +1108,4 @@ fn parameter_name(expr: &Expr) -> Option<&str> {
         ExprKind::Paren(inner) => parameter_name(inner),
         _ => None,
     }
-}
-
-fn parameter_and_other<'a>(parameter: &'a Expr, other: &'a Expr) -> Option<(&'a str, &'a Expr)> {
-    parameter_name(parameter).map(|name| (name, other))
 }

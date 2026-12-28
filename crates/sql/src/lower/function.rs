@@ -211,6 +211,8 @@ impl Scope<'_> {
             sql::Argument::Value(first) => self.type_of(first).filter(is_temporal_vt),
             sql::Argument::Star => None,
         });
+        let all = function.args.iter().filter_map(value);
+        let number = self.known_of_any(all).number_type();
         for (place, argument) in function.args.iter().enumerate() {
             let sql::Argument::Value(value) = argument else {
                 return Err(refused());
@@ -223,6 +225,10 @@ impl Scope<'_> {
                 (Several::Made(PostgresFunction::Series), Some(_), 2) => {
                     literal::beside(value, &ValueType::Duration)
                 }
+                (Several::Made(PostgresFunction::Series), None, _) => match &number {
+                    Some(number) => literal::beside(value, number),
+                    None => value,
+                },
                 _ => value,
             });
         }
@@ -333,7 +339,8 @@ impl Scope<'_> {
                         expr: Box::new(number),
                         target,
                     }),
-                    None => number,
+                    None => wanted(function, place)
+                        .map_or(number.clone(), |own| literal::beside(number, &own)),
                 })
             }
             sql::Argument::Value(value) => {
@@ -343,6 +350,13 @@ impl Scope<'_> {
                 }
                 let value = self.expr(value)?;
                 Ok(match common.clone().or_else(|| wanted(function, place)) {
+                    // No guess tells which of two functions it is of.
+                    Some(common)
+                        if function.name == "substr"
+                            && matches!(value.kind, ExprKind::Parameter(_)) =>
+                    {
+                        literal::cast(value, common)
+                    }
                     Some(common) => literal::beside(value, &common),
                     None => ranked(value, ranks.as_ref()),
                 })
@@ -373,7 +387,13 @@ impl Scope<'_> {
             let own = own.next().filter(|own| *own != ValueType::Date);
             return own.or_else(|| Some(zoned_datetime()));
         }
-        if PostgresFunction::in_sql(&function.name) == Some(PostgresFunction::Power) {
+        let is_alike = |of: PostgresFunction| {
+            of.argument(0, function.args.len()) == Some(PostgresResult::Common)
+        };
+        if !is_of_one(function)
+            && (function.name == "mod"
+                || PostgresFunction::in_sql(&function.name).is_some_and(is_alike))
+        {
             return own.next();
         }
         if !is_of_one(function) {
@@ -507,9 +527,16 @@ impl Scope<'_> {
         let [key] = function.order_by.as_slice() else {
             return Err(refused());
         };
-        let fraction = self.values(function, call.at)?;
+        let mut fraction = self.values(function, call.at)?;
+        // What it is of is the array of all.
+        let count = fraction.len().saturating_add(1);
+        if let [one] = fraction.as_mut_slice()
+            && let Some(own) = ordered.argument(1, count).and_then(given)
+        {
+            *one = literal::beside(one.clone(), &own);
+        }
         let is_whole = matches!(function.duplicates, sql::Duplicates::All);
-        if !is_whole || !ordered.takes(fraction.len().saturating_add(1)) {
+        if !is_whole || !ordered.takes(count) {
             return Err(refused());
         }
         let inside = self.inside();
@@ -527,7 +554,7 @@ impl Scope<'_> {
         folded: Folded,
     ) -> Result<ExprKind, SqlError> {
         let filter = function.filter.as_deref();
-        let filter = filter.map(|filter| self.expr(filter)).transpose()?;
+        let filter = filter.map(|filter| self.truth(filter)).transpose()?;
         let items = self.sorting(&function.order_by)?;
         // Nothing but what is collected is another by the order that it comes in.
         let is_ordered = func == AggregateFunc::Collect && !items.is_empty();
@@ -629,28 +656,45 @@ pub(super) fn of_bits(name: &str) -> Option<Bits> {
 /// The type of a quoted literal at the `place` among the arguments of `function`, where it is no
 /// text and that does not go by the others.
 fn wanted(function: &sql::Function, place: usize) -> Option<ValueType> {
-    match (PostgresFunction::in_sql(&function.name)?, place) {
-        (
-            PostgresFunction::JustifiedDays
-            | PostgresFunction::JustifiedHours
-            | PostgresFunction::Justified
-            | PostgresFunction::BinOf,
-            0,
-        ) => Some(ValueType::Duration),
-        (PostgresFunction::BinOf, 1 | 2) | (PostgresFunction::InZone, 1) => Some(zoned_datetime()),
-        (
-            PostgresFunction::Encoded
-            | PostgresFunction::Sha224
-            | PostgresFunction::Sha256
-            | PostgresFunction::Sha384
-            | PostgresFunction::Sha512
-            | PostgresFunction::Checksum
-            | PostgresFunction::ChecksumCastagnoli,
-            0,
-        ) => Some(ColumnType::Bytes.value_type()),
-        (PostgresFunction::Filled, 1) => Some(array_of(ColumnType::Int4.value_type())),
+    if let Some(known) = PostgresFunction::in_sql(&function.name) {
+        // `substring(text, pattern)` is another function.
+        if (function.name.as_str(), place) == ("substr", 1) {
+            return Some(ColumnType::Int4.value_type());
+        }
+        return given(known.argument(place, function.args.len())?);
+    }
+    match Called::named(&function.name) {
+        Some(Called::Scalar(Scalar::Unary(make))) if is_of_number(make) => Some(float()),
+        Some(Called::Scalar(Scalar::Log)) if function.args.len() == 1 => Some(float()),
         _ => None,
     }
+}
+
+/// Whether what `make` makes is of a number.
+fn is_of_number(make: fn(Box<Expr>) -> ExprKind) -> bool {
+    let nothing = Box::new(Expr::new(ExprKind::Literal(Value::Null)));
+    matches!(
+        make(nothing),
+        ExprKind::Abs(_)
+            | ExprKind::Ceil(_)
+            | ExprKind::Floor(_)
+            | ExprKind::Sqrt(_)
+            | ExprKind::Exp(_)
+            | ExprKind::Ln(_)
+            | ExprKind::Log10(_)
+            | ExprKind::Sin(_)
+            | ExprKind::Cos(_)
+            | ExprKind::Tan(_)
+            | ExprKind::Cot(_)
+            | ExprKind::Asin(_)
+            | ExprKind::Acos(_)
+            | ExprKind::Atan(_)
+            | ExprKind::Sinh(_)
+            | ExprKind::Cosh(_)
+            | ExprKind::Tanh(_)
+            | ExprKind::Degrees(_)
+            | ExprKind::Radians(_)
+    )
 }
 
 /// What a function of an array takes beside it.

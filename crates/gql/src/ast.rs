@@ -4,6 +4,7 @@
 //! by section. All types derive `Clone`, `Debug`, and `PartialEq`.
 
 mod catalog;
+mod children;
 mod expr;
 #[cfg(feature = "sql-pgq")]
 mod graph_table;
@@ -17,6 +18,7 @@ mod query;
 mod window;
 
 pub use catalog::*;
+pub use children::for_each_immediate_child_expr;
 pub use expr::*;
 #[cfg(feature = "sql-pgq")]
 pub use graph_table::*;

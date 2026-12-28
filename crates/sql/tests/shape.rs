@@ -5,8 +5,9 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
-use leaph_gql::ast::{Keyword, ValueType};
+use leaph_gql::ast::{Enumeration, Keyword, ValueType};
 use leaph_gql::type_check::{PropertySchema, Type};
+use leaph_sql::{Parsed, Shape, View, Views};
 
 /// `person(name, age, born, tags)`, whose key is `name`, and `knows(since)` between persons, in a host
 /// whose ids are numbers.
@@ -117,7 +118,35 @@ fn scalar_word(scalar: &ValueType) -> &'static str {
 
 /// `sql` takes and gives `expected`: `n type …; column type …`.
 fn takes(sql: &str, expected: &str) {
-    let shape = leaph_sql::Parsed::of(sql).unwrap().shape(&Friends).unwrap();
+    let shape = Parsed::of(sql).unwrap().shape(&Friends).unwrap();
+    is_said(sql, &shape, expected);
+}
+
+/// `sql`, whose `$1` is of the type that `told` is of, takes and gives `expected`.
+fn takes_told(told: &Told, sql: &str, expected: &str) {
+    let parsed = Parsed::with_views(sql, told).unwrap();
+    is_said(sql, &parsed.shape(&Friends).unwrap(), expected);
+}
+
+/// The type that a client says of `$1`.
+struct Told(ValueType);
+
+impl Views for Told {
+    fn view(&self, _: &str) -> Option<View> {
+        None
+    }
+
+    fn enumeration(&self, _: &str) -> Option<Enumeration> {
+        None
+    }
+
+    fn parameter(&self, name: &str) -> Option<ValueType> {
+        (name == "1").then(|| self.0.clone())
+    }
+}
+
+/// `shape`, of `sql`, is `expected`: `n type …; column type …`.
+fn is_said(sql: &str, shape: &Shape, expected: &str) {
     let said = |(name, ty): (&String, &Type)| format!("{name} {}", word(ty));
     let parameters: Vec<_> = shape.parameters.iter().map(said).collect();
     let columns = shape.columns.iter();
@@ -339,7 +368,7 @@ fn an_element_is_of_what_its_array_is_of() {
 
 /// The types of the system that the columns of `sql` are of, `-` for one that is of none.
 fn of_the_system(sql: &str) -> String {
-    let shape = leaph_sql::Parsed::of(sql).unwrap().shape(&Friends).unwrap();
+    let shape = Parsed::of(sql).unwrap().shape(&Friends).unwrap();
     let columns = shape.columns.iter().map(|column| match column.system {
         Some(system) => format!("{system:?}"),
         None => "-".to_owned(),
@@ -434,4 +463,101 @@ fn a_window_function_gives_what_it_is_of() {
         "SELECT count(*) OVER (ROWS $1 PRECEDING) FROM person",
         "1 int8; count int8",
     );
+}
+
+#[test]
+fn a_parameter_is_of_the_place_it_has_in_a_function() {
+    for (sql, expected) in [
+        ("SELECT left(name, $1) AS x FROM person", "1 int4; x text"),
+        ("SELECT substr(name, $1) AS x FROM person", "1 int4; x text"),
+        (
+            "SELECT split_part(name, $1, $2) AS x FROM person",
+            // One that may be a text is not told of.
+            "1 ?, 2 int4; x text",
+        ),
+        ("SELECT sqrt($1) AS x", "1 float8; x float8"),
+        (
+            "SELECT greatest(age, $1) AS x FROM person",
+            "1 int8; x int8",
+        ),
+        (
+            "SELECT coalesce($1, age) AS x FROM person",
+            "1 int8; x int8",
+        ),
+        ("SELECT nullif(born, $1) AS x FROM person", "1 date; x date"),
+        (
+            "SELECT array_append(tags, $1) AS x FROM person",
+            "1 text; x text[]",
+        ),
+        (
+            "SELECT CASE age WHEN $1 THEN born ELSE $2 END AS x FROM person",
+            "1 int8, 2 date; x date",
+        ),
+        ("SELECT name FROM person WHERE $1", "1 bool; name text"),
+        (
+            "SELECT name FROM person WHERE $1 OR NOT $2",
+            "1 bool, 2 bool; name text",
+        ),
+        (
+            "SELECT ntile($1) OVER (ORDER BY age) AS x FROM person",
+            "1 int8; x int4",
+        ),
+    ] {
+        takes(sql, expected);
+    }
+}
+
+#[test]
+fn a_parameter_beside_a_time_is_what_is_reckoned_with_it() {
+    for (sql, expected) in [
+        ("SELECT born - $1 AS x FROM person", "1 date; x int4"),
+        ("SELECT $1 - born AS x FROM person", "1 date; x int4"),
+        ("SELECT now() - $1 AS x", "1 timestamptz; x interval"),
+        ("SELECT now() + $1 AS x", "1 interval; x timestamptz"),
+        ("SELECT '1 day'::interval * $1 AS x", "1 float8; x interval"),
+        (
+            "SELECT '1 day'::interval + $1 AS x",
+            "1 interval; x interval",
+        ),
+    ] {
+        takes(sql, expected);
+    }
+}
+
+#[test]
+fn a_type_that_the_client_says_decides_what_is_meant() {
+    let int = || ValueType::Int32 {
+        keyword: Keyword::new("INT32"),
+    };
+    let float = ValueType::Float64 {
+        keyword: Keyword::new("FLOAT64"),
+    };
+    for (told, sql, expected) in [
+        (int(), "SELECT born - $1 AS x FROM person", "1 int4; x date"),
+        (int(), "SELECT $1 + born AS x FROM person", "1 int4; x date"),
+        (
+            ValueType::Date,
+            "SELECT born - $1 AS x FROM person",
+            "1 date; x int4",
+        ),
+        (
+            ValueType::Duration,
+            "SELECT born - $1 AS x FROM person",
+            "1 interval; x timestamp",
+        ),
+        (
+            ValueType::Duration,
+            "SELECT now() - $1 AS x",
+            "1 interval; x timestamptz",
+        ),
+        (
+            float,
+            "SELECT $1 AS x, $1 + age AS y FROM person",
+            "1 float8; x float8, y float8",
+        ),
+    ] {
+        takes_told(&Told(told), sql, expected);
+    }
+    // One that is not in the text is not told of.
+    takes_told(&Told(int()), "SELECT 1 AS x", "; x int4");
 }

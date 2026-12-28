@@ -830,6 +830,7 @@ impl Expr {
             | ExprKind::Row(_)
             | ExprKind::Literal(_)
             | ExprKind::Parameter(_)
+            | ExprKind::Given(..)
             | ExprKind::Exists(_)
             | ExprKind::Subquery(_)
             | ExprKind::Rows(_) => Vec::new(),
@@ -963,6 +964,8 @@ pub(crate) enum ExprKind {
     Literal(Value),
     /// `$name`
     Parameter(String),
+    /// The same, of a type that the client has said.
+    Given(String, ValueType),
     /// `( expr )`
     Paren(Box<Expr>),
     /// `NOT expr`

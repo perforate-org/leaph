@@ -445,7 +445,7 @@ impl<'a> Scope<'a> {
                 self.subqueries(sql)?.semi_join(sought, query, self)?,
             ));
         }
-        self.expr(sql)
+        self.truth(sql)
     }
 
     /// `sql` as a subquery of the expression reads it: where that is asked of groups, what is made
@@ -494,10 +494,12 @@ impl<'a> Scope<'a> {
         )]
         Ok(Some(match &sql.kind {
             sql::ExprKind::Literal(value) => ExprKind::Literal(value.clone()),
-            sql::ExprKind::Parameter(name) => ExprKind::Parameter(name.clone()),
+            sql::ExprKind::Parameter(name) | sql::ExprKind::Given(name, _) => {
+                ExprKind::Parameter(name.clone())
+            }
             // The tree says it without them, and `GROUP BY (a + 1)` is by `a + 1`.
             sql::ExprKind::Paren(inner) => self.expr(inner)?.kind,
-            sql::ExprKind::Not(inner) => ExprKind::Not(self.boxed(inner)?),
+            sql::ExprKind::Not(inner) => ExprKind::Not(Box::new(self.truth(inner)?)),
             sql::ExprKind::Unary(op, inner) => ExprKind::UnaryOp {
                 op: *op,
                 expr: self.boxed(inner)?,
@@ -505,7 +507,7 @@ impl<'a> Scope<'a> {
             sql::ExprKind::Binary(left, op, right) => self.binary(left, *op, right)?,
             sql::ExprKind::IsNull(inner, negation) => self.is_null(inner, *negation)?,
             sql::ExprKind::IsTruth(inner, value, negation) => ExprKind::IsTruth {
-                expr: self.boxed(inner)?,
+                expr: Box::new(self.truth(inner)?),
                 value: *value,
                 negated: matches!(negation, sql::Negation::Negated),
             },
@@ -566,7 +568,13 @@ impl<'a> Scope<'a> {
                     self.refuse_row(each)?;
                 }
                 let of = self.common_of([&**expr, &**low, &**high]);
-                let end = |end| Ok::<_, SqlError>(ranked(self.beside(end, expr)?, of.as_ref()));
+                let end = |end| {
+                    let value = match &of {
+                        Some(of) if is_quoted(end) => literal::beside(self.expr(end)?, of),
+                        _ => self.beside(end, expr)?,
+                    };
+                    Ok::<_, SqlError>(ranked(value, of.as_ref()))
+                };
                 let ends = (end(low)?, end(high)?);
                 // Without a list to hold it, what is computed is written twice.
                 #[cfg(not(feature = "cypher"))]
@@ -665,9 +673,9 @@ impl<'a> Scope<'a> {
             links.push((make, right));
             first = left;
         }
-        let mut made = self.expr(first)?.kind;
+        let mut made = self.truth(first)?.kind;
         for (make, right) in links.into_iter().rev() {
-            made = make(Box::new(Expr::new(made)), self.boxed(right)?);
+            made = make(Box::new(Expr::new(made)), Box::new(self.truth(right)?));
         }
         Ok(made)
     }
@@ -698,8 +706,14 @@ impl<'a> Scope<'a> {
                 let (left, right) = self.numbers(left, right)?;
                 Ok(ExprKind::Mod(Box::new(left), Box::new(right)))
             }
-            sql::Operator::And => Ok(ExprKind::And(self.boxed(left)?, self.boxed(right)?)),
-            sql::Operator::Or => Ok(ExprKind::Or(self.boxed(left)?, self.boxed(right)?)),
+            sql::Operator::And => Ok(ExprKind::And(
+                Box::new(self.truth(left)?),
+                Box::new(self.truth(right)?),
+            )),
+            sql::Operator::Or => Ok(ExprKind::Or(
+                Box::new(self.truth(left)?),
+                Box::new(self.truth(right)?),
+            )),
             sql::Operator::Matches(case) => {
                 let function = match case {
                     sql::LetterCase::Sensitive => PostgresFunction::Matches,
@@ -780,7 +794,7 @@ impl<'a> Scope<'a> {
                     span: Span::DUMMY,
                     condition: match operand {
                         Some(operand) => self.beside(condition, operand)?,
-                        None => self.expr(condition)?,
+                        None => self.truth(condition)?,
                     },
                     result: lowered(result)?,
                 })
@@ -905,7 +919,7 @@ impl<'a> Scope<'a> {
         }
         let one = || Expr::new(ExprKind::Literal(Value::Int64(1)));
         let is_name = matches!(self.shown(array), Shown::Own(ColumnType::Name));
-        let mut at = self.expr(place)?;
+        let mut at = literal::beside(self.expr(place)?, &ColumnType::Int4.value_type());
         if is_name || self.is_vector(array) {
             at = Expr::new(ExprKind::BinaryOp {
                 left: Box::new(at),
@@ -919,6 +933,14 @@ impl<'a> Scope<'a> {
         } else {
             call(PostgresFunction::Element.name(), vec![array, at])
         })
+    }
+
+    /// `sql`, which is only good as a truth value: a quoted literal says one.
+    pub(crate) fn truth(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
+        Ok(literal::beside(
+            self.expr(sql)?,
+            &ColumnType::Truth.value_type(),
+        ))
     }
 
     /// `sql` lowered and boxed.

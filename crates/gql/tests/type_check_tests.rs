@@ -2381,9 +2381,25 @@ fn a_parameter_beside_a_decimal_is_not_held_to_its_digits() {
         "MATCH (p) WHERE {price} = $compared RETURN {price} * $reckoned AS value"
     ))
     .expect("parse");
-    let types = guess_parameter_types_with_schema(&program, &NoSchema);
+    let types =
+        guess_parameter_types_with_schema(&program, &NoSchema, std::collections::BTreeMap::new());
     for name in ["compared", "reckoned"] {
         assert_eq!(types.get(name), Some(&Type::Scalar(decimal_vt(None))));
+    }
+}
+
+/// What the client says of a parameter stays, and tells of what is beside it.
+#[test]
+fn a_type_that_is_told_stays_and_tells_of_what_is_beside_it() {
+    use leaph_gql::ast::ValueType;
+    use leaph_gql::type_check::{Type, guess_parameter_types_with_schema};
+    let program = parser::parse("MATCH (p) WHERE $a = $b AND $c = 1 RETURN p").expect("parse");
+    let date = Type::Scalar(ValueType::Date);
+    let told = [("a", date.clone()), ("c", date.clone())];
+    let told = told.map(|(name, ty)| (name.to_owned(), ty));
+    let types = guess_parameter_types_with_schema(&program, &NoSchema, told.into());
+    for name in ["a", "b", "c"] {
+        assert_eq!(types.get(name), Some(&date), "{name}");
     }
 }
 

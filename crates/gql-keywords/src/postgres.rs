@@ -1525,6 +1525,108 @@ impl PostgresFunction {
         found.map_or(PostgresResult::Any, |(_, _, _, result)| *result)
     }
 
+    /// What its argument at `place` of `count` is where that says no type of its own, as a quoted
+    /// literal and a parameter do not: [`Common`](PostgresResult::Common) is the type of the others,
+    /// and [`Element`](PostgresResult::Element) that of an element of the array among them. None
+    /// tells that it is a text, or that nothing is known.
+    #[must_use]
+    pub const fn argument(self, place: usize, count: usize) -> Option<PostgresResult> {
+        Some(match (self, place, count) {
+            (
+                Self::Element
+                | Self::ArrayLength
+                | Self::ArrayUpper
+                | Self::ArrayLower
+                | Self::Subscripts
+                | Self::Shortened
+                | Self::Left
+                | Self::Right
+                | Self::Repeat
+                | Self::PadLeft
+                | Self::PadRight
+                | Self::Round
+                | Self::Truncate
+                | Self::ShiftedLeft
+                | Self::ShiftedRight,
+                1,
+                _,
+            )
+            | (Self::Slice, 1 | 2, _)
+            | (Self::Substring, 1 | 2, 3)
+            | (Self::Overlaid | Self::MatchedPart, 2 | 3, _)
+            | (Self::MatchedPlace, 2..=4 | 6, _)
+            | (Self::SplitPart | Self::MatchCount, 2, _)
+            | (Self::MatchedPart, 5, _)
+            | (Self::Letter, 0, _)
+            | (Self::Bucket, 3, _)
+            | (Self::DateOf, 0..=2, _)
+            | (Self::MomentOf, 0..=4, _)
+            | (Self::TimeOf, 0 | 1, _)
+            | (Self::IntervalOf, 0..=5, _) => PostgresResult::Count,
+            (Self::Filled, 1, _) => PostgresResult::Counts,
+            (Self::Factorial, 0, _) | (Self::LongHash, 1, _) => PostgresResult::Integer,
+            (Self::MomentOf, 5, _)
+            | (Self::TimeOf, 2, _)
+            | (Self::IntervalOf, 6, _)
+            | (Self::MomentRead | Self::Round | Self::Truncate, 0, 1)
+            | (
+                Self::Sign
+                | Self::CubeRoot
+                | Self::Angle
+                | Self::AreaSine
+                | Self::AreaCosine
+                | Self::AreaTangent,
+                _,
+                _,
+            )
+            | (Self::PercentileContinuous | Self::PercentileDiscrete, 1, _) => {
+                PostgresResult::Float
+            }
+            (Self::Round | Self::Truncate, 0, _)
+            | (Self::PlaceCount | Self::Unpadded | Self::WholeQuotient, _, _) => {
+                PostgresResult::Decimal
+            }
+            (Self::JustifiedDays | Self::JustifiedHours | Self::Justified | Self::BinOf, 0, _) => {
+                PostgresResult::Interval
+            }
+            (Self::BinOf, 1 | 2, _) | (Self::InZone, 1, _) => PostgresResult::Moment,
+            (
+                Self::Encoded
+                | Self::Sha224
+                | Self::Sha256
+                | Self::Sha384
+                | Self::Sha512
+                | Self::Checksum
+                | Self::ChecksumCastagnoli,
+                0,
+                _,
+            ) => PostgresResult::Bytes,
+            (Self::ShiftedLeft | Self::ShiftedRight, 0, _)
+            | (Self::Bucket, 0..=2, 4)
+            | (
+                Self::Greatest
+                | Self::Least
+                | Self::Distinct
+                | Self::Age
+                | Self::Power
+                | Self::Quotient
+                | Self::BitAnd
+                | Self::BitOr
+                | Self::BitXor
+                | Self::CommonDivisor
+                | Self::CommonMultiple
+                | Self::Series,
+                _,
+                _,
+            ) => PostgresResult::Common,
+            (Self::Appended | Self::Without | Self::PlaceOf | Self::PlacesOf, 1, _)
+            | (Self::EntryReplaced, 1 | 2, _)
+            | (Self::Prepended, 0, _) => PostgresResult::Element,
+            // A text, or of any type.
+            _ => return None,
+        })
+    }
+
     /// Whether it may have so many arguments.
     #[must_use]
     pub fn takes(self, count: usize) -> bool {
@@ -1601,7 +1703,9 @@ impl CatalogFunction {
 
 #[cfg(test)]
 mod tests {
-    use super::{CATALOG, CatalogFunction, Drawn, FUNCTIONS, IN_SQL, PostgresFunction};
+    use super::{
+        CATALOG, CatalogFunction, Drawn, FUNCTIONS, IN_SQL, PostgresFunction, PostgresResult,
+    };
     use crate::json::JsonFunction;
 
     #[test]
@@ -1639,6 +1743,50 @@ mod tests {
         let own = PostgresFunction::in_sql("LPAD");
         assert_eq!(own, Some(PostgresFunction::PadLeft));
         assert_eq!(PostgresFunction::in_sql("nothing"), None);
+    }
+
+    #[test]
+    fn an_argument_without_a_type_has_that_of_its_place() {
+        for (name, count, types) in [
+            ("left", 2, vec![None, Some(PostgresResult::Count)]),
+            ("substr", 2, vec![None, None]),
+            (
+                "substr",
+                3,
+                vec![
+                    None,
+                    Some(PostgresResult::Count),
+                    Some(PostgresResult::Count),
+                ],
+            ),
+            ("round", 1, vec![Some(PostgresResult::Float)]),
+            (
+                "round",
+                2,
+                vec![Some(PostgresResult::Decimal), Some(PostgresResult::Count)],
+            ),
+            (
+                "make_time",
+                3,
+                vec![
+                    Some(PostgresResult::Count),
+                    Some(PostgresResult::Count),
+                    Some(PostgresResult::Float),
+                ],
+            ),
+            ("greatest", 1, vec![Some(PostgresResult::Common)]),
+            (
+                "array_prepend",
+                2,
+                vec![Some(PostgresResult::Element), None],
+            ),
+            ("to_timestamp", 1, vec![Some(PostgresResult::Float)]),
+            ("to_timestamp", 2, vec![None, None]),
+        ] {
+            let function = PostgresFunction::in_sql(name);
+            let read = (0..count).map(|place| function.and_then(|of| of.argument(place, count)));
+            assert_eq!(read.collect::<Vec<_>>(), types, "{name}");
+        }
     }
 
     #[test]

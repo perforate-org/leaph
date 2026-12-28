@@ -77,7 +77,7 @@ pub(super) fn upsert(
                 let scope = Scope::new(tables).lowering(asking);
                 let [table, _] = tables;
                 let set = dml::assigned(table, assignments, scope, schema)?;
-                let filter = filter.as_ref().map(|filter| scope.expr(filter));
+                let filter = filter.as_ref().map(|filter| scope.truth(filter));
                 let filter = filter.transpose()?;
                 Ok::<_, SqlError>((ConflictAction::Update { filter }, set))
             };

@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use leaph_gql::ast::Enumeration;
+use leaph_gql::ast::{Enumeration, ValueType};
 use leaph_gql::postgres::quoted_name;
 
 use crate::catalog::OWN_SCHEMA;
 
-/// The views and the enumerated types of a host.
+/// The views and the enumerated types of a host, and what else it knows before a statement is read.
 pub trait Views {
     /// The one that an unquoted or quoted name reads as `name`, the case of whose ASCII letters
     /// makes no difference.
@@ -28,6 +28,14 @@ pub trait Views {
             Some(schema) if schema != OWN_SCHEMA => Place::Graph,
             Some(_) | None => Place::Host(Placed::own(name)),
         }
+    }
+
+    /// The type of the parameter `name`, without its `$`, where the client has said one. The
+    /// statement then means what it would with a cast of it to that.
+    ///
+    /// By default none has.
+    fn parameter(&self, _name: &str) -> Option<ValueType> {
+        None
     }
 }
 

@@ -337,7 +337,7 @@ fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried
     let mut having = query
         .having
         .as_ref()
-        .map(|having| asked.of_groups(scope, &asked.having).expr(having))
+        .map(|having| asked.of_groups(scope, &asked.having).truth(having))
         .transpose()?;
     let has_aggregate = selected.has_aggregate() || windows.has_aggregate();
     if asked.kind == Kind::Groups && !has_aggregate {
@@ -461,7 +461,11 @@ fn part_of(
     query: &sql::Query,
 ) -> Result<(Option<LimitClause>, Option<OffsetClause>, Option<Part>), SqlError> {
     let constant = Scope::new(&[]);
-    let count = |count: &sql::Expr| constant.expr(count);
+    let count = |count: &sql::Expr| {
+        let count = constant.expr(count)?;
+        let whole = crate::catalog::ColumnType::Int8.value_type();
+        Ok::<_, SqlError>(crate::literal::beside(count, &whole))
+    };
     let offset = query.offset.as_ref().map(count).transpose()?;
     let limit = query.limit.as_ref();
     let limit = limit.map(|limit| Ok::<_, SqlError>((count(&limit.count)?, limit.ties)));
@@ -1209,6 +1213,7 @@ fn column_name(expr: &sql::Expr) -> String {
         },
         sql::ExprKind::Literal(_)
         | sql::ExprKind::Parameter(_)
+        | sql::ExprKind::Given(..)
         | sql::ExprKind::Not(_)
         | sql::ExprKind::Unary(..)
         | sql::ExprKind::Binary(..)
