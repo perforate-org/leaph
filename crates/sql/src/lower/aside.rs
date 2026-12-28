@@ -11,7 +11,6 @@ use super::returning::{Ended, Rows, each_of};
 use super::shown::Look;
 use super::table::{Column, Naming};
 use super::{Called, Nest, Queried, dml, query_in, variable};
-use crate::Source;
 use crate::error::SqlError;
 use crate::syntax::ast as sql;
 
@@ -60,7 +59,7 @@ pub(super) fn of(aside: &sql::Aside, nest: Nest<'_>) -> Result<Done, SqlError> {
     let prefix = format!("{variable}_");
     let ended = match aside {
         sql::Aside::Change(change) => {
-            nest.tally.read(Source::Own)?;
+            nest.tally.read_own()?;
             let changed = dml::change(change, change.returning(), nest, Rows::Any)?;
             changed.ending(|selected| selected.number(&prefix))
         }

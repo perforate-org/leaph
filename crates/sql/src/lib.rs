@@ -111,7 +111,7 @@
 //! reads, since the planner plans each `MATCH` on its own.
 //!
 //! The tables in which PostgreSQL tells of its own, `pg_catalog` and `information_schema`, are in
-//! [`catalog`]: a statement reads either those or the graph's, which its [`Source`] tells.
+//! [`catalog`]: whether a statement reads those, the graph's or both is what its [`Source`] tells.
 //!
 //! What a client that holds a connection says of its session, such as `BEGIN` and `SET`, means
 //! nothing to a planner: [`Session`] reads it, and [`split`] takes a text of several statements
@@ -180,8 +180,8 @@ pub enum Lowered {
     Granting(granting::Granting),
 }
 
-/// Whose tables a statement reads. None reads both.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Whose tables a statement reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "a host must tell every one apart")]
 pub enum Source {
     /// Those of the graph, or none.
@@ -189,6 +189,10 @@ pub enum Source {
     /// Those of [`catalog`], or the functions that know of them: the host runs the statement over
     /// rows that it makes for it, and by [`catalog::SystemSchema`].
     System,
+    /// Those of the graph and these of [`catalog`], whose rows the host gives as the
+    /// [parameter](catalog::SystemTable::parameter) of each. Such a statement calls none of the
+    /// functions that know of them.
+    Both(Vec<&'static catalog::SystemTable>),
 }
 
 /// One SQL statement that parsed, whose names may mean anything yet.
@@ -555,7 +559,7 @@ impl Parsed {
         if let Some(lowered) = lower::beside_data(&self.whole.statement, schema)? {
             return Ok(lowered);
         }
-        let stated = lower::statement(&self.whole, schema, (self.rows, self.source))?;
+        let stated = lower::statement(&self.whole, schema, (self.rows, self.source.clone()))?;
         Ok(stated.lowered)
     }
 
@@ -568,7 +572,7 @@ impl Parsed {
         if matches!(self.effect(), Effect::Defines | Effect::Grants) {
             return Ok(Shape::default());
         }
-        let stated = lower::statement(&self.whole, schema, (self.rows, self.source))?;
+        let stated = lower::statement(&self.whole, schema, (self.rows, self.source.clone()))?;
         let Lowered::Gql {
             statement,
             columns,
@@ -578,7 +582,7 @@ impl Parsed {
             return Ok(Shape::default());
         };
         let schema = match source {
-            Source::Own => schema,
+            Source::Own | Source::Both(_) => schema,
             Source::System => &catalog::SystemSchema,
         };
         let program = program(statement);
@@ -687,7 +691,7 @@ pub fn lower(sql: &str, schema: &dyn PropertySchema) -> Result<Lowered, SqlError
 pub fn to_gql(sql: &str, schema: &dyn PropertySchema) -> Result<Statement, SqlError> {
     match lower(sql, schema)? {
         Lowered::Gql {
-            source: Source::System,
+            source: Source::System | Source::Both(_),
             ..
         } => Err(SqlError::MixedSources),
         Lowered::Gql {

@@ -76,13 +76,13 @@ fn lowered(sql: &str) -> (Statement, Source) {
 }
 
 /// `sql` does what `gql` does, over the tables of `source`.
-fn same_of(source: Source, sql: &str, gql: &str) {
+fn same_of(source: &Source, sql: &str, gql: &str) {
     let schema: &dyn PropertySchema = match source {
-        Source::Own => &People,
+        Source::Own | Source::Both(_) => &People,
         Source::System => &SystemSchema,
     };
     let (statement, read) = lowered(sql);
-    assert_eq!(read, source, "{sql}");
+    assert_eq!(read, *source, "{sql}");
     let from_sql = build_statement_plan_with_schema(&statement, None, schema).unwrap();
     let program = leaph_gql::parser::parse(gql).unwrap();
     let statement = program.transaction_activity.unwrap().body.unwrap().first;
@@ -100,7 +100,7 @@ fn same_of(source: Source, sql: &str, gql: &str) {
 
 /// The same over the tables of the graph.
 fn same(sql: &str, gql: &str) {
-    same_of(Source::Own, sql, gql);
+    same_of(&Source::Own, sql, gql);
 }
 
 /// Both do the same.
@@ -114,7 +114,7 @@ fn alike(one: &str, other: &str) {
 
 /// The same over those of the system.
 fn same_system(sql: &str, gql: &str) {
-    same_of(Source::System, sql, gql);
+    same_of(&Source::System, sql, gql);
 }
 
 /// The steps of the plan of `sql`.
@@ -1418,6 +1418,57 @@ fn the_system_has_tables() {
     assert!(matches!(error, SqlError::UnknownColumn { .. }), "{error}");
 }
 
+/// The tables of the system whose rows `sql` is to be given.
+fn given(sql: &str) -> Vec<String> {
+    let (statement, source) = lowered(sql);
+    let Source::Both(given) = source else {
+        panic!("{sql}: {source:?}");
+    };
+    let said = format!("{statement:?}");
+    let given = given.iter().map(|table| {
+        let parameter = table.parameter();
+        assert!(said.contains(&format!("{parameter:?}")), "{sql}: {said}");
+        parameter
+    });
+    given.collect()
+}
+
+#[test]
+fn the_rows_of_the_system_are_given_beside_those_of_the_graph() {
+    let class = "system.pg_catalog.pg_class";
+    for sql in [
+        "SELECT 1 FROM person, pg_class",
+        "SELECT 1 FROM pg_class, person",
+        "SELECT p.name FROM person p JOIN pg_class c ON c.relname = p.name",
+        "SELECT p.name, c.oid FROM person p LEFT JOIN pg_catalog.pg_class c ON c.relname = p.name",
+        "SELECT (SELECT count(*) FROM pg_class) FROM person",
+        "WITH c AS (SELECT relname FROM pg_class) SELECT 1 FROM person, c",
+        "INSERT INTO person (name) SELECT relname FROM pg_class",
+        "DELETE FROM person WHERE name IN (SELECT relname FROM pg_class)",
+        "SELECT c.*, pg_class.oid FROM pg_class c, pg_class, person",
+    ] {
+        assert_eq!(given(sql), [class], "{sql}");
+    }
+    let two = "SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, person";
+    assert_eq!(given(two), [class, "system.pg_catalog.pg_namespace"]);
+}
+
+#[test]
+fn a_column_is_shown_alike_where_the_rows_are_given() {
+    let shown = |sql: &str| {
+        let parsed = leaph_sql::Parsed::of(sql).unwrap();
+        let shape = parsed.shape(&People).unwrap();
+        assert!(shape.parameters.is_empty(), "{sql}: {shape:?}");
+        let columns = shape.columns.into_iter().take(4);
+        let columns = columns.map(|column| (column.name, column.system));
+        columns.collect::<Vec<_>>()
+    };
+    let columns = "SELECT c.oid, relname, relkind, c.relacl FROM pg_class c";
+    assert_eq!(shown(&format!("{columns}, person")), shown(columns));
+    let all = "SELECT * FROM pg_class";
+    assert_eq!(shown(&format!("{all}, person")), shown(all));
+}
+
 #[test]
 fn a_table_of_the_graph_goes_first_and_apart() {
     /// A graph with a table that is called what one of the system's is.
@@ -1450,11 +1501,9 @@ fn a_table_of_the_graph_goes_first_and_apart() {
         "MATCH (person:person) RETURN person.name AS name",
     );
     for sql in [
-        "SELECT 1 FROM person, pg_class",
         "SELECT to_regclass(name) FROM person",
         "SELECT name::regclass FROM person",
-        "SELECT (SELECT count(*) FROM pg_class) FROM person",
-        "INSERT INTO person (name) SELECT relname FROM pg_class",
+        "SELECT pg_get_viewdef(c.oid) FROM person, pg_class c",
         "DELETE FROM person WHERE name = current_setting('x')",
     ] {
         let error = refused(sql);
