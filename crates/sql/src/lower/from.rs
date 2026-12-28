@@ -25,11 +25,11 @@ use super::expr::{Scope, compare};
 use super::recursive::Around;
 use super::subquery::{Subqueries, count, literal};
 use super::table::{Same, Table, Unnamed, Vertex};
+use super::tally::Kept;
 use super::{
     Nest, Presence, all, call, derived, filter_statement, linear, return_item, returning_items,
     variable,
 };
-use crate::Source;
 use crate::error::{Construct, Location, Misrecursion, SqlError};
 use crate::syntax::ast as sql;
 
@@ -250,14 +250,22 @@ impl<'q> Reader<'_, 'q> {
                 read
             }
             sql::TableSource::Graph(_) => {
-                nest.tally.read(Source::Own)?;
+                nest.tally.read_own()?;
                 self.graph = Some(table.at);
                 Table::from_sql(table, nest.schema, nest.naming)?
             }
             sql::TableSource::Named { .. } => {
                 let read = Table::from_sql(table, nest.schema, nest.naming)?;
-                nest.tally.read(read.origin())?;
-                read
+                match read.system() {
+                    None => {
+                        nest.tally.read_own()?;
+                        read
+                    }
+                    Some(system) => match nest.tally.read_system(system)? {
+                        Kept::There => read,
+                        Kept::Given => read.given(system, nest.tally.take()),
+                    },
+                }
             }
         };
         self.from.push(read, bound)

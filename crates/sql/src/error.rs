@@ -174,9 +174,8 @@ pub enum SqlError {
     /// A change aimed at a table in which PostgreSQL tells of its own.
     #[error("{0} is a system table, which no statement changes")]
     SystemTable(String),
-    /// A statement that reads the tables of the system, or calls a function of them, and also
-    /// others.
-    #[error("a statement reads either the system tables or others, and this one reads both")]
+    /// A statement that calls a function which knows of the tables of the system, and reads others.
+    #[error("a function of the system tables is not called beside other tables, as here")]
     MixedSources,
     /// `*` over a table whose label declares no columns.
     #[error("table {table} declares no columns, so {table}.* has nothing to expand to")]

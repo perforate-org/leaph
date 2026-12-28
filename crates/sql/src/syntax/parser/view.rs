@@ -131,7 +131,7 @@ impl Parser<'_> {
             if !matches!(parser.kind(0), Kind::End) {
                 return Err(parser.trailing());
             }
-            outside.source = outside.source.or(parser.source);
+            outside.source = outside.source.take().or(parser.source);
             outside.size = parser.size;
             outside.recursions = parser.recursions;
             outside.drawn = outside.drawn.saturating_add(parser.drawn);

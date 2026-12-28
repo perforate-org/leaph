@@ -80,7 +80,25 @@ fn told(headings: Vec<Heading>) -> (Vec<String>, Vec<Look>) {
 
 /// The GQL statement that means `whole`, which ends in `rows` when it changes a table. It is
 /// known to ask `source`, if it is.
+///
+/// One that reads tables of the graph and of the system is given the rows of the latter. That is
+/// found out by reading both, and it is lowered again then.
 pub(crate) fn statement(
+    whole: &sql::Whole,
+    schema: &dyn PropertySchema,
+    (rows, source): (Rows, Option<Source>),
+) -> Result<Stated, SqlError> {
+    let may_be_given = source.is_none();
+    match stated(whole, schema, (rows, source)) {
+        Err(SqlError::MixedSources) if may_be_given => {
+            stated(whole, schema, (rows, Some(Source::Both(Vec::new()))))
+        }
+        stated => stated,
+    }
+}
+
+/// The same, whose tables of the system are read as `source` says.
+fn stated(
     whole: &sql::Whole,
     schema: &dyn PropertySchema,
     (rows, source): (Rows, Option<Source>),
@@ -118,7 +136,7 @@ pub(crate) fn statement(
             (body, headings)
         }
         sql::Statement::Change(change) => {
-            tally.read(Source::Own)?;
+            tally.read_own()?;
             let changed = dml::change(change, change.returning(), nest, rows)?;
             let ended = changed.ending(Selected::show);
             before.extend(ended.before);
@@ -149,7 +167,7 @@ pub(crate) fn statement(
     let lowered = Lowered::Gql {
         statement: Statement::Query(Box::new(query)),
         columns,
-        source: tally.source(),
+        source: tally.into_source(),
     };
     Ok(Stated { lowered, looks })
 }

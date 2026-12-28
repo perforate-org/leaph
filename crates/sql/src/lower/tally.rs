@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use super::shown::Look;
 use crate::Source;
+use crate::catalog::SystemTable;
 use crate::error::{Location, SqlError};
 
 /// The numbers that the subqueries of a statement take, and whose tables it reads.
@@ -14,7 +15,7 @@ pub(crate) struct Tally {
     /// The number of the next subquery.
     next: Cell<usize>,
     /// Whose tables have been read, once one has.
-    source: Cell<Option<Source>>,
+    source: RefCell<Option<Source>>,
     /// What is known of the only column of each subquery within an expression, by where it is.
     /// Those who count on from here share it.
     looks: Rc<RefCell<BTreeMap<Location, Look>>>,
@@ -28,7 +29,7 @@ impl Tally {
     pub(super) fn of(source: Option<Source>) -> Self {
         Self {
             next: Cell::new(0),
-            source: Cell::new(source),
+            source: RefCell::new(source),
             looks: Rc::default(),
             wholes: Rc::default(),
         }
@@ -66,17 +67,44 @@ impl Tally {
         self.looks.borrow_mut().clear();
     }
 
-    /// Notices that a table of `source` is read, of which no other than its like is.
-    pub(super) fn read(&self, source: Source) -> Result<(), SqlError> {
-        if self.source.get().is_some_and(|before| before != source) {
-            return Err(SqlError::MixedSources);
+    /// Notices that a table of the graph is read, and so none of the system's unless its rows are
+    /// given.
+    pub(super) fn read_own(&self) -> Result<(), SqlError> {
+        let mut source = self.source.borrow_mut();
+        match *source {
+            Some(Source::System) => return Err(SqlError::MixedSources),
+            Some(Source::Own | Source::Both(_)) => {}
+            None => *source = Some(Source::Own),
         }
-        self.source.set(Some(source));
         Ok(())
     }
 
-    /// Whose tables were read: its own where there were none.
-    pub(super) fn source(&self) -> Source {
-        self.source.get().unwrap_or(Source::Own)
+    /// Notices that `table` is read, and says where its rows are.
+    pub(super) fn read_system(&self, table: &'static SystemTable) -> Result<Kept, SqlError> {
+        let mut source = self.source.borrow_mut();
+        match source.get_or_insert(Source::System) {
+            Source::Own => Err(SqlError::MixedSources),
+            Source::System => Ok(Kept::There),
+            Source::Both(given) => {
+                if !given.contains(&table) {
+                    given.push(table);
+                }
+                Ok(Kept::Given)
+            }
+        }
     }
+
+    /// Whose tables were read: its own where there were none.
+    pub(super) fn into_source(self) -> Source {
+        self.source.into_inner().unwrap_or(Source::Own)
+    }
+}
+
+/// Where a statement finds the rows of a table of the system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kept {
+    /// In the graph of the system, where all that it reads is.
+    There,
+    /// In the parameter that gives them.
+    Given,
 }

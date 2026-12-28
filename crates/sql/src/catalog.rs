@@ -183,6 +183,13 @@ impl SystemTable {
         format!("{}.{}", self.namespace.name(), self.name)
     }
 
+    /// The parameter that a host is to give a statement which reads it and tables of the graph:
+    /// a list of its rows, each a record of the columns that are not NULL.
+    #[must_use]
+    pub fn parameter(&self) -> String {
+        format!("system.{}", self.label())
+    }
+
     /// The type of its column `name`.
     #[must_use]
     pub fn column_type(&self, name: &str) -> Option<ColumnType> {

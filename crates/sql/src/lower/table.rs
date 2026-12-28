@@ -729,7 +729,7 @@ impl Table {
             } => {
                 let alias = relation.alias.clone();
                 if let Some(table) = system::named(graph.as_deref(), label, schema)? {
-                    return Ok(Self::system(table, alias, naming));
+                    return Ok(Self::of_system(table, alias, naming));
                 }
                 let graph = graph.clone().filter(|graph| graph != OWN_SCHEMA);
                 let table = Self::label(graph, label, alias, schema, naming)?;
@@ -752,7 +752,7 @@ impl Table {
     }
 
     /// The `table` of the system, read by `alias` or else by its name.
-    fn system(table: &'static SystemTable, alias: Option<String>, naming: Naming) -> Self {
+    fn of_system(table: &'static SystemTable, alias: Option<String>, naming: Naming) -> Self {
         let name = alias.unwrap_or_else(|| table.name().to_owned());
         let columns = table.columns().iter().map(|(name, column_type)| Property {
             name: (*name).to_owned(),
@@ -786,11 +786,32 @@ impl Table {
         }
     }
 
-    /// Whose table it is.
-    pub(crate) const fn origin(&self) -> crate::Source {
-        match self.system {
-            Some(_) => crate::Source::System,
-            None => crate::Source::Own,
+    /// The table of the system that it is, if it is one.
+    pub(crate) const fn system(&self) -> Option<&'static SystemTable> {
+        self.system
+    }
+
+    /// The same, whose rows are those that the parameter of `system` gives; `n` is the number of
+    /// the subquery that it is.
+    pub(crate) fn given(self, system: &'static SystemTable, n: usize) -> Self {
+        let row = format!("__d{n}");
+        let columns = system.columns().iter().map(|(name, column_type)| Column {
+            name: (*name).to_owned(),
+            read: Expr::new(ExprKind::PropertyAccess {
+                expr: Box::new(super::variable(row.clone())),
+                property: (*name).to_owned(),
+            }),
+            look: Look {
+                shown: Shown::column(*column_type),
+                value_type: Some(column_type.value_type()),
+            },
+        });
+        let columns = columns.collect();
+        let given = Expr::new(ExprKind::Parameter(system.parameter()));
+        let bound = (returning::each_of(row, given), columns);
+        Self {
+            system: self.system,
+            ..Self::derived(self.name, bound, Row::Whole, n)
         }
     }
 
