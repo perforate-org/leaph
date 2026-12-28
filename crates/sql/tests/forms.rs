@@ -1454,6 +1454,29 @@ fn the_rows_of_the_system_are_given_beside_those_of_the_graph() {
 }
 
 #[test]
+fn the_functions_of_the_system_are_called_beside_the_graph() {
+    let class = "system.pg_catalog.pg_class";
+    for (sql, tables) in [
+        (
+            "DELETE FROM person WHERE name = current_setting('x')",
+            vec![],
+        ),
+        ("SELECT 'person'::regclass FROM person", vec![]),
+        ("SELECT nextval('ticket'), 'person'::regclass", vec![]),
+        ("SELECT random(), relname FROM pg_class", vec![class]),
+        (
+            "SELECT pg_get_viewdef(c.oid) FROM person, pg_class c",
+            vec![class],
+        ),
+    ] {
+        assert_eq!(given(sql), tables, "{sql}");
+    }
+    // What a sequence came to is known where the system is.
+    let (_, source) = lowered("SELECT pg_sequence_last_value('ticket'), current_setting('x')");
+    assert_eq!(source, Source::System);
+}
+
+#[test]
 fn a_column_is_shown_alike_where_the_rows_are_given() {
     let shown = |sql: &str| {
         let parsed = leaph_sql::Parsed::of(sql).unwrap();
@@ -1500,15 +1523,6 @@ fn a_table_of_the_graph_goes_first_and_apart() {
         "SELECT public.person.name FROM public.person",
         "MATCH (person:person) RETURN person.name AS name",
     );
-    for sql in [
-        "SELECT to_regclass(name) FROM person",
-        "SELECT name::regclass FROM person",
-        "SELECT pg_get_viewdef(c.oid) FROM person, pg_class c",
-        "DELETE FROM person WHERE name = current_setting('x')",
-    ] {
-        let error = refused(sql);
-        assert!(matches!(error, SqlError::MixedSources), "{sql}: {error}");
-    }
     for sql in [
         "INSERT INTO pg_class (oid) VALUES (1)",
         "UPDATE pg_catalog.pg_class SET oid = 1",

@@ -176,6 +176,14 @@ impl<'a> Subqueries<'a> {
         calls
     }
 
+    /// The same, where it is written. The system has none to give, but for what a sequence came to.
+    pub(super) fn drawn(&self, drawn: Drawn, args: Vec<Expr>) -> Result<ExprKind, SqlError> {
+        if drawn != Drawn::Last {
+            self.tally.read_own()?;
+        }
+        Ok(self.draw(drawn, args))
+    }
+
     /// A value for each row that `drawn` gives by `args`.
     pub(super) fn draw(&self, drawn: Drawn, args: Vec<Expr>) -> ExprKind {
         let value = format!("__q{}", self.take());
