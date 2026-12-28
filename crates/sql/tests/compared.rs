@@ -402,6 +402,7 @@ fn a_query_says_in_several_ways_how_many_rows_it_gives() {
         alike(&query(own), &query(usual));
     }
     alike("TABLE person", "SELECT * FROM person");
+    alike("SELECT * FROM ONLY person", "SELECT * FROM person");
     alike(
         "TABLE person UNION ALL (TABLE city) ORDER BY 1",
         "SELECT * FROM person UNION ALL SELECT * FROM city ORDER BY 1",
@@ -435,4 +436,14 @@ fn rows_that_are_drawn_are_the_same_whatever_is_sought_of_them() {
         let array = format!("SELECT age FROM person WHERE {instead} (ARRAY({drawn}))");
         assert_eq!(sought, does(&array));
     }
+}
+
+// `= ANY (array)` is of the `cypher` dialect.
+#[cfg(feature = "cypher")]
+#[test]
+fn an_operator_that_is_named_whole_may_be_asked_of_an_array() {
+    alike(
+        "SELECT name FROM person WHERE name OPERATOR(pg_catalog.=) ANY (ARRAY['a', 'b'])",
+        "SELECT name FROM person WHERE name = ANY (ARRAY['a', 'b'])",
+    );
 }

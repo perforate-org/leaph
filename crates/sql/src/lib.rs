@@ -138,7 +138,7 @@ pub use copying::{
 pub use error::{Construct, Location, Misrecursion, Missteps, Miswindow, SqlError};
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use numbering::Recall;
-pub use session::{Access, Owned, Session, Setting, split};
+pub use session::{Access, Held, Motion, Owned, Passed, Session, Setting, split};
 pub use views::{Mentions, View, Views};
 
 use std::collections::{BTreeMap, BTreeSet};

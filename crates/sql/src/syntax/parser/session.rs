@@ -2,7 +2,7 @@
 
 use super::{Kind, Parser, Symbol};
 use crate::error::{Construct, SqlError};
-use crate::session::{Access, Session};
+use crate::session::{Access, Passed, Session};
 
 impl Parser<'_> {
     /// The statement about a session that comes next, if one does.
@@ -22,6 +22,9 @@ impl Parser<'_> {
             "show" => Self::show,
             "discard" => Self::discard,
             "deallocate" => Self::deallocate,
+            "declare" => Self::declare,
+            "fetch" => |parser: &mut Self| parser.fetch(Passed::Sent),
+            "move" => |parser: &mut Self| parser.fetch(Passed::Counted),
             "close" => Self::close,
             "unlisten" => Self::unlisten,
             "prepare" => Self::prepare,
@@ -266,7 +269,11 @@ impl Parser<'_> {
 
     /// Moves past the next token, which must be one of `words`; `shown` is how an error names
     /// them.
-    fn expect_any(&mut self, words: &[&str], shown: &'static str) -> Result<(), SqlError> {
+    pub(super) fn expect_any(
+        &mut self,
+        words: &[&str],
+        shown: &'static str,
+    ) -> Result<(), SqlError> {
         if self.is_any(words) {
             self.bump();
             Ok(())

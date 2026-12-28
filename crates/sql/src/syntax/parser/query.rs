@@ -911,9 +911,8 @@ impl Parser<'_> {
             };
             return self.derived_table(at, rows, reach);
         }
-        if self.is_word(0, "only") {
-            return Err(self.unsupported(Construct::TableFactor));
-        }
+        // No table has rows of another.
+        let _alone = self.eat("only");
         if self.is_word(0, "rows") && self.is_word(1, "from") {
             let rows = self.rows_from()?;
             return self.derived_table(at, rows, Reach::Lateral);

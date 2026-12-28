@@ -279,6 +279,8 @@ pub(crate) enum SequenceAction {
 pub(crate) struct AlterTable {
     /// The table.
     pub(crate) name: Name,
+    /// What to do when there is none.
+    pub(crate) missing: crate::schema::OnMissing,
     /// The changes, in order.
     pub(crate) actions: Vec<AlterAction>,
 }
