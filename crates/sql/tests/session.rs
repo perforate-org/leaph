@@ -402,10 +402,38 @@ fn a_lock_is_taken_once_or_not_at_all() {
 }
 
 #[test]
+fn whoever_listens_is_notified() {
+    let notify = |channel: &str, payload: &str| Session::Notify {
+        channel: channel.to_owned(),
+        payload: payload.to_owned(),
+    };
+    for (sql, expected) in [
+        ("NOTIFY jobs", notify("jobs", "")),
+        (
+            "notify \"Jobs\", 'it''s done';",
+            notify("Jobs", "it's done"),
+        ),
+        ("NOTIFY Jobs, ''", notify("jobs", "")),
+    ] {
+        assert_eq!(read(sql), expected, "{sql}");
+    }
+    for sql in [
+        "NOTIFY",
+        "NOTIFY jobs,",
+        "NOTIFY jobs, 1",
+        "NOTIFY 'jobs'",
+        "LISTEN *",
+    ] {
+        assert!(Parsed::of(sql).is_err(), "{sql}");
+    }
+}
+
+#[test]
 fn what_is_kept_open_is_closed() {
     for (sql, expected) in [
         ("CLOSE ALL", Session::Close(None)),
         ("close c;", Session::Close(Some("c".to_owned()))),
+        ("LISTEN jobs", Session::Listen("jobs".to_owned())),
         ("UNLISTEN *", Session::Unlisten(None)),
         ("UNLISTEN jobs", Session::Unlisten(Some("jobs".to_owned()))),
     ] {
@@ -465,6 +493,7 @@ fn a_statement_that_takes_numbers_does_not_ask_for_those_from_before() {
 fn a_query_that_takes_a_number_writes() {
     for (sql, effect) in [
         ("SELECT nextval('s')", Effect::Writes),
+        ("SELECT pg_notify('jobs', 'done')", Effect::Writes),
         ("SELECT setval('s', 5)", Effect::Writes),
         (
             "WITH n AS (SELECT nextval('s') AS a) SELECT a FROM n",

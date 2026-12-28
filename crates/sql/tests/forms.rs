@@ -1577,6 +1577,12 @@ fn what_nobody_can_tell_before_is_drawn_for_each_row() {
              RETURN __q0 AS a, __q1 AS b, __q2 + __q3 AS c"
         ),
     );
+    // Whom it tells what may be of the row.
+    same(
+        "SELECT pg_notify('new', name) FROM person",
+        "MATCH (person:person) CALL pg_notify('new', person.name) YIELD value AS __q0 \
+         RETURN __q0 AS pg_notify",
+    );
     // Before what reads it, though it reads nothing of the table.
     same(
         "SELECT name FROM person WHERE random() < 1",
