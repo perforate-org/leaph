@@ -179,7 +179,10 @@ fn a_column_is_of_the_tables_that_its_condition_joins() {
     let Lowered::Gql { columns, .. } = lowered else {
         unreachable!("{sql} reads rows");
     };
-    assert_eq!(bound(sql), "(q:person), (p:person)-[l:lives_in]->(__dst_l:city)");
+    assert_eq!(
+        bound(sql),
+        "(q:person), (p:person)-[l:lives_in]->(__dst_l:city)"
+    );
     // `*` has them as they are written.
     assert_eq!(columns.join(" "), "id name city src dst since id name city");
 }
