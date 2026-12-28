@@ -304,9 +304,17 @@ impl Scope<'_> {
             None => ColumnType::Int8.value_type(),
         };
         let constant = Scope::new(&[]);
+        let is_counted = written
+            .frame
+            .is_some_and(|frame| frame.unit != FrameUnit::Range);
         let frame = written.frame.map(|frame| {
             frame.try_map(|offset| {
-                Ok::<_, SqlError>(literal::said(constant.expr(offset)?, &distance))
+                let offset = constant.expr(offset)?;
+                Ok::<_, SqlError>(if is_counted {
+                    literal::beside(offset, &distance)
+                } else {
+                    literal::said(offset, &distance)
+                })
             })
         });
         Ok(Window {
@@ -349,7 +357,7 @@ impl Scope<'_> {
             if !ranked.goes_by_frame() {
                 window.frame = WindowFrame::standard();
             }
-            let made = ranked.of(inside.shifted(function, call.at)?);
+            let made = ranked.of(inside.shifted(ranked, function, call.at)?);
             let made = made.ok_or_else(|| SqlError::unsupported(Construct::Function, call.at))?;
             return Ok(windows.bind(window, made).kind);
         }
@@ -363,16 +371,25 @@ impl Scope<'_> {
             .ok_or_else(|| SqlError::unsupported(Construct::Window, call.at))
     }
 
-    /// The arguments of `function`, the third of which is one of the first where there is none.
-    fn shifted(self, function: &sql::Function, at: Location) -> Result<Vec<Expr>, SqlError> {
+    /// The arguments of `function`, which is `ranked`. The third is taken beside the first.
+    fn shifted(
+        self,
+        ranked: Ranked,
+        function: &sql::Function,
+        at: Location,
+    ) -> Result<Vec<Expr>, SqlError> {
         let mut values = Vec::with_capacity(function.args.len());
         let mut first = None;
         for argument in &function.args {
             let sql::Argument::Value(value) = argument else {
                 return Err(SqlError::unsupported(Construct::Function, at));
             };
+            let place = values.len();
             values.push(match first {
-                Some(first) if values.len() == 2 => self.beside(value, first)?,
+                Some(first) if place == 2 => self.beside(value, first)?,
+                _ if ranked.counts_at(place) => {
+                    literal::beside(self.expr(value)?, &ColumnType::Int4.value_type())
+                }
                 _ => self.expr(value)?,
             });
             first = first.or(Some(value));
@@ -463,6 +480,14 @@ impl Ranked {
             }
         };
         Some(column.value_type())
+    }
+
+    /// Whether its argument at `place` is a count of rows or of groups of them.
+    const fn counts_at(self, place: usize) -> bool {
+        matches!(
+            (self, place),
+            (Self::Ntile, 0) | (Self::NthValue | Self::Lag | Self::Lead, 1)
+        )
     }
 
     /// Which of `arguments` it gives one of, if it does.

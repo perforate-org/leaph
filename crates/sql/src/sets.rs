@@ -136,7 +136,7 @@ fn set(call: &Function) -> Option<Set> {
 fn given(expr: &Expr) -> Option<SetTo> {
     if let ExprKind::Literal(Value::Text(text)) = &expr.kind {
         Some(SetTo::Text(text.clone()))
-    } else if let ExprKind::Parameter(name) = &expr.kind {
+    } else if let ExprKind::Parameter(name) | ExprKind::Given(name, _) = &expr.kind {
         Some(SetTo::Parameter(name.clone()))
     } else {
         matches!(expr.kind, ExprKind::Literal(Value::Null)).then_some(SetTo::First)

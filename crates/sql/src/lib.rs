@@ -203,8 +203,8 @@ pub enum Source {
 pub struct Parsed {
     whole: syntax::ast::Whole,
     rows: lower::returning::Rows,
-    /// The names of its parameters, without their `$`.
-    parameters: BTreeSet<String>,
+    /// Its parameters by their names, without their `$`, with the types that a client has said.
+    parameters: BTreeMap<String, Option<ValueType>>,
     /// Whose tables it is known to ask, whatever the names in it mean.
     source: Option<Source>,
     /// What it sets of the connection.
@@ -586,14 +586,18 @@ impl Parsed {
             Source::System => &catalog::SystemSchema,
         };
         let program = program(statement);
-        let mut parameters = guess_parameter_types_with_schema(&program, schema);
+        let told = self.parameters.iter().filter_map(|(name, said)| {
+            let said = said.as_ref()?;
+            Some((name.clone(), Type::from_value_type(said)))
+        });
+        let mut parameters = guess_parameter_types_with_schema(&program, schema, told.collect());
         for lock in &self.locks {
             if !lock.keys.is_empty() {
                 let keys = Self::of(&lock.keys)?.shape(schema)?;
                 parameters.extend(keys.parameters);
             }
         }
-        for name in &self.parameters {
+        for name in self.parameters.keys() {
             let _known = parameters.entry(name.clone()).or_insert(Type::Unknown);
         }
         let block = program.transaction_activity.as_ref();
@@ -609,7 +613,7 @@ impl Parsed {
             value_type: column_type(inferred, look.value_type),
         });
         // Those of the session are for the host to know.
-        parameters.retain(|name, _| self.parameters.contains(name));
+        parameters.retain(|name, _| self.parameters.contains_key(name));
         Ok(Shape {
             parameters,
             columns: columns.collect(),

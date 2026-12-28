@@ -25,7 +25,7 @@ mod view;
 mod window;
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use leaph_decimal::Decimal;
@@ -237,8 +237,8 @@ pub(crate) fn split(sql: &str) -> Result<Vec<&str>, SqlError> {
 pub(crate) struct Script {
     /// Its statements, which semicolons separate.
     pub(crate) statements: Vec<Whole>,
-    /// The names of its parameters, without their `$`.
-    pub(crate) parameters: BTreeSet<String>,
+    /// Its parameters by their names, without their `$`, with the types that a client has said.
+    pub(crate) parameters: BTreeMap<String, Option<ValueType>>,
     /// Whose tables a call or a type in it asks for, if one does.
     pub(crate) source: Option<Source>,
     /// Where `set_config` is called.
@@ -370,11 +370,12 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// The names of the parameters in the text, without their `$`.
-    fn parameters(&self) -> BTreeSet<String> {
+    /// The parameters in the text by their names, without their `$`, with the types that a client
+    /// has said.
+    fn parameters(&self) -> BTreeMap<String, Option<ValueType>> {
         let names = self.tokens.iter().filter_map(|token| {
             if let Kind::Parameter(name) = &token.kind {
-                Some(name.clone())
+                Some((name.clone(), self.views.parameter(name)))
             } else {
                 None
             }
@@ -1170,7 +1171,10 @@ impl Parser<'_> {
         Ok(match self.bump() {
             Kind::Number(text) => ExprKind::Literal(number(&text)?),
             Kind::Text(text) => ExprKind::Literal(Value::Text(text)),
-            Kind::Parameter(name) => ExprKind::Parameter(name),
+            Kind::Parameter(name) => match self.views.parameter(&name) {
+                Some(said) => ExprKind::Given(name, said),
+                None => ExprKind::Parameter(name),
+            },
             Kind::Word(word) => ExprKind::Literal(match word.as_str() {
                 "true" => Value::Bool(true),
                 "false" => Value::Bool(false),

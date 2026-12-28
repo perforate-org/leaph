@@ -29,7 +29,7 @@ pub fn type_check_phase_b(
         && let Some(ref body) = ta.body
     {
         let mut cset = constraint::ConstraintSet::new();
-        collect_constraints_from_block(&mut cset, schema, body);
+        collect_constraints_from_block(&mut cset, TypeEnv::new(schema), body);
         cset.solve(&mut env);
     }
     env.warnings
@@ -44,7 +44,7 @@ pub fn infer_parameter_types_with_schema(
     program: &GqlProgram,
     schema: &dyn PropertySchema,
 ) -> BTreeMap<String, Type> {
-    parameter_constraints(program, schema)
+    parameter_constraints(program, schema, &BTreeMap::new())
         .parameter_types()
         .clone()
 }
@@ -52,22 +52,29 @@ pub fn infer_parameter_types_with_schema(
 /// As [`infer_parameter_types_with_schema`], and for a parameter that has no constraint the type
 /// that it most likely has: of the number that it is reckoned with, or that it is cast to.
 ///
-/// For a host that must read a value by one type and is told none, as one with SQL clients is.
+/// For a host that must read a value by one type and is told none, as one with SQL clients is. The
+/// types that it is `told` stay, and others go by them.
 pub fn guess_parameter_types_with_schema(
     program: &GqlProgram,
     schema: &dyn PropertySchema,
+    told: BTreeMap<String, Type>,
 ) -> BTreeMap<String, Type> {
-    parameter_constraints(program, schema).into_likely_types()
+    let mut types = parameter_constraints(program, schema, &told).into_likely_types();
+    types.extend(told);
+    types
 }
 
+/// What `program` says of its parameters but of those that it is `told` the types of.
 fn parameter_constraints(
     program: &GqlProgram,
     schema: &dyn PropertySchema,
+    told: &BTreeMap<String, Type>,
 ) -> constraint::ConstraintSet {
     let mut constraints = constraint::ConstraintSet::new();
     let transaction = program.transaction_activity.as_ref();
     if let Some(body) = transaction.and_then(|transaction| transaction.body.as_ref()) {
-        collect_constraints_from_block(&mut constraints, schema, body);
+        let env = TypeEnv::with_parameters(schema, told.clone());
+        collect_constraints_from_block(&mut constraints, env, body);
     }
     constraints
 }
@@ -229,10 +236,9 @@ pub(super) fn binding_kinds_from_env(env: &TypeEnv<'_>) -> BTreeMap<String, Bind
 /// returns.
 fn collect_constraints_from_block(
     cset: &mut constraint::ConstraintSet,
-    schema: &dyn PropertySchema,
+    mut env: TypeEnv<'_>,
     block: &StatementBlock,
 ) {
-    let mut env = TypeEnv::new(schema);
     let mut statement = &block.first;
     for next in &block.next {
         check_statement(&mut env, statement);
@@ -410,7 +416,7 @@ mod parameter_inference_tests {
             crate::parser::parse("MATCH (g:Genre) RETURN 1 + $x AS a, CAST($y AS DATE) AS b")
                 .expect("query should parse");
         assert!(infer_parameter_types_with_schema(&program, &UserSchema).is_empty());
-        let guessed = guess_parameter_types_with_schema(&program, &UserSchema);
+        let guessed = guess_parameter_types_with_schema(&program, &UserSchema, BTreeMap::new());
         assert!(matches!(guessed.get("x"), Some(Type::Scalar(_))));
         assert_eq!(guessed.get("y"), Some(&Type::Scalar(ValueType::Date)));
     }

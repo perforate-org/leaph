@@ -173,8 +173,10 @@ impl<'a> Own<'a> {
         at: Location,
     ) -> Result<Formula, SqlError> {
         let of_no_row = |expr: &sql::Expr| {
-            matches!(expr.kind, sql::ExprKind::Parameter(_))
-                || is_aggregated(expr)
+            matches!(
+                expr.kind,
+                sql::ExprKind::Parameter(_) | sql::ExprKind::Given(..)
+            ) || is_aggregated(expr)
                 || gives_rows(expr)
         };
         if stated.value.any(&of_no_row) {

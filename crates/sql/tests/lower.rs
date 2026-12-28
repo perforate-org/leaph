@@ -1784,6 +1784,46 @@ fn a_date_beside_a_time_is_one() {
 }
 
 #[test]
+fn a_quoted_literal_is_what_its_place_has() {
+    for (quoted, cast) in [
+        (
+            "SELECT left(name, '2') AS x",
+            "SELECT left(name, '2'::int) AS x",
+        ),
+        ("SELECT name LIMIT '1'", "SELECT name LIMIT '1'::bigint"),
+        ("SELECT ln('3') AS x", "SELECT ln('3'::float8) AS x"),
+        ("SELECT log('3') AS x", "SELECT log('3'::float8) AS x"),
+        ("SELECT gcd(6, '3') AS x", "SELECT gcd(6, '3'::int) AS x"),
+        ("SELECT name WHERE 'f'", "SELECT name WHERE 'f'::bool"),
+        (
+            "SELECT NOT 'f' OR name = 'x' AS x",
+            "SELECT NOT 'f'::bool OR name = 'x' AS x",
+        ),
+        (
+            "SELECT ntile('2') OVER (ORDER BY name) AS x",
+            "SELECT ntile('2'::int) OVER (ORDER BY name) AS x",
+        ),
+        (
+            "SELECT lag(name, '2', 'none') OVER (ORDER BY name) AS x",
+            "SELECT lag(name, '2'::int, 'none') OVER (ORDER BY name) AS x",
+        ),
+        (
+            "SELECT percentile_cont('0.5') WITHIN GROUP (ORDER BY 1) AS x",
+            "SELECT percentile_cont('0.5'::float8) WITHIN GROUP (ORDER BY 1) AS x",
+        ),
+    ] {
+        let plan = |sql: &str| {
+            let place = ["WHERE", "LIMIT"].iter().find_map(|word| sql.find(word));
+            let (columns, rest) = sql.split_at(place.unwrap_or(sql.len()));
+            let sql = format!("{columns} FROM event {rest}");
+            let plan = leaph_sql::to_gql(&sql, &Events);
+            format!("{:?}", plan.unwrap_or_else(|why| panic!("{sql}: {why}")))
+        };
+        assert_eq!(plan(quoted), plan(cast), "{quoted}");
+    }
+}
+
+#[test]
 fn a_date_with_an_interval_is_a_timestamp() {
     for (condition, cast) in [
         (

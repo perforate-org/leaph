@@ -227,6 +227,7 @@ impl Scope<'_> {
             sql::ExprKind::Quantified { .. } | sql::ExprKind::Like { .. } => Known::truth(),
             sql::ExprKind::Row(_) | sql::ExprKind::Tuple(_) => Known::of(text()),
             sql::ExprKind::Literal(_) | sql::ExprKind::Parameter(_) => Known::default(),
+            sql::ExprKind::Given(_, said) => Known::of(said.clone()),
         }
     }
 
@@ -284,7 +285,7 @@ impl Scope<'_> {
     }
 
     /// What is known of the type of what is one of `all`.
-    fn known_of_any<'a>(self, all: impl IntoIterator<Item = &'a sql::Expr>) -> Known {
+    pub(super) fn known_of_any<'a>(self, all: impl IntoIterator<Item = &'a sql::Expr>) -> Known {
         let is_open = |one: &sql::Expr| is_null(one) || is_quoted(one);
         let all = all.into_iter().filter(|one| !is_open(one));
         let mut all = all.map(|one| self.known(one));

@@ -558,7 +558,7 @@ impl<'q> From<'q> {
         for condition in on.iter().filter(|on| on.expr().has_call()) {
             let scope = Scope::nested(self.within(condition.over.clone()), nest.outer);
             let scope = scope.joining(last.map(Table::place)).lowering(&asking);
-            let _lowered = scope.expr(condition.expr())?;
+            let _lowered = scope.truth(condition.expr())?;
         }
         let read = linear_query_referenced_variables(&linear(asking.into_calls(), None).left);
         let mut bound = last.into_iter().flat_map(Table::binding);
@@ -713,7 +713,7 @@ impl<'q> From<'q> {
                 Presence::Required => scope,
                 Presence::Optional => scope.joining(self.place_of(through)),
             };
-            let Ok(lowered) = scope.expr(condition.expr()) else {
+            let Ok(lowered) = scope.truth(condition.expr()) else {
                 continue;
             };
             let Some([(left, own), (right, others)]) = equated(&lowered) else {
@@ -844,7 +844,7 @@ impl<'q> From<'q> {
                         let over = self.over(&condition.over, self.tables.len());
                         let scope = Scope::nested(&over, outer);
                         let scope = scope.joining(self.place_of(index)).lowering(&asking);
-                        let lowered = scope.expr(condition.expr())?;
+                        let lowered = scope.truth(condition.expr())?;
                         if !self.is_identity(&lowered)
                             && let Some(at) = placed.at.get_mut(index)
                         {
@@ -891,7 +891,7 @@ impl<'q> From<'q> {
             placed.after.push(scope.condition(stated)?);
             return Ok(());
         }
-        let lowered = scope.expr(stated)?;
+        let lowered = scope.truth(stated)?;
         if !self.is_identity(&lowered) {
             let from = self.reads_through(stated, &lowered, &condition.over, outer);
             self.put(placed, lowered, from);
@@ -917,7 +917,7 @@ impl<'q> From<'q> {
         let is_enough = |earlier: &usize| {
             let tables = self.over(over, earlier.saturating_add(1));
             let scope = Scope::nested(&tables, outer);
-            scope.expr(condition).is_ok_and(|expr| expr == *lowered)
+            scope.truth(condition).is_ok_and(|expr| expr == *lowered)
         };
         earlier.find(is_enough).unwrap_or(last)
     }

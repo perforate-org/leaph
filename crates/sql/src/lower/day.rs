@@ -33,14 +33,22 @@ pub(super) fn dated(
     let is_date = (left_known.is_date(), right_known.is_date());
     match (op, is_date) {
         (BinaryOp::Sub, (true, true)) => Some(Dated::Between),
-        (BinaryOp::Sub, (true, false)) if is_quoted(right) => Some(Dated::Between),
-        (BinaryOp::Sub, (false, true)) if is_quoted(left) => Some(Dated::Between),
+        (BinaryOp::Sub, (true, false)) if is_open(right) => Some(Dated::Between),
+        (BinaryOp::Sub, (false, true)) if is_open(left) => Some(Dated::Between),
         (BinaryOp::Add | BinaryOp::Sub, (true, false)) if right_known.width.is_some() => {
             Some(Dated::Moved)
         }
         (BinaryOp::Add, (false, true)) if left_known.width.is_some() => Some(Dated::MovedRight),
         _ => None,
     }
+}
+
+/// Whether nothing tells the type of `sql`, so that it is that of what it is used with.
+fn is_open(sql: &sql::Expr) -> bool {
+    if let sql::ExprKind::Paren(inner) = &sql.kind {
+        return is_open(inner);
+    }
+    is_quoted(sql) || matches!(sql.kind, sql::ExprKind::Parameter(_))
 }
 
 /// Which side of an operator is a time of day that is added to a date or a timestamp, taken from
@@ -150,7 +158,13 @@ fn reckoned(
     let (of_left, of_right) = lasting(clocked, of_left, of_right);
     match dated((left, &of_left), op, (right, &of_right)) {
         Some(Dated::Between) => {
-            let ends = [from, to].map(|end| literal::beside(end, &ValueType::Date));
+            let ends = [from, to].map(|end| {
+                if matches!(end.kind, ExprKind::Parameter(_)) {
+                    literal::cast(end, ValueType::Date)
+                } else {
+                    literal::beside(end, &ValueType::Date)
+                }
+            });
             return call(PostgresFunction::DaysBetween.name(), ends.into());
         }
         Some(Dated::Moved) => to = days(to),

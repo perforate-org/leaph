@@ -909,7 +909,7 @@ fn json_result(result: JsonResult) -> Type {
 }
 
 /// The type of what a function of PostgreSQL gives of `args`.
-fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &[Expr]) -> Type {
+pub(super) fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     let integer = || {
         Type::Scalar(ValueType::Int64 {
             keyword: Keyword::new("INT64"),
