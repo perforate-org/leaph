@@ -17,7 +17,7 @@ use super::shown::Look;
 use super::subquery::Subqueries;
 use super::table::{Column, Naming, Presence, Row, Table};
 use super::{
-    Called, Heading, Nest, Queried, linear, query_in, recursive, return_item, returning,
+    Called, Heading, Nest, Queried, linear, merge, query_in, recursive, return_item, returning,
     returning_items, row, variable,
 };
 use crate::error::{Construct, Misrecursion, SqlError};
@@ -54,6 +54,7 @@ pub(super) fn table(
         ..nest
     };
     let mut name = table.alias.clone();
+    let mut hidden = Vec::new();
     let (bound, mut reads) = match rows {
         sql::DerivedRows::Query(query) => of_query(query, &[], nest, n)?,
         sql::DerivedRows::Combined(first, rest) => of_query(first, rest, nest, n)?,
@@ -64,6 +65,13 @@ pub(super) fn table(
             returned
                 .ok_or_else(|| SqlError::unsupported(Construct::With, table.at))?
                 .rows(n)
+        }
+        sql::DerivedRows::Merged(action) => {
+            let merged = nest.merged;
+            let merged = merged.ok_or_else(|| SqlError::unsupported(Construct::With, table.at))?;
+            let (each, columns, own) = merge::rows(merged, *action, n);
+            hidden = own;
+            (each, columns)
         }
         sql::DerivedRows::Values(rows) => of_values(rows, nest, n)?,
         sql::DerivedRows::Functions(functions, ordinality) => {
@@ -94,7 +102,7 @@ pub(super) fn table(
         (sql::DerivedRows::Functions(..), [_])
     );
     let row = if is_value { Row::Itself } else { Row::Whole };
-    Ok(Table::derived(name, (bound, reads), row, n))
+    Ok(Table::derived(name, (bound, reads), row, n).hiding(hidden))
 }
 
 /// The rows that `rows` are, and what the first of their columns are called, where they are

@@ -35,6 +35,9 @@ pub enum PostgresFunction {
     /// The only element of an array, NULL where there is none, and an error where there are more:
     /// what a query in the place of a value gives.
     Only,
+    /// How many elements an array has, and an error where two are alike: `MERGE` changes no row
+    /// twice.
+    Unrepeated,
     /// The entries of the arrays of an array one after the other, and NULL for none: what
     /// `array_agg` makes of the arrays of one that it has collected, among which is one of a NULL.
     Gathered,
@@ -366,6 +369,12 @@ const FUNCTIONS: &[(
         "array_only",
         1..=1,
         PostgresResult::Element,
+    ),
+    (
+        PostgresFunction::Unrepeated,
+        "array_unrepeated",
+        1..=1,
+        PostgresResult::Count,
     ),
     (
         PostgresFunction::Gathered,

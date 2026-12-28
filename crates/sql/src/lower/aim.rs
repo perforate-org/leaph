@@ -23,6 +23,8 @@ pub(super) struct Aim<'q, 'n> {
     from: From<'q>,
     /// The table and then those that it is joined with.
     tables: Vec<Table>,
+    /// How often each row of the table is among them.
+    meeting: sql::Meeting,
     /// What is asked for the values that are set.
     asking: Subqueries<'n>,
     /// Where the statement is lowered.
@@ -43,6 +45,11 @@ impl<'q, 'n> Aim<'q, 'n> {
         Ok(Self {
             from,
             tables,
+            meeting: match others {
+                [] => sql::Meeting::Once,
+                [item] if item.is_merged() => sql::Meeting::Once,
+                _ => sql::Meeting::Again,
+            },
             asking: Subqueries::new(nest),
             nest,
         })
@@ -67,10 +74,9 @@ impl<'q, 'n> Aim<'q, 'n> {
         before: impl Iterator<Item = &'e mut Expr>,
         after: impl Iterator<Item = &'e mut Expr>,
     ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
-        let is_alone = self.tables.len() == 1;
         let calls = self.asking.into_calls();
         let parts = self.from.into_parts(self.nest, calls, None)?;
-        if is_alone {
+        if self.meeting == sql::Meeting::Once {
             return Ok(parts);
         }
         let mut firsts = Firsts::of(self.nest.tally.take());

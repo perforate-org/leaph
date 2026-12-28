@@ -75,7 +75,7 @@
 //! `(t).a` is one of them. `WITH` may name queries, one of
 //! `WITH RECURSIVE` may read
 //! itself once in the second of two that `UNION [ALL]` puts together, and before a whole statement
-//! an `INSERT`, `UPDATE` or `DELETE`, which is made once and whose `RETURNING` is read by the
+//! an `INSERT`, `UPDATE`, `DELETE` or `MERGE`, which is made once and whose `RETURNING` is read by the
 //! name; `UNION`, `INTERSECT` and
 //! `EXCEPT` put queries together. `INSERT` of `VALUES` or of a query, `UPDATE`
 //! and `DELETE` are on one
@@ -90,6 +90,8 @@
 //! by the first of those beside it. `SET` gives a column a value or its `DEFAULT`, or several
 //! columns a row, `(a, b) = (SELECT …)`; its values, those of `VALUES` and the `WHERE` of a change
 //! may ask subqueries.
+//! `MERGE` joins its source with the table once, says of each row which `WHEN` it is of, and is
+//! then one of the three for each; it fails where a row of the table is met twice.
 //! `CREATE TABLE`, `CREATE EDGE TABLE`, `ALTER TABLE … ADD | DROP COLUMN`, `DROP TABLE`, the
 //! like for indexes, sequences, views and the types of `CREATE TYPE … AS ENUM`, and `COMMENT ON`
 //! those lower to a [`schema::SchemaChange`] for the host to apply (see [`lower`]), and `GRANT`
@@ -273,6 +275,8 @@ pub enum Verb {
     Update,
     /// `DELETE`
     Delete,
+    /// `MERGE`
+    Merge,
     /// `CREATE TABLE`, of an edge table too.
     CreateTable,
     /// `ALTER TABLE`
@@ -326,6 +330,7 @@ impl fmt::Display for Verb {
             Self::Insert => "INSERT",
             Self::Update => "UPDATE",
             Self::Delete => "DELETE",
+            Self::Merge => "MERGE",
             Self::CreateTable => "CREATE TABLE",
             Self::AlterTable => "ALTER TABLE",
             Self::DropTable => "DROP TABLE",
@@ -419,6 +424,7 @@ impl Parsed {
                 syntax::ast::Change::Insert(_) => Verb::Insert,
                 syntax::ast::Change::Update(_) => Verb::Update,
                 syntax::ast::Change::Delete(_) => Verb::Delete,
+                syntax::ast::Change::Merge(_) => Verb::Merge,
             },
             syntax::ast::Statement::CreateTable(_) => Verb::CreateTable,
             syntax::ast::Statement::AlterTable(_) => Verb::AlterTable,
@@ -485,7 +491,9 @@ impl Parsed {
             Verb::Select if !self.whole.asides.iter().any(syntax::ast::Aside::changes) => {
                 self.called
             }
-            Verb::Select | Verb::Insert | Verb::Update | Verb::Delete => Effect::Writes,
+            Verb::Select | Verb::Insert | Verb::Update | Verb::Delete | Verb::Merge => {
+                Effect::Writes
+            }
             Verb::CreateTable
             | Verb::AlterTable
             | Verb::DropTable

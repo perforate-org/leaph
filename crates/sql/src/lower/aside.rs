@@ -23,6 +23,9 @@ pub(super) struct Held {
     pub(super) columns: Vec<Field>,
 }
 
+/// What a statement is made of: what is done before it, and that.
+pub(super) type Done = (Vec<SimpleQueryStatement>, Held);
+
 /// A column of [`Held`] rows.
 pub(super) struct Field {
     /// What it is called.
@@ -52,21 +55,14 @@ impl Held {
 }
 
 /// The statements that do `aside`, and the rows that it returns.
-pub(super) fn of(
-    aside: &sql::Aside,
-    nest: Nest<'_>,
-) -> Result<(Vec<SimpleQueryStatement>, Held), SqlError> {
+pub(super) fn of(aside: &sql::Aside, nest: Nest<'_>) -> Result<Done, SqlError> {
     let variable = format!("__w{}", nest.tally.take());
     let prefix = format!("{variable}_");
-    let Ended {
-        aside: before,
-        body,
-        headings,
-    } = match aside {
+    let ended = match aside {
         sql::Aside::Change(change) => {
             nest.tally.read(Source::Own)?;
-            let (parts, returning) = dml::change(change, nest, Rows::Any)?;
-            returning.ending(parts, |selected| selected.number(&prefix))
+            let changed = dml::change(change, change.returning(), nest, Rows::Any)?;
+            changed.ending(|selected| selected.number(&prefix))
         }
         sql::Aside::Query(query) => {
             let naming = Naming::Fresh(nest.tally.take());
@@ -74,12 +70,23 @@ pub(super) fn of(
             let Queried { body, headings, .. } =
                 query_in(query, nest, Called::Numbered(prefix.clone()))?;
             Ended {
-                aside: None,
+                before: Vec::new(),
                 body,
                 headings,
             }
         }
     };
+    Ok(held(ended, variable, &prefix))
+}
+
+/// What does the same as `ended`, and has `variable` hold its rows, whose columns are named
+/// `prefix` and their number.
+pub(super) fn held(ended: Ended, variable: String, prefix: &str) -> Done {
+    let Ended {
+        mut before,
+        body,
+        headings,
+    } = ended;
     let columns = headings
         .into_iter()
         .enumerate()
@@ -97,6 +104,6 @@ pub(super) fn of(
         variable,
         body: Box::new(body),
     };
-    let aside = SimpleQueryStatement::Aside(aside);
-    Ok((before.into_iter().chain([aside]).collect(), held))
+    before.push(SimpleQueryStatement::Aside(aside));
+    (before, held)
 }

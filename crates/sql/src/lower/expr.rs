@@ -13,6 +13,7 @@ use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
 
 use super::day::{is_clock, is_interval, quoted, since_midnight};
 use super::function::{call, is_aggregate, json, makes_array, text, texts};
+use super::merge::MERGE_ACTION;
 use super::shown::{Shown, is_written};
 use super::subquery::{Given, Subqueries};
 use super::table::{Column, Sight, Table};
@@ -289,6 +290,16 @@ impl<'a> Scope<'a> {
                     name: qualifier.table.clone(),
                 }),
             },
+        }
+    }
+
+    /// What was done to a row, if it is one that `MERGE` returns.
+    pub(super) fn merge_action(self) -> Option<ExprKind> {
+        let mut tables = self.tables.iter();
+        let own = tables.find_map(|table| table.hidden_as(MERGE_ACTION));
+        match own {
+            Some(own) => Some(own.kind.clone()),
+            None => self.outer.and_then(|outer| outer.merge_action()),
         }
     }
 

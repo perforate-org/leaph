@@ -16,6 +16,7 @@ use super::Kind;
 use super::expr::{Scope, dimensions, entry};
 use super::known::value;
 use super::label::OfType;
+use super::merge::MERGE_ACTION;
 use super::shown::Shown;
 use super::type_name::TYPE_OF;
 use super::window::Ranked;
@@ -76,6 +77,9 @@ impl Scope<'_> {
                 }
                 let keys = self.values(function, call.at)?;
                 return Ok(self::call(GROUPING, keys));
+            }
+            None if function.name == MERGE_ACTION && function.args.is_empty() => {
+                return self.merge_action().ok_or(SqlError::MergeAction);
             }
             None if function.name == TYPE_OF => return self.type_name(function, call),
             None if Ranked::named(&function.name).is_some() => {

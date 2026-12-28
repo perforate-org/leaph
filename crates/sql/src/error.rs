@@ -187,6 +187,12 @@ pub enum SqlError {
     /// A number literal no GQL numeric value holds.
     #[error("number literal {0} is out of range")]
     Number(String),
+    /// A `WHEN` of a `MERGE` after one of the same rows that has no condition.
+    #[error("unreachable WHEN clause specified after unconditional WHEN clause")]
+    Unreachable,
+    /// `merge_action()` where nothing is merged.
+    #[error("MERGE_ACTION() can only be used in the RETURNING list of a MERGE command")]
+    MergeAction,
     /// `WITH TIES` where nothing says which rows are beside the last.
     #[error("WITH TIES cannot be specified without ORDER BY clause")]
     Ties,

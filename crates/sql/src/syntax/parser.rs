@@ -14,6 +14,7 @@ mod enumeration;
 mod explaining;
 mod grant;
 mod grouping;
+mod merge;
 mod numbering;
 mod prepared;
 mod query;
@@ -651,7 +652,7 @@ impl Parser<'_> {
         Ok(Whole { asides, statement })
     }
 
-    /// `INSERT …`, `UPDATE …` or `DELETE …`, if one comes next.
+    /// `INSERT …`, `UPDATE …`, `DELETE …` or `MERGE …`, if one comes next.
     fn change(&mut self) -> Result<Option<Change>, SqlError> {
         Ok(if self.is_word(0, "insert") {
             Some(Change::Insert(self.insert()?))
@@ -659,6 +660,8 @@ impl Parser<'_> {
             Some(Change::Update(self.update()?))
         } else if self.is_word(0, "delete") {
             Some(Change::Delete(self.delete()?))
+        } else if self.is_word(0, "merge") {
+            Some(Change::Merge(self.merge()?))
         } else {
             None
         })
@@ -1927,7 +1930,6 @@ const STATEMENTS: &[&str] = &[
     "listen",
     "load",
     "lock",
-    "merge",
     "move",
     "notify",
     "prepare",

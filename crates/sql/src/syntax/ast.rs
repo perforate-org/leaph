@@ -510,6 +510,21 @@ pub(crate) struct FromItem {
     pub(crate) joins: Vec<Join>,
 }
 
+impl FromItem {
+    /// Whether it is the rows that something is done to by a `MERGE`, and nothing else.
+    pub(crate) fn is_merged(&self) -> bool {
+        let source = &self.first.source;
+        let is_merged = matches!(
+            source,
+            TableSource::Derived {
+                rows: DerivedRows::Merged(_),
+                ..
+            }
+        );
+        is_merged && self.joins.is_empty()
+    }
+}
+
 /// One joined table.
 #[derive(Debug)]
 pub(crate) struct Join {
@@ -556,6 +571,29 @@ pub(crate) struct TableRef {
     pub(crate) source: TableSource,
     /// `AS alias`.
     pub(crate) alias: Option<String>,
+}
+
+impl TableRef {
+    /// The same once more, if it names a table.
+    pub(crate) fn again(&self) -> Option<Self> {
+        let TableSource::Named {
+            graph,
+            label,
+            known,
+        } = &self.source
+        else {
+            return None;
+        };
+        Some(Self {
+            at: self.at,
+            source: TableSource::Named {
+                graph: graph.clone(),
+                label: label.clone(),
+                known: known.clone(),
+            },
+            alias: self.alias.clone(),
+        })
+    }
 }
 
 /// Where a table's rows come from.
@@ -614,6 +652,8 @@ pub(crate) enum Change {
     Update(Update),
     /// `DELETE FROM …`
     Delete(Delete),
+    /// `MERGE INTO …`
+    Merge(Merge),
 }
 
 impl Change {
@@ -623,6 +663,7 @@ impl Change {
             Self::Insert(insert) => insert.returning.as_slice(),
             Self::Update(update) => update.returning.as_slice(),
             Self::Delete(delete) => delete.returning.as_slice(),
+            Self::Merge(merge) => merge.returning.as_slice(),
         }
     }
 }
@@ -643,6 +684,65 @@ pub(crate) struct Insert {
     pub(crate) conflict: Option<Box<OnConflict>>,
     /// `RETURNING`: nothing without one.
     pub(crate) returning: Vec<SelectItem>,
+}
+
+/// `MERGE INTO table USING source ON condition WHEN … [RETURNING …]`.
+#[derive(Debug)]
+pub(crate) struct Merge {
+    /// The rows that something is done to: the columns of the source, and then those whose names
+    /// begin with [`OF_MERGE`], which say what and to which row of the table.
+    pub(crate) rows: Aside,
+    /// How often one row of the table may be among them.
+    pub(crate) meeting: Meeting,
+    /// What is done, each to those of the rows that it says; one at least. None says what it
+    /// returns.
+    pub(crate) arms: Vec<Change>,
+    /// `RETURNING`: nothing without one.
+    pub(crate) returning: Vec<SelectItem>,
+}
+
+/// What the names begin with of the columns that a `MERGE` adds to those of its source.
+pub(crate) const OF_MERGE: &str = "__merge_";
+
+/// The id of the row of the table, if there is one.
+pub(crate) const MERGED_ROW: &str = "__merge_row";
+
+/// The number of what is done to the row, from 1 on, below zero where it changes one of the table
+/// that the source has a row for.
+pub(crate) const MERGED_ARM: &str = "__merge_arm";
+
+/// That there is a row of the source.
+pub(crate) const MERGED_SOURCE: &str = "__merge_source";
+
+/// How often a change comes upon a row that it is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Meeting {
+    /// Once at the most.
+    Once,
+    /// Any number of times.
+    Again,
+}
+
+/// What a `MERGE` does to a row, as `merge_action()` calls it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MergeAction {
+    /// `INSERT`
+    Insert,
+    /// `UPDATE`
+    Update,
+    /// `DELETE`
+    Delete,
+}
+
+impl MergeAction {
+    /// Its name.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Insert => "INSERT",
+            Self::Update => "UPDATE",
+            Self::Delete => "DELETE",
+        }
+    }
 }
 
 /// What `SET` gives to columns.
@@ -1151,6 +1251,8 @@ pub(crate) enum DerivedRows {
     Newest(Itself),
     /// The rows of what `WITH` names to be done once, by its place in [`Whole::asides`].
     Returned(usize),
+    /// The rows of the [`Merge`] around it, to which this is done.
+    Merged(MergeAction),
     /// What functions give, side by side: `unnest(…) [WITH ORDINALITY]`.
     Functions(Vec<Function>, Ordinality),
     /// The objects of a document, whose fields are these columns:
@@ -1248,6 +1350,8 @@ pub(crate) enum InsertRows {
     Values(Vec<Vec<Option<Expr>>>),
     /// Those of a query.
     Query(Box<Query>),
+    /// These values, of each row that a query without a select list has.
+    Each(Box<Query>, Vec<Option<Expr>>),
 }
 
 /// `GRANT …` or `REVOKE …`.

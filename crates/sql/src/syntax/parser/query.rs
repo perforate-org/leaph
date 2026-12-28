@@ -170,7 +170,7 @@ fn recursion(
 }
 
 /// `SELECT * FROM ( rows )`
-fn whole(rows: DerivedRows, at: Location) -> Box<Query> {
+pub(super) fn whole(rows: DerivedRows, at: Location) -> Box<Query> {
     let first = TableRef {
         at,
         source: TableSource::Derived {
@@ -451,6 +451,11 @@ impl Parser<'_> {
         self.size.reach(depth);
         self.count_tables(size.tables, at)?;
         Ok(Some(source))
+    }
+
+    /// How many tables have been read so far.
+    pub(super) const fn tables(&self) -> usize {
+        self.size.tables
     }
 
     /// Counts `more` tables that are read `at`.

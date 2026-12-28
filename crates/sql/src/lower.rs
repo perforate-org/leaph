@@ -17,6 +17,7 @@ mod grant;
 mod grouping;
 mod known;
 mod label;
+mod merge;
 mod recursive;
 pub(crate) mod returning;
 mod row;
@@ -94,6 +95,7 @@ pub(crate) fn statement(
         naming: Naming::AsWritten,
         around: &Around::Nothing,
         asides: &[],
+        merged: None,
     };
     for one in &whole.asides {
         let (statements, returned) = aside::of(
@@ -117,9 +119,9 @@ pub(crate) fn statement(
         }
         sql::Statement::Change(change) => {
             tally.read(Source::Own)?;
-            let (parts, returning) = dml::change(change, nest, rows)?;
-            let ended = returning.ending(parts, Selected::show);
-            before.extend(ended.aside);
+            let changed = dml::change(change, change.returning(), nest, rows)?;
+            let ended = changed.ending(Selected::show);
+            before.extend(ended.before);
             (ended.body, ended.headings)
         }
         sql::Statement::CreateTable(_)
@@ -225,6 +227,8 @@ struct Nest<'a> {
     around: &'a Around<'a>,
     /// What the changes returned that `WITH` names before the statement.
     asides: &'a [Held],
+    /// The rows of the `MERGE` of which it is a part.
+    merged: Option<&'a Held>,
 }
 
 impl Nest<'_> {

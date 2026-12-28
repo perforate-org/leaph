@@ -569,6 +569,21 @@ impl Table {
         }
     }
 
+    /// The same table, with these columns that `*` leaves out.
+    pub(crate) fn hiding(mut self, more: Vec<Column>) -> Self {
+        if let Source::Derived { hidden, .. } = &mut self.source {
+            hidden.extend(more);
+        }
+        self
+    }
+
+    /// What reads the column that `*` leaves out and that is called `name`, if there is one.
+    pub(crate) fn hidden_as(&self, name: &str) -> Option<&Expr> {
+        let mut hidden = self.hidden().iter();
+        let hidden = hidden.find(|hidden| hidden.name == name);
+        hidden.map(|hidden| &hidden.read)
+    }
+
     /// The table `name` as one row of it is read, with the variable of its name for each of
     /// `columns`, which have these types.
     pub(crate) fn of_row(name: String, columns: Vec<(String, ValueType)>) -> Self {
@@ -1530,7 +1545,7 @@ impl Table {
     /// The table as it is read once its rows are gone, of what is `kept` of them.
     pub(crate) fn kept(&self, kept: &mut Kept) -> Result<Self, SqlError> {
         let mut columns = self.all_columns()?;
-        let mut hidden = Vec::new();
+        let mut hidden = self.hidden().to_vec();
         for named in self.implicit_names() {
             if columns.iter().all(|column| column.name != named.name) {
                 hidden.push(Column {
