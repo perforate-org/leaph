@@ -38,7 +38,6 @@ impl Views for Host {
         match schema {
             Some("public") => Some(Placed::own(name)),
             Some("shop") => Some(within),
-            Some("gone") if naming == Naming::There => Some(Placed::within("gone", name)),
             Some(_) => None,
             None if naming == Naming::New || THERE.contains(&&*format!("shop.{name}")) => {
                 Some(within)

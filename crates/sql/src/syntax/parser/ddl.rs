@@ -17,7 +17,7 @@ use crate::schema::{
     Method, Mode, Nullability, Nulls, OnDelete, OnExisting, OnMissing, Options, Relation, Storage,
     Uniqueness,
 };
-use crate::views::Naming;
+use crate::views::{Naming, Placed};
 
 /// Words after a column's type that end it: what may be said of the column.
 const TYPE_ENDS: &[&str] = &[
@@ -165,11 +165,19 @@ impl Parser<'_> {
             return Ok(made.clone());
         }
         let placed = self.placed(schema.as_deref(), &name, naming);
-        let is_system = schema.as_deref().and_then(Namespace::named).is_some();
-        placed.map(|(name, _)| name).ok_or(match naming {
-            Naming::New if !is_system => SqlError::NoSchema(schema),
-            Naming::New | Naming::There => refused,
-        })
+        if let Some((name, _)) = placed {
+            return Ok(name);
+        }
+        match (naming, schema) {
+            (_, Some(schema)) if Namespace::named(&schema).is_some() => Err(refused),
+            (Naming::New, schema) => Err(SqlError::NoSchema(schema)),
+            // Nothing is there, which may be as well.
+            (Naming::There, Some(schema)) => {
+                let (_, label) = Placed::within(&schema, &name.folded).into_parts();
+                Ok(Name::quoted(&label))
+            }
+            (Naming::There, None) => Err(refused),
+        }
     }
 
     /// What the host calls what is called `name`, of the `schema` if that is said, and which
