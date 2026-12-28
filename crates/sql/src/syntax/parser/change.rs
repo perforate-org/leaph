@@ -63,7 +63,7 @@ impl Parser<'_> {
     }
 
     /// `[OVERRIDING {SYSTEM | USER} VALUE]`.
-    fn overriding(&mut self) -> Result<Overriding, SqlError> {
+    pub(super) fn overriding(&mut self) -> Result<Overriding, SqlError> {
         if !self.eat("overriding") {
             return Ok(Overriding::Unsaid);
         }
@@ -105,7 +105,7 @@ impl Parser<'_> {
 
     /// `column = {value | DEFAULT}`, or several columns by one row: `(column, …) = [ROW] (value,
     /// …)` or `(column, …) = (SELECT …)`.
-    fn assignment(&mut self) -> Result<Assignment, SqlError> {
+    pub(super) fn assignment(&mut self) -> Result<Assignment, SqlError> {
         if self.is_symbol(Symbol::Open) {
             return self.row_assignment();
         }
@@ -148,7 +148,7 @@ impl Parser<'_> {
     }
 
     /// `DEFAULT`, which is `None`, or a value.
-    fn or_default(&mut self) -> Result<Option<Expr>, SqlError> {
+    pub(super) fn or_default(&mut self) -> Result<Option<Expr>, SqlError> {
         let is_given = !self.eat("default");
         is_given.then(|| self.expr()).transpose()
     }
@@ -190,7 +190,7 @@ impl Parser<'_> {
     }
 
     /// `RETURNING item, …`, if it comes next.
-    fn returning(&mut self) -> Result<Vec<SelectItem>, SqlError> {
+    pub(super) fn returning(&mut self) -> Result<Vec<SelectItem>, SqlError> {
         if !self.eat("returning") {
             return Ok(Vec::new());
         }

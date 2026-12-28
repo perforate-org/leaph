@@ -1,4 +1,4 @@
-//! `INSERT`, `UPDATE` and `DELETE` on a vertex or edge label.
+//! `INSERT`, `UPDATE` and `DELETE` on a vertex or edge label; `MERGE` is in [`super::merge`].
 //!
 //! `INSERT INTO label (…) VALUES (…), …`, or with a query in place of `VALUES`, inserts one vertex per row; when the columns include
 //! `id`, each row instead adds the label to the existing vertex with that `id`, which must not
@@ -13,6 +13,7 @@
 //! their label or by their `id`; `UPDATE` sets the edges' properties; and `DELETE` deletes the
 //! edges.
 
+use std::iter;
 use std::slice::from_ref;
 
 use leaph_gql::ast::{
@@ -26,47 +27,76 @@ use leaph_gql::types::LabelExpr;
 
 use super::aim::Aim;
 use super::expr::Scope;
-use super::returning::{Returning, Rows};
+use super::from::From;
+use super::merge::merge;
+use super::returning::{Ended, Returning, Rows};
 use super::subquery::Subqueries;
 use super::table::{EdgeRow, LabelRow, Table, Written};
 #[cfg(feature = "cypher")]
 use super::upsert;
-use super::{Nest, derived};
+use super::{Nest, Selected, derived};
 use crate::error::SqlError;
 use crate::syntax::ast as sql;
 
 /// The statements that make a change, and what it returns.
-type Changed = (Vec<SimpleQueryStatement>, Returning);
+pub(super) struct Changed {
+    /// What is done before.
+    pub(super) before: Vec<SimpleQueryStatement>,
+    /// What makes it.
+    pub(super) parts: Vec<SimpleQueryStatement>,
+    /// What it returns.
+    pub(super) returning: Returning,
+}
 
-/// The statements that make `change`, and what it returns; they end in `rows`.
-pub(crate) fn change(
+impl Changed {
+    /// By `parts`, returning `returning`.
+    const fn by(parts: Vec<SimpleQueryStatement>, returning: Returning) -> Self {
+        Self {
+            before: Vec::new(),
+            parts,
+            returning,
+        }
+    }
+
+    /// It, ended in what it returns once that is `called` as it is to be.
+    pub(super) fn ending(self, called: impl FnOnce(&mut Selected)) -> Ended {
+        let mut ended = self.returning.ending(self.parts, called);
+        ended.before.splice(..0, self.before);
+        ended
+    }
+}
+
+/// The statements that make `change`, and what it returns, which is `returned`; they end in
+/// `rows`.
+pub(super) fn change(
     change: &sql::Change,
+    returned: &[sql::SelectItem],
     nest: Nest<'_>,
     rows: Rows,
 ) -> Result<Changed, SqlError> {
     match change {
-        sql::Change::Insert(change) => insert(change, nest, rows),
-        sql::Change::Update(change) => update(change, nest, rows),
-        sql::Change::Delete(change) => delete(change, nest, rows),
+        sql::Change::Insert(change) => insert(change, returned, nest, rows),
+        sql::Change::Update(change) => update(change, returned, nest, rows),
+        sql::Change::Delete(change) => delete(change, returned, nest, rows),
+        sql::Change::Merge(change) => merge(change, returned, nest, rows),
     }
 }
 
 /// The statements of `INSERT INTO label [(columns)] VALUES (…), …`.
-fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, SqlError> {
+fn insert(
+    insert: &sql::Insert,
+    returned: &[sql::SelectItem],
+    nest: Nest<'_>,
+    rows: Rows,
+) -> Result<Changed, SqlError> {
     let table = Table::changed(&insert.table, nest.schema)?;
     if table.is_edge() {
         #[cfg(feature = "cypher")]
         if let Some(conflict) = insert.conflict.as_deref() {
             upsert::never(&table, conflict)?;
         }
-        return edge_insert(insert, table, nest, rows);
+        return edge_insert(insert, (table, returned), nest, rows);
     }
-    let returning = Returning::of(
-        &insert.returning,
-        rows,
-        (&insert.table, from_ref(&table)),
-        nest,
-    )?;
     let columns: Vec<Written> = if insert.columns.is_empty() {
         table
             .properties()?
@@ -81,12 +111,18 @@ fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
             .collect::<Result<_, SqlError>>()?
     };
     unique(&column_names(&columns))?;
-    let (mut parts, given) = given(insert, &columns, nest)?;
+    let Values {
+        mut parts,
+        rows: given,
+        beside,
+    } = given(insert, &columns, nest)?;
+    let tables: Vec<Table> = iter::once(table.clone()).chain(beside).collect();
+    let returning = Returning::of(returned, rows, (&insert.table, &tables), nest)?;
     #[cfg(feature = "cypher")]
     if let Some(conflict) = insert.conflict.as_deref() {
         let conflict = (conflict, insert.overriding);
         parts.extend(upsert::upsert(table, conflict, (&columns, given), nest)?);
-        return Ok((parts, returning));
+        return Ok(Changed::by(parts, returning));
     }
     let labelling = columns.iter().any(|column| matches!(column, Written::Id));
     let mut vertices = Vec::with_capacity(given.len());
@@ -124,7 +160,7 @@ fn insert(insert: &sql::Insert, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
     } else {
         table.into_insert(vertices, insert.overriding, returning.rows())?
     });
-    Ok((parts, returning))
+    Ok(Changed::by(parts, returning))
 }
 
 /// The names `columns` are written by, as SQL names them.
@@ -137,7 +173,7 @@ fn column_names(columns: &[Written]) -> Vec<String> {
 /// the row gives `src`, `dst` and then the declared properties.
 fn edge_insert(
     insert: &sql::Insert,
-    table: Table,
+    (table, returned): (Table, &[sql::SelectItem]),
     nest: Nest<'_>,
     rows: Rows,
 ) -> Result<Changed, SqlError> {
@@ -154,13 +190,13 @@ fn edge_insert(
             .collect::<Result<_, SqlError>>()?
     };
     unique(&column_names(&columns))?;
-    let (mut parts, given) = given(insert, &columns, nest)?;
-    let returning = Returning::of(
-        &insert.returning,
-        rows,
-        (&insert.table, from_ref(&table)),
-        nest,
-    )?;
+    let Values {
+        mut parts,
+        rows: given,
+        beside,
+    } = given(insert, &columns, nest)?;
+    let tables: Vec<Table> = iter::once(table.clone()).chain(beside).collect();
+    let returning = Returning::of(returned, rows, (&insert.table, &tables), nest)?;
     let rows = given
         .into_iter()
         .map(|row| {
@@ -198,22 +234,26 @@ fn edge_insert(
         .collect::<Result<_, SqlError>>()?;
     parts.extend(nest.catching_up());
     parts.extend(table.into_edge_insert(rows, insert.overriding, nest.schema, returning.rows())?);
-    Ok((parts, returning))
+    Ok(Changed::by(parts, returning))
 }
 
 /// The statements of `UPDATE label SET column = value, … [FROM …] [WHERE …]`.
-fn update(update: &sql::Update, nest: Nest<'_>, rows: Rows) -> Result<Changed, SqlError> {
+fn update(
+    update: &sql::Update,
+    returned: &[sql::SelectItem],
+    nest: Nest<'_>,
+    rows: Rows,
+) -> Result<Changed, SqlError> {
     let table = Table::changed(&update.table, nest.schema)?;
     let _label = table.changed_label()?;
     let variable = table.variable().to_owned();
     let aim = Aim::at(table.clone(), &update.from, update.filter.as_ref(), nest)?;
     let mut assignments = assigned(&table, &update.assignments, aim.scope(), nest.schema)?;
-    let mut returning =
-        Returning::of(&update.returning, rows, (&update.table, aim.tables()), nest)?;
+    let mut returning = Returning::of(returned, rows, (&update.table, aim.tables()), nest)?;
     let values = assignments.iter_mut().map(|(_, value)| value);
     let mut parts = aim.into_rows(&variable, values, returning.values())?;
     parts.extend(set(&variable, assignments));
-    Ok((parts, returning))
+    Ok(Changed::by(parts, returning))
 }
 
 /// The properties of `table` that `assignments` set, each once, and their values in `scope`.
@@ -257,14 +297,18 @@ pub(super) fn assigned(
 /// with no label, which no table shows any more, is deleted, and that only when no edge touches
 /// it (`NODETACH`). The values of the columns the label declares go with it, unless another
 /// label the vertex keeps declares the same column; properties no label declares stay.
-fn delete(delete: &sql::Delete, nest: Nest<'_>, rows: Rows) -> Result<Changed, SqlError> {
+fn delete(
+    delete: &sql::Delete,
+    returned: &[sql::SelectItem],
+    nest: Nest<'_>,
+    rows: Rows,
+) -> Result<Changed, SqlError> {
     let table = Table::changed(&delete.table, nest.schema)?;
     let label = table.changed_label()?.to_owned();
     let variable = table.variable().to_owned();
     let aim = Aim::at(table.clone(), &delete.using, delete.filter.as_ref(), nest)?;
-    let mut returning =
-        Returning::of(&delete.returning, rows, (&delete.table, aim.tables()), nest)?;
-    let mut parts = aim.into_rows(&variable, returning.values(), std::iter::empty())?;
+    let mut returning = Returning::of(returned, rows, (&delete.table, aim.tables()), nest)?;
+    let mut parts = aim.into_rows(&variable, returning.values(), iter::empty())?;
     parts.extend(returning.kept());
     if table.is_edge() {
         let gone = Expr::new(ExprKind::Variable(variable));
@@ -277,7 +321,7 @@ fn delete(delete: &sql::Delete, nest: Nest<'_>, rows: Rows) -> Result<Changed, S
         ));
         parts.extend(delete_unlabelled(variable, returning.rows()));
     }
-    Ok((parts, returning))
+    Ok(Changed::by(parts, returning))
 }
 
 /// The statements that take `label` off the vertex bound to `variable`, and the values of
@@ -502,27 +546,36 @@ fn has_default(table: &Table, column: &Written) -> Result<(), SqlError> {
 /// The values of a row, `None` for one that is left to its default.
 pub(super) type Given = Vec<Option<Expr>>;
 
-/// The rows of values that `insert` gives `columns`, and the statement that binds what they read,
-/// for each row of which they are added, when a query gives them.
+/// The rows that an `INSERT` adds.
+struct Values {
+    /// The statements that bind what they read, for each row of which they are added.
+    parts: Vec<SimpleQueryStatement>,
+    /// The values of each.
+    rows: Vec<Given>,
+    /// The tables that they are read of, where what is returned may read those too.
+    beside: Vec<Table>,
+}
+
+/// The rows of values that `insert` gives `columns`.
 ///
 /// Each row has a value for each of `columns`. Where `insert` names none, those of the table that
 /// come last may have no value, the same ones in each row.
-fn given(
-    insert: &sql::Insert,
-    columns: &[Written],
-    nest: Nest<'_>,
-) -> Result<(Vec<SimpleQueryStatement>, Vec<Given>), SqlError> {
+fn given(insert: &sql::Insert, columns: &[Written], nest: Nest<'_>) -> Result<Values, SqlError> {
+    let mut beside = Vec::new();
     let (parts, rows): (_, Vec<Given>) = match &insert.rows {
         sql::InsertRows::Values(rows) => {
             let asking = Subqueries::new(nest);
             let scope = Scope::new(&[]).lowering(&asking);
-            let value = |value: &Option<sql::Expr>| {
-                let value = value.as_ref();
-                value.map(|value| scope.expr(value)).transpose()
-            };
-            let rows = rows.iter().map(|row| row.iter().map(value).collect());
+            let rows = rows.iter().map(|row| values(scope, row));
             let rows = rows.collect::<Result<_, SqlError>>()?;
             (asking.into_calls(), rows)
+        }
+        sql::InsertRows::Each(query, row) => {
+            let from = From::lower(query, nest)?;
+            beside.clone_from(&from.tables);
+            let asking = Subqueries::new(nest);
+            let row = values(Scope::new(&beside).lowering(&asking), row)?;
+            (from.into_parts(nest, asking.into_calls(), None)?, vec![row])
         }
         sql::InsertRows::Query(query) => {
             let (called, columns) = derived::of_insert(query, nest)?;
@@ -539,6 +592,19 @@ fn given(
             columns: wanted,
             values: row.len(),
         }),
-        None => Ok((parts, rows)),
+        None => Ok(Values {
+            parts,
+            rows,
+            beside,
+        }),
     }
+}
+
+/// The values of `row` in `scope`.
+fn values(scope: Scope<'_>, row: &[Option<sql::Expr>]) -> Result<Given, SqlError> {
+    let values = row.iter().map(|value| {
+        let value = value.as_ref();
+        value.map(|value| scope.expr(value)).transpose()
+    });
+    values.collect()
 }

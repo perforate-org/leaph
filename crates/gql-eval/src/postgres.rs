@@ -45,7 +45,8 @@ const LONGEST: usize = 1_000_000;
 ///
 /// [`ExprEvaluationError::InvalidValue`] where there are too few or too many arguments, or one is
 /// of a kind that the function does not take, [`ExprEvaluationError::MoreThanOne`] of
-/// [`PostgresFunction::Only`], [`ExprEvaluationError::IncomparableValues`] of the greatest of values
+/// [`PostgresFunction::Only`], [`ExprEvaluationError::Repeated`] of
+/// [`PostgresFunction::Unrepeated`], [`ExprEvaluationError::IncomparableValues`] of the greatest of values
 /// that do not compare, and [`ExprEvaluationError::NumericOverflow`] of a series or a text that is
 /// too long and of a number that has too many digits.
 pub fn eval_postgres_function(
@@ -113,6 +114,7 @@ pub fn eval_postgres_function(
             [one] => Ok(one.clone()),
             _ => Err(ExprEvaluationError::MoreThanOne),
         },
+        (PostgresFunction::Unrepeated, [Value::List(all)]) => array::unrepeated(all),
         (PostgresFunction::Gathered, [Value::List(all)]) => gathered(all),
         (
             PostgresFunction::Matches | PostgresFunction::MatchesAnyCase,
@@ -639,6 +641,17 @@ mod tests {
         assert_eq!(
             refuse(only, &[list(&[4, 4])]),
             ExprEvaluationError::MoreThanOne
+        );
+    }
+
+    #[test]
+    fn what_is_there_twice_is_refused() {
+        let unrepeated = PostgresFunction::Unrepeated;
+        assert_eq!(give(unrepeated, &[list(&[])]), Value::Int32(0));
+        assert_eq!(give(unrepeated, &[list(&[4, 5])]), Value::Int32(2));
+        assert_eq!(
+            refuse(unrepeated, &[list(&[4, 5, 4])]),
+            ExprEvaluationError::Repeated
         );
     }
 

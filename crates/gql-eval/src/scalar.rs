@@ -53,6 +53,8 @@ pub enum ExprEvaluationError {
     UnsupportedNumericConversion,
     /// A query in the place of a value that gives more than one row.
     MoreThanOne,
+    /// A row that one `MERGE` would change twice.
+    Repeated,
     /// Nothing is known of a time zone by that name.
     UnknownTimeZone,
 }
@@ -68,6 +70,7 @@ impl fmt::Display for ExprEvaluationError {
             Self::IncomparableValues => "incomparable values",
             Self::UnsupportedNumericConversion => "unsupported numeric conversion",
             Self::MoreThanOne => "more than one row returned by a subquery used as an expression",
+            Self::Repeated => "MERGE command cannot affect row a second time",
             Self::UnknownTimeZone => "time zone not recognized",
         })
     }

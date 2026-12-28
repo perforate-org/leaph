@@ -64,6 +64,8 @@ pub(crate) struct Subqueries<'a> {
     around: Around<'a>,
     /// What the changes returned that `WITH` names.
     asides: &'a [Held],
+    /// The rows of the `MERGE` of which they are a part.
+    merged: Option<&'a Held>,
 }
 
 /// Whether a call's rows must exist for the enclosing row to stay.
@@ -120,6 +122,7 @@ impl<'a> Subqueries<'a> {
             tally: nest.tally,
             around: Around::Past(Misrecursion::Subquery, nest.around),
             asides: nest.asides,
+            merged: nest.merged,
             calls: RefCell::new(Vec::new()),
             draws: RefCell::new(Vec::new()),
             arrays: None,
@@ -143,6 +146,7 @@ impl<'a> Subqueries<'a> {
             tally: self.tally,
             around: self.around,
             asides: self.asides,
+            merged: self.merged,
             calls: RefCell::new(Vec::new()),
             draws: RefCell::new(Vec::new()),
             arrays: None,
@@ -432,14 +436,7 @@ impl<'a> Subqueries<'a> {
     /// Adds the call that collects `value` of `rows`, for subquery `n`.
     fn collect(&self, rows: Vec<SimpleQueryStatement>, n: usize, value: Expr) {
         let one = Expr::new(ExprKind::ListLiteral(vec![value]));
-        let all = Expr::new(ExprKind::Aggregate {
-            func: AggregateFunc::Collect,
-            expr: Some(Box::new(one)),
-            expr2: None,
-            distinct: false,
-            order_by: None,
-            filter: None,
-        });
+        let all = collected(one);
         let all = Expr::new(call(PostgresFunction::Gathered.name(), vec![all]));
         self.call(rows, vec![return_item(all, format!("__q{n}"))], Rows::One);
     }
@@ -546,6 +543,7 @@ impl<'a> Subqueries<'a> {
             naming: Naming::Fresh(n),
             around: &self.around,
             asides: self.asides,
+            merged: self.merged,
         }
     }
 
@@ -602,6 +600,18 @@ fn is_plain(query: &sql::Query) -> bool {
         && query.limit.is_none()
         && query.offset.is_none()
         && query.items.iter().all(is_of_a_row)
+}
+
+/// The list of what `value` is of each row, less what is null.
+pub(super) fn collected(value: Expr) -> Expr {
+    Expr::new(ExprKind::Aggregate {
+        func: AggregateFunc::Collect,
+        expr: Some(Box::new(value)),
+        expr2: None,
+        distinct: false,
+        order_by: None,
+        filter: None,
+    })
 }
 
 /// `count(*)`, or `count(expr)`.

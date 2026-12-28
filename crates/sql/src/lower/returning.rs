@@ -53,8 +53,8 @@ pub(crate) struct Query {
 
 /// A change with what it gives back.
 pub(crate) struct Ended {
-    /// What is done before the body, if that is not the change itself.
-    pub(crate) aside: Option<SimpleQueryStatement>,
+    /// What is done before the body, which need not be the change itself.
+    pub(crate) before: Vec<SimpleQueryStatement>,
     /// What gives the rows.
     pub(crate) body: CompositeQueryExpr,
     /// What SQL calls each column.
@@ -179,7 +179,7 @@ impl Returning {
         let (aside, parts, mut selected) = match self {
             Self::Nothing(_) => {
                 return Ended {
-                    aside: None,
+                    before: Vec::new(),
                     body: linear(parts, None),
                     headings: Vec::new(),
                 };
@@ -197,7 +197,7 @@ impl Returning {
         };
         called(&mut selected);
         Ended {
-            aside,
+            before: aside.into_iter().collect(),
             body: linear(parts, Some(returning_items(selected.items))),
             headings: selected.names,
         }

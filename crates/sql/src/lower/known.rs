@@ -15,6 +15,7 @@ use super::function::{
     zoned_datetime,
 };
 use super::label::OfType;
+use super::merge::MERGE_ACTION;
 use super::shown::{Look, wider};
 use super::window::Ranked;
 use crate::catalog::ColumnType;
@@ -368,6 +369,7 @@ impl Scope<'_> {
             name if gives_array(name) => Known::said(self.array_among(function)),
             name if gives_one(name) => self.known_of_any(values()),
             "unnest" => Known::said(first().declared.as_ref().and_then(innermost)),
+            MERGE_ACTION => Known::of(text()),
             "generate_subscripts" | GROUPING => Known::of(ColumnType::Int4.value_type()),
             "generate_series" => {
                 let of = self.known_of_any(values());

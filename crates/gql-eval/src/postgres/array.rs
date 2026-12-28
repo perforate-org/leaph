@@ -1,8 +1,11 @@
 //! Arrays made of others, and what they have in them. The places are counted from 1.
 
+use std::collections::HashSet;
+
 use leaph_gql::Value;
 use leaph_gql::ast::{NullOrder, SortDirection};
 use leaph_gql::postgres::PostgresFunction;
+use leaph_gql::value::group_key::GroupKey;
 
 use super::{INVALID, LONGEST};
 use crate::json::integer;
@@ -52,6 +55,19 @@ pub(super) fn joined(one: &Value, other: &Value) -> Result<Value, ExprEvaluation
 /// The entries of `all` in each of its dimensions, as an array of one.
 pub(super) fn flattened(all: &[Value]) -> Value {
     Value::List(flat(all).cloned().collect())
+}
+
+/// How many entries there are, of which no two may be alike.
+pub(super) fn unrepeated(all: &[Value]) -> Result<Value, ExprEvaluationError> {
+    let mut seen = HashSet::with_capacity(all.len());
+    if all
+        .iter()
+        .all(|one| seen.insert(GroupKey::new(one.clone())))
+    {
+        cardinality(all)
+    } else {
+        Err(ExprEvaluationError::Repeated)
+    }
 }
 
 /// How many entries there are, or those of the arrays that are its entries.
