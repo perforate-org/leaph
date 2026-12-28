@@ -282,6 +282,7 @@ pub(crate) fn alter_table(
     let changes = changes.map(|action| table_change(action, &mut own));
     Ok(SchemaChange::AlterTable(AlterTable {
         changes: changes.collect::<Result<_, _>>()?,
+        missing: alter.missing,
         table,
     }))
 }

@@ -825,6 +825,12 @@ impl Parser<'_> {
     ) -> Result<Expr, SqlError> {
         let at = left.at;
         self.grow(1)?;
+        // `OPERATOR(pg_catalog.=)` has another place than `=`, and means the same.
+        if let Infix::Operator(Operator::Compare(op)) = op
+            && let Some(quantity) = self.quantity()
+        {
+            return self.quantified(left, op, quantity);
+        }
         let right = match level {
             Level::Other => self.operation(Level::Sum)?,
             Level::Sum => self.operation(Level::Product)?,

@@ -5,7 +5,7 @@
 
 use super::{Kind, Parser, Symbol};
 use crate::error::{Construct, SqlError};
-use crate::session::{Owned, Session};
+use crate::session::{Held, Motion, Owned, Passed, Session};
 
 /// How the name of what is there is read.
 #[derive(Clone, Copy)]
@@ -47,19 +47,127 @@ impl Parser<'_> {
             None
         };
         self.expect("as")?;
-        let first = self.next;
-        if matches!(self.kind(0), Kind::End) {
-            return Err(self.error("a statement"));
-        }
-        while !matches!(self.kind(0), Kind::End | Kind::Symbol(Symbol::Semicolon)) {
-            self.bump();
-        }
-        let statement = self.written_since(first).unwrap_or_default().to_owned();
+        let statement = self.rest("a statement")?;
         Ok(Session::Prepare {
             name,
             types,
             statement,
         })
+    }
+
+    /// `name [BINARY] [[IN | A]SENSITIVE] [[NO] SCROLL] CURSOR [{WITH | WITHOUT} HOLD] FOR query`
+    /// after `DECLARE`.
+    pub(super) fn declare(&mut self) -> Result<Session, SqlError> {
+        let name = self.name()?;
+        if self.is_word(0, "binary") {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        // The rows are kept, so that every cursor goes both ways and sees no change.
+        while !self.is_word(0, "cursor") {
+            if self.eat("no") {
+                self.expect("scroll")?;
+            } else {
+                self.expect_any(&["insensitive", "asensitive", "scroll"], "CURSOR")?;
+            }
+        }
+        self.expect("cursor")?;
+        let held = if self.eat("with") {
+            self.expect("hold")?;
+            Held::Beyond
+        } else {
+            if self.eat("without") {
+                self.expect("hold")?;
+            }
+            Held::Within
+        };
+        self.expect("for")?;
+        let query = self.rest("a query")?;
+        Ok(Session::Declare { name, held, query })
+    }
+
+    /// `[direction] [FROM | IN] name` after `FETCH` or `MOVE`.
+    pub(super) fn fetch(&mut self, passed: Passed) -> Result<Session, SqlError> {
+        let motion = self.motion()?;
+        if !self.eat("from") {
+            self.eat("in");
+        }
+        let name = self.name()?;
+        Ok(Session::Fetch {
+            name,
+            motion,
+            passed,
+        })
+    }
+
+    /// A direction of a cursor, or the next row where none is said. A word that is before the end
+    /// is the name of the cursor.
+    fn motion(&mut self) -> Result<Motion, SqlError> {
+        if matches!(self.kind(1), Kind::End | Kind::Symbol(Symbol::Semicolon)) {
+            return Ok(Motion::Rows(1));
+        }
+        let single = [
+            ("next", Motion::Rows(1)),
+            ("prior", Motion::Rows(-1)),
+            ("first", Motion::To(1)),
+            ("last", Motion::To(-1)),
+            ("all", Motion::End),
+        ];
+        if let Some((_, motion)) = single.into_iter().find(|(word, _)| self.eat(word)) {
+            return Ok(motion);
+        }
+        if self.eat("absolute") {
+            return self.whole_number().map(Motion::To);
+        }
+        if self.eat("relative") {
+            return self.whole_number().map(Motion::By);
+        }
+        if self.eat("forward") {
+            return Ok(match self.how_far()? {
+                None => Motion::End,
+                Some(count) => Motion::Rows(count),
+            });
+        }
+        if self.eat("backward") {
+            return Ok(match self.how_far()? {
+                None => Motion::Beginning,
+                Some(count) => Motion::Rows(count.saturating_neg()),
+            });
+        }
+        if self.at_number() {
+            return self.whole_number().map(Motion::Rows);
+        }
+        Ok(Motion::Rows(1))
+    }
+
+    /// How many rows are said, one where nothing is; `None` for all.
+    fn how_far(&mut self) -> Result<Option<i64>, SqlError> {
+        if self.eat("all") {
+            Ok(None)
+        } else if self.at_number() {
+            self.whole_number().map(Some)
+        } else {
+            Ok(Some(1))
+        }
+    }
+
+    /// Whether a number comes next.
+    fn at_number(&self) -> bool {
+        matches!(
+            self.kind(0),
+            Kind::Number(_) | Kind::Symbol(Symbol::Minus | Symbol::Plus)
+        )
+    }
+
+    /// All that is left of the statement, which has to be something: `what`.
+    fn rest(&mut self, what: &'static str) -> Result<String, SqlError> {
+        let first = self.next;
+        if matches!(self.kind(0), Kind::End) {
+            return Err(self.error(what));
+        }
+        while !matches!(self.kind(0), Kind::End | Kind::Symbol(Symbol::Semicolon)) {
+            self.bump();
+        }
+        Ok(self.written_since(first).unwrap_or_default().to_owned())
     }
 
     /// The name of a type, as a text. Only the host knows which there are.

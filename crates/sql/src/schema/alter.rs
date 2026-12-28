@@ -10,6 +10,7 @@ use super::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct AlterTable {
     pub(crate) table: String,
+    pub(crate) missing: OnMissing,
     pub(crate) changes: Vec<TableChange>,
 }
 
@@ -18,6 +19,12 @@ impl AlterTable {
     #[must_use]
     pub fn table(&self) -> &str {
         &self.table
+    }
+
+    /// What to do when there is none.
+    #[must_use]
+    pub const fn missing(&self) -> OnMissing {
+        self.missing
     }
 
     /// What is changed, in order: all of it, or nothing.

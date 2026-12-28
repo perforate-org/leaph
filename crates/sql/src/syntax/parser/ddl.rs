@@ -663,10 +663,15 @@ impl Parser<'_> {
             return Err(self.unsupported(Construct::Statement));
         }
         self.expect("table")?;
+        let missing = self.if_exists();
         let _alone = self.eat("only");
         let name = self.own_name()?;
         let actions = self.list(Self::alter_action)?;
-        Ok(AlterTable { name, actions })
+        Ok(AlterTable {
+            name,
+            missing,
+            actions,
+        })
     }
 
     /// One action of an `ALTER TABLE`.

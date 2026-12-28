@@ -392,15 +392,22 @@ fn names_of_declared_labels_and_columns_match_in_any_case() {
         created(r#"CREATE TABLE "Company" (name text)"#),
     ]);
     let alter = altered("ALTER TABLE person DROP COLUMN FIRSTNAME", &schema);
-    assert_eq!(alter.table(), "Person");
+    assert_eq!(
+        (alter.table(), alter.missing()),
+        ("Person", OnMissing::Refuse)
+    );
     let [TableChange::DropColumn(drop)] = alter.changes() else {
         panic!("not DropColumn");
     };
     assert_eq!(drop.column(), "firstName");
     assert_eq!(drop.missing(), OnMissing::Refuse);
     assert_eq!(drop.dependents(), Dependents::Refuse);
-    let alter = altered("ALTER TABLE PERSON ADD COLUMN nick text NOT NULL", &schema);
-    assert_eq!(alter.table(), "Person");
+    let alter = "ALTER TABLE IF EXISTS ONLY PERSON ADD COLUMN nick text NOT NULL";
+    let alter = altered(alter, &schema);
+    assert_eq!(
+        (alter.table(), alter.missing()),
+        ("Person", OnMissing::Ignore)
+    );
     let [TableChange::AddColumn(add)] = alter.changes() else {
         panic!("not AddColumn");
     };

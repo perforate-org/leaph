@@ -77,10 +77,64 @@ pub enum Session {
         /// Whose it is to be; none for whoever asks, as `CURRENT_USER` says.
         owner: Option<String>,
     },
+    /// `DECLARE name CURSOR FOR query`: the rows of the query, kept for [`Self::Fetch`].
+    Declare {
+        /// What it is called.
+        name: String,
+        /// Until when it is kept.
+        held: Held,
+        /// The query.
+        query: String,
+    },
+    /// `FETCH … FROM name` or `MOVE … FROM name`, of a cursor.
+    Fetch {
+        /// What it is called.
+        name: String,
+        /// Where to.
+        motion: Motion,
+        /// Whether the rows on the way are sent.
+        passed: Passed,
+    },
     /// `CLOSE name`, of a cursor, or all of them without one.
     Close(Option<String>),
     /// `UNLISTEN name`, or all of them without one.
     Unlisten(Option<String>),
+}
+
+/// Until when a cursor is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no other")]
+pub enum Held {
+    /// Until the transaction ends that declares it.
+    Within,
+    /// Until it is closed, once that transaction has committed: `WITH HOLD`.
+    Beyond,
+}
+
+/// What becomes of the rows that a cursor passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no other")]
+pub enum Passed {
+    /// They are sent: `FETCH`.
+    Sent,
+    /// They are counted: `MOVE`.
+    Counted,
+}
+
+/// Where a cursor goes from the row that it is at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no other")]
+pub enum Motion {
+    /// Past so many rows, or back where it is less than none. None at all is the row that it is at.
+    Rows(i64),
+    /// Past all that are left.
+    End,
+    /// Back past all that were before.
+    Beginning,
+    /// To the row of this number, from the last where it is less than none, or before the first.
+    To(i64),
+    /// To the row that is so many further, and past none between.
+    By(i64),
 }
 
 /// What has an owner.

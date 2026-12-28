@@ -3,8 +3,8 @@
 use leaph_gql::ast::ValueType;
 use leaph_gql::type_check::{PropertySchema, Type};
 use leaph_sql::{
-    Access, Construct, Effect, Hold, LockAct, Owned, Parsed, Session, SetOf, SetTo, SqlError, Term,
-    Turn, split,
+    Access, Construct, Effect, Held, Hold, LockAct, Motion, Owned, Parsed, Passed, Session, SetOf,
+    SetTo, SqlError, Term, Turn, split,
 };
 
 /// Declares nothing.
@@ -598,4 +598,69 @@ fn what_a_statement_is_of_is_asked_for() {
         Session::of("ALTER TABLE a ADD COLUMN owner text").unwrap(),
         None
     );
+}
+
+#[test]
+fn a_cursor_is_declared_and_goes_both_ways() {
+    let query = "SELECT 1 AS a FROM only".to_owned();
+    for (says, held) in [
+        ("c CURSOR", Held::Within),
+        ("c BINARY CURSOR", Held::Within),
+        ("c NO SCROLL CURSOR WITHOUT HOLD", Held::Within),
+        ("c INSENSITIVE SCROLL CURSOR WITH HOLD", Held::Beyond),
+        ("\"c\" ASENSITIVE CURSOR", Held::Within),
+    ] {
+        let declared = Session::of(&format!("DECLARE {says} FOR {query};"));
+        if says.contains("BINARY") {
+            assert!(
+                matches!(declared, Err(SqlError::Unsupported { .. })),
+                "{says}"
+            );
+            continue;
+        }
+        let (name, query) = ("c".to_owned(), query.clone());
+        let whole = Session::Declare { name, held, query };
+        assert_eq!(declared.unwrap(), Some(whole), "{says}");
+    }
+    for (says, motion) in [
+        ("c", Motion::Rows(1)),
+        ("FROM c", Motion::Rows(1)),
+        ("IN c", Motion::Rows(1)),
+        ("NEXT FROM c", Motion::Rows(1)),
+        ("PRIOR c", Motion::Rows(-1)),
+        ("FIRST IN c", Motion::To(1)),
+        ("LAST FROM c", Motion::To(-1)),
+        ("ABSOLUTE -3 FROM c", Motion::To(-3)),
+        ("RELATIVE 0 FROM c", Motion::By(0)),
+        ("100 FROM c", Motion::Rows(100)),
+        ("-2 c", Motion::Rows(-2)),
+        ("ALL FROM c", Motion::End),
+        ("FORWARD FROM c", Motion::Rows(1)),
+        ("FORWARD 5 c", Motion::Rows(5)),
+        ("FORWARD ALL FROM c", Motion::End),
+        ("BACKWARD c", Motion::Rows(-1)),
+        ("BACKWARD 5 IN c", Motion::Rows(-5)),
+        ("BACKWARD ALL c", Motion::Beginning),
+    ] {
+        for (verb, passed) in [("FETCH", Passed::Sent), ("MOVE", Passed::Counted)] {
+            let whole = Session::Fetch {
+                name: "c".to_owned(),
+                motion,
+                passed,
+            };
+            assert_eq!(read(&format!("{verb} {says}")), whole, "{verb} {says}");
+        }
+    }
+    for wrong in [
+        "DECLARE c",
+        "DECLARE c NO CURSOR FOR SELECT 1",
+        "DECLARE c CURSOR FOR",
+        "DECLARE c CURSOR WITH FOR SELECT 1",
+        "FETCH",
+        "FETCH ABSOLUTE FROM c",
+        "FETCH 1 FROM",
+        "MOVE 1.5 FROM c",
+    ] {
+        assert!(Session::of(wrong).is_err(), "{wrong}");
+    }
 }

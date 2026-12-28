@@ -134,7 +134,7 @@ impl Parser<'_> {
     }
 
     /// An integer, which may have a sign.
-    fn whole_number(&mut self) -> Result<i64, SqlError> {
+    pub(super) fn whole_number(&mut self) -> Result<i64, SqlError> {
         let wrong = self.error("an integer");
         let sign = if self.eat_symbol(Symbol::Minus) {
             "-"
