@@ -10,7 +10,7 @@ use super::{Kind, Names, Parser, Symbol};
 use crate::Effect;
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{CreateView, OnView};
-use crate::views::Naming;
+use crate::views::{Naming, Place};
 
 /// The option of a view that says what is so of every one: it reads what whoever asks it may.
 const INVOKER: &str = "security_invoker";
@@ -191,7 +191,7 @@ impl Parser<'_> {
         said: (Option<String>, Name),
         at: Location,
     ) -> Result<TableRef, SqlError> {
-        let table = self.placed_table(said);
+        let table = self.placed_table(said)?;
         if table.schema.is_some() && self.viewed(&table.label, at)?.is_some() {
             return Err(SqlError::IntoQuery(table.label.folded));
         }
@@ -199,8 +199,15 @@ impl Parser<'_> {
     }
 
     /// The table that is called `label`, in `graph` if that is said.
-    pub(super) fn placed_table(&self, (graph, label): (Option<String>, Name)) -> PlacedTable {
-        match self.placed(graph.as_deref(), &label, Naming::There) {
+    pub(super) fn placed_table(
+        &self,
+        (graph, label): (Option<String>, Name),
+    ) -> Result<PlacedTable, SqlError> {
+        if self.place(graph.as_deref(), &label, Naming::There) == Place::Nowhere {
+            let said = graph.into_iter().chain([label.folded]).collect::<Vec<_>>();
+            return Err(SqlError::UnknownTable(said.join(".")));
+        }
+        Ok(match self.placed(graph.as_deref(), &label, Naming::There) {
             Some((own, schema)) if own.folded != label.folded => PlacedTable {
                 graph: None,
                 label: own,
@@ -213,6 +220,6 @@ impl Parser<'_> {
                 alias: None,
                 schema: placed.map(|(_, schema)| schema),
             },
-        }
+        })
     }
 }

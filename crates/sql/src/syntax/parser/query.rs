@@ -962,7 +962,7 @@ impl Parser<'_> {
             label,
             alias: called,
             schema,
-        } = self.placed_table((graph, label));
+        } = self.placed_table((graph, label))?;
         let is_own = schema.is_some();
         let common = match schema {
             Some(schema) if !is_common => {

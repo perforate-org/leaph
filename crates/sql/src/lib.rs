@@ -143,7 +143,7 @@ pub use session::{
     Access, Block, Handler, Held, Level, Motion, Outcome, Owned, Passed, PlanFormat, Session,
     Setting, Step, split,
 };
-pub use views::{Mentions, Naming, Placed, View, Views};
+pub use views::{Mentions, Naming, Place, Placed, View, Views};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

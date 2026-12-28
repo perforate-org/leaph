@@ -61,7 +61,7 @@ use crate::error::{Construct, Location, Misrecursion, SqlError};
 use crate::label::ranked;
 use crate::schema::SchemaChange;
 use crate::syntax::ast as sql;
-use crate::{Lowered, Source};
+use crate::{Lowered, Placed, Source};
 
 /// What a statement was lowered to.
 pub(crate) struct Stated {
@@ -1170,7 +1170,7 @@ fn column_name(expr: &sql::Expr) -> String {
             );
             Some(column_name(inner))
                 .filter(|name| is_named && name != NAMELESS)
-                .unwrap_or_else(|| type_name(target).to_owned())
+                .unwrap_or_else(|| Placed::name(type_name(target)).to_owned())
         }
         sql::ExprKind::Case { .. } => String::from("case"),
         sql::ExprKind::Array(_) | sql::ExprKind::Rows(_) => String::from("array"),

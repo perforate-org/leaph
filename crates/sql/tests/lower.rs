@@ -2032,7 +2032,8 @@ fn the_session_and_the_clock_are_asked() {
     );
     let plan = |sql: &str| format!("{:?}", leaph_sql::to_gql(sql, &NoSchema).unwrap());
     for setting in Setting::ALL {
-        let all = plan("SELECT version(), current_database(), current_schema()");
+        let all =
+            plan("SELECT version(), current_database(), current_schema(), current_schemas(true)");
         assert!(all.contains(setting.parameter()), "{setting:?}");
     }
     let since = |day: &str| plan(&format!("SELECT x FROM t WHERE now() > {day}"));

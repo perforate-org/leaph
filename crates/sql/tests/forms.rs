@@ -14,7 +14,7 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::plan::PlanOp;
 use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema, explain_plan};
 use leaph_sql::catalog::SystemSchema;
-use leaph_sql::{Construct, Lowered, Source, SqlError};
+use leaph_sql::{Construct, Lowered, Setting, Source, SqlError};
 
 /// `person(name, age, tags)` and nothing more.
 struct People;
@@ -1688,9 +1688,14 @@ fn what_a_dump_reads_besides_tables() {
         "SELECT pg_catalog.pg_is_in_recovery() AS a",
         "RETURN FALSE AS a",
     );
-    let schemas = "SELECT array_remove(ARRAY[CASE WHEN true THEN 'pg_catalog' END, \
-                   current_schema()], NULL) AS current_schemas";
-    assert_eq!(does("SELECT current_schemas(true)"), does(schemas));
+    let asked = leaph_sql::to_gql("SELECT current_schemas(true)", &People);
+    let asked = format!("{asked:?}");
+    let place = |text: &str| {
+        asked
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {asked}"))
+    };
+    assert!(place("pg_catalog") < place(Setting::Schemas.parameter()));
     same(
         "SELECT pg_sequence_last_value('s') AS a",
         "CALL pg_sequence_last_value(['s']) YIELD value AS __q0 RETURN __q0 AS a",

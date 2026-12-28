@@ -110,7 +110,7 @@ impl Parser<'_> {
         let tables = self.list(|parser| {
             let at = parser.at();
             let said = parser.graph_and_label()?;
-            Ok(parser.placed_table(said).named(at))
+            Ok(parser.placed_table(said)?.named(at))
         })?;
         if !self.is_any(&["where", "to", "from"]) && !self.is_symbol(Symbol::Comma) {
             // `ON SCHEMA public`, `ON FUNCTION …` and the like.

@@ -5,7 +5,7 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_sql::schema::{
     Constraint, CreateIndex, OnExisting, OnMissing, Part, Relation, Rule, SchemaChange, TypeChange,
 };
-use leaph_sql::{Lowered, Naming, Parsed, Placed, SqlError, Verb, View, Views};
+use leaph_sql::{Lowered, Naming, Parsed, Place, Placed, SqlError, Verb, View, Views};
 
 /// A host that has these, asked by somebody who looks in the schema `shop` before `public`.
 const THERE: &[&str] = &[
@@ -33,17 +33,17 @@ impl Views for Host {
         is_there.then(|| Enumeration::new(name.to_owned(), vec!["ok".to_owned()]))
     }
 
-    fn placed(&self, schema: Option<&str>, name: &str, naming: Naming) -> Option<Placed> {
-        let within = Placed::within("shop", name);
+    fn placed(&self, schema: Option<&str>, name: &str, naming: Naming) -> Place {
+        let within = Place::Host(Placed::within("shop", name));
         match schema {
-            Some("public") => Some(Placed::own(name)),
-            Some("shop") => Some(within),
-            Some(_) => None,
-            None if naming == Naming::New || THERE.contains(&&*format!("shop.{name}")) => {
-                Some(within)
-            }
-            None if THERE.contains(&name) => Some(Placed::own(name)),
-            None => Some(within),
+            Some("public") => Place::Host(Placed::own(name)),
+            Some("shop") => within,
+            Some("gone") => Place::Nowhere,
+            Some(_) => Place::Graph,
+            None if naming == Naming::New || THERE.contains(&&*format!("shop.{name}")) => within,
+            None if THERE.contains(&name) => Place::Host(Placed::own(name)),
+            None if name == "nothing" => Place::Nowhere,
+            None => within,
         }
     }
 }
@@ -118,6 +118,37 @@ fn a_table_is_looked_for_where_the_host_says() {
         ("SELECT relname FROM pg_catalog.pg_class", &[]),
     ] {
         assert_eq!(tables(sql), wanted, "{sql}");
+    }
+}
+
+#[test]
+fn nothing_is_read_where_there_is_nothing() {
+    for (sql, whole) in [
+        ("SELECT id FROM gone.item", "gone.item"),
+        ("SELECT id FROM nothing", "nothing"),
+        ("INSERT INTO gone.item (id) VALUES (1)", "gone.item"),
+        ("UPDATE nothing SET id = 1", "nothing"),
+        ("DELETE FROM gone.item", "gone.item"),
+        ("GRANT SELECT ON gone.item TO me", "gone.item"),
+        ("DROP TABLE nothing", "nothing"),
+    ] {
+        match Parsed::with_views(sql, &Host) {
+            Err(SqlError::UnknownTable(name)) => assert_eq!(name, whole, "{sql}"),
+            other => panic!("{sql}: {other:?}"),
+        }
+    }
+    // What is of no schema of the host's may be of a graph.
+    assert!(Parsed::with_views("SELECT id FROM other.item", &Host).is_ok());
+}
+
+#[test]
+fn a_column_goes_by_the_name_of_its_type_in_the_schema() {
+    for sql in ["SELECT 'ok'::shop.mood", "SELECT 'ok'::mood"] {
+        let lowered = parsed(sql).lower(&Host);
+        let Ok(Lowered::Gql { columns, .. }) = lowered else {
+            panic!("{sql}: {lowered:?}");
+        };
+        assert_eq!(columns, ["mood"], "{sql}");
     }
 }
 

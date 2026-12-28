@@ -233,19 +233,24 @@ pub enum Setting {
     Database,
     /// `current_schema()`: the schema whose tables need no other name than their own.
     Schema,
+    /// `current_schemas(…)`: all the schemas that a name is looked for in which does not say its
+    /// own, but for those of the system that nobody named.
+    Schemas,
 }
 
 impl Setting {
     /// All of them.
-    pub const ALL: [Self; 3] = [Self::Version, Self::Database, Self::Schema];
+    pub const ALL: [Self; 4] = [Self::Version, Self::Database, Self::Schema, Self::Schemas];
 
-    /// The parameter that a host is to give a statement for it, a text.
+    /// The parameter that a host is to give a statement for it, a text or, for [`Self::Schemas`], a list
+    /// of them.
     #[must_use]
     pub const fn parameter(self) -> &'static str {
         match self {
             Self::Version => "session.version",
             Self::Database => "session.database",
             Self::Schema => "session.schema",
+            Self::Schemas => "session.schemas",
         }
     }
 }

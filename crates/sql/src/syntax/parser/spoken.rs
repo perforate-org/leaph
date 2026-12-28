@@ -5,8 +5,10 @@ use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 
 use super::{Level, Parser, SYSTEM, operated};
+use crate::Setting;
+use crate::catalog::ColumnType;
 use crate::error::{Construct, SqlError};
-use crate::syntax::ast::{Expr, ExprKind, Function, Negation, Spelling};
+use crate::syntax::ast::{Expr, ExprKind, Function, Negation, Operator, Spelling, Type};
 use crate::syntax::lexer::{Kind, Symbol};
 
 /// The name of an argument and what it is where it is not given, if it need not be.
@@ -92,7 +94,7 @@ impl Parser<'_> {
     }
 
     /// `whether the system's own counts`: an array of the schemas that names are looked for in, with
-    /// NULL for each that is none of them, and that NULL, which is to be taken out.
+    /// NULL for one that is none of them, and that NULL, which is to be taken out.
     fn searched(&mut self) -> Result<Vec<Expr>, SqlError> {
         let at = self.at();
         let of = |kind| Expr { kind, at };
@@ -103,10 +105,15 @@ impl Parser<'_> {
             whens: vec![(with, system)],
             otherwise: None,
         };
-        let own = Function::plain(at, Spelling::Call, "current_schema", Vec::new());
-        let all = vec![of(system), of(ExprKind::Function(own))];
+        let own = ExprKind::Parameter(Setting::Schemas.parameter().to_owned());
+        let own = ExprKind::Cast(
+            Box::new(of(own)),
+            Type::Value(ColumnType::Names.value_type()),
+        );
+        let system = of(ExprKind::Array(vec![of(system)]));
+        let all = ExprKind::Binary(Box::new(system), Operator::Concat, Box::new(of(own)));
         let none = of(ExprKind::Literal(Value::Null));
-        Ok(vec![of(ExprKind::Array(all)), none])
+        Ok(vec![of(all), none])
     }
 
     /// Whether the next argument is given by the name of what it is for.

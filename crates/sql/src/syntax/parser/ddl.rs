@@ -17,7 +17,7 @@ use crate::schema::{
     Method, Mode, Nullability, Nulls, OnDelete, OnExisting, OnMissing, Options, Relation, Storage,
     Uniqueness,
 };
-use crate::views::{Naming, Placed};
+use crate::views::{Naming, Place, Placed};
 
 /// Words after a column's type that end it: what may be said of the column.
 const TYPE_ENDS: &[&str] = &[
@@ -164,8 +164,7 @@ impl Parser<'_> {
         if let Some((_, made)) = made.filter(|_| schema.is_none()) {
             return Ok(made.clone());
         }
-        let placed = self.placed(schema.as_deref(), &name, naming);
-        if let Some((name, _)) = placed {
+        if let Some((name, _)) = self.placed(schema.as_deref(), &name, naming) {
             return Ok(name);
         }
         match (naming, schema) {
@@ -176,7 +175,7 @@ impl Parser<'_> {
                 let (_, label) = Placed::within(&schema, &name.folded).into_parts();
                 Ok(Name::quoted(&label))
             }
-            (Naming::There, None) => Err(refused),
+            (Naming::There, None) => Err(SqlError::UnknownTable(name.folded)),
         }
     }
 
@@ -188,12 +187,9 @@ impl Parser<'_> {
         name: &Name,
         naming: Naming,
     ) -> Option<(Name, String)> {
-        // A query that was kept says the schema of all that is not in the first.
-        let schema = schema.or((self.names == Names::Kept).then_some(OWN_SCHEMA));
-        if schema.and_then(Namespace::named).is_some() {
+        let Place::Host(placed) = self.place(schema, name, naming) else {
             return None;
-        }
-        let placed = self.views.placed(schema, &name.folded, naming)?;
+        };
         let (schema, label) = placed.into_parts();
         let name = if label == name.folded {
             name.clone()
@@ -201,6 +197,17 @@ impl Parser<'_> {
             Name::quoted(&label)
         };
         Some((name, schema))
+    }
+
+    /// Where the host has what is called `name`, of the `schema` if that is said. What is of a
+    /// schema of the system is in none of the host's own.
+    pub(super) fn place(&self, schema: Option<&str>, name: &Name, naming: Naming) -> Place {
+        // A query that was kept says the schema of all that is not in the first.
+        let schema = schema.or((self.names == Names::Kept).then_some(OWN_SCHEMA));
+        if schema.and_then(Namespace::named).is_some() {
+            return Place::Graph;
+        }
+        self.views.placed(schema, &name.folded, naming)
     }
 
     /// The name of a column of a table: `[schema.]table.column`.

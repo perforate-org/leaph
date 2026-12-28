@@ -20,13 +20,27 @@ pub trait Views {
 
     /// Where that is which a statement calls `name`, of the `schema` if it says one. What this
     /// says it is called is what [`Self::view`], [`Self::enumeration`] and everything else of the
-    /// host is asked for. `None` when `schema` is none of the host's: it is a graph then.
+    /// host is asked for.
     ///
-    /// By default there is one schema, `public`.
-    fn placed(&self, schema: Option<&str>, name: &str, _naming: Naming) -> Option<Placed> {
-        let is_own = schema.is_none_or(|schema| schema == OWN_SCHEMA);
-        is_own.then(|| Placed::own(name))
+    /// By default there is one schema, `public`, and any other is a graph.
+    fn placed(&self, schema: Option<&str>, name: &str, _naming: Naming) -> Place {
+        match schema {
+            Some(schema) if schema != OWN_SCHEMA => Place::Graph,
+            Some(_) | None => Place::Host(Placed::own(name)),
+        }
     }
+}
+
+/// Where a host has something that a statement names, whether or not that is there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Place {
+    /// In a schema of the host's.
+    Host(Placed),
+    /// In the graph that the statement says in the place of a schema.
+    Graph,
+    /// There is no such schema, or none that names are looked for in which do not say theirs.
+    Nowhere,
 }
 
 /// What a statement has a name for.
@@ -63,6 +77,11 @@ impl Placed {
             schema: schema.to_owned(),
             label: format!("{schema}.{name}"),
         }
+    }
+
+    /// What something is called in its schema that the host calls `label`.
+    pub(crate) fn name(label: &str) -> &str {
+        label.split_once('.').map_or(label, |(_, name)| name)
     }
 
     /// The schema, and what the host calls it.
