@@ -12,6 +12,21 @@ use crate::join_order;
 use crate::plan::*;
 use crate::planner::PlannerError;
 
+/// Whether `term` is `(a)-[e]->(b)`, its edge quantified or not.
+///
+/// A shortest-path prefix chooses among the paths of a whole pattern. A plan has one search for
+/// each edge, which over several edges would choose the shortest of each part, for every node in
+/// between.
+fn is_one_edge_between_nodes(term: &PathTerm) -> bool {
+    let [from, edge, to] = term.factors.as_slice() else {
+        return false;
+    };
+    let is_node = |factor: &PathFactor| {
+        matches!(factor.primary, PathPrimary::Node(_)) && factor.quantifier.is_none()
+    };
+    is_node(from) && matches!(edge.primary, PathPrimary::Edge(_)) && is_node(to)
+}
+
 pub(super) fn plan_path_term(
     term: &PathTerm,
     shortest_mode: Option<ShortestMode>,
@@ -33,6 +48,13 @@ pub(super) fn plan_path_term(
     } = build;
     let PlanOutput { ops, annotations } = output;
     let term = super::lower::normalize_path_term(term)?;
+    if shortest_mode.is_some() && !is_one_edge_between_nodes(&term) {
+        return Err(PlannerError::UnsupportedPattern(
+            "a shortest-path prefix on a pattern other than one edge between two nodes is not \
+             implemented"
+                .into(),
+        ));
+    }
     // Compute join ordering and detect cyclic patterns.
     let hops = join_order::extract_hops(&term);
     if hops.len() > 1 {

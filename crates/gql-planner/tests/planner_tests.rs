@@ -9345,6 +9345,20 @@ struct PlanRejectCase {
 
 const PLAN_REJECTIONS: &[PlanRejectCase] = &[
     PlanRejectCase {
+        id: "s16.6-shortest-of-several-edges",
+        input: "MATCH ANY SHORTEST (a)-[e]->*(b)-[f]->*(c) RETURN a",
+        entry: Entry::Query,
+        variant: Variant::Pattern,
+        fragment: "other than one edge between two nodes",
+    },
+    PlanRejectCase {
+        id: "s16.6-shortest-of-a-quantified-group",
+        input: "MATCH ALL SHORTEST (a) ((x)-[e]->(y)){1,3} (b) RETURN a",
+        entry: Entry::Query,
+        variant: Variant::Pattern,
+        fragment: "other than one edge between two nodes",
+    },
+    PlanRejectCase {
         id: "s16.6-path-mode-qualified-shortest",
         input: "MATCH ANY SHORTEST WALK (a)-[e]->{1,2}(b) RETURN a",
         entry: Entry::Query,
