@@ -3250,6 +3250,13 @@ impl Formatter<'_> {
             .map(|rendered| rendered.join(", "))
     }
 
+    /// Renders a value that only a cast of its text says: `CAST('…' AS target)`.
+    fn cast_text(&self, value: &dyn fmt::Display, target: &str) -> String {
+        let text = value.to_string().replace('\'', "''");
+        let (cast, target) = (self.kw("CAST"), self.kw(target));
+        format!("{cast}('{text}' {} {target})", self.kw("AS"))
+    }
+
     fn literal(&self, v: &Value) -> Result<String, FormatError> {
         Ok(match v {
             Value::Text(s) => format!("'{}'", s.replace('\'', "''")),
@@ -3260,28 +3267,29 @@ impl Formatter<'_> {
                     self.kw("FALSE")
                 }
             }
-            Value::Uuid(uuid) => {
-                format!(
-                    "{}('{uuid}' {} {})",
-                    self.kw("CAST"),
-                    self.kw("AS"),
-                    self.kw("UUID")
-                )
+            Value::Uuid(uuid) => self.cast_text(uuid, "UUID"),
+            Value::Json(whole) => self.cast_text(whole, "JSON"),
+            Value::Date(_) => self.cast_text(v, "DATE"),
+            Value::Time(_) => self.cast_text(v, "TIME WITHOUT TIME ZONE"),
+            Value::ZonedTime(..) => self.cast_text(v, "TIME WITH TIME ZONE"),
+            Value::DateTime(..) => self.cast_text(v, "TIMESTAMP WITHOUT TIME ZONE"),
+            Value::ZonedDateTime(..) => self.cast_text(v, "TIMESTAMP WITH TIME ZONE"),
+            Value::Duration(..) => self.cast_text(v, "DURATION"),
+            Value::Bytes(bytes) => {
+                let mut text = "X'".to_owned();
+                for byte in bytes {
+                    push_fmt(&mut text, format_args!("{byte:02X}"));
+                }
+                text.push('\'');
+                text
             }
-            Value::Json(whole) => {
-                let whole = whole.to_string().replace('\'', "''");
-                format!(
-                    "{}('{whole}' {} {})",
-                    self.kw("CAST"),
-                    self.kw("AS"),
-                    self.kw("JSON")
-                )
+            Value::List(items) => {
+                let items = items.iter().map(|item| self.literal(item));
+                format!("[{}]", items.collect::<Result<Vec<_>, _>>()?.join(", "))
             }
-            Value::Bytes(_)
-            | Value::Extension(_)
-            | Value::List(_)
-            | Value::Path(_)
-            | Value::Record(_) => return self.unsupported("literal"),
+            Value::Extension(_) | Value::Path(_) | Value::Record(_) => {
+                return self.unsupported("literal");
+            }
             _ => v.to_string(),
         })
     }

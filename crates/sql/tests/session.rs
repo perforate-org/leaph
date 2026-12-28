@@ -3,8 +3,8 @@
 use leaph_gql::ast::ValueType;
 use leaph_gql::type_check::{PropertySchema, Type};
 use leaph_sql::{
-    Access, Construct, Effect, Hold, LockAct, Parsed, Session, SetOf, SetTo, SqlError, Term, Turn,
-    split,
+    Access, Construct, Effect, Hold, LockAct, Owned, Parsed, Session, SetOf, SetTo, SqlError, Term,
+    Turn, split,
 };
 
 /// Declares nothing.
@@ -539,36 +539,51 @@ fn what_a_statement_is_of_is_asked_for() {
         let tables = "SELECT 'public.a'::regclass, '\"It''s\"'::regclass".to_owned();
         assert_eq!(read(sql), Session::Lock { tables }, "{sql}");
     }
-    let own = |of: Option<&str>, owner: Option<&str>| Session::Own {
+    let own = |kind, of: Option<&str>, owner: Option<&str>| Session::Own {
+        kind,
         of: of.map(str::to_owned),
         owner: owner.map(str::to_owned),
     };
     for (sql, expected) in [
         (
             "ALTER TABLE ONLY public.a OWNER TO Me",
-            own(Some("SELECT 'public.a'::regclass"), Some("me")),
+            own(
+                Owned::Table,
+                Some("SELECT 'public.a'::regclass"),
+                Some("me"),
+            ),
         ),
         (
             "ALTER MATERIALIZED VIEW a OWNER TO current_user",
-            own(Some("SELECT 'a'::regclass"), None),
+            own(Owned::MaterializedView, Some("SELECT 'a'::regclass"), None),
         ),
         (
             "ALTER SEQUENCE a OWNER TO \"Me\"",
-            own(Some("SELECT 'a'::regclass"), Some("Me")),
+            own(Owned::Sequence, Some("SELECT 'a'::regclass"), Some("Me")),
         ),
         (
             "ALTER TYPE public.a OWNER TO SESSION_USER",
-            own(Some("SELECT 'public.a'::regtype"), None),
+            own(Owned::Type, Some("SELECT 'public.a'::regtype"), None),
         ),
         (
             "ALTER SCHEMA public OWNER TO me",
-            own(Some("SELECT 'public'::regnamespace"), Some("me")),
+            own(
+                Owned::Schema,
+                Some("SELECT 'public'::regnamespace"),
+                Some("me"),
+            ),
         ),
-        ("ALTER DATABASE d OWNER TO me", own(None, Some("me"))),
+        (
+            "ALTER DATABASE d OWNER TO me",
+            own(Owned::Database, None, Some("me")),
+        ),
     ] {
         assert_eq!(read(sql), expected, "{sql}");
     }
+    let said = [Owned::Table, Owned::MaterializedView].map(|kind| kind.to_string());
+    assert_eq!(said, ["TABLE", "MATERIALIZED VIEW"]);
     for sql in [
+        "ALTER MATERIALIZED TABLE a OWNER TO me",
         "LOCK TABLE a",
         "LOCK TABLE a IN SHARE MODE",
         "LOCK TABLE a IN ACCESS EXCLUSIVE MODE",

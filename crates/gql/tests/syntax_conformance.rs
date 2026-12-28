@@ -1510,7 +1510,7 @@ const CASES: &[Case] = &[
         section: "21.2",
         input: "RETURN X'00FF'",
         parse: Parse::Ok,
-        format: Format::Unsupported("literal"),
+        format: Format::Ok,
         feature: Feature::Any,
     },
     Case {

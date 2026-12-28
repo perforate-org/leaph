@@ -551,7 +551,7 @@ impl Column {
 /// What a graph type says of `default`: nothing of a value that the host generates.
 fn stated(default: Option<&ColumnDefault>) -> Option<Expr> {
     match default? {
-        ColumnDefault::Value(value) => Some(value.clone()),
+        ColumnDefault::Value(preset) => Some(preset.value().clone()),
         ColumnDefault::Generated(_) | ColumnDefault::Next(_) => None,
     }
 }
@@ -583,11 +583,37 @@ pub enum Uniqueness {
 #[non_exhaustive]
 pub enum ColumnDefault {
     /// `DEFAULT expr`, evaluated when the row is written.
-    Value(Expr),
+    Value(Preset),
     /// A value the host generates.
     Generated(Generated),
     /// The next number of the sequence of this name: `DEFAULT nextval('name')`.
     Next(String),
+}
+
+/// An expression that is the default of a column.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preset {
+    value: Expr,
+    written: String,
+}
+
+impl Preset {
+    /// The default `value`, `written` so in SQL.
+    pub(crate) const fn new(value: Expr, written: String) -> Self {
+        Self { value, written }
+    }
+
+    /// What the column takes.
+    #[must_use]
+    pub const fn value(&self) -> &Expr {
+        &self.value
+    }
+
+    /// It as the statement writes it.
+    #[must_use]
+    pub fn written(&self) -> &str {
+        &self.written
+    }
 }
 
 /// A default value the host generates.

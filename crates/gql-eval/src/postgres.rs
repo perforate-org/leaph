@@ -23,8 +23,7 @@ mod zone;
 use std::cmp::Ordering;
 
 use leaph_gql::Value;
-use leaph_gql::parser::is_reserved_keyword;
-use leaph_gql::postgres::{PostgresFunction, TimeField};
+use leaph_gql::postgres::{PostgresFunction, TimeField, is_quoted_word};
 
 use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, cast_to_decimal, eval_quotient_expr};
@@ -488,13 +487,13 @@ fn series(first: &Value, last: &Value, step: i64) -> Result<Value, ExprEvaluatio
 }
 
 /// `name` as a statement has it: in quotes unless it is of small letters, digits and `_`, and no
-/// word that GQL or SQL keeps for itself.
+/// word that `PostgreSQL` keeps for itself.
 fn quoted(name: &str) -> String {
     let mut letters = name.chars();
     let is_first = |c: char| c.is_ascii_lowercase() || c == '_';
     let is_plain = letters.next().is_some_and(is_first)
         && letters.all(|c| is_first(c) || c.is_ascii_digit())
-        && !is_reserved_keyword(name);
+        && !is_quoted_word(name);
     if is_plain {
         name.to_owned()
     } else {
@@ -691,6 +690,8 @@ mod tests {
             ("a b", "\"a b\""),
             ("a\"b", "\"a\"\"b\""),
             ("select", "\"select\""),
+            ("coalesce", "\"coalesce\""),
+            ("day", "day"),
             ("", "\"\""),
         ] {
             assert_eq!(

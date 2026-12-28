@@ -5,7 +5,7 @@
 
 use super::{Kind, Parser, Symbol};
 use crate::error::{Construct, SqlError};
-use crate::session::Session;
+use crate::session::{Owned, Session};
 
 /// How the name of what is there is read.
 #[derive(Clone, Copy)]
@@ -126,21 +126,16 @@ impl Parser<'_> {
 
     /// `kind name OWNER TO role` after `ALTER`.
     pub(super) fn own(&mut self) -> Result<Session, SqlError> {
-        let refused = self.unsupported(Construct::Statement);
-        self.eat("materialized");
-        let named = if ["table", "view", "sequence", "index"]
-            .into_iter()
-            .any(|kind| self.eat(kind))
-        {
-            Some(Named::Class)
-        } else if self.eat("type") {
-            Some(Named::Type)
-        } else if self.eat("schema") {
-            Some(Named::Namespace)
-        } else if self.eat("database") {
-            None
-        } else {
-            return Err(refused);
+        let kind = self.owned()?;
+        let named = match kind {
+            Owned::Table
+            | Owned::View
+            | Owned::MaterializedView
+            | Owned::Sequence
+            | Owned::Index => Some(Named::Class),
+            Owned::Type => Some(Named::Type),
+            Owned::Schema => Some(Named::Namespace),
+            Owned::Database => None,
         };
         if self.is_word(0, "if") {
             return Err(self.unsupported(Construct::Clause));
@@ -157,7 +152,29 @@ impl Parser<'_> {
             .into_iter()
             .any(|role| self.eat(role));
         let owner = if is_asking { None } else { Some(self.name()?) };
-        Ok(Session::Own { of, owner })
+        Ok(Session::Own { kind, of, owner })
+    }
+
+    /// The kind of what has an owner.
+    fn owned(&mut self) -> Result<Owned, SqlError> {
+        if self.is_word(0, "materialized") && self.is_word(1, "view") {
+            self.bump();
+            self.bump();
+            return Ok(Owned::MaterializedView);
+        }
+        let kinds = [
+            ("table", Owned::Table),
+            ("view", Owned::View),
+            ("sequence", Owned::Sequence),
+            ("index", Owned::Index),
+            ("type", Owned::Type),
+            ("schema", Owned::Schema),
+            ("database", Owned::Database),
+        ];
+        let found = kinds.into_iter().find(|(word, _)| self.eat(word));
+        found
+            .map(|(_, kind)| kind)
+            .ok_or_else(|| self.unsupported(Construct::Statement))
     }
 
     /// `[ONLY] [schema.]name`: an expression that is an error where nothing `named` so is there.

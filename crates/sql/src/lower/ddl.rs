@@ -18,8 +18,8 @@ use crate::literal;
 use crate::schema::{
     AddColumn, AlterColumn, AlterSequence, AlterTable, Check, Column, ColumnChange, ColumnDefault,
     Comment, Commented, Connection, Constraint, CreateIndex, CreateSequence, DropColumn, Dropped,
-    EdgeShape, Generated, Giving, IndexColumn, Nullability, Options, Owner, Reference, Rule,
-    SchemaChange, SequenceChange, Shape, Steps, Table, TableChange,
+    EdgeShape, Generated, Giving, IndexColumn, Nullability, Options, Owner, Preset, Reference,
+    Rule, SchemaChange, SequenceChange, Shape, Steps, Table, TableChange,
 };
 use crate::syntax::ast as sql;
 
@@ -428,12 +428,13 @@ fn default(
     value_type: Option<&ValueType>,
 ) -> Result<ColumnDefault, SqlError> {
     Ok(match stated {
-        sql::DefaultDef::Value(value) => {
+        sql::DefaultDef::Value(value, written) => {
             let value = Scope::new(&[]).expr(value)?;
-            ColumnDefault::Value(match value_type {
+            let value = match value_type {
                 Some(value_type) => literal::said(value, value_type),
                 None => value,
-            })
+            };
+            ColumnDefault::Value(Preset::new(value, written.clone()))
         }
         sql::DefaultDef::Generated(generated) => ColumnDefault::Generated(*generated),
         sql::DefaultDef::Numbered(by, options) => {

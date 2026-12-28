@@ -918,12 +918,8 @@ impl Parser<'_> {
             let rows = self.rows_from()?;
             return self.derived_table(at, rows, Reach::Lateral);
         }
-        let first = self.catalog_name()?;
-        let (graph, label) = if self.eat_symbol(Symbol::Dot) {
-            (Some(first.folded), self.catalog_name()?)
-        } else {
-            (None, first)
-        };
+        let begun = self.next;
+        let (graph, label) = self.graph_and_label()?;
         if self.is_symbol(Symbol::Open) && graph.is_none() && label.folded == JSON_TABLE {
             let rows = self.json_table()?;
             let mut table = self.derived_table(at, rows, Reach::Lateral)?;
@@ -950,7 +946,12 @@ impl Parser<'_> {
         };
         let is_own = graph.as_ref().is_none_or(|graph| graph == OWN_SCHEMA);
         let common = match common {
-            None if is_own => self.viewed(&label, at)?,
+            None if is_own => {
+                if graph.is_none() {
+                    self.is_bare(begun);
+                }
+                self.viewed(&label, at)?
+            }
             known => known,
         };
         if let Some(TableSource::Derived {
@@ -984,6 +985,16 @@ impl Parser<'_> {
             return self.sampled(table, own);
         }
         Ok(table)
+    }
+
+    /// `[schema.]label`.
+    fn graph_and_label(&mut self) -> Result<(Option<String>, Name), SqlError> {
+        let first = self.catalog_name()?;
+        Ok(if self.eat_symbol(Symbol::Dot) {
+            (Some(first.folded), self.catalog_name()?)
+        } else {
+            (None, first)
+        })
     }
 
     /// `{BERNOULLI | SYSTEM} ( percentage )` after a `table` called `own`, which is a query of so

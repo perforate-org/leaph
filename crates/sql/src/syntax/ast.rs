@@ -220,8 +220,8 @@ pub(crate) struct ReferenceDef {
 /// The value a column takes when a row leaves it out.
 #[derive(Debug)]
 pub(crate) enum DefaultDef {
-    /// `DEFAULT expr`.
-    Value(Expr),
+    /// `DEFAULT expr`, and that as written.
+    Value(Expr, String),
     /// A value the host makes.
     Generated(crate::schema::Generated),
     /// The next number of a sequence of its own, which is said to count so.
