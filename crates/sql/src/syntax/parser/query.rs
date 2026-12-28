@@ -14,8 +14,8 @@ use super::super::ast::{
     JoinKind, Limit, Name, Operator, OrderKey, Ordinality, Qualifier, Query, Reach, Recursive,
     SelectItem, Spelling, TableRef, TableSource, Ties, Type,
 };
+use super::view::PlacedTable;
 use super::{Kind, Parser, SYSTEM, Symbol, row_in_parentheses};
-use crate::catalog::OWN_SCHEMA;
 use crate::error::{Construct, Location, Misrecursion, SqlError};
 
 /// The keyword that opens a graph table.
@@ -939,19 +939,39 @@ impl Parser<'_> {
         if is_lateral || self.is_symbol(Symbol::Dot) || self.is_symbol(Symbol::Open) {
             return Err(SqlError::unsupported(Construct::TableFactor, at));
         }
+        self.table_named((graph, label), begun, at)
+    }
+
+    /// The table that is called `label`, in `graph` if that is said, which was read `at` the token
+    /// of index `begun`.
+    fn table_named(
+        &mut self,
+        (graph, label): (Option<String>, Name),
+        begun: usize,
+        at: Location,
+    ) -> Result<TableRef, SqlError> {
         let common = match graph {
             None => self.common_named(&label, at)?,
             Some(_) => None,
         };
-        let is_own = graph.as_ref().is_none_or(|graph| graph == OWN_SCHEMA);
-        let common = match common {
-            None if is_own => {
-                if graph.is_none() {
-                    self.is_bare(begun);
+        let own = label.clone();
+        let is_common = common.is_some();
+        let is_said = graph.is_some();
+        let PlacedTable {
+            graph,
+            label,
+            alias: called,
+            schema,
+        } = self.placed_table((graph, label));
+        let is_own = schema.is_some();
+        let common = match schema {
+            Some(schema) if !is_common => {
+                if !is_said {
+                    self.is_bare(begun, schema);
                 }
                 self.viewed(&label, at)?
             }
-            known => known,
+            _ => common,
         };
         if let Some(TableSource::Derived {
             rows,
@@ -960,7 +980,7 @@ impl Parser<'_> {
         }) = common
         {
             let mut table = self.derived_table(at, rows, reach)?;
-            table.alias = table.alias.or(Some(label.folded));
+            table.alias = table.alias.or(Some(own.folded));
             if let TableSource::Derived { columns: named, .. } = &mut table.source {
                 let given = std::mem::take(named);
                 let kept = columns.into_iter().skip(given.len());
@@ -968,11 +988,10 @@ impl Parser<'_> {
             }
             return Ok(table);
         }
-        let alias = self.alias()?;
+        let alias = self.alias()?.or(called);
         if self.is_symbol(Symbol::Open) {
             return Err(SqlError::unsupported(Construct::TableFactor, at));
         }
-        let own = label.written.clone();
         let known = self.known.get(&label.folded).filter(|_| is_own).cloned();
         let source = TableSource::Named {
             graph,
@@ -981,13 +1000,13 @@ impl Parser<'_> {
         };
         let table = TableRef { at, source, alias };
         if self.eat("tablesample") {
-            return self.sampled(table, own);
+            return self.sampled(table, own.written);
         }
         Ok(table)
     }
 
     /// `[schema.]label`.
-    fn graph_and_label(&mut self) -> Result<(Option<String>, Name), SqlError> {
+    pub(super) fn graph_and_label(&mut self) -> Result<(Option<String>, Name), SqlError> {
         let first = self.catalog_name()?;
         Ok(if self.eat_symbol(Symbol::Dot) {
             (Some(first.folded), self.catalog_name()?)

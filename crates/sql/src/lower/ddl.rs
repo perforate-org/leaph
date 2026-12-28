@@ -559,10 +559,13 @@ pub(crate) fn rename(
 ) -> Result<SchemaChange, SqlError> {
     let name = match rename.of {
         Relation::Table => label(&rename.name, schema)?,
-        Relation::Index | Relation::Sequence | Relation::View => rename.name.folded.clone(),
+        Relation::Index | Relation::Sequence | Relation::View | Relation::Schema => {
+            rename.name.folded.clone()
+        }
     };
     let part = match &rename.part {
         sql::RenamedPart::Whole => Part::Whole,
+        sql::RenamedPart::Schema => Part::Schema,
         sql::RenamedPart::Column(column) => {
             declarable(&rename.to, implicit(&name, schema))?;
             Part::Column(declared(column, &name, schema)?)

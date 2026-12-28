@@ -1,9 +1,11 @@
 //! Queries that a host reads by a name.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use leaph_gql::ast::Enumeration;
+use leaph_gql::postgres::quoted_name;
 
 use crate::catalog::OWN_SCHEMA;
 
@@ -15,6 +17,58 @@ pub trait Views {
 
     /// The enumerated type that a name reads as `name`, in the same way.
     fn enumeration(&self, name: &str) -> Option<Enumeration>;
+
+    /// Where that is which a statement calls `name`, of the `schema` if it says one. What this
+    /// says it is called is what [`Self::view`], [`Self::enumeration`] and everything else of the
+    /// host is asked for. `None` when `schema` is none of the host's: it is a graph then.
+    ///
+    /// By default there is one schema, `public`.
+    fn placed(&self, schema: Option<&str>, name: &str, _naming: Naming) -> Option<Placed> {
+        let is_own = schema.is_none_or(|schema| schema == OWN_SCHEMA);
+        is_own.then(|| Placed::own(name))
+    }
+}
+
+/// What a statement has a name for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Naming {
+    /// What is there already, if anything is.
+    There,
+    /// What it makes.
+    New,
+}
+
+/// Where something is that a statement names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    schema: String,
+    label: String,
+}
+
+impl Placed {
+    /// What is called `name` in the schema `public`: the host calls it the same.
+    #[must_use]
+    pub fn own(name: &str) -> Self {
+        Self {
+            schema: OWN_SCHEMA.to_owned(),
+            label: name.to_owned(),
+        }
+    }
+
+    /// What is called `name` in another `schema`: the host calls it `schema.name`.
+    #[must_use]
+    pub fn within(schema: &str, name: &str) -> Self {
+        Self {
+            schema: schema.to_owned(),
+            label: format!("{schema}.{name}"),
+        }
+    }
+
+    /// The schema, and what the host calls it.
+    pub(crate) fn into_parts(self) -> (String, String) {
+        (self.schema, self.label)
+    }
 }
 
 /// The query that is read by the name of a view.
@@ -75,8 +129,8 @@ pub struct Mentions {
     pub(crate) tables: BTreeSet<String>,
     /// The enumerated types of the host that it names.
     pub(crate) types: BTreeSet<String>,
-    /// Where the name of one of either begins that does not say which schema it is of.
-    pub(crate) bare: BTreeSet<usize>,
+    /// Where the name of one of either begins that does not say which schema it is of, and that.
+    pub(crate) bare: BTreeMap<usize, String>,
     /// All its words, some of which are columns.
     pub(crate) words: BTreeSet<String>,
     /// That it reads all the columns of something, if it does.
@@ -96,18 +150,29 @@ impl Mentions {
     }
 
     /// `sql`, which says this, where each name of a table, a view or an enumerated type of the host
-    /// says that it is of the schema `public`.
+    /// says which schema it is of, as [`Views::placed`] had it.
     #[must_use]
     pub fn qualified(&self, sql: &str) -> String {
-        let mut whole = String::with_capacity(sql.len());
-        let mut from = 0;
-        for at in &self.bare {
+        self.spelt((sql, 0..sql.len()), |_| true)
+    }
+
+    /// The same of what is `written` there, where only the names of the schemas that `is_said` say
+    /// theirs.
+    pub(crate) fn spelt(
+        &self,
+        (sql, written): (&str, Range<usize>),
+        is_said: impl Fn(&str) -> bool,
+    ) -> String {
+        let mut whole = String::with_capacity(written.len());
+        let mut from = written.start;
+        let bare = self.bare.range(written.clone());
+        for (at, schema) in bare.filter(|(_, schema)| is_said(schema)) {
             whole.push_str(sql.get(from..*at).unwrap_or_default());
-            whole.push_str(OWN_SCHEMA);
+            whole.push_str(&quoted_name(schema));
             whole.push('.');
             from = *at;
         }
-        whole.push_str(sql.get(from..).unwrap_or_default());
+        whole.push_str(sql.get(from..written.end).unwrap_or_default());
         whole
     }
 

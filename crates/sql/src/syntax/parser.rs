@@ -33,6 +33,7 @@ use leaph_gql::chain::{MAX_HEIGHT, balanced, height_of};
 use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction};
 use leaph_gql::{GqlError, Value};
 
+use self::enumeration::Spelt;
 use self::query::{Common, Size};
 use super::ast::{
     Argument, Change, Duplicates, Expr, ExprKind, Function, LetterCase, Name, Negation, Operator,
@@ -307,12 +308,25 @@ struct Parser<'s> {
     views: &'s dyn Views,
     /// The columns that the text of a view knows of tables.
     known: Known,
+    /// Whose the names are that say nothing of their schema.
+    names: Names,
+    /// What the statement calls the table that it makes, and what the host does.
+    made: Option<(String, Name)>,
     /// The queries that `WITH` names, those of the innermost last.
     named: Vec<Common>,
     /// How many of them `RECURSIVE` lets read themselves.
     recursions: usize,
     /// How many functions have been read whose values nobody can tell before.
     drawn: usize,
+}
+
+/// What a name is of that says nothing of its schema.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Names {
+    /// What the host finds for whoever asks.
+    Asked,
+    /// The schema `public`, in what the host keeps.
+    Kept,
 }
 
 impl<'s> Parser<'s> {
@@ -338,6 +352,8 @@ impl<'s> Parser<'s> {
             mentions,
             views,
             known: Known::new(),
+            names: Names::Asked,
+            made: None,
             next: 0,
             depth: 0,
             height: 0,
@@ -1499,7 +1515,8 @@ impl Parser<'_> {
             return Ok(target);
         }
         let first = self.next;
-        if self.name()? == OWN_SCHEMA && self.eat_symbol(Symbol::Dot) {
+        self.name()?;
+        if self.eat_symbol(Symbol::Dot) {
             self.name()?;
         }
         if self.is_symbol(Symbol::Open) {
@@ -1562,23 +1579,38 @@ impl Parser<'_> {
         })?;
         let text = in_brackets(text).unwrap_or_else(|| text.to_owned());
         // GQL reads `public.mood` as a type of a host, whichever schema it is of.
-        if let Some(declared) = self.type_of_own_schema(&text)? {
+        if let Some(declared) = self.declared_type((&text, first), Spelt::Whole)? {
             return Ok(declared);
         }
         match value_type(&text) {
             Ok(found) => Ok(found),
-            Err(source) => {
-                self.is_bare(first);
-                self.declared_type(&text)?
-                    .ok_or(SqlError::Type { at, source })
-            }
+            Err(source) => self
+                .declared_type((&text, first), Spelt::Either)?
+                .ok_or(SqlError::Type { at, source }),
         }
     }
 
-    /// Notes that the token of index `first` is a name of the host that says nothing of its schema.
-    fn is_bare(&mut self, first: usize) {
+    /// Notes that the token of index `first` is a name of the host that says nothing of its
+    /// `schema`.
+    fn is_bare(&mut self, first: usize, schema: String) {
         let token = self.tokens.get(first);
-        self.mentions.bare.extend(token.map(|token| token.start));
+        let bare = token.map(|token| (token.start, schema));
+        self.mentions.bare.extend(bare);
+    }
+
+    /// What is written in the tokens from index `first` up to the next token, for the host to keep:
+    /// a name that says nothing of its schema is of the first of them.
+    fn kept_since(&self, first: usize) -> String {
+        let last = self
+            .next
+            .checked_sub(1)
+            .and_then(|last| self.tokens.get(last));
+        let written = self.tokens.get(first).zip(last);
+        written.map_or_else(String::new, |(first, last)| {
+            let is_elsewhere = |schema: &str| schema != OWN_SCHEMA;
+            let written = first.start..last.end;
+            self.mentions.spelt((self.sql, written), is_elsewhere)
+        })
     }
 
     /// What is written in the tokens from index `first` up to the next token.

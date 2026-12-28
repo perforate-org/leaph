@@ -61,6 +61,8 @@ pub enum TypeChange {
     },
     /// `RENAME TO name`
     Rename(String),
+    /// `SET SCHEMA name`
+    Move(String),
 }
 
 /// Where a new label goes among those that are there.

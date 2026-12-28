@@ -5,7 +5,7 @@ use crate::catalog::OWN_SCHEMA;
 use crate::error::{Construct, SqlError};
 use crate::granting::{Action, Grantee};
 
-use crate::syntax::ast::{Grant, GrantOn, Name, PrivilegeDef, TableRef, TableSource};
+use crate::syntax::ast::{Grant, GrantOn, Name, PrivilegeDef};
 use crate::syntax::lexer::Symbol;
 
 /// Words for whoever asks, who grants themselves nothing.
@@ -109,21 +109,8 @@ impl Parser<'_> {
         let _said = self.eat("table");
         let tables = self.list(|parser| {
             let at = parser.at();
-            let first = parser.catalog_name()?;
-            let (graph, label) = if parser.eat_symbol(Symbol::Dot) {
-                (Some(first.folded), parser.catalog_name()?)
-            } else {
-                (None, first)
-            };
-            Ok(TableRef {
-                at,
-                source: TableSource::Named {
-                    graph,
-                    label,
-                    known: None,
-                },
-                alias: None,
-            })
+            let said = parser.graph_and_label()?;
+            Ok(parser.placed_table(said).named(at))
         })?;
         if !self.is_any(&["where", "to", "from"]) && !self.is_symbol(Symbol::Comma) {
             // `ON SCHEMA public`, `ON FUNCTION …` and the like.

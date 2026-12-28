@@ -6,14 +6,42 @@ use super::super::ast::{
     DerivedRows, Expr, ExprKind, FromItem, Name, Reach, SelectItem, TableRef, TableSource,
 };
 use super::query::selected;
-use super::{Kind, Parser, Symbol};
+use super::{Kind, Names, Parser, Symbol};
 use crate::Effect;
-use crate::catalog::OWN_SCHEMA;
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{CreateView, OnView};
+use crate::views::Naming;
 
 /// The option of a view that says what is so of every one: it reads what whoever asks it may.
 const INVOKER: &str = "security_invoker";
+
+/// A table that a statement names.
+pub(super) struct PlacedTable {
+    /// The graph that it says, or the schema where the label does not.
+    pub(super) graph: Option<String>,
+    /// What the host calls it.
+    pub(super) label: Name,
+    /// What the statement calls it, where that is something else.
+    pub(super) alias: Option<String>,
+    /// The schema of the host that it is of, if it is of one.
+    pub(super) schema: Option<String>,
+}
+
+impl PlacedTable {
+    /// The same, named `at` that place.
+    pub(super) fn named(self, at: Location) -> TableRef {
+        let source = TableSource::Named {
+            graph: self.graph,
+            label: self.label,
+            known: None,
+        };
+        TableRef {
+            at,
+            source,
+            alias: self.alias,
+        }
+    }
+}
 
 impl Parser<'_> {
     /// Whether `[OR REPLACE] VIEW` comes next, after `CREATE`.
@@ -35,7 +63,7 @@ impl Parser<'_> {
             OnView::Refuse
         };
         self.expect("view")?;
-        let name = self.own_name()?.folded;
+        let name = self.new_name()?.folded;
         let columns = self.column_names()?;
         if self.eat("with") {
             self.view_option()?;
@@ -57,7 +85,7 @@ impl Parser<'_> {
         if self.is_word(0, "with") {
             return Err(self.unsupported(Construct::Clause));
         }
-        let query = self.written_since(first).unwrap_or_default().to_owned();
+        let query = self.kept_since(first);
         Ok(CreateView {
             name,
             columns: columns.into_iter().map(|column| column.folded).collect(),
@@ -96,6 +124,7 @@ impl Parser<'_> {
             // end.
             parser.depth = outside.depth;
             parser.known = known;
+            parser.names = Names::Kept;
             parser.size = outside.size;
             parser.recursions = outside.recursions;
             let query = parser.query()?;
@@ -159,17 +188,31 @@ impl Parser<'_> {
     /// The table called `label`, in `graph` if that is said, to which an `INSERT` adds.
     pub(super) fn table_added_to(
         &mut self,
-        (graph, label): (Option<String>, Name),
+        said: (Option<String>, Name),
         at: Location,
-    ) -> Result<TableSource, SqlError> {
-        let is_own = graph.as_ref().is_none_or(|graph| graph == OWN_SCHEMA);
-        if is_own && self.viewed(&label, at)?.is_some() {
-            return Err(SqlError::IntoQuery(label.folded));
+    ) -> Result<TableRef, SqlError> {
+        let table = self.placed_table(said);
+        if table.schema.is_some() && self.viewed(&table.label, at)?.is_some() {
+            return Err(SqlError::IntoQuery(table.label.folded));
         }
-        Ok(TableSource::Named {
-            graph,
-            label,
-            known: None,
-        })
+        Ok(table.named(at))
+    }
+
+    /// The table that is called `label`, in `graph` if that is said.
+    pub(super) fn placed_table(&self, (graph, label): (Option<String>, Name)) -> PlacedTable {
+        match self.placed(graph.as_deref(), &label, Naming::There) {
+            Some((own, schema)) if own.folded != label.folded => PlacedTable {
+                graph: None,
+                label: own,
+                alias: Some(label.folded),
+                schema: Some(schema),
+            },
+            placed => PlacedTable {
+                graph,
+                label,
+                alias: None,
+                schema: placed.map(|(_, schema)| schema),
+            },
+        }
     }
 }

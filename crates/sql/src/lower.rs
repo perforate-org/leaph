@@ -135,6 +135,8 @@ pub(crate) fn statement(
         | sql::Statement::CreateType(_)
         | sql::Statement::AlterType(_)
         | sql::Statement::DropType(_)
+        | sql::Statement::CreateSchema(_)
+        | sql::Statement::DropSchema(_)
         | sql::Statement::Comment(_)
         | sql::Statement::Rename(_)
         | sql::Statement::Truncate(_) => return Err(SqlError::SchemaStatement),
@@ -182,6 +184,10 @@ fn schema_change(
         sql::Statement::CreateType(create) => Ok(Some(SchemaChange::CreateType(create.clone()))),
         sql::Statement::AlterType(alter) => Ok(Some(SchemaChange::AlterType(alter.clone()))),
         sql::Statement::DropType(drop) => Ok(Some(SchemaChange::DropType(ddl::dropped(drop)))),
+        sql::Statement::CreateSchema(create) => {
+            Ok(Some(SchemaChange::CreateSchema(create.clone())))
+        }
+        sql::Statement::DropSchema(drop) => Ok(Some(SchemaChange::DropSchema(ddl::dropped(drop)))),
         sql::Statement::Comment(comment) => ddl::comment(comment, schema).map(Some),
         sql::Statement::Rename(rename) => ddl::rename(rename, schema).map(Some),
         sql::Statement::Truncate(truncate) => ddl::truncate(truncate, schema).map(Some),

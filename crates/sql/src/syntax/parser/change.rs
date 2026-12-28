@@ -5,7 +5,7 @@ use leaph_gql::ast::Overriding;
 
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast::{
-    Assignment, Delete, Expr, FromItem, Insert, InsertRows, SelectItem, TableRef, Update,
+    Assignment, Delete, Expr, FromItem, Insert, InsertRows, SelectItem, Update,
 };
 #[cfg(feature = "cypher")]
 use crate::syntax::ast::{ConflictAction, ConflictKey, OnConflict};
@@ -24,9 +24,10 @@ impl Parser<'_> {
         } else {
             (None, first)
         };
-        let source = self.table_added_to((graph, label), at)?;
-        let alias = self.eat("as").then(|| self.name()).transpose()?;
-        let table = TableRef { at, source, alias };
+        let mut table = self.table_added_to((graph, label), at)?;
+        if self.eat("as") {
+            table.alias = Some(self.name()?);
+        }
         let is_query = self.is_symbol(Symbol::Open) && self.at_query();
         let columns = if !is_query && self.eat_symbol(Symbol::Open) {
             let columns = self.list(Self::catalog_name)?;
