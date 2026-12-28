@@ -77,8 +77,49 @@ pub(crate) enum Statement {
     DropType(Dropped),
     /// `COMMENT ON …`
     Comment(Comment),
+    /// `ALTER … RENAME …`
+    Rename(Rename),
+    /// `TRUNCATE …`
+    Truncate(Truncate),
     /// `GRANT …` or `REVOKE …`
     Grant(Grant),
+}
+
+/// `ALTER … name RENAME part TO name`.
+#[derive(Debug)]
+pub(crate) struct Rename {
+    /// What it is said to be.
+    pub(crate) of: crate::schema::Relation,
+    /// Its name.
+    pub(crate) name: Name,
+    /// What `IF EXISTS` asks when there is none.
+    pub(crate) missing: crate::schema::OnMissing,
+    /// What of it is renamed.
+    pub(crate) part: RenamedPart,
+    /// What that is to be called.
+    pub(crate) to: Name,
+}
+
+/// What of a relation is renamed.
+#[derive(Debug)]
+pub(crate) enum RenamedPart {
+    /// It itself.
+    Whole,
+    /// A column.
+    Column(Name),
+    /// A constraint.
+    Constraint(Name),
+}
+
+/// `TRUNCATE name, … …`.
+#[derive(Debug)]
+pub(crate) struct Truncate {
+    /// The tables.
+    pub(crate) tables: Vec<Name>,
+    /// What becomes of the sequences of their columns.
+    pub(crate) numbers: crate::schema::Numbering,
+    /// What to do about the tables that refer to them.
+    pub(crate) dependents: crate::schema::Dependents,
 }
 
 /// `COMMENT ON … IS {'text' | NULL}`.
@@ -1138,16 +1179,26 @@ pub(crate) enum Ordinality {
     Numbered,
 }
 
-/// `ON CONFLICT [(column, …)] DO …`
+/// `ON CONFLICT [(column, …) | ON CONSTRAINT name] DO …`
 #[cfg(feature = "cypher")]
 #[derive(Debug)]
 pub(crate) struct OnConflict {
     /// Where it stands.
     pub(crate) at: Location,
-    /// The columns of the unique constraint to go by.
-    pub(crate) key: Option<Vec<Name>>,
+    /// The unique constraint to go by.
+    pub(crate) key: Option<ConflictKey>,
     /// What becomes of a row that conflicts.
     pub(crate) action: ConflictAction,
+}
+
+/// Which unique constraint an `ON CONFLICT` goes by.
+#[cfg(feature = "cypher")]
+#[derive(Debug)]
+pub(crate) enum ConflictKey {
+    /// That of these columns.
+    Columns(Vec<Name>),
+    /// The one of this name.
+    Constraint(Name),
 }
 
 /// What becomes of a row that conflicts.

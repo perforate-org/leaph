@@ -50,6 +50,28 @@ fn unread(items: &str) {
 }
 
 #[test]
+fn a_field_of_a_document_is_what_a_path_of_one_finds() {
+    for (written, called) in [
+        ("d.data['k']", "d.data #> ARRAY['k'::text]"),
+        (
+            "d.data['a']['0']['b']",
+            "d.data #> ARRAY['a'::text] #> ARRAY['0'::text] #> ARRAY['b'::text]",
+        ),
+        (
+            "d.data[d.data['at']]",
+            "d.data #> ARRAY[(d.data #> ARRAY['at'::text])::text]",
+        ),
+    ] {
+        let of = "FROM (SELECT '{}'::jsonb AS data) AS d";
+        let [is, wanted] = [written, called].map(|one| gql(&format!("{one} AS x {of}")));
+        assert_eq!(is, wanted, "{written} is {called}");
+    }
+    // An array has places alone.
+    let of_array = gql("(ARRAY[1, 2])[1]");
+    assert!(of_array.contains("array_subscript"), "{of_array}");
+}
+
+#[test]
 fn signs_are_functions() {
     for (written, called) in [
         ("5 & 3", "int8and(5, 3)"),

@@ -6,9 +6,163 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
-use leaph_gql::type_check::NoSchema;
+use leaph_gql::ast::{Keyword, ValueType};
+use leaph_gql::type_check::{NoSchema, PropertySchema};
 use leaph_gql_planner::{PlanOp, explain_plan};
 use leaph_sql::SqlError;
+
+/// `u(id, name, mail, city)`, of whom no two have the same `id` or `mail` or `city`, of which the
+/// last may be NULL, `p(a, b, u)` by `a` and `b`, and the edges `likes(since)` from one to another.
+struct Shop;
+
+impl PropertySchema for Shop {
+    fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        let keyword = Keyword::new("INT64");
+        let column = |name: &str, required| {
+            let of = ValueType::Int64 {
+                keyword: keyword.clone(),
+            };
+            (name.to_owned(), of, required)
+        };
+        match labels {
+            [label] if label == "u" => vec![
+                column("id", false),
+                column("name", false),
+                column("mail", true),
+                column("city", false),
+            ],
+            [label] if label == "p" => {
+                vec![column("a", true), column("b", true), column("u", false)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn node_labels(&self) -> Vec<String> {
+        vec!["u".to_owned(), "p".to_owned()]
+    }
+
+    fn node_key(&self, label: &str) -> Option<String> {
+        (label == "u").then(|| "id".to_owned())
+    }
+
+    fn node_unique_keys(&self, label: &str) -> Vec<Vec<String>> {
+        let keys: &[&[&str]] = if label == "u" {
+            &[&["id"], &["mail"], &["city"]]
+        } else {
+            &[&["a", "b"]]
+        };
+        let keys = keys.iter();
+        keys.map(|key| key.iter().map(|name| (*name).to_owned()).collect())
+            .collect()
+    }
+
+    fn edge_labels(&self) -> Vec<String> {
+        vec!["likes".to_owned()]
+    }
+
+    fn edge_property_types(&self, _: &str) -> Vec<(String, ValueType, bool)> {
+        let keyword = Keyword::new("INT64");
+        vec![("since".to_owned(), ValueType::Int64 { keyword }, true)]
+    }
+}
+
+/// What the groupings of `sql` are of, or the column that it is refused for.
+fn grouped(sql: &str) -> Result<String, String> {
+    match leaph_sql::plan(sql, &Shop, None) {
+        Ok(plan) => {
+            let done = explain_plan(&plan);
+            let of = done.split_once("GROUP BY [").map(|(_, of)| of);
+            let of = of.unwrap_or_else(|| panic!("{sql}: {done}"));
+            // The aggregates come after.
+            Ok(of.split_once("], [").map_or(of, |(of, _)| of).to_owned())
+        }
+        Err(SqlError::UngroupedColumn(column)) => Err(column),
+        Err(why) => panic!("{sql}: {why}"),
+    }
+}
+
+#[test]
+fn a_row_that_the_keys_tell_is_the_same_in_all_of_a_group() {
+    for (sql, wanted) in [
+        ("SELECT name, count(*) FROM u GROUP BY id", "u.id, u.name"),
+        ("SELECT name FROM u GROUP BY mail", "u.mail, u.name"),
+        ("SELECT name FROM u GROUP BY _id", "..., u.name"),
+        ("SELECT p.u FROM p GROUP BY b, a", "p.b, p.a, p.u"),
+        // Each once, wherever it is read and whatever is made of it.
+        (
+            "SELECT name + 1, name FROM u GROUP BY id HAVING max(city) > mail ORDER BY name, city",
+            "u.id, u.name, u.city, u.mail",
+        ),
+        (
+            "SELECT id, name + 1 FROM u GROUP BY id, name + 1",
+            "u.id, u.name + Int64(1)",
+        ),
+        (
+            "SELECT u.name, count(p.a) FROM u LEFT JOIN p ON p.u = u.id GROUP BY u.id",
+            "u.id, u.name",
+        ),
+        ("SELECT since FROM likes GROUP BY _id", "..., likes.since"),
+        ("SELECT id, count(*) FROM u GROUP BY id", "u.id"),
+    ] {
+        assert_eq!(grouped(sql).as_deref(), Ok(wanted), "{sql}");
+    }
+    for (sql, wanted) in [
+        // Any number of rows have no city, or have an `a` alone.
+        ("SELECT name FROM u GROUP BY city", "u.name"),
+        ("SELECT p.u FROM p GROUP BY a", "p.u"),
+        // The row of one table says nothing of that of another.
+        (
+            "SELECT p.a FROM u JOIN p ON p.u = u.id GROUP BY u.id",
+            "p.a",
+        ),
+        (
+            "SELECT name FROM (SELECT id, name FROM u) AS d GROUP BY id",
+            "__d0_1",
+        ),
+        ("SELECT name FROM u GROUP BY id + 1", "u.name"),
+    ] {
+        assert_eq!(
+            grouped(sql).as_ref().err().map(String::as_str),
+            Some(wanted),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn windows_and_subqueries_over_groups_read_the_row_too() {
+    for (sql, wanted) in [
+        (
+            "SELECT rank() OVER (PARTITION BY city ORDER BY name) FROM u GROUP BY id",
+            "u.id, u.city, u.name",
+        ),
+        (
+            "SELECT sum(name) OVER () FROM u GROUP BY id",
+            "u.id, u.name",
+        ),
+        (
+            "SELECT (SELECT count(*) FROM p WHERE p.u = u.name) FROM u GROUP BY u.id",
+            "u.id, u.name",
+        ),
+        (
+            "SELECT DISTINCT ON (name) id FROM u GROUP BY id",
+            "u.id, u.name",
+        ),
+    ] {
+        assert_eq!(grouped(sql).as_deref(), Ok(wanted), "{sql}");
+    }
+}
+
+#[test]
+fn each_of_several_groupings_has_to_tell_the_row() {
+    assert_eq!(
+        grouped("SELECT name FROM u GROUP BY GROUPING SETS ((id, city), (id))").as_deref(),
+        Ok("SETS (__s0_0, __s0_1, __s0_2), (__s0_0, __s0_2)")
+    );
+    let refused = grouped("SELECT name FROM u GROUP BY ROLLUP (id)");
+    assert_eq!(refused, Err("u.name".to_owned()));
+}
 
 /// What the query with `group_by` does.
 fn does(select: &str, group_by: &str) -> String {

@@ -14,7 +14,7 @@ use crate::catalog::OWN_SCHEMA;
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{
     Action, Checked, Dependents, Direction, DropConstraint, Generated, Giving, Method, Mode,
-    Nullability, OnDelete, OnExisting, OnMissing, Options, Storage, Uniqueness,
+    Nullability, OnDelete, OnExisting, OnMissing, Options, Relation, Storage, Uniqueness,
 };
 
 /// Words after a column's type that end it: what may be said of the column.
@@ -109,12 +109,27 @@ impl Parser<'_> {
     /// `ALTER …`.
     pub(super) fn alters(&mut self) -> Result<Statement, SqlError> {
         self.expect("alter")?;
-        if self.eat("sequence") {
-            Ok(Statement::AlterSequence(self.alter_sequence()?))
-        } else if self.eat("type") {
-            Ok(Statement::AlterType(self.alter_type()?))
-        } else {
-            Ok(Statement::AlterTable(self.alter_table()?))
+        let refused = self.unsupported(Construct::Statement);
+        if self.eat("type") {
+            return Ok(Statement::AlterType(self.alter_type()?));
+        }
+        let mut of = [
+            ("table", Relation::Table),
+            ("index", Relation::Index),
+            ("sequence", Relation::Sequence),
+            ("view", Relation::View),
+        ]
+        .into_iter();
+        let Some((_, of)) = of.find(|(word, _)| self.eat(word)) else {
+            return Err(refused);
+        };
+        if self.at_renaming() {
+            return Ok(Statement::Rename(self.renaming(of)?));
+        }
+        match of {
+            Relation::Table => Ok(Statement::AlterTable(self.alter_table()?)),
+            Relation::Sequence => Ok(Statement::AlterSequence(self.alter_sequence()?)),
+            Relation::Index | Relation::View => Err(refused),
         }
     }
 
@@ -657,12 +672,8 @@ impl Parser<'_> {
         Ok((self.value_type(first)?, None))
     }
 
-    /// `TABLE [ONLY] name action, …`, after `ALTER`.
+    /// `[ONLY] name action, …`, after `ALTER TABLE`.
     fn alter_table(&mut self) -> Result<AlterTable, SqlError> {
-        if !self.is_word(0, "table") {
-            return Err(self.unsupported(Construct::Statement));
-        }
-        self.expect("table")?;
         let missing = self.if_exists();
         let _alone = self.eat("only");
         let name = self.own_name()?;

@@ -184,7 +184,11 @@ impl Scope<'_> {
                 Known::said(entry.map(array_of))
             }
             sql::ExprKind::Element(array, _) => {
-                Known::said(self.type_of(array).as_ref().and_then(entry))
+                let of = self.type_of(array);
+                Known::said(match of {
+                    Some(ValueType::Json) => of,
+                    of => of.as_ref().and_then(entry),
+                })
             }
             sql::ExprKind::Function(function) => self.known_given_by(function),
             sql::ExprKind::Over(over) => match Ranked::named(&over.function.name) {

@@ -876,8 +876,17 @@ impl<'a> Scope<'a> {
         }
     }
 
-    /// `array[place]`. A `name` is an array of letters, from 0 on.
+    /// `array[place]`. A `name` is an array of letters, from 0 on, and a document has fields as well
+    /// as places, also from 0 on.
     fn element(self, array: &sql::Expr, place: &sql::Expr) -> Result<ExprKind, SqlError> {
+        if matches!(self.type_of(array), Some(ValueType::Json)) {
+            let place = Expr::new(ExprKind::Cast {
+                expr: Box::new(literal::said(self.expr(place)?, &text())),
+                target: text(),
+            });
+            let path = Expr::new(ExprKind::ListLiteral(vec![place]));
+            return Ok(json(JsonFunction::Extract, vec![self.expr(array)?, path]));
+        }
         let one = || Expr::new(ExprKind::Literal(Value::Int64(1)));
         let is_name = matches!(self.shown(array), Shown::Own(ColumnType::Name));
         let mut at = self.expr(place)?;

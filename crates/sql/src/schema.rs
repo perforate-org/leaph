@@ -17,7 +17,9 @@ mod constraint;
 mod dropped;
 mod enumeration;
 mod index;
+mod rename;
 mod sequence;
+mod truncate;
 mod view;
 
 use leaph_gql::ast::{
@@ -37,8 +39,10 @@ pub use self::constraint::{Action, Check, Checked, Constraint, Reference, Rule};
 pub use self::dropped::{Dependents, Dropped, OnMissing};
 pub use self::enumeration::{AlterType, CreateType, LabelPlace, TypeChange};
 pub use self::index::{CreateIndex, Direction, IndexColumn, Method};
+pub use self::rename::{Part, Relation, Rename};
 pub(crate) use self::sequence::Options;
 pub use self::sequence::{AlterSequence, CreateSequence, Owner, SequenceChange, Steps};
+pub use self::truncate::{Numbering, Truncate};
 pub use self::view::{CreateView, OnView};
 use crate::SqlError;
 
@@ -74,10 +78,17 @@ pub enum SchemaChange {
     DropType(Dropped),
     /// `COMMENT ON`: say something of what is declared.
     Comment(Comment),
+    /// `ALTER … RENAME`: call something else what is declared, or a part of it.
+    Rename(Rename),
+    /// `TRUNCATE`: take every row out of tables. It changes nothing that is declared, but is for
+    /// the host to do as such a change is: whoever declares the tables does it, and it may start
+    /// their sequences again.
+    Truncate(Truncate),
 }
 
 impl SchemaChange {
     /// The `ALTER GRAPH TYPE` changes that make `definition` declare what this statement does.
+    /// They have no word for another name: of a [`Self::Rename`] they say nothing.
     ///
     /// A table is the node or edge types whose only key label is its name, matched without
     /// regard to case as SQL reads unquoted names; a column is a declared property, matched the
@@ -126,7 +137,7 @@ impl SchemaChange {
                 }
                 Ok(alterations)
             }
-            // A graph type says nothing of indexes, sequences, views, types and comments.
+            // A graph type says nothing of the others, nor how to give another name.
             Self::CreateIndex(_)
             | Self::DropIndex(_)
             | Self::CreateSequence(_)
@@ -137,7 +148,9 @@ impl SchemaChange {
             | Self::CreateType(_)
             | Self::AlterType(_)
             | Self::DropType(_)
-            | Self::Comment(_) => Ok(Vec::new()),
+            | Self::Comment(_)
+            | Self::Rename(_)
+            | Self::Truncate(_) => Ok(Vec::new()),
         }
     }
 }

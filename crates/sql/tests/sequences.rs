@@ -180,7 +180,7 @@ fn a_sequence_is_altered_and_dropped() {
         assert_eq!(alter.changes(), wanted, "{said}");
         assert_eq!(alter.missing(), OnMissing::Refuse);
     }
-    for said in ["", "INCREMENT 2", "RESTART WITH", "RENAME TO t", "CYCLE"] {
+    for said in ["", "INCREMENT 2", "RESTART WITH", "RENAME a TO t", "CYCLE"] {
         let _why = refused(&format!("ALTER SEQUENCE s {said}"));
     }
     let drop = dropped("DROP SEQUENCE IF EXISTS public.s CASCADE");

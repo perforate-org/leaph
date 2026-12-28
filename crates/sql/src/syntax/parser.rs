@@ -15,6 +15,7 @@ mod grouping;
 mod numbering;
 mod prepared;
 mod query;
+mod renaming;
 mod session;
 mod spoken;
 mod view;
@@ -632,6 +633,8 @@ impl Parser<'_> {
             self.drops()
         } else if self.eat("comment") {
             Ok(Statement::Comment(self.comment()?))
+        } else if self.eat("truncate") {
+            Ok(Statement::Truncate(self.truncate()?))
         } else if self.is_word(0, "grant") {
             Ok(Statement::Grant(self.grant()?))
         } else if self.is_word(0, "revoke") {
@@ -1864,7 +1867,6 @@ const STATEMENTS: &[&str] = &[
     "set",
     "show",
     "start",
-    "truncate",
     "unlisten",
     "vacuum",
 ];

@@ -332,7 +332,7 @@ fn what_begins_no_statement_is_no_sql() {
         let err = refused(sql);
         assert!(matches!(err, SqlError::Syntax { .. }), "{sql}: {err}");
     }
-    for sql in ["TRUNCATE person", "EXPLAIN SELECT 1"] {
+    for sql in ["VACUUM person", "EXPLAIN SELECT 1"] {
         let err = refused(sql);
         let construct = Construct::Statement;
         assert!(

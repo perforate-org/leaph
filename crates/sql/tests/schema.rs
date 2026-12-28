@@ -534,7 +534,6 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
     );
     for sql in [
         "CREATE TABLE other.p (a int4)",
-        "ALTER TABLE p RENAME TO q",
         "ALTER TABLE p ALTER COLUMN a SET STATISTICS 5",
         "ALTER TABLE p ALTER COLUMN a SET START WITH 5",
         "ALTER TABLE p ALTER COLUMN a TYPE serial",
@@ -564,7 +563,9 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
     }
     for sql in [
         "CREATE MATERIALIZED VIEW v AS SELECT 1",
-        "ALTER INDEX i RENAME TO j",
+        "ALTER INDEX i ATTACH PARTITION j",
+        "ALTER VIEW v ALTER COLUMN a SET DEFAULT 1",
+        "ALTER ROLE r RENAME TO q",
         "DROP MATERIALIZED VIEW v",
     ] {
         assert_eq!(refused(sql), Construct::Statement, "{sql}");

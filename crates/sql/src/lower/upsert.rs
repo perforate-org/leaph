@@ -48,7 +48,17 @@ pub(super) fn upsert(
     });
     let names = names.collect::<Result<Vec<_>, _>>()?;
     let key = conflict.key.as_ref().map(|key| {
-        let columns = key.iter().map(|name| table.property(name));
+        let columns = match key {
+            sql::ConflictKey::Columns(columns) => columns,
+            sql::ConflictKey::Constraint(name) => {
+                let key = schema.node_constraint(label, &name.folded);
+                return key.ok_or_else(|| SqlError::NoConstraint {
+                    table: table.name().to_owned(),
+                    name: name.written.clone(),
+                });
+            }
+        };
+        let columns = columns.iter().map(|name| table.property(name));
         let columns = columns.collect::<Result<Vec<_>, _>>()?;
         let key = schema.node_unique_key(label, &columns);
         key.ok_or_else(|| SqlError::NotUnique {
@@ -131,9 +141,16 @@ pub(super) fn never(table: &Table, conflict: &sql::OnConflict) -> Result<(), Sql
             }
         };
     };
-    let columns = key
-        .iter()
-        .map(|name| Ok(table.written(name)?.name().to_owned()));
+    let columns = match key {
+        sql::ConflictKey::Columns(columns) => columns.iter(),
+        sql::ConflictKey::Constraint(name) => {
+            return Err(SqlError::NoConstraint {
+                table: table.name().to_owned(),
+                name: name.written.clone(),
+            });
+        }
+    };
+    let columns = columns.map(|name| Ok(table.written(name)?.name().to_owned()));
     Err(SqlError::NotUnique {
         table: table.name().to_owned(),
         columns: columns.collect::<Result<_, SqlError>>()?,

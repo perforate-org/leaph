@@ -8,7 +8,7 @@ use crate::syntax::ast::{
     Assignment, Delete, Expr, FromItem, Insert, InsertRows, SelectItem, TableRef, Update,
 };
 #[cfg(feature = "cypher")]
-use crate::syntax::ast::{ConflictAction, OnConflict};
+use crate::syntax::ast::{ConflictAction, ConflictKey, OnConflict};
 use crate::syntax::lexer::Symbol;
 
 impl Parser<'_> {
@@ -149,8 +149,8 @@ impl Parser<'_> {
         is_given.then(|| self.expr()).transpose()
     }
 
-    /// `ON CONFLICT [(column, …)] DO {NOTHING | UPDATE SET column = value, … [WHERE …]}`. A
-    /// constraint by its name and a condition on the columns are not supported.
+    /// `ON CONFLICT [(column, …) | ON CONSTRAINT name] DO {NOTHING | UPDATE SET column = value, …
+    /// [WHERE …]}`. A condition on the columns is not supported.
     #[cfg(feature = "cypher")]
     fn conflict(&mut self) -> Result<OnConflict, SqlError> {
         let at = self.at();
@@ -158,10 +158,13 @@ impl Parser<'_> {
         self.expect("conflict")?;
         let mut key = None;
         if self.eat_symbol(Symbol::Open) {
-            key = Some(self.list(Self::catalog_name)?);
+            key = Some(ConflictKey::Columns(self.list(Self::catalog_name)?));
             if !self.eat_symbol(Symbol::Close) {
                 return Err(self.unsupported(Construct::Clause));
             }
+        } else if self.eat("on") {
+            self.expect("constraint")?;
+            key = Some(ConflictKey::Constraint(self.catalog_name()?));
         }
         if !self.eat("do") {
             return Err(self.unsupported(Construct::Clause));

@@ -41,6 +41,11 @@ impl PropertySchema for People {
         unique.map(owned).collect()
     }
 
+    fn node_constraint(&self, label: &str, name: &str) -> Option<Vec<String>> {
+        let owned = |key: [&str; 2]| key.map(str::to_owned).to_vec();
+        (label == "person" && name == "person_age_city_key").then(|| owned(["age", "city"]))
+    }
+
     fn node_labels(&self) -> Vec<String> {
         vec!["person".to_owned()]
     }
@@ -2089,6 +2094,11 @@ fn a_row_that_may_be_there_is_gone_by_a_unique_column() {
         "INSERT (person:person {age: 1, city: 'Oslo'}) ON CONFLICT (age, city) DO NOTHING",
     );
     same_plan(
+        "INSERT INTO person (age, city) VALUES (1, 'Oslo') \
+         ON CONFLICT ON CONSTRAINT Person_age_city_key DO NOTHING",
+        "INSERT (person:person {age: 1, city: 'Oslo'}) ON CONFLICT (age, city) DO NOTHING",
+    );
+    same_plan(
         "INSERT INTO person (email) VALUES ('a@x') ON CONFLICT DO NOTHING RETURNING email",
         "INSERT (person:person {email: 'a@x'}) ON CONFLICT DO NOTHING \
          RETURN person.email AS email",
@@ -2149,6 +2159,11 @@ fn a_new_edge_never_conflicts() {
             assert!(err.to_string().contains(&why), "{err}");
         }
     }
+    let err = plan("ON CONFLICT ON CONSTRAINT c DO NOTHING").unwrap_err();
+    assert!(
+        matches!(&err, SqlError::NoConstraint { table, name } if table == "lives_in" && name == "c"),
+        "{err}"
+    );
     let err = plan("ON CONFLICT DO UPDATE SET since = 1").unwrap_err();
     assert!(matches!(err, SqlError::Unsupported { .. }), "{err}");
 }
@@ -2159,7 +2174,6 @@ fn conflicts_that_no_column_tells_of_are_refused() {
     let refused = |sql: &str| leaph_sql::plan(sql, &People, None).unwrap_err();
     let insert = "INSERT INTO person (name, age) VALUES ('Ann', 1) ON CONFLICT";
     for rest in [
-        "ON CONSTRAINT person_pkey DO NOTHING",
         "(name) WHERE age > 1 DO NOTHING",
         "DO UPDATE SET age = 2",
         "(name) DO UPDATE SET (age) = (2)",
@@ -2178,6 +2192,10 @@ fn conflicts_that_no_column_tells_of_are_refused() {
         assert!(matches!(err, SqlError::Unsupported { .. }), "{sql}: {err}");
     }
     for (rest, why) in [
+        (
+            "ON CONSTRAINT Person_pkey DO NOTHING",
+            "constraint \"Person_pkey\" for table \"person\" does not exist",
+        ),
         (
             "(age) DO NOTHING",
             "no unique constraint on (age) of person",

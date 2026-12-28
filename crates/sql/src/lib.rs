@@ -297,6 +297,12 @@ pub enum Verb {
     DropType,
     /// `COMMENT ON`
     Comment,
+    /// `ALTER INDEX`
+    AlterIndex,
+    /// `ALTER VIEW`
+    AlterView,
+    /// `TRUNCATE`
+    Truncate,
     /// `GRANT`
     Grant,
     /// `REVOKE`
@@ -324,6 +330,9 @@ impl fmt::Display for Verb {
             Self::AlterType => "ALTER TYPE",
             Self::DropType => "DROP TYPE",
             Self::Comment => "COMMENT",
+            Self::AlterIndex => "ALTER INDEX",
+            Self::AlterView => "ALTER VIEW",
+            Self::Truncate => "TRUNCATE TABLE",
             Self::Grant => "GRANT",
             Self::Revoke => "REVOKE",
         })
@@ -412,6 +421,13 @@ impl Parsed {
             syntax::ast::Statement::AlterType(_) => Verb::AlterType,
             syntax::ast::Statement::DropType(_) => Verb::DropType,
             syntax::ast::Statement::Comment(_) => Verb::Comment,
+            syntax::ast::Statement::Rename(rename) => match rename.of {
+                schema::Relation::Table => Verb::AlterTable,
+                schema::Relation::Index => Verb::AlterIndex,
+                schema::Relation::Sequence => Verb::AlterSequence,
+                schema::Relation::View => Verb::AlterView,
+            },
+            syntax::ast::Statement::Truncate(_) => Verb::Truncate,
             syntax::ast::Statement::Grant(grant) => match grant.action {
                 granting::Action::Grant => Verb::Grant,
                 granting::Action::Revoke => Verb::Revoke,
@@ -467,7 +483,10 @@ impl Parsed {
             | Verb::CreateType
             | Verb::AlterType
             | Verb::DropType
-            | Verb::Comment => Effect::Defines,
+            | Verb::Comment
+            | Verb::AlterIndex
+            | Verb::AlterView
+            | Verb::Truncate => Effect::Defines,
             Verb::Grant | Verb::Revoke => Effect::Grants,
         }
     }
@@ -492,6 +511,8 @@ impl Parsed {
             | syntax::ast::Statement::AlterType(_)
             | syntax::ast::Statement::DropType(_)
             | syntax::ast::Statement::Comment(_)
+            | syntax::ast::Statement::Rename(_)
+            | syntax::ast::Statement::Truncate(_)
             | syntax::ast::Statement::Grant(_) => false,
         }
     }

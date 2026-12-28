@@ -49,7 +49,7 @@ use self::distinct::{Chosen, Part};
 use self::expr::Scope;
 use self::from::From;
 use self::function::text;
-use self::grouping::Told;
+use self::grouping::{Told, add_settled};
 use self::recursive::Around;
 use self::returning::Rows;
 use self::shown::{Look, Shown};
@@ -135,7 +135,9 @@ pub(crate) fn statement(
         | sql::Statement::CreateType(_)
         | sql::Statement::AlterType(_)
         | sql::Statement::DropType(_)
-        | sql::Statement::Comment(_) => return Err(SqlError::SchemaStatement),
+        | sql::Statement::Comment(_)
+        | sql::Statement::Rename(_)
+        | sql::Statement::Truncate(_) => return Err(SqlError::SchemaStatement),
         sql::Statement::Grant(_) => return Err(SqlError::GrantStatement),
     };
     query.left.parts.splice(..0, before);
@@ -181,6 +183,8 @@ fn schema_change(
         sql::Statement::AlterType(alter) => Ok(Some(SchemaChange::AlterType(alter.clone()))),
         sql::Statement::DropType(drop) => Ok(Some(SchemaChange::DropType(ddl::dropped(drop)))),
         sql::Statement::Comment(comment) => ddl::comment(comment, schema).map(Some),
+        sql::Statement::Rename(rename) => ddl::rename(rename, schema).map(Some),
+        sql::Statement::Truncate(truncate) => ddl::truncate(truncate, schema).map(Some),
         sql::Statement::Query(_) | sql::Statement::Change(_) | sql::Statement::Grant(_) => Ok(None),
     }
 }
@@ -404,6 +408,10 @@ fn groups_in(
     mut read: Read<'_, '_>,
     (group_by, having): (&mut Option<GroupByClause>, &mut Option<Expr>),
 ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
+    if let Some(group_by) = group_by {
+        let tables = (from.tables.as_slice(), nest.schema);
+        add_settled(group_by, tables, read.again(), having.as_mut(), &mut asked)?;
+    }
     let told = Told::of(group_by.as_mut(), nest.tally);
     told.read(read.again(), having.as_mut(), &mut asked)?;
     let named = told.into_statement(group_by.as_mut());

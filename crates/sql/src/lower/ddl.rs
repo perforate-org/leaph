@@ -18,8 +18,9 @@ use crate::literal;
 use crate::schema::{
     AddColumn, AlterColumn, AlterSequence, AlterTable, Check, Column, ColumnChange, ColumnDefault,
     Comment, Commented, Connection, Constraint, CreateIndex, CreateSequence, DropColumn, Dropped,
-    EdgeShape, Generated, Giving, IndexColumn, Nullability, Options, Owner, Preset, Reference,
-    Rule, SchemaChange, SequenceChange, Shape, Steps, Table, TableChange,
+    EdgeShape, Generated, Giving, IndexColumn, Nullability, Options, Owner, Part, Preset,
+    Reference, Relation, Rename, Rule, SchemaChange, SequenceChange, Shape, Steps, Table,
+    TableChange, Truncate,
 };
 use crate::syntax::ast as sql;
 
@@ -290,16 +291,10 @@ pub(crate) fn alter_table(
 /// The change that `action` makes to the table `own`, which has the columns that the actions
 /// before it add.
 fn table_change(action: &sql::AlterAction, own: &mut Own<'_>) -> Result<TableChange, SqlError> {
-    let mut labels = own.schema.edge_labels().into_iter();
-    let is_edge = labels.any(|label| label == own.table);
+    let is_edge = is_edge(own.table, own.schema);
     Ok(match action {
         sql::AlterAction::AddColumn(definition, constraints, existing) => {
-            let implicit = if is_edge {
-                EDGE_COLUMNS
-            } else {
-                VERTEX_COLUMNS
-            };
-            declarable(&definition.name, implicit)?;
+            declarable(&definition.name, implicit(own.table, own.schema))?;
             if let Some(key) = constraints.iter().find(|stated| stated.is_key()) {
                 return Err(SqlError::unsupported(Construct::Constraint, key.at));
             }
@@ -336,6 +331,20 @@ fn table_change(action: &sql::AlterAction, own: &mut Own<'_>) -> Result<TableCha
             said: column_change(action, own.type_of(name))?,
         }),
     })
+}
+
+/// Whether `table` is a label of edges.
+fn is_edge(table: &str, schema: &dyn PropertySchema) -> bool {
+    schema.edge_labels().iter().any(|label| label == table)
+}
+
+/// The names that no column of `table` may have.
+fn implicit(table: &str, schema: &dyn PropertySchema) -> &'static [&'static str] {
+    if is_edge(table, schema) {
+        EDGE_COLUMNS
+    } else {
+        VERTEX_COLUMNS
+    }
 }
 
 /// What `action` declares of a column, whose type is `value_type` as far as is known.
@@ -513,6 +522,45 @@ pub(crate) fn comment(
     };
     let text = comment.text.clone().filter(|text| !text.is_empty());
     Ok(SchemaChange::Comment(Comment { on, text }))
+}
+
+/// The schema change `ALTER … RENAME` makes.
+pub(crate) fn rename(
+    rename: &sql::Rename,
+    schema: &dyn PropertySchema,
+) -> Result<SchemaChange, SqlError> {
+    let name = match rename.of {
+        Relation::Table => label(&rename.name, schema)?,
+        Relation::Index | Relation::Sequence | Relation::View => rename.name.folded.clone(),
+    };
+    let part = match &rename.part {
+        sql::RenamedPart::Whole => Part::Whole,
+        sql::RenamedPart::Column(column) => {
+            declarable(&rename.to, implicit(&name, schema))?;
+            Part::Column(declared(column, &name, schema)?)
+        }
+        sql::RenamedPart::Constraint(constraint) => Part::Constraint(constraint.folded.clone()),
+    };
+    Ok(SchemaChange::Rename(Rename {
+        of: rename.of,
+        name,
+        missing: rename.missing,
+        part,
+        to: rename.to.folded.clone(),
+    }))
+}
+
+/// What `TRUNCATE` does.
+pub(crate) fn truncate(
+    truncate: &sql::Truncate,
+    schema: &dyn PropertySchema,
+) -> Result<SchemaChange, SqlError> {
+    let tables = truncate.tables.iter().map(|name| label(name, schema));
+    Ok(SchemaChange::Truncate(Truncate {
+        tables: tables.collect::<Result<_, _>>()?,
+        numbers: truncate.numbers,
+        dependents: truncate.dependents,
+    }))
 }
 
 /// The column that a sequence is said to belong to, if it is.

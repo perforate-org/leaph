@@ -63,6 +63,12 @@ pub trait PropertySchema {
         })
     }
 
+    /// The one of [`PropertySchema::node_unique_keys`] that the host's constraint `name` states,
+    /// which `ON CONFLICT ON CONSTRAINT` goes by. The default knows of no names.
+    fn node_constraint(&self, _label: &str, _name: &str) -> Option<Vec<String>> {
+        None
+    }
+
     /// Every edge label the graph type declares.
     ///
     /// The SQL front end reads a table name that names one of these as an edge table. The

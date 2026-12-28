@@ -1464,6 +1464,38 @@ impl Table {
         is_key || self.vertex_label().is_some_and(is_unique)
     }
 
+    /// Whether what `is_fixed` holds for says which one of its rows is meant: it does for the id of
+    /// that, or for each column of a key of which none may be null.
+    pub(crate) fn is_settled_by(
+        &self,
+        is_fixed: impl Fn(&Expr) -> bool,
+        schema: &dyn PropertySchema,
+    ) -> bool {
+        let row = || Box::new(Expr::new(ExprKind::Variable(self.variable.clone())));
+        if matches!(self.source, Source::Graph { .. } | Source::Derived { .. }) {
+            return false;
+        }
+        if is_fixed(&Expr::new(ExprKind::ElementId(row()))) {
+            return true;
+        }
+        let Some(label) = self.vertex_label() else {
+            return false;
+        };
+        let columns = schema.node_property_types(std::slice::from_ref(label));
+        let primary = schema.node_key(label);
+        let is_there = |name: &String| {
+            let mut columns = columns.iter();
+            primary.as_ref() == Some(name)
+                || columns.any(|(column, _, required)| *required && column == name)
+        };
+        let is_so = |name: &String| {
+            let (expr, property) = (row(), name.clone());
+            is_there(name) && is_fixed(&Expr::new(ExprKind::PropertyAccess { expr, property }))
+        };
+        let mut keys = schema.node_unique_keys(label).into_iter();
+        keys.any(|key| key.iter().all(is_so))
+    }
+
     /// The statement that makes its rows, if one does.
     pub(crate) fn statement(&self) -> Option<&SimpleQueryStatement> {
         match &self.source {
