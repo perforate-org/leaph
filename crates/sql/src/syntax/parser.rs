@@ -1528,7 +1528,13 @@ impl Parser<'_> {
         {
             self.bump();
         }
-        let mut dimensions = 0..Self::MAX_DEPTH;
+        // The standard writes an array of one dimension with a word.
+        let most = if self.eat("array") {
+            1
+        } else {
+            Self::MAX_DEPTH
+        };
+        let mut dimensions = 0..most;
         while self.is_symbol(Symbol::OpenArray) {
             if dimensions.next().is_none() {
                 return Err(SqlError::TooDeep { at: self.at() });
@@ -1553,7 +1559,7 @@ impl Parser<'_> {
             expected: "a type",
             found: describe(self.kind(0)),
         })?;
-        let text = text.to_owned();
+        let text = in_brackets(text).unwrap_or_else(|| text.to_owned());
         // GQL reads `public.mood` as a type of a host, whichever schema it is of.
         if let Some(declared) = self.type_of_own_schema(&text)? {
             return Ok(declared);
@@ -1846,6 +1852,14 @@ fn element_of(text: &str) -> Option<&str> {
     let (element, size) = text.strip_suffix(']')?.rsplit_once('[')?;
     let is_size = size.trim().chars().all(|digit| digit.is_ascii_digit());
     is_size.then(|| element.trim_end())
+}
+
+/// `text[]` for the `text ARRAY` or `text ARRAY[4]` of the standard, which has one dimension.
+fn in_brackets(text: &str) -> Option<String> {
+    let sized = element_of(text).unwrap_or(text);
+    let (entry, word) = sized.rsplit_once(char::is_whitespace)?;
+    word.eq_ignore_ascii_case("array")
+        .then(|| [entry.trim_end(), "[]"].concat())
 }
 
 /// How GQL spells the type that PostgreSQL calls `text`; `interval` stays that.

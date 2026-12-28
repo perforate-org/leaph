@@ -42,6 +42,12 @@ pub trait PropertySchema {
         Vec::new()
     }
 
+    /// The properties of a vertex with `label` that it does not have where an insert says nothing of
+    /// them: neither a default, whoever gives that, nor a formula fills them. The default knows none.
+    fn node_unfilled_properties(&self, _label: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The declared default of each property of an edge with `label`, as for
     /// [`Self::node_property_defaults`].
     fn edge_property_defaults(&self, _label: &str) -> Vec<(String, Expr)> {

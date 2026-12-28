@@ -597,7 +597,8 @@ impl Parser<'_> {
     fn default_uuid(&mut self) -> Result<Option<Generated>, SqlError> {
         let wrapped = usize::from(self.is_symbol(Symbol::Open));
         let is_called = |name: &str| self.is_word(wrapped, name);
-        let generated = if is_called("gen_random_uuid") || is_called("uuidv4") {
+        let mut random = ["gen_random_uuid", "uuidv4", "uuid_generate_v4"].into_iter();
+        let generated = if random.any(is_called) {
             Generated::RandomUuid
         } else if is_called("uuidv7") {
             Generated::TimelyUuid

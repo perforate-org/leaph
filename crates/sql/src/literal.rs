@@ -17,9 +17,21 @@ pub(crate) fn said(value: Expr, declared: &ValueType) -> Expr {
     value
 }
 
+/// `value`, which is only good as an `array`: what it says as one if it is a quoted literal, and a
+/// parameter is one, whose text a client may leave to be read.
+pub(crate) fn listed(value: Expr, array: &ValueType) -> Expr {
+    if matches!(value.kind, ExprKind::Parameter(_)) {
+        return cast(value, array.clone());
+    }
+    said(value, array)
+}
+
 /// `value`, which is compared with one of the type `other`: of that type too if it is a quoted
-/// literal, whatever its length or number of digits.
+/// literal, whatever its length or number of digits, or a parameter beside an array.
 pub(crate) fn beside(value: Expr, other: &ValueType) -> Expr {
+    if matches!(other, ValueType::List { .. }) && matches!(value.kind, ExprKind::Parameter(_)) {
+        return cast(value, unbounded(other));
+    }
     if !matches!(value.kind, ExprKind::Literal(Value::Text(_))) {
         return value;
     }

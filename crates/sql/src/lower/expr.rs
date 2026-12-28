@@ -712,7 +712,7 @@ impl<'a> Scope<'a> {
                 }
                 let mut right = self.expr(right)?;
                 if matches!(function, JsonFunction::Extract | JsonFunction::ExtractText) {
-                    right = literal::said(right, &texts());
+                    right = literal::listed(right, &texts());
                 }
                 Ok(json(function, vec![self.expr(left)?, right]))
             }

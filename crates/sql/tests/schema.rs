@@ -214,6 +214,18 @@ fn the_type_of_a_column_may_be_called_as_postgresql_keeps_it() {
 }
 
 #[test]
+fn an_array_may_be_written_as_the_standard_writes_it() {
+    let plain = created("CREATE TABLE t (id int PRIMARY KEY, a varchar(3)[], b int[] NOT NULL)");
+    let sql = "CREATE TABLE t (id int PRIMARY KEY, a varchar(3) array, b int ARRAY[4] NOT NULL)";
+    assert_eq!(created(sql), plain);
+    let one = |sql: &str| format!("{:?}", leaph_sql::to_gql(sql, &NoSchema).unwrap());
+    for (standard, own) in [("text ARRAY", "text[]"), ("int array[2]", "int[2]")] {
+        let given = |of: &str| one(&format!("SELECT $1::{of} AS a, CAST('{{}}' AS {of}) AS b"));
+        assert_eq!(given(standard), given(own), "{standard}");
+    }
+}
+
+#[test]
 fn a_table_level_primary_key_names_one_of_the_columns() {
     let table = created(r#"CREATE TABLE IF NOT EXISTS "Tag" (name text, PRIMARY KEY (NAME))"#);
     assert_eq!(table.name(), "Tag", "a quoted name keeps its case");
@@ -231,7 +243,7 @@ fn serial_and_uuid_defaults_are_generated_by_the_host() {
         "CREATE TABLE ticket (
            n bigserial PRIMARY KEY,
            code text DEFAULT gen_random_uuid(),
-           a uuid DEFAULT uuidv4(),
+           a uuid DEFAULT uuid_generate_v4(),
            b UUID NOT NULL DEFAULT uuidv7(),
            c uuid DEFAULT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
          )",

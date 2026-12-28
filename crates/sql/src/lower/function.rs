@@ -225,7 +225,7 @@ impl Scope<'_> {
         let array = match several {
             Several::Entries => {
                 let [array] = <[Expr; 1]>::try_from(values).map_err(|_| refused())?;
-                let array = literal::said(array, &texts());
+                let array = literal::listed(array, &texts());
                 let of = function.args.first().and_then(value);
                 let of = of.and_then(|of| self.type_of(of));
                 in_one(array, of.as_ref())
@@ -1087,7 +1087,7 @@ pub(super) fn json(function: JsonFunction, arguments: Vec<Expr>) -> ExprKind {
             } else {
                 texts()
             };
-            literal::said(argument, &lists)
+            literal::listed(argument, &lists)
         } else {
             argument
         }

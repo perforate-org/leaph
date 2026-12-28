@@ -7,6 +7,7 @@
 //! A subquery in `DO UPDATE` is asked before the `INSERT`, as those of an `UPDATE` are, for which
 //! the row that is there already is found by its key first.
 
+use leaph_gql::Value;
 use leaph_gql::ast::{
     CmpOp, ConflictAction, ConflictKey, Expr, ExprKind, InsertConflict, Overriding,
     PropertySetting, SetItem, SimpleQueryStatement, ValueType,
@@ -54,10 +55,15 @@ pub(super) fn upsert(
     let key = key.map(|key| Key::of(&table, label, key, schema));
     let key = key.transpose()?;
     let (bound, given) = one_row(&table, &names, rows).ok_or_else(refused)?;
+    let name = label;
     let label = std::slice::from_ref(label);
     let all = with_defaults(&given, schema.node_property_defaults(label));
     let all = Given::new(schema, label, all);
-    let excluded = Table::bound("excluded".to_owned(), all.values().to_vec());
+    let nothing = |name| (name, Expr::new(ExprKind::Literal(Value::Null)));
+    let unfilled = schema.node_unfilled_properties(name);
+    let unfilled = unfilled.into_iter().map(nothing).collect();
+    let excluded = with_defaults(all.values(), unfilled);
+    let excluded = Table::bound("excluded".to_owned(), excluded);
     let tables = [table, excluded];
     let mut asked = Vec::new();
     let (action, set) = match &conflict.action {
