@@ -1495,6 +1495,13 @@ fn a_parameter_that_is_only_good_as_an_array_is_one() {
 }
 
 #[test]
+fn a_parameter_may_have_rows_of_any_type() {
+    let sql = "SELECT n FROM unnest($1) AS q(n)";
+    let gql = format!("{:?}", leaph_sql::to_gql(sql, &Events).unwrap());
+    assert!(!gql.contains("Cast"), "{gql}");
+}
+
+#[test]
 fn documents_are_made_of_many_rows() {
     let sql = "SELECT name, jsonb_agg(DISTINCT day) AS days, json_object_agg(name, cost)
         FILTER (WHERE cost > 1) AS costs FROM event GROUP BY name";
