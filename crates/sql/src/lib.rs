@@ -190,8 +190,9 @@ pub enum Source {
     /// rows that it makes for it, and by [`catalog::SystemSchema`].
     System,
     /// Those of the graph and these of [`catalog`], whose rows the host gives as the
-    /// [parameter](catalog::SystemTable::parameter) of each. Such a statement calls none of the
-    /// functions that know of them.
+    /// [parameter](catalog::SystemTable::parameter) of each. Such a statement may call the
+    /// functions that know of them, [`CatalogFunction`](leaph_gql::postgres::CatalogFunction), and
+    /// read none of the tables: what they say is for the host to have as well.
     Both(Vec<&'static catalog::SystemTable>),
 }
 

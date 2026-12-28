@@ -133,7 +133,7 @@ impl Scope<'_> {
                 if args.len() != given || function.args.len() != given {
                     return Err(refused());
                 }
-                Ok(draws.draw(drawn, args))
+                draws.drawn(drawn, args)
             }
             Called::Scalar(Scalar::Postgres(
                 place @ (PostgresFunction::ArrayUpper | PostgresFunction::ArrayLower),

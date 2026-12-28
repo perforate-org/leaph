@@ -81,16 +81,15 @@ fn told(headings: Vec<Heading>) -> (Vec<String>, Vec<Look>) {
 /// The GQL statement that means `whole`, which ends in `rows` when it changes a table. It is
 /// known to ask `source`, if it is.
 ///
-/// One that reads tables of the graph and of the system is given the rows of the latter. That is
-/// found out by reading both, and it is lowered again then.
+/// One that reads tables of the graph and asks the system is given the rows of the tables of the
+/// latter. That is found out by reading both, and it is lowered again then.
 pub(crate) fn statement(
     whole: &sql::Whole,
     schema: &dyn PropertySchema,
     (rows, source): (Rows, Option<Source>),
 ) -> Result<Stated, SqlError> {
-    let may_be_given = source.is_none();
     match stated(whole, schema, (rows, source)) {
-        Err(SqlError::MixedSources) if may_be_given => {
+        Err(SqlError::MixedSources) => {
             stated(whole, schema, (rows, Some(Source::Both(Vec::new()))))
         }
         stated => stated,
