@@ -14,7 +14,7 @@ use crate::catalog::OWN_SCHEMA;
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{
     Action, Checked, Dependents, Direction, DropConstraint, Generated, Giving, Method, Mode,
-    Nullability, OnDelete, OnExisting, OnMissing, Options, Relation, Storage, Uniqueness,
+    Nullability, Nulls, OnDelete, OnExisting, OnMissing, Options, Relation, Storage, Uniqueness,
 };
 
 /// Words after a column's type that end it: what may be said of the column.
@@ -388,8 +388,7 @@ impl Parser<'_> {
             self.expect("key")?;
             RuleDef::Primary(columns)
         } else if self.eat("unique") {
-            self.refuse_nulls()?;
-            RuleDef::Unique(columns)
+            RuleDef::Unique(columns, self.nulls()?)
         } else if self.eat("check") {
             RuleDef::Check(self.formula()?)
         } else {
@@ -407,8 +406,8 @@ impl Parser<'_> {
             self.expect("key")?;
             RuleDef::Primary(self.columns()?)
         } else if self.eat("unique") {
-            self.refuse_nulls()?;
-            RuleDef::Unique(self.columns()?)
+            let nulls = self.nulls()?;
+            RuleDef::Unique(self.columns()?, nulls)
         } else if self.eat("foreign") {
             self.expect("key")?;
             let columns = self.columns()?;
@@ -442,16 +441,18 @@ impl Parser<'_> {
         Ok(FormulaDef { value, written })
     }
 
-    /// Refuses `NULLS NOT DISTINCT` after `UNIQUE`; `NULLS DISTINCT` is what holds anyway.
-    fn refuse_nulls(&mut self) -> Result<(), SqlError> {
-        let refused = self.unsupported(Construct::Constraint);
+    /// `NULLS [NOT] DISTINCT` or nothing.
+    fn nulls(&mut self) -> Result<Nulls, SqlError> {
         if !self.eat("nulls") {
-            Ok(())
-        } else if self.eat("not") {
-            Err(refused)
-        } else {
-            self.expect("distinct")
+            return Ok(Nulls::Distinct);
         }
+        let nulls = if self.eat("not") {
+            Nulls::Alike
+        } else {
+            Nulls::Distinct
+        };
+        self.expect("distinct")?;
+        Ok(nulls)
     }
 
     /// `rule` with when it is checked, `[[NOT] DEFERRABLE] [INITIALLY {DEFERRED | IMMEDIATE}]`.
@@ -830,8 +831,8 @@ impl Parser<'_> {
     /// `[UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS] [name] ON [ONLY] table [USING method]
     /// (key, …) [INCLUDE (column, …)] [WHERE condition]`, after `CREATE`. Every index is made while others write.
     fn create_index(&mut self) -> Result<CreateIndex, SqlError> {
-        let uniqueness = if self.eat("unique") {
-            Uniqueness::Unique
+        let mut uniqueness = if self.eat("unique") {
+            Uniqueness::Unique(Nulls::Distinct)
         } else {
             Uniqueness::Shared
         };
@@ -847,7 +848,7 @@ impl Parser<'_> {
         let _alone = self.eat("only");
         let table = self.own_name()?;
         let method = self.index_method()?;
-        if method == Method::Words && uniqueness == Uniqueness::Unique {
+        if method == Method::Words && uniqueness != Uniqueness::Shared {
             return Err(self.unsupported(Construct::Clause));
         }
         self.expect_symbol(Symbol::Open, "(")?;
@@ -859,7 +860,10 @@ impl Parser<'_> {
             }
         };
         self.expect_symbol(Symbol::Close, ")")?;
-        self.refuse_nulls()?;
+        let nulls = self.nulls()?;
+        if let Uniqueness::Unique(said) = &mut uniqueness {
+            *said = nulls;
+        }
         let included = match method {
             Method::Words if self.eat("include") => self.included_columns()?,
             Method::Ordered | Method::Words => Vec::new(),

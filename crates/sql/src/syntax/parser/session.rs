@@ -33,11 +33,30 @@ impl Parser<'_> {
             "execute" => Self::execute,
             "explain" => Self::explain,
             "lock" => Self::lock_tables,
+            "do" => Self::block_of_steps,
+            "create" if self.is_word(1, "extension") => Self::extend,
             "alter" if self.is_of_owner() => Self::own,
             _ => return Ok(None),
         };
         self.bump();
         read(self).map(Some)
+    }
+
+    /// `EXTENSION [IF NOT EXISTS] name [WITH] [SCHEMA name] [VERSION version] [CASCADE]` after
+    /// `CREATE`.
+    fn extend(&mut self) -> Result<Session, SqlError> {
+        self.expect("extension")?;
+        let _existing = self.if_not_exists()?;
+        let name = self.name()?;
+        let _said = self.eat("with");
+        if self.eat("schema") {
+            let _schema = self.name()?;
+        }
+        if self.is_word(0, "version") {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        let _also = self.eat("cascade");
+        Ok(Session::Extend(name))
     }
 
     fn begin(&mut self) -> Result<Session, SqlError> {

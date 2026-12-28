@@ -57,6 +57,9 @@ pub enum SqlError {
     /// A type that neither SQL nor the host has.
     #[error("type \"{0}\" does not exist")]
     NoType(String),
+    /// What a block is to go on from, by a name that nothing fails by.
+    #[error("unrecognized exception condition \"{0}\"")]
+    NoCondition(String),
     /// A label that a type is to have more than once.
     #[error("enum label \"{0}\" used more than once")]
     LabelTwice(String),

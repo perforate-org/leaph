@@ -1,6 +1,6 @@
 //! What the rows of a table keep to beside the types of their columns.
 
-use super::Formula;
+use super::{Formula, Nulls};
 
 /// One constraint of a table, as `CREATE TABLE` or `ALTER TABLE … ADD` states it.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,8 +36,9 @@ impl Constraint {
 pub enum Rule {
     /// `PRIMARY KEY`: no two rows have the same in all of these columns, and none is null.
     Primary(Vec<String>),
-    /// `UNIQUE`: no two rows have the same in all of these columns, unless one is null.
-    Unique(Vec<String>),
+    /// `UNIQUE`: no two rows have the same in all of these columns, unless one is null
+    /// and those are distinct.
+    Unique(Vec<String>, Nulls),
     /// `FOREIGN KEY`: another row has what is in some columns, unless one is null.
     References(Reference),
     /// `CHECK`: a condition is true or unknown of every row.

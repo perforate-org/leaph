@@ -221,7 +221,7 @@ fn constraint(
     };
     let rule = match &stated.rule {
         sql::RuleDef::Primary(columns) => Rule::Primary(all(columns)?),
-        sql::RuleDef::Unique(columns) => Rule::Unique(all(columns)?),
+        sql::RuleDef::Unique(columns, nulls) => Rule::Unique(all(columns)?, *nulls),
         sql::RuleDef::References(reference) => {
             let columns = all(&reference.columns)?;
             if !reference.keys.is_empty() && reference.keys.len() != columns.len() {

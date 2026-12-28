@@ -6,6 +6,7 @@
 //! [`SqlError::Syntax`] error.
 
 mod asked;
+mod block;
 mod change;
 mod copying;
 mod ddl;

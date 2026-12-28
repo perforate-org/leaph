@@ -362,7 +362,7 @@ impl Table {
             .iter()
             .find_map(|constraint| match &constraint.rule {
                 Rule::Primary(columns) => Some(columns.as_slice()),
-                Rule::Unique(_) | Rule::References(_) | Rule::Check(_) => None,
+                Rule::Unique(..) | Rule::References(_) | Rule::Check(_) => None,
             })
     }
 
@@ -596,8 +596,19 @@ pub enum Uniqueness {
     /// They may (the default).
     #[default]
     Shared,
-    /// `UNIQUE`: they may not, unless something is null.
-    Unique,
+    /// `UNIQUE`: they may not.
+    Unique(Nulls),
+}
+
+/// Whether two rows with a null have the same there, to `UNIQUE`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no other")]
+pub enum Nulls {
+    /// They have not (the default).
+    #[default]
+    Distinct,
+    /// `NULLS NOT DISTINCT`: they have.
+    Alike,
 }
 
 /// The value a column takes when a row leaves it out.
