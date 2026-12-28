@@ -231,7 +231,7 @@ pub(super) fn assigned(
                     let column = table.property(column)?;
                     let value = match value {
                         Some(value) => table.stored(&column, scope.expr(value)?),
-                        None => table.default_of(&column, schema),
+                        None => scope.default_value(table.default_of(&column, schema)),
                     };
                     assigned.push((column, value));
                 }

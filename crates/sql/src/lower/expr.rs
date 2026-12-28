@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 use leaph_gql::Value;
 use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
-use leaph_gql::postgres::PostgresFunction;
+use leaph_gql::postgres::{Drawn, PostgresFunction};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_string_vt;
 
@@ -159,6 +159,22 @@ impl<'a> Scope<'a> {
             }),
             rows: Kind::Groups,
             ..self
+        }
+    }
+
+    /// `value`, the default of a column, for a row of this scope: what each row has one of its
+    /// own of is drawn for it.
+    pub(super) fn default_value(self, value: Expr) -> Expr {
+        let ExprKind::FunctionCall { name, args, .. } = &value.kind else {
+            return value;
+        };
+        let drawn = match name.parts.as_slice() {
+            [name] => Drawn::named(name),
+            _ => None,
+        };
+        match (drawn, self.asking()) {
+            (Some(drawn), Some(draws)) => Expr::new(draws.draw(drawn, args.clone())),
+            _ => value,
         }
     }
 

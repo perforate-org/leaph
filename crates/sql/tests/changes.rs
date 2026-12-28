@@ -5,7 +5,8 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
-use leaph_gql::ast::{Expr, ExprKind, Keyword, Overriding, Statement, ValueType};
+use leaph_gql::Value;
+use leaph_gql::ast::{Expr, ExprKind, Keyword, ObjectName, Overriding, Statement, ValueType};
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::plan::PlanOp;
 use leaph_gql_planner::{build_statement_plan_with_schema, explain_plan};
@@ -38,11 +39,11 @@ impl PropertySchema for Towns {
     }
 
     fn node_property_defaults(&self, labels: &[String]) -> Vec<(String, Expr)> {
-        let is_person = labels == ["person"];
-        is_person
-            .then(|| ("age".to_owned(), number(18)))
-            .into_iter()
-            .collect()
+        match labels {
+            [label] if label == "person" => vec![("age".to_owned(), number(18))],
+            [label] if label == "city" => vec![("size".to_owned(), next("sizes"))],
+            _ => Vec::new(),
+        }
     }
 
     fn edge_property_defaults(&self, _label: &str) -> Vec<(String, Expr)> {
@@ -73,6 +74,16 @@ impl PropertySchema for Towns {
 
 fn number(value: i64) -> Expr {
     Expr::new(ExprKind::Literal(value.into()))
+}
+
+/// The next number of `sequence`.
+fn next(sequence: &str) -> Expr {
+    let name = Expr::new(ExprKind::Literal(Value::Text(sequence.to_owned())));
+    Expr::new(ExprKind::FunctionCall {
+        name: ObjectName::simple("nextval"),
+        args: vec![Expr::new(ExprKind::ListLiteral(vec![name]))],
+        distinct: false,
+    })
 }
 
 /// The steps of the plan of `statement`, but for where they stand in the text.
@@ -266,6 +277,12 @@ fn a_column_is_set_to_its_default() {
         "UPDATE lives_in SET since = DEFAULT",
         "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) \
          SET lives_in.since = 2000",
+    );
+    // Each row is given one of its own.
+    same(
+        "UPDATE city SET size = DEFAULT WHERE name = 'Oslo'",
+        "MATCH (city:city) WHERE city.name = 'Oslo' CALL nextval(['sizes']) YIELD value AS __q0 \
+         SET city.size = __q0",
     );
 }
 
