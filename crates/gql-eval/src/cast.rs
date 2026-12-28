@@ -68,7 +68,10 @@ fn of_text(spelt: String, target: &ValueType) -> Result<Value, ExprEvaluationErr
     match (own, read) {
         (Ok(value), _) => Ok(value),
         // The entries of an array are texts yet.
-        (Err(_), Some(Value::List(entries))) => eval_cast_expr(Value::List(entries), target),
+        (Err(_), Some(entries @ Value::List(_))) => {
+            let target = spelling::as_deep(target, &entries);
+            eval_cast_expr(entries, &target)
+        }
         (Err(_), Some(read)) => store(read, target).map_err(refused),
         (Err(refused), None) => Err(refused),
     }
@@ -169,6 +172,15 @@ mod tests {
 
     fn text(text: &str) -> Value {
         Value::Text(text.to_owned())
+    }
+
+    #[test]
+    fn an_array_in_the_words_of_postgresql_may_have_several_dimensions() {
+        let list = |all: &[i32]| Value::List(all.iter().copied().map(Value::Int32).collect());
+        let two = Value::List(vec![list(&[1, 2]), list(&[3, 4])]);
+        assert_eq!(cast(text("{{1,2},{3,4}}"), "LIST<INT32>"), Ok(two.clone()));
+        // A list of lists is not one of integers in GQL.
+        assert!(cast(two, "LIST<INT32>").is_err());
     }
 
     #[test]

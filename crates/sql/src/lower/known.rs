@@ -3,12 +3,13 @@
 use leaph_gql::Value;
 use leaph_gql::ast::{BinaryOp, ValueType};
 use leaph_gql::postgres::{PostgresFunction, PostgresResult};
+use leaph_gql::spelling;
 use leaph_gql::type_check::types::{
     decimal_vt, is_decimal_vt, is_float_vt, is_integer_vt, is_string_vt,
 };
 
 use super::day::{Dated, clocked, dated, lasting, later};
-use super::expr::{Scope, entry, is_quoted, is_whole, nullable};
+use super::expr::{Scope, dimensions, entry, innermost, is_quoted, is_whole, nullable};
 use super::function::{
     Bits, GROUPING, array_of, float, gives_array, gives_one, of_bits, result, text, type_given,
     zoned_datetime,
@@ -173,7 +174,9 @@ impl Scope<'_> {
             sql::ExprKind::Literal(Value::Decimal(_)) => Known::of(decimal_vt(None)),
             sql::ExprKind::Literal(Value::Bool(_)) => Known::truth(),
             sql::ExprKind::Literal(Value::Duration(..)) => Known::of(ValueType::Duration),
-            sql::ExprKind::Cast(_, target) => Known::of(nullable(&Self::cast_type(target))),
+            sql::ExprKind::Cast(inner, target) => {
+                Known::of(self.as_deep(inner, &nullable(&Self::cast_type(target))))
+            }
             sql::ExprKind::Column { table, column } => {
                 let owner = self.owner(table.as_ref(), column).ok();
                 let declared = owner.and_then(|owner| owner.type_of(column).map(nullable));
@@ -364,7 +367,7 @@ impl Scope<'_> {
             }
             name if gives_array(name) => Known::said(self.array_among(function)),
             name if gives_one(name) => self.known_of_any(values()),
-            "unnest" => Known::said(first().declared.as_ref().and_then(entry)),
+            "unnest" => Known::said(first().declared.as_ref().and_then(innermost)),
             "generate_subscripts" | GROUPING => Known::of(ColumnType::Int4.value_type()),
             "generate_series" => {
                 let of = self.known_of_any(values());
@@ -409,11 +412,30 @@ impl Scope<'_> {
         Some(if is_several { array_of(of) } else { of })
     }
 
-    /// The type of the array among the arguments of `function`.
+    /// The type of the array among the arguments of `function`, the first of the most dimensions.
     pub(super) fn array_among(self, function: &sql::Function) -> Option<ValueType> {
         let values = function.args.iter().filter_map(value);
-        let mut own = values.filter_map(|value| self.type_of(value));
-        own.find(|own| matches!(own, ValueType::List { .. }))
+        let own = values.filter_map(|value| self.type_of(value));
+        let arrays = own.filter(|own| matches!(own, ValueType::List { .. }));
+        arrays.rev().max_by_key(dimensions)
+    }
+
+    /// The type of `sql` as a `target`: a cast to an array leaves it as many dimensions as it has.
+    pub(super) fn as_deep(self, sql: &sql::Expr, target: &ValueType) -> ValueType {
+        let own = dimensions(target);
+        if own == 0 {
+            return target.clone();
+        }
+        if let sql::ExprKind::Literal(literal) = &sql.bare().kind {
+            let read = if let Value::Text(spelt) = literal {
+                spelling::read(spelt, target)
+            } else {
+                None
+            };
+            return spelling::as_deep(target, read.as_ref().unwrap_or(literal));
+        }
+        let depth = self.type_of(sql).map_or(0, |of| dimensions(&of));
+        (own..depth).fold(target.clone(), |of, _| array_of(of))
     }
 
     /// What is known of the only column of `query`, which is asked within an expression.

@@ -145,6 +145,8 @@ pub enum PostgresFunction {
     PlaceOf,
     /// `array_positions(array, entry)`: each place that it is at.
     PlacesOf,
+    /// `unnest(array)` as an array: the entries in all dimensions.
+    Flattened,
     /// `cardinality(array)`: how many entries there are in all dimensions.
     Cardinality,
     /// `to_char(value, template)`: a time, an interval or a number as a template has it.
@@ -707,6 +709,12 @@ const FUNCTIONS: &[(
         "array_positions",
         2..=2,
         PostgresResult::Counts,
+    ),
+    (
+        PostgresFunction::Flattened,
+        "array_flattened",
+        1..=1,
+        PostgresResult::Entries,
     ),
     (
         PostgresFunction::Cardinality,
@@ -1455,8 +1463,10 @@ pub enum PostgresResult {
     Field,
     /// Counts or places.
     Counts,
-    /// An array, as the one that is among the arguments.
+    /// An array, as the one of the most dimensions among the arguments.
     Array,
+    /// An array of one dimension, of what the first argument has in all of its own.
+    Entries,
     /// Arrays in each other, as many deep as the second argument has entries, of the first.
     Filled,
     /// A date.

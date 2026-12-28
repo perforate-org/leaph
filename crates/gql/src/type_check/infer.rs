@@ -831,12 +831,36 @@ fn infer_filled(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
 /// The type of an array that is made of one among `args`. One of nothing has no type of its own.
 fn infer_array(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     let arrays = args.iter().map(|arg| strip_nonnull(infer_expr(env, arg)));
-    let mut arrays = arrays.filter(|own| match own {
+    let arrays = arrays.filter(|own| match own {
         Type::TypedList(entry) => **entry != Type::Unknown,
         Type::Scalar(ValueType::List { .. }) => true,
         _ => false,
     });
-    arrays.next().unwrap_or(Type::Unknown)
+    // The first of those that are as deep.
+    let deepest = arrays.rev().max_by_key(|own| innermost(own.clone()).0);
+    deepest.unwrap_or(Type::Unknown)
+}
+
+/// How many lists are within each other in `whole`, and what the innermost is of.
+fn innermost(whole: Type) -> (usize, Type) {
+    let mut depth = 0_usize;
+    let mut within = whole;
+    while let Type::TypedList(entry) = within {
+        depth = depth.saturating_add(1);
+        within = strip_nonnull(*entry);
+    }
+    (depth, within)
+}
+
+/// The type of the list of what the first of `args` has in all of its dimensions.
+fn infer_entries(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
+    let array = args
+        .first()
+        .map(|array| strip_nonnull(infer_expr(env, array)));
+    match array.map(innermost) {
+        Some((1.., entry)) => Type::TypedList(Box::new(entry)),
+        _ => Type::Unknown,
+    }
 }
 
 /// How many digits after the point the field has that the first of `args` names, of the second.
@@ -915,6 +939,7 @@ fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &[Expr]) -> 
             keyword: Keyword::new("INT32"),
         }))),
         PostgresResult::Array => infer_array(env, args),
+        PostgresResult::Entries => infer_entries(env, args),
         PostgresResult::Date => Type::Scalar(ValueType::Date),
         PostgresResult::Time => Type::Scalar(ValueType::LocalTime {
             keyword: Keyword::new("LOCAL TIME"),

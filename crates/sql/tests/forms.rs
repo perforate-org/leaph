@@ -975,11 +975,11 @@ fn an_array_is_put_together_with_entries_and_others() {
         ("ARRAY[age] || age", "array_append([p.age], p.age)"),
         (
             "ARRAY[ARRAY[age]] || ARRAY[age]",
-            "array_append([[p.age]], [p.age])",
+            "array_cat([[p.age]], [p.age])",
         ),
         (
             "ARRAY[age] || ARRAY[ARRAY[age]]",
-            "array_prepend([p.age], [[p.age]])",
+            "array_cat([p.age], [[p.age]])",
         ),
         (
             "ARRAY[ARRAY[age]] || ARRAY[ARRAY[age]]",
@@ -1260,6 +1260,10 @@ fn a_text_may_be_like_any_of_some() {
         (
             "name NOT LIKE ALL (tags)",
             "ALL(__each IN person.tags WHERE person.name NOT LIKE __each)",
+        ),
+        (
+            "name LIKE ANY (ARRAY[ARRAY['a%'], ARRAY['b%']])",
+            "ANY(__each IN array_flattened([['a%'], ['b%']]) WHERE person.name LIKE __each)",
         ),
     ] {
         same(

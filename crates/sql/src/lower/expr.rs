@@ -814,15 +814,7 @@ impl<'a> Scope<'a> {
         let function = match (self.is_array(left), self.is_array(right)) {
             (true, false) if !says_array(right) => PostgresFunction::Appended,
             (false, true) if !says_array(left) => PostgresFunction::Prepended,
-            (true, _) | (_, true) => {
-                let depth = |side| self.type_of(side).map_or(0, |of| dimensions(&of));
-                // One of fewer dimensions is an entry of the other.
-                match (depth(left), depth(right)) {
-                    (left, right) if left > right && right > 0 => PostgresFunction::Appended,
-                    (left, right) if right > left && left > 0 => PostgresFunction::Prepended,
-                    _ => PostgresFunction::Catenated,
-                }
-            }
+            (true, _) | (_, true) => PostgresFunction::Catenated,
             (false, false) => {
                 let left_said = Box::new(self.joined(left, right)?);
                 let right_said = Box::new(self.joined(right, left)?);
@@ -932,14 +924,17 @@ impl<'a> Scope<'a> {
         quantity: sql::Quantity,
         array: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
+        use super::function::{array_of, in_one};
         use leaph_gql::ast::ListQuantifier;
-        let list = if is_quoted(array) {
-            let each = self.known(left).beside().unwrap_or_else(text);
-            self.of_common(array, Some(&super::function::array_of(each)))?
+        let (list, declared) = if is_quoted(array) {
+            let whole = array_of(self.known(left).beside().unwrap_or_else(text));
+            let list = self.of_common(array, Some(&whole))?;
+            (list, Some(self.as_deep(array, &whole)))
         } else {
-            self.expr(array)?
+            (self.expr(array)?, self.type_of(array))
         };
-        let each = self.type_of(array).as_ref().and_then(entry);
+        let list = in_one(list, declared.as_ref());
+        let each = declared.as_ref().and_then(innermost);
         if !matches!(test, sql::Test::Compare(CmpOp::Eq | CmpOp::Ne)) {
             self.refuse_labels(left)?;
         }
@@ -1066,6 +1061,11 @@ pub(super) fn entry(declared: &ValueType) -> Option<ValueType> {
         return Some(nullable(element_type));
     }
     None
+}
+
+/// The type of what an array that is `declared` has in all of its dimensions.
+pub(super) fn innermost(declared: &ValueType) -> Option<ValueType> {
+    iter::successors(entry(declared), entry).last()
 }
 
 /// How many arrays are within each other in what is `declared`.

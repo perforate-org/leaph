@@ -1954,7 +1954,6 @@ const TYPED: &[&str] = &[
     "uuid",
 ];
 
-/// `inner` as a `target`. PostgreSQL has words of its own for some types, which GQL does not read:
 /// The name of the row that `expr` may be, if it is a name in parentheses.
 fn row_in_parentheses(expr: &Expr) -> Option<Qualifier> {
     let ExprKind::Paren(inner) = &expr.kind else {
@@ -1974,6 +1973,7 @@ fn row_in_parentheses(expr: &Expr) -> Option<Qualifier> {
     row_in_parentheses(inner)
 }
 
+/// `inner` as a `target`. PostgreSQL has words of its own for some types, which GQL does not read:
 /// a literal is taken for what it says at once.
 fn cast(inner: Expr, target: Type) -> ExprKind {
     if let ExprKind::Literal(literal) = &inner.kind

@@ -13,7 +13,7 @@ use leaph_gql::type_check::types::is_temporal_vt;
 use leaph_gql_planner::plan::TextMatch;
 
 use super::Kind;
-use super::expr::{Scope, entry};
+use super::expr::{Scope, dimensions, entry};
 use super::known::value;
 use super::label::OfType;
 use super::shown::Shown;
@@ -225,7 +225,10 @@ impl Scope<'_> {
         let array = match several {
             Several::Entries => {
                 let [array] = <[Expr; 1]>::try_from(values).map_err(|_| refused())?;
-                literal::said(array, &texts())
+                let array = literal::said(array, &texts());
+                let of = function.args.first().and_then(value);
+                let of = of.and_then(|of| self.type_of(of));
+                in_one(array, of.as_ref())
             }
             Several::Made(PostgresFunction::Subscripts) if self.is_of_vector(function) => {
                 let last = call(PostgresFunction::ArrayUpper.name(), values);
@@ -1214,6 +1217,7 @@ pub(super) fn given(result: PostgresResult) -> Option<ValueType> {
         PostgresResult::Integers
         | PostgresResult::Steps
         | PostgresResult::Array
+        | PostgresResult::Entries
         | PostgresResult::Filled
         | PostgresResult::Element
         | PostgresResult::Quotient
@@ -1225,6 +1229,14 @@ pub(super) fn given(result: PostgresResult) -> Option<ValueType> {
         | PostgresResult::Any => return None,
     };
     Some(column.value_type())
+}
+
+/// `array`, which is `declared`, as one of one dimension.
+pub(super) fn in_one(array: Expr, declared: Option<&ValueType>) -> Expr {
+    if declared.is_none_or(|declared| dimensions(declared) < 2) {
+        return array;
+    }
+    Expr::new(call(PostgresFunction::Flattened.name(), vec![array]))
 }
 
 /// `text`
