@@ -9,7 +9,7 @@ mod words;
 use std::ops::RangeInclusive;
 
 pub use field::TimeField;
-pub use words::is_quoted_word;
+pub use words::quoted_name;
 
 /// A function of values alone: of arrays, texts or the bits of an integer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

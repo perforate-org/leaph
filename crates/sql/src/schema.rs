@@ -39,7 +39,7 @@ pub use self::constraint::{Action, Check, Checked, Constraint, Reference, Rule};
 pub use self::dropped::{Dependents, Dropped, OnMissing};
 pub use self::enumeration::{AlterType, CreateType, LabelPlace, TypeChange};
 pub use self::index::{CreateIndex, Direction, IndexColumn, Method};
-pub use self::rename::{Part, Relation, Rename};
+pub use self::rename::{Part, Relation, Rename, recalled};
 pub(crate) use self::sequence::Options;
 pub use self::sequence::{AlterSequence, CreateSequence, Owner, SequenceChange, Steps};
 pub use self::truncate::{Numbering, Truncate};

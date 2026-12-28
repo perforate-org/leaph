@@ -23,6 +23,7 @@ mod window;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use leaph_decimal::Decimal;
 use leaph_gql::ast::{BinaryOp, CmpOp, Keyword, TruthValue, UnaryOp, ValueType};
@@ -184,6 +185,33 @@ fn alone<'s, T>(
         return Err(parser.trailing());
     }
     Ok(found)
+}
+
+/// Where `condition`, the text of a condition of one row, names `column` of it, by its bytes.
+pub(crate) fn naming(condition: &str, column: &str) -> Result<Vec<Range<usize>>, SqlError> {
+    let mut parser = Parser::new(condition, &NoViews)?;
+    let read = parser.expr()?;
+    if !matches!(parser.kind(0), Kind::End) {
+        return Err(parser.trailing());
+    }
+    let is_named = |place: usize| {
+        read.any(&|expr: &Expr| {
+            let ExprKind::Column { table, column: of } = &expr.kind else {
+                return false;
+            };
+            // What says whose it is comes before it, each name with a dot.
+            let before =
+                table
+                    .as_ref()
+                    .map_or(0, |table| if table.schema.is_some() { 4 } else { 2 });
+            let first = place.checked_sub(before);
+            let first = first.and_then(|first| parser.tokens.get(first));
+            of.names(column) && first.is_some_and(|first| first.at == expr.at)
+        })
+    };
+    let tokens = parser.tokens.iter().enumerate();
+    let named = tokens.filter(|(place, _)| is_named(*place));
+    Ok(named.map(|(_, token)| token.start..token.end).collect())
 }
 
 /// The statements of `sql` as they are written there.

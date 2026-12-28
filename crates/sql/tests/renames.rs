@@ -8,7 +8,9 @@
 
 use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::type_check::PropertySchema;
-use leaph_sql::schema::{Dependents, Numbering, OnMissing, Part, Relation, Rename, SchemaChange};
+use leaph_sql::schema::{
+    Dependents, Numbering, OnMissing, Part, Relation, Rename, SchemaChange, recalled,
+};
 use leaph_sql::{Construct, Effect, Lowered, Parsed, SqlError};
 
 /// The tables `Person(Id)` and, of edges, `Knows(Id)`, whose names are not in lower case.
@@ -244,5 +246,44 @@ fn tables_are_emptied_together() {
     ] {
         let why = Parsed::of(sql).unwrap_err();
         assert!(matches!(why, SqlError::Syntax { .. }), "{sql}: {why}");
+    }
+}
+
+#[test]
+fn a_condition_says_the_same_of_a_column_by_another_name() {
+    for (condition, names, now) in [
+        ("size > 0", ["size", "width"], "width > 0"),
+        (
+            "(Size > 0 OR size < -1) AND t.size <> public.t.\"size\"",
+            ["size", "Big Size"],
+            "(\"Big Size\" > 0 OR \"Big Size\" < -1) AND t.\"Big Size\" <> public.t.\"Big Size\"",
+        ),
+        // Neither a type, a function, a text, a part of a day nor another column.
+        (
+            "text::text = lower(lower) || 'text' /* text */ AND texts IS NULL",
+            ["text", "a\"b"],
+            "\"a\"\"b\"::text = lower(lower) || 'text' /* text */ AND texts IS NULL",
+        ),
+        (
+            "text::text = lower(lower) || 'text'",
+            ["lower", "user"],
+            "text::text = lower(\"user\") || 'text'",
+        ),
+        (
+            "extract(year FROM at) > year + 1",
+            ["year", "_y2"],
+            "extract(year FROM at) > _y2 + 1",
+        ),
+        (
+            "CASE WHEN a IN (a, 1) THEN b ELSE a END = 'é' || a",
+            ["a", "z"],
+            "CASE WHEN z IN (z, 1) THEN b ELSE z END = 'é' || z",
+        ),
+        ("a > 0", ["b", "c"], "a > 0"),
+    ] {
+        assert_eq!(recalled(condition, names).unwrap(), now, "{condition}");
+    }
+    for condition in ["", "a > 0 b", "a >"] {
+        assert!(recalled(condition, ["a", "b"]).is_err(), "{condition}");
     }
 }
