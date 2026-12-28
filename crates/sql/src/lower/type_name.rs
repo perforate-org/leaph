@@ -32,7 +32,10 @@ impl Scope<'_> {
             "unknown".to_owned()
         } else {
             let value_type = self.known(value).beside();
-            value_type.as_ref().and_then(written).ok_or_else(refused)?
+            value_type
+                .as_ref()
+                .and_then(type_name)
+                .ok_or_else(refused)?
         };
         let name = Expr::new(ExprKind::Literal(Value::Text(name)));
         let is_null = Expr::new(ExprKind::IsNull(Box::new(self.expr(value)?)));
@@ -52,7 +55,8 @@ impl Scope<'_> {
     clippy::wildcard_enum_match_arm,
     reason = "PostgreSQL has none of the others"
 )]
-fn written(value_type: &ValueType) -> Option<String> {
+#[must_use]
+pub fn type_name(value_type: &ValueType) -> Option<String> {
     let name = match value_type {
         ValueType::Enumerated(of) => of.name(),
         ValueType::Bool { .. } => "boolean",
@@ -76,7 +80,7 @@ fn written(value_type: &ValueType) -> Option<String> {
         ValueType::Duration => "interval",
         // An array of arrays is of the type of what is in these.
         ValueType::List { element_type, .. } => {
-            let element = written(element_type)?;
+            let element = type_name(element_type)?;
             let element = element.trim_end_matches("[]");
             return Some([element, "[]"].concat());
         }

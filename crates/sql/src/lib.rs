@@ -137,6 +137,7 @@ pub use copying::{
 };
 pub use error::{Construct, Location, Misrecursion, Missteps, Miswindow, SqlError};
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
+pub use lower::type_name::type_name;
 pub use numbering::Recall;
 pub use session::{
     Access, Held, Motion, Outcome, Owned, Passed, PlanFormat, Session, Setting, split,

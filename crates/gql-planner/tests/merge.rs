@@ -246,6 +246,11 @@ impl PropertySchema for Told {
         vec![("id".to_owned(), after("x"))]
     }
 
+    fn node_steady_defaults(&self, _labels: &[String]) -> Vec<(String, Expr)> {
+        let here = Expr::new(ExprKind::Literal(Value::Bool(true)));
+        vec![("here".to_owned(), here)]
+    }
+
     fn edge_property_types(&self, label: &str) -> Vec<(String, ValueType, bool)> {
         People.edge_property_types(label)
     }
@@ -302,7 +307,7 @@ fn an_insert_on_conflict_goes_by_what_tells_some_apart() {
         parts: vec![KeyPart::Property("email".into())],
         among: None,
     };
-    let insert = "{x: 4, here: TRUE, email: 'a'}) ON CONFLICT";
+    let insert = "{x: 4, email: 'a'}) ON CONFLICT";
     let (named, plan) = keys(&format!(
         "INSERT (p:P {insert} ON CONSTRAINT next DO NOTHING"
     ))
@@ -321,6 +326,12 @@ fn an_insert_on_conflict_goes_by_what_tells_some_apart() {
     ))
     .unwrap();
     assert_eq!(named, std::slice::from_ref(&email));
+    // What is given goes before what the host would give.
+    let apart = "INSERT (p:P {x: 4, here: FALSE, email: 'a'}) ON CONFLICT ON CONSTRAINT next";
+    let (named, _) = keys(&format!("{apart} DO NOTHING")).unwrap();
+    let given = named.first().and_then(|key| key.among.as_ref());
+    let not = Expr::new(ExprKind::Literal(Value::Bool(false)));
+    assert_eq!(given, Some(&not));
     let (any, plan) = keys(&format!("INSERT (p:P {insert} DO NOTHING")).unwrap();
     assert_eq!(any, [id, email, next]);
     for variable in ["(p, ", "(__conflict0_1, ", "(__conflict0_2, "] {

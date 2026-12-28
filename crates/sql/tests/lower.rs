@@ -868,8 +868,8 @@ fn edge_rows_update_and_delete_the_edges() {
     );
     same_plan_in_places(
         "DELETE FROM lives_in WHERE src = $ann",
-        "MATCH (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) \
-         WHERE ELEMENT_ID(__src_lives_in) = $ann DELETE lives_in",
+        "MATCH (__src_lives_in:person)-[lives_in:lives_in]->(__dst_lives_in) \
+         WHERE __src_lives_in.name = $ann DELETE lives_in",
     );
 }
 
@@ -1149,12 +1149,12 @@ fn a_join_by_a_declared_id_binds_the_edges_end() {
         ),
         (
             "SELECT p.name FROM person p JOIN follows f ON p.name = f.src",
-            "MATCH (p:person) MATCH (__src_f)-[f:follows]->(__dst_f) \
+            "MATCH (p:person) MATCH (__src_f:person)-[f:follows]->(__dst_f) \
              WHERE p.name = __src_f.id RETURN p.name AS name",
         ),
         (
             "SELECT c.name FROM city c JOIN follows f ON c.id = f.src",
-            "MATCH (c:city) MATCH (__src_f)-[f:follows]->(__dst_f) \
+            "MATCH (c:city) MATCH (__src_f:person)-[f:follows]->(__dst_f) \
              WHERE c.id = __src_f.id RETURN c.name AS name",
         ),
     ] {
