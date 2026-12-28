@@ -16,8 +16,11 @@ mod comment;
 mod constraint;
 mod dropped;
 mod enumeration;
+mod formula;
 mod index;
+mod rename;
 mod sequence;
+mod truncate;
 mod view;
 
 use leaph_gql::ast::{
@@ -33,12 +36,15 @@ pub use self::alter::{
     TableChange,
 };
 pub use self::comment::{Comment, Commented};
-pub use self::constraint::{Action, Check, Checked, Constraint, Reference, Rule};
+pub use self::constraint::{Action, Checked, Constraint, Reference, Rule};
 pub use self::dropped::{Dependents, Dropped, OnMissing};
 pub use self::enumeration::{AlterType, CreateType, LabelPlace, TypeChange};
-pub use self::index::{CreateIndex, Direction, IndexColumn, Method};
+pub use self::formula::Formula;
+pub use self::index::{CreateIndex, Direction, IndexColumn, IndexKey, Method};
+pub use self::rename::{Part, Relation, Rename, recalled};
 pub(crate) use self::sequence::Options;
 pub use self::sequence::{AlterSequence, CreateSequence, Owner, SequenceChange, Steps};
+pub use self::truncate::{Numbering, Truncate};
 pub use self::view::{CreateView, OnView};
 use crate::SqlError;
 
@@ -74,10 +80,17 @@ pub enum SchemaChange {
     DropType(Dropped),
     /// `COMMENT ON`: say something of what is declared.
     Comment(Comment),
+    /// `ALTER … RENAME`: call something else what is declared, or a part of it.
+    Rename(Rename),
+    /// `TRUNCATE`: take every row out of tables. It changes nothing that is declared, but is for
+    /// the host to do as such a change is: whoever declares the tables does it, and it may start
+    /// their sequences again.
+    Truncate(Truncate),
 }
 
 impl SchemaChange {
     /// The `ALTER GRAPH TYPE` changes that make `definition` declare what this statement does.
+    /// They have no word for another name: of a [`Self::Rename`] they say nothing.
     ///
     /// A table is the node or edge types whose only key label is its name, matched without
     /// regard to case as SQL reads unquoted names; a column is a declared property, matched the
@@ -126,7 +139,7 @@ impl SchemaChange {
                 }
                 Ok(alterations)
             }
-            // A graph type says nothing of indexes, sequences, views, types and comments.
+            // A graph type says nothing of the others, nor how to give another name.
             Self::CreateIndex(_)
             | Self::DropIndex(_)
             | Self::CreateSequence(_)
@@ -137,7 +150,9 @@ impl SchemaChange {
             | Self::CreateType(_)
             | Self::AlterType(_)
             | Self::DropType(_)
-            | Self::Comment(_) => Ok(Vec::new()),
+            | Self::Comment(_)
+            | Self::Rename(_)
+            | Self::Truncate(_) => Ok(Vec::new()),
         }
     }
 }
@@ -501,6 +516,7 @@ pub struct Column {
     pub(crate) value_type: ValueType,
     pub(crate) nullability: Nullability,
     pub(crate) default: Option<ColumnDefault>,
+    pub(crate) sequence: Option<String>,
     pub(crate) storage: Storage,
 }
 
@@ -529,6 +545,12 @@ impl Column {
         self.default.as_ref()
     }
 
+    /// What `SEQUENCE NAME` says that the sequence of its own is called.
+    #[must_use]
+    pub fn sequence(&self) -> Option<&str> {
+        self.sequence.as_deref()
+    }
+
     /// Where the values are stored.
     #[must_use]
     pub const fn storage(&self) -> Storage {
@@ -548,11 +570,11 @@ impl Column {
     }
 }
 
-/// What a graph type says of `default`: nothing of a value that the host generates.
+/// What a graph type says of `default`: nothing of a value that the host generates or works out.
 fn stated(default: Option<&ColumnDefault>) -> Option<Expr> {
     match default? {
         ColumnDefault::Value(preset) => Some(preset.value().clone()),
-        ColumnDefault::Generated(_) | ColumnDefault::Next(_) => None,
+        ColumnDefault::Generated(_) | ColumnDefault::Next(_) | ColumnDefault::Computed(_) => None,
     }
 }
 
@@ -588,6 +610,9 @@ pub enum ColumnDefault {
     Generated(Generated),
     /// The next number of the sequence of this name: `DEFAULT nextval('name')`.
     Next(String),
+    /// What the row's other columns come to whenever it is written, and no row may give another:
+    /// `GENERATED ALWAYS AS (expr) STORED`.
+    Computed(Formula),
 }
 
 /// An expression that is the default of a column.

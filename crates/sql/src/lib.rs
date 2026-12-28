@@ -137,8 +137,11 @@ pub use copying::{
 };
 pub use error::{Construct, Location, Misrecursion, Missteps, Miswindow, SqlError};
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
+pub use lower::type_name::type_name;
 pub use numbering::Recall;
-pub use session::{Access, Held, Motion, Owned, Passed, Session, Setting, split};
+pub use session::{
+    Access, Held, Motion, Outcome, Owned, Passed, PlanFormat, Session, Setting, split,
+};
 pub use views::{Mentions, View, Views};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -297,6 +300,12 @@ pub enum Verb {
     DropType,
     /// `COMMENT ON`
     Comment,
+    /// `ALTER INDEX`
+    AlterIndex,
+    /// `ALTER VIEW`
+    AlterView,
+    /// `TRUNCATE`
+    Truncate,
     /// `GRANT`
     Grant,
     /// `REVOKE`
@@ -324,6 +333,9 @@ impl fmt::Display for Verb {
             Self::AlterType => "ALTER TYPE",
             Self::DropType => "DROP TYPE",
             Self::Comment => "COMMENT",
+            Self::AlterIndex => "ALTER INDEX",
+            Self::AlterView => "ALTER VIEW",
+            Self::Truncate => "TRUNCATE TABLE",
             Self::Grant => "GRANT",
             Self::Revoke => "REVOKE",
         })
@@ -412,6 +424,13 @@ impl Parsed {
             syntax::ast::Statement::AlterType(_) => Verb::AlterType,
             syntax::ast::Statement::DropType(_) => Verb::DropType,
             syntax::ast::Statement::Comment(_) => Verb::Comment,
+            syntax::ast::Statement::Rename(rename) => match rename.of {
+                schema::Relation::Table => Verb::AlterTable,
+                schema::Relation::Index => Verb::AlterIndex,
+                schema::Relation::Sequence => Verb::AlterSequence,
+                schema::Relation::View => Verb::AlterView,
+            },
+            syntax::ast::Statement::Truncate(_) => Verb::Truncate,
             syntax::ast::Statement::Grant(grant) => match grant.action {
                 granting::Action::Grant => Verb::Grant,
                 granting::Action::Revoke => Verb::Revoke,
@@ -467,7 +486,10 @@ impl Parsed {
             | Verb::CreateType
             | Verb::AlterType
             | Verb::DropType
-            | Verb::Comment => Effect::Defines,
+            | Verb::Comment
+            | Verb::AlterIndex
+            | Verb::AlterView
+            | Verb::Truncate => Effect::Defines,
             Verb::Grant | Verb::Revoke => Effect::Grants,
         }
     }
@@ -492,6 +514,8 @@ impl Parsed {
             | syntax::ast::Statement::AlterType(_)
             | syntax::ast::Statement::DropType(_)
             | syntax::ast::Statement::Comment(_)
+            | syntax::ast::Statement::Rename(_)
+            | syntax::ast::Statement::Truncate(_)
             | syntax::ast::Statement::Grant(_) => false,
         }
     }
@@ -565,14 +589,14 @@ impl Parsed {
 
 /// The type of a column that is `inferred` of the GQL, and that SQL has `said`.
 ///
-/// What SQL says goes where nothing is known otherwise, and for integers: a literal is of 32 bits
-/// in SQL, where that is enough, and of 64 in GQL.
+/// What SQL says goes where nothing is known otherwise or the GQL gives one of several types, and
+/// for integers: a literal is of 32 bits in SQL, where that is enough, and of 64 in GQL.
 fn column_type(inferred: Type, said: Option<ValueType>) -> Type {
     let Some(said) = said else {
         return inferred;
     };
     match inferred {
-        Type::Unknown => Type::from_value_type(&said),
+        Type::Unknown | Type::Union(_) => Type::from_value_type(&said),
         Type::NonNull(inner) => Type::NonNull(Box::new(column_type(*inner, Some(said)))),
         Type::Scalar(ValueType::Int64 { .. }) if is_integer_vt(&said) => {
             Type::from_value_type(&said)
@@ -584,7 +608,6 @@ fn column_type(inferred: Type, said: Option<ValueType>) -> Type {
             Type::TypedList(Box::new(column_type(*entry, Some(*element_type))))
         }
         inferred @ (Type::Scalar(_)
-        | Type::Union(_)
         | Type::Never
         | Type::Node(_)
         | Type::Edge(_)

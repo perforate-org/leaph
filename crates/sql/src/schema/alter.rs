@@ -166,8 +166,8 @@ pub enum ColumnChange {
     /// `SET DEFAULT`, or `DROP DEFAULT` with `None`.
     Default(Option<ColumnDefault>),
     /// `ADD GENERATED … AS IDENTITY`: rows that say nothing of it get the next number of a
-    /// sequence of its own from now on.
-    Identity(Giving, Steps),
+    /// sequence of its own from now on, which is called this where `SEQUENCE NAME` says so.
+    Identity(Giving, Steps, Option<String>),
     /// `DROP IDENTITY`: they do no more.
     NoIdentity(OnMissing),
     /// `SET GENERATED …`: whether rows may say another, of one that is an identity.

@@ -104,6 +104,14 @@ pub enum SqlError {
         /// The columns.
         columns: Vec<String>,
     },
+    /// An `ON CONFLICT ON CONSTRAINT` of a name that no unique constraint of the table has.
+    #[error("constraint \"{name}\" for table \"{table}\" does not exist")]
+    NoConstraint {
+        /// The table.
+        table: String,
+        /// The name.
+        name: String,
+    },
     /// A row with a different number of values than the columns that it is for.
     #[error("a row for {columns} columns has {values} values")]
     InsertArity {

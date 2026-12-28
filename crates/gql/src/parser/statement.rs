@@ -12,7 +12,7 @@ use crate::ast::{
     TransactionActivity, TransactionEnd, TypedPrefix,
 };
 #[cfg(feature = "cypher")]
-use crate::ast::{ConflictAction, InsertConflict, MergeBy, MergeStatement};
+use crate::ast::{ConflictAction, ConflictKey, InsertConflict, MergeBy, MergeStatement};
 #[cfg(feature = "gleaph")]
 use crate::ast::{
     ExplainAuthorizationStatement, Expr, ExprKind, FusionWeights, GrantChain, GrantChainDirection,
@@ -1729,8 +1729,8 @@ impl Parser<'_> {
         })
     }
 
-    /// Parses `ON CONFLICT [(<property name>, …)] DO {NOTHING | UPDATE SET … [WHERE …]}` after
-    /// `insert`, which is of one path pattern then.
+    /// Parses `ON CONFLICT [(<property name>, …) | ON CONSTRAINT <name>] DO {NOTHING | UPDATE SET …
+    /// [WHERE …]}` after `insert`, which is of one path pattern then.
     #[cfg(feature = "cypher")]
     fn parse_insert_conflict(
         &mut self,
@@ -1747,7 +1747,10 @@ impl Parser<'_> {
         let key = if self.eat_token(&Token::LParen) {
             let key = self.comma_list(Self::expect_ident)?;
             self.expect_token(&Token::RParen)?;
-            Some(key)
+            Some(ConflictKey::Properties(key))
+        } else if self.eat_keyword("ON") {
+            self.expect_keyword("CONSTRAINT")?;
+            Some(ConflictKey::Constraint(self.expect_ident()?))
         } else {
             None
         };

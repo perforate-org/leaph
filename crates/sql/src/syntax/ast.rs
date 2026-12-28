@@ -77,8 +77,49 @@ pub(crate) enum Statement {
     DropType(Dropped),
     /// `COMMENT ON …`
     Comment(Comment),
+    /// `ALTER … RENAME …`
+    Rename(Rename),
+    /// `TRUNCATE …`
+    Truncate(Truncate),
     /// `GRANT …` or `REVOKE …`
     Grant(Grant),
+}
+
+/// `ALTER … name RENAME part TO name`.
+#[derive(Debug)]
+pub(crate) struct Rename {
+    /// What it is said to be.
+    pub(crate) of: crate::schema::Relation,
+    /// Its name.
+    pub(crate) name: Name,
+    /// What `IF EXISTS` asks when there is none.
+    pub(crate) missing: crate::schema::OnMissing,
+    /// What of it is renamed.
+    pub(crate) part: RenamedPart,
+    /// What that is to be called.
+    pub(crate) to: Name,
+}
+
+/// What of a relation is renamed.
+#[derive(Debug)]
+pub(crate) enum RenamedPart {
+    /// It itself.
+    Whole,
+    /// A column.
+    Column(Name),
+    /// A constraint.
+    Constraint(Name),
+}
+
+/// `TRUNCATE name, … …`.
+#[derive(Debug)]
+pub(crate) struct Truncate {
+    /// The tables.
+    pub(crate) tables: Vec<Name>,
+    /// What becomes of the sequences of their columns.
+    pub(crate) numbers: crate::schema::Numbering,
+    /// What to do about the tables that refer to them.
+    pub(crate) dependents: crate::schema::Dependents,
 }
 
 /// `COMMENT ON … IS {'text' | NULL}`.
@@ -190,14 +231,14 @@ pub(crate) enum RuleDef {
     /// `FOREIGN KEY (a, …) REFERENCES …`
     References(ReferenceDef),
     /// `CHECK (condition)`
-    Check(CheckDef),
+    Check(FormulaDef),
 }
 
-/// `CHECK (condition)`.
+/// An expression over the columns of a row.
 #[derive(Debug)]
-pub(crate) struct CheckDef {
-    /// The condition.
-    pub(crate) condition: Expr,
+pub(crate) struct FormulaDef {
+    /// The expression.
+    pub(crate) value: Expr,
     /// It as written.
     pub(crate) written: String,
 }
@@ -224,10 +265,12 @@ pub(crate) enum DefaultDef {
     Value(Expr, String),
     /// A value the host makes.
     Generated(crate::schema::Generated),
-    /// The next number of a sequence of its own, which is said to count so.
-    Numbered(Numbered, crate::schema::Options),
+    /// The next number of a sequence of its own, which is said to count so, and to be called this.
+    Numbered(Numbered, crate::schema::Options, Option<String>),
     /// The next number of the sequence of this name.
     Next(String),
+    /// What the row's other columns come to: `GENERATED ALWAYS AS (expr) STORED`.
+    Computed(FormulaDef),
 }
 
 /// How a column is said to have a sequence of its own.
@@ -314,7 +357,11 @@ pub(crate) enum ColumnAction {
     /// `SET DEFAULT …`, or `DROP DEFAULT` with `None`
     Default(Option<DefaultDef>),
     /// `ADD GENERATED … AS IDENTITY …`
-    Identity(crate::schema::Giving, crate::schema::Options),
+    Identity(
+        crate::schema::Giving,
+        crate::schema::Options,
+        Option<String>,
+    ),
     /// `DROP IDENTITY`
     NoIdentity(crate::schema::OnMissing),
     /// `SET GENERATED …`
@@ -334,8 +381,17 @@ pub(crate) struct Dropped {
     pub(crate) dependents: crate::schema::Dependents,
 }
 
-/// `CREATE [UNIQUE] INDEX [IF NOT EXISTS] [name] ON table [USING method] (column, …)
-/// [INCLUDE (column, …)]`.
+/// What an index has of each row.
+#[derive(Debug)]
+pub(crate) enum IndexKeyDef {
+    /// `column`
+    Column(Name),
+    /// `name(…)` or `(expr)`
+    Computed(FormulaDef),
+}
+
+/// `CREATE [UNIQUE] INDEX [IF NOT EXISTS] [name] ON table [USING method] (key, …)
+/// [INCLUDE (column, …)] [WHERE condition]`.
 #[derive(Debug)]
 pub(crate) struct CreateIndex {
     /// The name, when given.
@@ -345,9 +401,11 @@ pub(crate) struct CreateIndex {
     /// How it finds rows.
     pub(crate) method: crate::schema::Method,
     /// The columns, each with the way its values go and where its nulls are.
-    pub(crate) columns: Vec<(Name, crate::schema::Direction, Option<NullOrder>)>,
+    pub(crate) columns: Vec<(IndexKeyDef, crate::schema::Direction, Option<NullOrder>)>,
     /// The columns it keeps beside those.
     pub(crate) included: Vec<Name>,
+    /// `WHERE`.
+    pub(crate) condition: Option<FormulaDef>,
     /// `UNIQUE` or not.
     pub(crate) uniqueness: crate::schema::Uniqueness,
     /// What `IF NOT EXISTS` asks of an existing index.
@@ -574,7 +632,7 @@ pub(crate) struct Insert {
     pub(crate) rows: InsertRows,
     /// `ON CONFLICT`.
     #[cfg(feature = "cypher")]
-    pub(crate) conflict: Option<OnConflict>,
+    pub(crate) conflict: Option<Box<OnConflict>>,
     /// `RETURNING`: nothing without one.
     pub(crate) returning: Vec<SelectItem>,
 }
@@ -1138,16 +1196,26 @@ pub(crate) enum Ordinality {
     Numbered,
 }
 
-/// `ON CONFLICT [(column, …)] DO …`
+/// `ON CONFLICT [(key, …) [WHERE condition] | ON CONSTRAINT name] DO …`
 #[cfg(feature = "cypher")]
 #[derive(Debug)]
 pub(crate) struct OnConflict {
     /// Where it stands.
     pub(crate) at: Location,
-    /// The columns of the unique constraint to go by.
-    pub(crate) key: Option<Vec<Name>>,
+    /// The unique constraint to go by.
+    pub(crate) key: Option<ConflictKey>,
     /// What becomes of a row that conflicts.
     pub(crate) action: ConflictAction,
+}
+
+/// Which unique constraint an `ON CONFLICT` goes by.
+#[cfg(feature = "cypher")]
+#[derive(Debug)]
+pub(crate) enum ConflictKey {
+    /// That of these, among the rows of which this is true.
+    Keys(Vec<IndexKeyDef>, Option<FormulaDef>),
+    /// The one of this name.
+    Constraint(Name),
 }
 
 /// What becomes of a row that conflicts.

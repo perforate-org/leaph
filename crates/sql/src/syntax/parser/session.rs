@@ -31,6 +31,7 @@ impl Parser<'_> {
             "unlisten" => Self::unlisten,
             "prepare" => Self::prepare,
             "execute" => Self::execute,
+            "explain" => Self::explain,
             "lock" => Self::lock_tables,
             "alter" if self.is_of_owner() => Self::own,
             _ => return Ok(None),

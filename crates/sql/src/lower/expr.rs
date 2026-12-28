@@ -2,13 +2,14 @@
 
 use std::cell::RefCell;
 use std::cmp::Reverse;
+use std::iter;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::{Drawn, PostgresFunction};
 use leaph_gql::token::Span;
-use leaph_gql::type_check::types::is_string_vt;
+use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
 
 use super::day::{is_clock, is_interval, quoted, since_midnight};
 use super::function::{call, is_aggregate, json, makes_array, text, texts};
@@ -245,7 +246,7 @@ impl<'a> Scope<'a> {
         if has_one(&self) {
             return None;
         }
-        std::iter::successors(self.outer, |scope| scope.outer).find(|scope| has_one(scope))
+        iter::successors(self.outer, |scope| scope.outer).find(|scope| has_one(scope))
     }
 
     /// The value that the aggregate `function` makes of a group of the rows here, as a subquery
@@ -799,12 +800,9 @@ impl<'a> Scope<'a> {
             Some(declared)
                 if self
                     .type_of(sql)
-                    .is_some_and(|own| is_wider(&declared, &own)) =>
+                    .is_some_and(|own| literal::is_wider(&declared, &own)) =>
             {
-                Expr::new(ExprKind::Cast {
-                    expr: Box::new(value),
-                    target: declared,
-                })
+                literal::cast(value, declared)
             }
             Some(declared) => literal::beside(value, &declared),
             None => value,
@@ -816,7 +814,15 @@ impl<'a> Scope<'a> {
         let function = match (self.is_array(left), self.is_array(right)) {
             (true, false) if !says_array(right) => PostgresFunction::Appended,
             (false, true) if !says_array(left) => PostgresFunction::Prepended,
-            (true, _) | (_, true) => PostgresFunction::Catenated,
+            (true, _) | (_, true) => {
+                let depth = |side| self.type_of(side).map_or(0, |of| dimensions(&of));
+                // One of fewer dimensions is an entry of the other.
+                match (depth(left), depth(right)) {
+                    (left, right) if left > right && right > 0 => PostgresFunction::Appended,
+                    (left, right) if right > left && left > 0 => PostgresFunction::Prepended,
+                    _ => PostgresFunction::Catenated,
+                }
+            }
             (false, false) => {
                 let left_said = Box::new(self.joined(left, right)?);
                 let right_said = Box::new(self.joined(right, left)?);
@@ -876,8 +882,24 @@ impl<'a> Scope<'a> {
         }
     }
 
-    /// `array[place]`. A `name` is an array of letters, from 0 on.
+    /// `array[place]`. A `name` is an array of letters, from 0 on, and a document has fields as well
+    /// as places, also from 0 on.
     fn element(self, array: &sql::Expr, place: &sql::Expr) -> Result<ExprKind, SqlError> {
+        if matches!(self.type_of(array), Some(ValueType::Json)) {
+            let at = self.type_of(place);
+            if !(self.is_text(place) || at.as_ref().is_none_or(is_integer_vt)) {
+                return Err(SqlError::Unsupported {
+                    construct: Construct::Expression,
+                    at: place.at,
+                });
+            }
+            let place = Expr::new(ExprKind::Cast {
+                expr: Box::new(literal::said(self.expr(place)?, &text())),
+                target: text(),
+            });
+            let path = Expr::new(ExprKind::ListLiteral(vec![place]));
+            return Ok(json(JsonFunction::Extract, vec![self.expr(array)?, path]));
+        }
         let one = || Expr::new(ExprKind::Literal(Value::Int64(1)));
         let is_name = matches!(self.shown(array), Shown::Own(ColumnType::Name));
         let mut at = self.expr(place)?;
@@ -1038,32 +1060,17 @@ pub(super) fn nullable(declared: &ValueType) -> ValueType {
     declared.clone()
 }
 
-/// Whether a value of the type `declared` is a moment, which clocks show by their zones.
-pub(super) const fn is_moment(declared: &ValueType) -> bool {
-    matches!(
-        declared,
-        ValueType::DateTime | ValueType::ZonedDateTime { .. }
-    )
-}
-
-/// Whether a date or a time of the type `other` is one of the type `declared` beside one of that: a
-/// date is the timestamp of its midnight, and a timestamp the moment when the clocks show it.
-fn is_wider(declared: &ValueType, other: &ValueType) -> bool {
-    let is_local =
-        |of: &ValueType| matches!(of, ValueType::Timestamp | ValueType::LocalDateTime { .. });
-    let is_moment = is_moment(declared);
-    if *other == ValueType::Date {
-        return is_moment || is_local(declared);
-    }
-    is_moment && is_local(other)
-}
-
 /// The type of the entries of an array that is `declared`.
 pub(super) fn entry(declared: &ValueType) -> Option<ValueType> {
     if let ValueType::List { element_type, .. } = declared {
         return Some(nullable(element_type));
     }
     None
+}
+
+/// How many arrays are within each other in what is `declared`.
+pub(super) fn dimensions(declared: &ValueType) -> usize {
+    iter::successors(entry(declared), entry).count()
 }
 
 /// Whether what is `declared` is put together with more of its kind.

@@ -973,6 +973,18 @@ fn an_array_is_put_together_with_entries_and_others() {
         ("tags || NULL", "array_cat(p.tags, NULL)"),
         ("NULL || (tags)", "array_cat(NULL, p.tags)"),
         ("ARRAY[age] || age", "array_append([p.age], p.age)"),
+        (
+            "ARRAY[ARRAY[age]] || ARRAY[age]",
+            "array_append([[p.age]], [p.age])",
+        ),
+        (
+            "ARRAY[age] || ARRAY[ARRAY[age]]",
+            "array_prepend([p.age], [[p.age]])",
+        ),
+        (
+            "ARRAY[ARRAY[age]] || ARRAY[ARRAY[age]]",
+            "array_cat([[p.age]], [[p.age]])",
+        ),
         ("array_append(tags, 'x')", "array_append(p.tags, 'x')"),
         (
             "array_position(ARRAY[age], '5')",

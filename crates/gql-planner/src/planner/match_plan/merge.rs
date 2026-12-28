@@ -3,16 +3,17 @@
 use std::collections::BTreeMap;
 
 use leaph_gql::ast::{
-    ConflictAction, Expr, ExprKind, InsertConflict, InsertElement, InsertNodePattern,
+    ConflictAction, ConflictKey, Expr, ExprKind, InsertConflict, InsertElement, InsertNodePattern,
     InsertStatement, MatchStatement, MergeBy, MergeStatement, PropertySetting, SetStatement,
 };
 use leaph_gql::token::Span;
-use leaph_gql::type_check::{BindingKind, PropertySchema};
+use leaph_gql::type_check::{Arbiter, BindingKind, PropertySchema};
 
 use super::super::PlannerError;
 use super::super::dml::{plan_insert, plan_set};
 use super::{PlanInputs, PlanOutput, PlanVars, path};
-use crate::plan::{self, PlanOp, PropertyAssignment};
+use crate::arbiter::Given;
+use crate::plan::{self, KeyPart, PlanOp, RowKey};
 
 /// Plans `merge`: the pattern as an optional match's sub-plan, without index scans, finds the
 /// matches; the pattern as an insert of the elements the incoming row does not bind creates it;
@@ -76,7 +77,8 @@ pub(super) fn plan_merge(
     let keyed = match &merge.by {
         MergeBy::Pattern => None,
         MergeBy::Conflict(conflict) => {
-            let Some(keyed) = Keyed::of(merge, conflict, &on_create, inputs.schema)? else {
+            let Some(keyed) = Keyed::of(merge, conflict, &on_create, ops.len(), inputs.schema)?
+            else {
                 // Nothing it inserts can be there.
                 ops.extend(on_create);
                 bound.extend(new_node(merge).and_then(|node| node.variable.clone()));
@@ -85,14 +87,10 @@ pub(super) fn plan_merge(
             Some(keyed)
         }
     };
-    for (variable, key) in keyed.iter().flat_map(Keyed::others) {
-        let variable = format!("__conflict{}_{variable}", ops.len());
-        let absent = Expr::new(ExprKind::IsNull(Box::new(Expr::new(ExprKind::Variable(
-            variable.clone(),
-        )))));
+    for other in keyed.iter().flat_map(|keyed| &keyed.others) {
         let (mut own_bound, mut own_optional) = (bound.clone(), optional.clone());
         path::plan_match(
-            &found_by(merge, key, Some(variable)),
+            &other.found,
             stage,
             by_elements(inputs),
             PlanVars {
@@ -104,20 +102,21 @@ pub(super) fn plan_merge(
                 annotations: &mut *annotations,
             },
         )?;
-        ops.push(PlanOp::Filter { condition: absent });
+        ops.extend(other.variable.iter().map(|variable| {
+            let found = Expr::new(ExprKind::Variable(variable.clone()));
+            PlanOp::Filter {
+                condition: Expr::new(ExprKind::IsNull(Box::new(found))),
+            }
+        }));
     }
 
     let mut found = Vec::new();
     let mut matched_bound = bound.clone();
     let mut matched_optional = optional.clone();
     path::plan_match(
-        &match keyed.as_ref().map(Keyed::first) {
-            Some(key) => {
-                let variable = new_node(merge).and_then(|node| node.variable.clone());
-                found_by(merge, key, variable)
-            }
-            None => matching(merge),
-        },
+        &keyed
+            .as_ref()
+            .map_or_else(|| matching(merge), |keyed| keyed.first.found.clone()),
         stage,
         by_elements(inputs),
         PlanVars {
@@ -173,75 +172,196 @@ pub(super) fn plan_merge(
     Ok(())
 }
 
-/// The unique keys that an `INSERT … ON CONFLICT` goes by, each property with the value it inserts.
+/// The unique keys that an `INSERT … ON CONFLICT` goes by.
 struct Keyed {
-    keys: Vec<Vec<PropertyAssignment>>,
+    first: Apart,
+    others: Vec<Apart>,
     met: plan::OnConflict,
 }
 
+/// One of them.
+struct Apart {
+    key: RowKey,
+    /// What the node that has it already is bound to.
+    variable: Option<String>,
+    /// The optional match of that node.
+    found: MatchStatement,
+}
+
+/// What a unique key goes by.
+enum Unique {
+    /// These properties.
+    Properties(Vec<String>),
+    /// What this says.
+    Arbiter(Arbiter),
+}
+
 impl Keyed {
-    /// Those that `conflict` has `merge` go by, where `on_create` inserts its node; `None` when it
-    /// gives none of them all its values.
+    /// Those that `conflict` has `merge` go by, where `on_create` inserts its node and `stage`
+    /// operators come before; `None` when it gives none of them all its values.
     fn of(
         merge: &MergeStatement,
         conflict: &InsertConflict,
         on_create: &[PlanOp],
+        stage: usize,
         schema: &dyn PropertySchema,
     ) -> Result<Option<Self>, PlannerError> {
-        let labels = new_node(merge).map_or(&[][..], |node| &node.labels);
-        let unique: Vec<Vec<String>> = if let Some(key) = &conflict.key {
-            let unique: Vec<_> = labels
-                .iter()
-                .filter_map(|label| schema.node_unique_key(label, key))
-                .collect();
-            if unique.is_empty() {
-                return Err(PlannerError::InvalidStatement(format!(
-                    "ON CONFLICT needs a unique key, and `{}` is none",
-                    key.join(", ")
-                )));
-            }
-            unique
-        } else {
-            labels
-                .iter()
-                .flat_map(|label| schema.node_unique_keys(label))
-                .collect()
-        };
+        let node = new_node(merge);
+        let labels = node.map_or(&[][..], |node| &node.labels);
         let inserted = on_create.iter().find_map(|op| match op {
             PlanOp::InsertVertex { properties, .. } => Some(properties.as_slice()),
             _ => None,
         });
-        let given = |property: &String| {
-            let mut inserted = inserted.unwrap_or_default().iter();
-            inserted.find(|given| *given.name == **property).cloned()
+        let inserted = inserted.unwrap_or_default().iter();
+        let inserted = inserted.map(|given| (given.name.to_string(), given.value.clone()));
+        let given = Given::new(schema, labels, inserted.collect());
+        let own = node.and_then(|node| node.variable.clone());
+        let mut keys = Unique::of(labels, conflict, schema)?
+            .into_iter()
+            .filter(|key| key.is_told_by(&given))
+            .enumerate()
+            .filter_map(|(at, key)| {
+                let needs_none = own.is_some() || matches!(key, Unique::Properties(_));
+                let variable = if at == 0 && needs_none {
+                    own.clone()
+                } else {
+                    Some(format!("__conflict{stage}_{at}"))
+                };
+                Apart::by(merge, key, &given, variable)
+            });
+        let Some(first) = keys.next() else {
+            return Ok(None);
         };
-        // A key that lacks a value is that of no other.
-        let keys: Vec<_> = unique
-            .iter()
-            .filter_map(|key| key.iter().map(given).collect::<Option<Vec<_>>>())
-            .collect();
-        let met = match conflict.action {
-            ConflictAction::Nothing => plan::OnConflict::Skip,
-            ConflictAction::Update { .. } => plan::OnConflict::Update,
-        };
-        Ok((!keys.is_empty()).then_some(Self { keys, met }))
-    }
-
-    fn first(&self) -> &[PropertyAssignment] {
-        self.keys.first().map(Vec::as_slice).unwrap_or_default()
-    }
-
-    /// All but the first, numbered.
-    fn others(&self) -> impl Iterator<Item = (usize, &[PropertyAssignment])> {
-        self.keys.iter().map(Vec::as_slice).enumerate().skip(1)
+        Ok(Some(Self {
+            others: keys.collect(),
+            first,
+            met: match conflict.action {
+                ConflictAction::Nothing => plan::OnConflict::Skip,
+                ConflictAction::Update { .. } => plan::OnConflict::Update,
+            },
+        }))
     }
 
     fn into_plan(self) -> plan::MergeBy {
-        let names = |key: Vec<PropertyAssignment>| key.into_iter().map(|part| part.name).collect();
+        let all = std::iter::once(self.first).chain(self.others);
         plan::MergeBy::Keys {
-            keys: self.keys.into_iter().map(names).collect(),
+            keys: all.map(|apart| apart.key).collect(),
             met: self.met,
         }
+    }
+}
+
+impl Unique {
+    /// Whether a node with the properties `given` may be like another: one that lacks a property
+    /// of a plain key is like none.
+    fn is_told_by(&self, given: &Given) -> bool {
+        match self {
+            Self::Properties(names) => names.iter().all(|name| given.value(name).is_some()),
+            Self::Arbiter(_) => true,
+        }
+    }
+
+    /// Those of a node with `labels` that `conflict` goes by.
+    fn of(
+        labels: &[String],
+        conflict: &InsertConflict,
+        schema: &dyn PropertySchema,
+    ) -> Result<Vec<Self>, PlannerError> {
+        let arbiters = || {
+            let arbiters = labels.iter().flat_map(|label| schema.node_arbiters(label));
+            arbiters.map(Self::Arbiter)
+        };
+        let (unique, none): (Vec<_>, _) = match &conflict.key {
+            None => {
+                let keys = labels
+                    .iter()
+                    .flat_map(|label| schema.node_unique_keys(label));
+                return Ok(keys.map(Self::Properties).chain(arbiters()).collect());
+            }
+            Some(ConflictKey::Properties(key)) => {
+                let unique = labels
+                    .iter()
+                    .filter_map(|label| schema.node_unique_key(label, key));
+                (unique.map(Self::Properties).collect(), key.join(", "))
+            }
+            Some(ConflictKey::Constraint(name)) => {
+                let keys = labels
+                    .iter()
+                    .filter_map(|label| schema.node_constraint(label, name));
+                let named = arbiters().filter(
+                    |unique| matches!(unique, Self::Arbiter(arbiter) if arbiter.name == *name),
+                );
+                (
+                    keys.map(Self::Properties).chain(named).collect(),
+                    name.clone(),
+                )
+            }
+        };
+        if unique.is_empty() {
+            return Err(PlannerError::InvalidStatement(format!(
+                "ON CONFLICT needs a unique key, and `{none}` is none"
+            )));
+        }
+        Ok(unique)
+    }
+}
+
+impl Apart {
+    /// How the node of `merge`, which has the properties `given`, is told apart by `key` from the
+    /// one that `variable` is to be bound to; `None` if it lacks one of the properties of a plain
+    /// key, so that it is like no other.
+    fn by(
+        merge: &MergeStatement,
+        key: Unique,
+        given: &Given,
+        variable: Option<String>,
+    ) -> Option<Self> {
+        let (key, properties, condition) = match key {
+            Unique::Properties(names) => {
+                let values = names.iter().map(|name| given.value(name).cloned());
+                let values = values.collect::<Option<Vec<_>>>()?;
+                let parts = names.iter().zip(&values).map(|(name, value)| {
+                    if given.is_computed(name) {
+                        KeyPart::Computed(value.clone())
+                    } else {
+                        KeyPart::Property(name.as_str().into())
+                    }
+                });
+                let key = RowKey {
+                    parts: parts.collect(),
+                    among: None,
+                };
+                let settings = names.into_iter().zip(values);
+                let settings = settings.map(|(name, value)| PropertySetting {
+                    span: Span::DUMMY,
+                    name,
+                    value,
+                });
+                (key, settings.collect(), None)
+            }
+            Unique::Arbiter(arbiter) => {
+                let parts = arbiter.parts.iter();
+                let parts = parts.map(|part| KeyPart::Computed(given.applied(part)));
+                let key = RowKey {
+                    parts: parts.collect(),
+                    among: arbiter.among.as_ref().map(|among| given.applied(among)),
+                };
+                let condition = given.conflicts(&arbiter, variable.as_deref()?)?;
+                (key, Vec::new(), Some(condition))
+            }
+        };
+        let mut merge = merge.clone();
+        if let [InsertElement::Node(node)] = merge.pattern.elements.as_mut_slice() {
+            node.variable.clone_from(&variable);
+            node.properties = properties;
+        }
+        let mut found = matching(&merge);
+        found.pattern.where_clause = condition;
+        Some(Self {
+            key,
+            variable,
+            found,
+        })
     }
 }
 
@@ -262,28 +382,6 @@ fn matching(merge: &MergeStatement) -> MatchStatement {
         pattern: merge.match_pattern(),
         yield_items: None,
     }
-}
-
-/// The match of a node with the labels of the one of `merge` and the values of `key`, optional,
-/// bound to `variable`.
-fn found_by(
-    merge: &MergeStatement,
-    key: &[PropertyAssignment],
-    variable: Option<String>,
-) -> MatchStatement {
-    let mut merge = merge.clone();
-    if let [InsertElement::Node(node)] = merge.pattern.elements.as_mut_slice() {
-        node.variable = variable;
-        node.properties = key
-            .iter()
-            .map(|key| PropertySetting {
-                span: Span::DUMMY,
-                name: key.name.to_string(),
-                value: key.value.clone(),
-            })
-            .collect();
-    }
-    matching(&merge)
 }
 
 /// `inputs` for what reads the elements themselves: each row's matcher must see the writes of the

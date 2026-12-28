@@ -2,6 +2,7 @@
 
 use leaph_decimal::Decimal;
 use leaph_gql::Value;
+use leaph_gql::postgres::quoted_name;
 use leaph_gql::spelling;
 
 use super::INVALID;
@@ -372,7 +373,7 @@ fn shown(kind: char, value: &Value) -> Result<String, ExprEvaluationError> {
         ('s', value) => written(value),
         ('L', value) => written(value).map(|value| literal(&value)),
         ('I', Value::Null) => Err(INVALID),
-        ('I', value) => written(value).map(|value| super::quoted(&value)),
+        ('I', value) => written(value).map(|value| quoted_name(&value)),
         _ => Err(INVALID),
     }
 }

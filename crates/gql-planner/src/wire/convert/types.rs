@@ -1,7 +1,7 @@
 use leaph_gql::ast::{AggregateFunc, CmpOp, FixpointRows, Overriding, Ranking, SetOp};
 use leaph_gql::types::EdgeDirection;
 
-use crate::plan::{KeyOrder, MergeBy, OnConflict, Str};
+use crate::plan::KeyOrder;
 
 use super::PhysicalPlanWire;
 
@@ -409,39 +409,20 @@ impl From<&OverridingWire> for Overriding {
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub enum MergeByWire {
     Pattern,
-    Skip(Vec<Vec<String>>),
-    Update(Vec<Vec<String>>),
+    Skip(Vec<RowKeyWire>),
+    Update(Vec<RowKeyWire>),
 }
 
-impl From<&MergeBy> for MergeByWire {
-    fn from(by: &MergeBy) -> Self {
-        match by {
-            MergeBy::Pattern => Self::Pattern,
-            MergeBy::Keys { keys, met } => {
-                let names = |key: &Vec<Str>| key.iter().map(ToString::to_string).collect();
-                let keys = keys.iter().map(names).collect();
-                match met {
-                    OnConflict::Skip => Self::Skip(keys),
-                    OnConflict::Update => Self::Update(keys),
-                }
-            }
-        }
-    }
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct RowKeyWire {
+    pub parts: Vec<KeyPartWire>,
+    pub among: Option<u32>,
 }
 
-impl From<&MergeByWire> for MergeBy {
-    fn from(by: &MergeByWire) -> Self {
-        let (keys, met) = match by {
-            MergeByWire::Pattern => return Self::Pattern,
-            MergeByWire::Skip(keys) => (keys, OnConflict::Skip),
-            MergeByWire::Update(keys) => (keys, OnConflict::Update),
-        };
-        let names = |key: &Vec<String>| key.iter().map(|name| name.as_str().into()).collect();
-        Self::Keys {
-            keys: keys.iter().map(names).collect(),
-            met,
-        }
-    }
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub enum KeyPartWire {
+    Property(String),
+    Computed(u32),
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]

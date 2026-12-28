@@ -16,16 +16,17 @@ use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql::type_check::types::is_temporal_vt;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
-use leaph_gql_planner::collect_expr_variables;
+use leaph_gql_planner::{collect_expr_variables, for_each_immediate_child_expr};
 
 use super::derived::Bound;
-use super::expr::{entry, is_moment, nullable};
+use super::expr::{entry, nullable};
 use super::returning::{self, Added, Rows};
 use super::shown::{Look, Shown, is_of_integers, nearest, object};
 use super::system;
 use crate::catalog::{OWN_SCHEMA, SystemTable};
 use crate::error::{Construct, Location, SqlError};
 use crate::literal;
+use crate::literal::is_moment;
 use crate::syntax::ast as sql;
 
 /// A `FROM` item: a vertex label, an edge label or a graph table, read by one name.
@@ -1464,6 +1465,31 @@ impl Table {
         is_key || self.vertex_label().is_some_and(is_unique)
     }
 
+    /// Whether what `is_fixed` holds for says which one of its rows is meant: it does for the id of
+    /// that, or for each column of a key of which none may be null.
+    pub(crate) fn is_settled_by(
+        &self,
+        is_fixed: impl Fn(&Expr) -> bool,
+        schema: &dyn PropertySchema,
+    ) -> bool {
+        let row = || Box::new(Expr::new(ExprKind::Variable(self.variable.clone())));
+        if matches!(self.source, Source::Graph { .. } | Source::Derived { .. }) {
+            return false;
+        }
+        if is_fixed(&Expr::new(ExprKind::ElementId(row()))) {
+            return true;
+        }
+        let Some(label) = self.vertex_label() else {
+            return false;
+        };
+        let is_so = |name: &String| {
+            let (expr, property) = (row(), name.clone());
+            is_fixed(&Expr::new(ExprKind::PropertyAccess { expr, property }))
+        };
+        let mut keys = schema.node_whole_keys(label).into_iter();
+        keys.any(|key| key.iter().all(is_so))
+    }
+
     /// The statement that makes its rows, if one does.
     pub(crate) fn statement(&self) -> Option<&SimpleQueryStatement> {
         match &self.source {
@@ -1847,10 +1873,11 @@ impl Table {
                 graph,
                 src,
                 dst,
+                keys,
                 ..
             } => (
                 graph,
-                edge_pattern(&self.variable, label, [src, dst], filter),
+                edge_pattern((&self.variable, label), [src, dst], &keys, filter),
                 Vec::new(),
             ),
             Source::Graph {
@@ -2023,18 +2050,28 @@ fn end_variable(edge: &str, end: Implicit, bound: &End) -> String {
 
 /// The pattern `(src)-[variable:label]->(dst) WHERE filter`, its endpoints bound as `ends`
 /// says: to variables of their own, named by [`endpoint`], or to the vertices they join.
+///
+/// An endpoint whose key the filter reads is said to have the label of that, one of `keys`, which
+/// it has anyway: it may be found by its key, and the edge from it.
 fn edge_pattern(
-    variable: &str,
-    label: String,
+    (variable, label): (&str, String),
     ends: [End; 2],
+    keys: &[Option<Key>; 2],
     filter: Option<Expr>,
 ) -> GraphPattern {
-    let node = |end: Implicit, bound: End| {
+    let node = |end: Implicit, bound: End, key: Option<&Key>| {
         let variable = end_variable(variable, end, &bound);
         let label = match bound {
-            End::Joined { label, .. } => label.map(LabelExpr::Name),
-            End::Own => None,
+            End::Joined { label, .. } => label,
+            End::Own => {
+                let is_read = |key: &&Key| {
+                    let filter = filter.as_ref();
+                    filter.is_some_and(|filter| reads_property(filter, (&variable, &key.column)))
+                };
+                key.filter(is_read).map(|key| key.label.clone())
+            }
         };
+        let label = label.map(LabelExpr::Name);
         PathFactor {
             span: Span::DUMMY,
             primary: PathPrimary::Node(NodePattern {
@@ -2048,7 +2085,9 @@ fn edge_pattern(
             quantifier: None,
         }
     };
-    let [src, dst] = ends;
+    let ([src, dst], [from, to]) = (ends, keys);
+    let src = node(Implicit::Src, src, from.as_ref());
+    let dst = node(Implicit::Dst, dst, to.as_ref());
     let edge = PathFactor {
         span: Span::DUMMY,
         primary: PathPrimary::Edge(EdgePattern {
@@ -2068,7 +2107,7 @@ fn edge_pattern(
         prefix: None,
         expr: PathPatternExpr::Term(PathTerm {
             span: Span::DUMMY,
-            factors: vec![node(Implicit::Src, src), edge, node(Implicit::Dst, dst)],
+            factors: vec![src, edge, dst],
         }),
         extensions: Vec::new(),
     };
@@ -2079,6 +2118,19 @@ fn edge_pattern(
         keep: None,
         where_clause: filter,
     }
+}
+
+/// Whether `expr` reads the `property` of the variable `name`.
+fn reads_property(expr: &Expr, (name, property): (&str, &str)) -> bool {
+    let is_it = |of: &Expr| matches!(&of.kind, ExprKind::Variable(of) if of == name);
+    let mut does = matches!(
+        &expr.kind,
+        ExprKind::PropertyAccess { expr: of, property: read } if read == property && is_it(of)
+    );
+    for_each_immediate_child_expr(expr, |child| {
+        does = does || reads_property(child, (name, property));
+    });
+    does
 }
 
 /// The labels an edge with `label` may start and end at, each once, as the graph type connects

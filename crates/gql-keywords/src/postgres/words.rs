@@ -1,9 +1,23 @@
 //! The words that `PostgreSQL` 16 reads as something other than a name in some place.
 
-/// Whether a statement of `PostgreSQL` has `word`, in small letters, in quotes where it is a name:
-/// `quote_ident` puts it in them.
+/// `name` as a statement of `PostgreSQL` has it: in quotes unless it is of small letters, digits
+/// and `_`, and no word that is kept for something else.
 #[must_use]
-pub fn is_quoted_word(word: &str) -> bool {
+pub fn quoted_name(name: &str) -> String {
+    let mut letters = name.chars();
+    let is_first = |c: char| c.is_ascii_lowercase() || c == '_';
+    let is_plain = letters.next().is_some_and(is_first)
+        && letters.all(|c| is_first(c) || c.is_ascii_digit())
+        && !is_quoted_word(name);
+    if is_plain {
+        name.to_owned()
+    } else {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    }
+}
+
+/// Whether a statement has `word`, in small letters, in quotes where it is a name.
+fn is_quoted_word(word: &str) -> bool {
     WORDS.binary_search(&word).is_ok()
 }
 

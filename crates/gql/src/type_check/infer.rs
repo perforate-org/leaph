@@ -751,9 +751,13 @@ fn infer_beginning(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     let zoned = Type::Scalar(ValueType::ZonedDateTime {
         keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
     });
+    let third = args
+        .get(2)
+        .map(|third| strip_nonnull(infer_expr(env, third)));
+    let is_origin = matches!(&third, Some(Type::Scalar(vt)) if is_temporal_vt(vt));
     match when {
         // In a zone, it is a moment.
-        Some(_) if args.len() > 2 => zoned,
+        Some(_) if third.is_some() && !is_origin => zoned,
         Some(Type::Scalar(ValueType::Date)) => zoned,
         Some(Type::Scalar(ValueType::Time | ValueType::LocalTime { .. })) => {
             Type::Scalar(ValueType::Duration)

@@ -102,20 +102,26 @@ fn of_document(
     Ok(match function {
         JsonFunction::Get => part(whole, other()?)?.map_or(Value::Null, kept),
         JsonFunction::GetText => part(whole, other()?)?.map_or(Value::Null, shown),
-        JsonFunction::Extract => whole.at(texts(others)?).map_or(Value::Null, kept),
-        JsonFunction::ExtractText => whole.at(texts(others)?).map_or(Value::Null, shown),
+        JsonFunction::Extract => at(whole, others)?.map_or(Value::Null, kept),
+        JsonFunction::ExtractText => at(whole, others)?.map_or(Value::Null, shown),
         JsonFunction::Contains => Value::Bool(whole.contains(other_document()?.root())),
         JsonFunction::Contained => Value::Bool(other_document()?.root().contains(whole)),
         JsonFunction::Exists => match other()? {
             Value::Text(key) => Value::Bool(whole.has_key(key)),
             _ => return Err(INVALID),
         },
-        JsonFunction::ExistsAny => {
-            Value::Bool(texts(others)?.into_iter().any(|key| whole.has_key(key)))
-        }
-        JsonFunction::ExistsAll => {
-            Value::Bool(texts(others)?.into_iter().all(|key| whole.has_key(key)))
-        }
+        JsonFunction::ExistsAny => Value::Bool(
+            keys(others)?
+                .into_iter()
+                .flatten()
+                .any(|key| whole.has_key(key)),
+        ),
+        JsonFunction::ExistsAll => Value::Bool(
+            keys(others)?
+                .into_iter()
+                .flatten()
+                .all(|key| whole.has_key(key)),
+        ),
         JsonFunction::Concat => {
             let both = whole.concat(other_document()?.root());
             Value::Json(both.map_err(|_| INVALID)?)
@@ -318,15 +324,28 @@ pub(crate) fn integer(value: &Value) -> Option<i64> {
 
 /// The texts of `values`: they are the texts, or a list of them.
 fn texts(values: &[Value]) -> Result<Vec<&str>, ExprEvaluationError> {
+    let texts = keys(values)?.into_iter();
+    texts.map(|text| text.ok_or(INVALID)).collect()
+}
+
+/// The same, of which some may be NULL.
+fn keys(values: &[Value]) -> Result<Vec<Option<&str>>, ExprEvaluationError> {
     let all = match values {
         [Value::List(all)] => all,
         all => all,
     };
-    let texts = all.iter().map(|value| match value {
-        Value::Text(text) => Ok(text.as_str()),
+    let keys = all.iter().map(|value| match value {
+        Value::Text(text) => Ok(Some(text.as_str())),
+        Value::Null => Ok(None),
         _ => Err(INVALID),
     });
-    texts.collect()
+    keys.collect()
+}
+
+/// What `whole` has at `path`: nothing where a part of that is NULL.
+fn at<'a>(whole: JsonRef<'a>, path: &[Value]) -> Result<Option<JsonRef<'a>>, ExprEvaluationError> {
+    let path: Option<Vec<&str>> = keys(path)?.into_iter().collect();
+    Ok(path.and_then(|path| whole.at(path)))
 }
 
 /// `whole` without `what`: a key, a place in an array, or a list of keys.
@@ -523,6 +542,11 @@ mod tests {
             arguments.extend(path.iter().map(|part| text(part)));
             assert_eq!(shown(F::Extract, &arguments), part, "{path:?}");
         }
+        for path in [vec![Value::Null], vec![text("0"), Value::Null]] {
+            let arguments = [whole.clone(), Value::List(path)];
+            assert_eq!(shown(F::Extract, &arguments), "NULL");
+            assert_eq!(shown(F::ExtractText, &arguments), "NULL");
+        }
         assert_eq!(shown(F::Get, &[whole.clone(), text("0")]), "7");
         assert_eq!(shown(F::GetText, &[whole.clone(), Value::Int32(0)]), "NULL");
         assert_eq!(shown(F::GetText, &[whole.clone(), Value::Null]), "NULL");
@@ -580,6 +604,12 @@ mod tests {
             assert_eq!(truth(F::ExistsAny, whole, list(&["c"])), no);
             assert_eq!(truth(F::ExistsAll, whole, list(&["c", "a"])), no);
             assert_eq!(truth(F::ExistsAll, whole, list(&["a"])), yes);
+            for (key, is_there) in [("a", &yes), ("c", &no)] {
+                // A key that is NULL is none.
+                let keys = || Value::List(vec![Value::Null, text(key)]);
+                assert_eq!(truth(F::ExistsAny, whole, keys()), *is_there, "{key}");
+                assert_eq!(truth(F::ExistsAll, whole, keys()), *is_there, "{key}");
+            }
         }
         assert_eq!(truth(F::Exists, "1", text("1")), no);
         assert_eq!(truth(F::Exists, "[1]", Value::Int64(1)), Err(INVALID));

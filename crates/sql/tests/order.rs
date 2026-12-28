@@ -103,15 +103,15 @@ fn tables_are_bound_from_the_one_that_is_told() {
         ),
         (
             "SELECT c.name FROM city c JOIN lives_in l ON c.id = l.dst WHERE l.src = 7",
-            "(__src_l)-[l:lives_in]->(c:city)",
+            "(__src_l:person)-[l:lives_in]->(c:city)",
         ),
         (
             "SELECT c.name FROM city c JOIN lives_in l ON c.id = l.dst WHERE l.src IN (7, 8)",
-            "(__src_l)-[l:lives_in]->(c:city)",
+            "(__src_l:person)-[l:lives_in]->(c:city)",
         ),
         (
             "SELECT c.name FROM city c JOIN lives_in l ON c.id = l.dst WHERE l.src NOT IN (7, 8)",
-            "(c:city), (__src_l)-[l:lives_in]->(c:city)",
+            "(c:city), (__src_l:person)-[l:lives_in]->(c:city)",
         ),
         // Both ends are told: it leads on from one of them.
         (
@@ -179,7 +179,10 @@ fn a_column_is_of_the_tables_that_its_condition_joins() {
     let Lowered::Gql { columns, .. } = lowered else {
         unreachable!("{sql} reads rows");
     };
-    assert_eq!(bound(sql), "(q:person), (p:person)-[l:lives_in]->(__dst_l)");
+    assert_eq!(
+        bound(sql),
+        "(q:person), (p:person)-[l:lives_in]->(__dst_l:city)"
+    );
     // `*` has them as they are written.
     assert_eq!(columns.join(" "), "id name city src dst since id name city");
 }

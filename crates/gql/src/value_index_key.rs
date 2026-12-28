@@ -120,44 +120,106 @@ pub fn value_to_index_key_bytes(value: &Value) -> Result<Option<Vec<u8>>, ValueI
     Ok(Some(out))
 }
 
-/// Decode a property-index key produced by [`value_to_index_key_bytes`] (supported leaf types only).
+/// Decode a property-index key produced by [`value_to_index_key_bytes`]: see [`read_index_key`].
+#[must_use]
 pub fn index_key_bytes_to_value(bytes: &[u8]) -> Option<Value> {
+    let (value, rest) = read_index_key(bytes)?;
+    rest.is_empty().then_some(value)
+}
+
+/// The value whose key is at the front of `bytes`, and what follows it: the keys of several values
+/// may lie one after the other. A number is an integer of 64 bits where it is one, else a decimal,
+/// else the nearest float. `None` for bytes that are no key, and for the keys of lists, records,
+/// paths, extensions and of what has a zone, which do not say all of their value.
+#[must_use]
+pub fn read_index_key(bytes: &[u8]) -> Option<(Value, &[u8])> {
     let (&tag, rest) = bytes.split_first()?;
     match tag {
+        END_MARKER => Some((Value::Null, rest)),
         INDEX_KEY_BOOL => {
-            let &byte = rest.first()?;
-            Some(Value::Bool(byte != 0))
+            let (&byte, rest) = rest.split_first()?;
+            Some((Value::Bool(byte != 0), rest))
         }
-        INDEX_KEY_TEXT => read_escaped_index_bytes(rest)
-            .and_then(|text| String::from_utf8(text).ok().map(Value::Text)),
-        INDEX_KEY_BYTES => read_escaped_index_bytes(rest).map(Value::Bytes),
+        INDEX_KEY_NUMERIC => read_number(rest),
+        INDEX_KEY_TEXT => {
+            let (text, rest) = read_escaped_index_bytes(rest)?;
+            Some((Value::Text(String::from_utf8(text).ok()?), rest))
+        }
+        INDEX_KEY_BYTES => {
+            let (bytes, rest) = read_escaped_index_bytes(rest)?;
+            Some((Value::Bytes(bytes), rest))
+        }
         INDEX_KEY_UUID => {
-            let bytes = rest.try_into().ok()?;
-            Some(Value::Uuid(Uuid::from_bytes(bytes)))
+            let (bytes, rest) = rest.split_first_chunk()?;
+            Some((Value::Uuid(Uuid::from_bytes(*bytes)), rest))
         }
+        INDEX_KEY_TEMPORAL => read_temporal(rest),
         _ => None,
     }
 }
 
-fn read_escaped_index_bytes(rest: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < rest.len() {
-        if rest[i] == 0 {
-            if i + 1 < rest.len() && rest[i + 1] == 0 {
-                return Some(out);
-            }
-            if i + 1 < rest.len() && rest[i + 1] == 255 {
-                out.push(0);
-                i += 2;
-                continue;
-            }
-            return None;
-        }
-        out.push(rest[i]);
-        i += 1;
+/// The number whose key, after its tag, is at the front of `bytes`.
+fn read_number(bytes: &[u8]) -> Option<(Value, &[u8])> {
+    let mut digits = Vec::new();
+    let (sign, point, rest) = read_number_key(bytes, &mut digits)?;
+    let value = number_of(sign, digits, point)?;
+    #[cfg(feature = "decimal")]
+    if let (Value::Float64(_), Some((decimal, _))) = (&value, Decimal::from_key(bytes)) {
+        return Some((Value::Decimal(decimal), rest));
     }
-    None
+    Some((value, rest))
+}
+
+/// What of time has its key, after its tag, at the front of `bytes`.
+fn read_temporal(bytes: &[u8]) -> Option<(Value, &[u8])> {
+    let (&subtype, rest) = bytes.split_first()?;
+    let (&first, rest) = rest.split_first_chunk()?;
+    let signed = i64::from_be_bytes(first) ^ i64::MIN;
+    let unsigned = u64::from_be_bytes(first);
+    let whole = |value| Some((value, rest));
+    if DATE.has(subtype) {
+        return whole(Value::Date(i32::try_from(signed).ok()?));
+    } else if TIME.has(subtype) {
+        return whole(Value::Time(unsigned));
+    } else if LOCAL_TIME.has(subtype) {
+        return whole(Value::LocalTime(unsigned));
+    } else if subtype == DURATION {
+        let (&nanos, rest) = rest.split_first_chunk()?;
+        let nanos = i64::from_be_bytes(nanos) ^ i64::MIN;
+        let months = i32::try_from(signed).ok()?;
+        return Some((Value::Duration(months, nanos), rest));
+    }
+    let (made, subtypes): (fn(i64, u32) -> Value, _) = if DATE_TIME.has(subtype) {
+        (Value::DateTime, DATE_TIME)
+    } else if LOCAL_DATE_TIME.has(subtype) {
+        (Value::LocalDateTime, LOCAL_DATE_TIME)
+    } else {
+        return None;
+    };
+    if subtype == subtypes.first + 1 {
+        let nanos = u32::try_from(signed.rem_euclid(1_000_000_000)).ok()?;
+        return whole(made(signed.div_euclid(1_000_000_000), nanos));
+    }
+    let (&nanos, rest) = rest.split_first_chunk()?;
+    Some((made(signed, u32::from_be_bytes(nanos)), rest))
+}
+
+/// The bytes that [`push_escaped_index_bytes`] wrote at the front of `rest`, and what follows them.
+fn read_escaped_index_bytes(mut rest: &[u8]) -> Option<(Vec<u8>, &[u8])> {
+    let mut out = Vec::new();
+    loop {
+        let (&byte, after) = rest.split_first()?;
+        rest = after;
+        if byte == 0 {
+            let (&told, after) = rest.split_first()?;
+            match told {
+                0 => return Some((out, after)),
+                255 => rest = after,
+                _ => return None,
+            }
+        }
+        out.push(byte);
+    }
 }
 
 fn encode_value_key(value: &Value, out: &mut Vec<u8>) -> Result<(), ValueIndexKeyError> {
@@ -371,6 +433,12 @@ pub fn index_key_bytes_to_number(bytes: &[u8]) -> Option<Value> {
     let (sign, point, []) = read_number_key(rest, &mut digits)? else {
         return None;
     };
+    number_of(sign, digits, point)
+}
+
+/// The number `0.digits * 10^point`: an integer of 64 bits where it is one, and otherwise the
+/// nearest float.
+fn number_of(sign: Sign, digits: Vec<u8>, point: i32) -> Option<Value> {
     let digits = String::from_utf8(digits).ok()?;
     let minus = match sign {
         Sign::Plus => "",
@@ -731,6 +799,58 @@ mod tests {
         let value = Value::Text("hello\0world".into());
         let key = value_to_index_key_bytes(&value).unwrap().unwrap();
         assert_eq!(index_key_bytes_to_value(&key), Some(value));
+    }
+
+    #[cfg(feature = "decimal")]
+    #[test]
+    fn keys_that_lie_one_after_the_other_are_read_one_by_one() {
+        let far = 300_000_000_000;
+        let values = [
+            Value::Null,
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Int64(-20),
+            Value::Decimal("1234567890.12345678901234567".parse().unwrap()),
+            Value::Float64(1e300),
+            Value::Text("a\0b\0\0".into()),
+            Value::Text(String::new()),
+            Value::Bytes(vec![0, 255, 0]),
+            Value::Uuid(Uuid::from_bytes([7; 16])),
+            Value::Date(-3),
+            Value::Time(5),
+            Value::LocalTime(6),
+            Value::Duration(-2, 3),
+            Value::DateTime(-1, 999_999_999),
+            Value::LocalDateTime(1, 2),
+            Value::DateTime(far, 5),
+            Value::LocalDateTime(-far, 7),
+            Value::Null,
+        ];
+        let mut bytes = Vec::new();
+        for value in &values {
+            encode_value_key(value, &mut bytes).unwrap();
+        }
+        let mut rest = bytes.as_slice();
+        for value in &values {
+            let (read, after) = read_index_key(rest).unwrap();
+            assert_eq!(&read, value);
+            // As much of a key is none.
+            let length = rest.len() - after.len();
+            for cut in 0..length {
+                assert_eq!(read_index_key(&rest[..cut]), None, "{value:?} {cut}");
+            }
+            rest = after;
+        }
+        assert!(rest.is_empty());
+        for unsaid in [
+            Value::ZonedTime(5, 3600),
+            Value::ZonedDateTime(1, 2, 3600),
+            Value::List(vec![Value::Null]),
+        ] {
+            let key = value_to_index_key_bytes(&unsaid).unwrap().unwrap();
+            assert_eq!(read_index_key(&key), None, "{unsaid:?}");
+        }
+        assert_eq!(read_index_key(&[INDEX_KEY_TEXT, 0, 7]), None);
     }
 
     #[test]

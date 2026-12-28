@@ -23,7 +23,7 @@ mod zone;
 use std::cmp::Ordering;
 
 use leaph_gql::Value;
-use leaph_gql::postgres::{PostgresFunction, TimeField, is_quoted_word};
+use leaph_gql::postgres::{PostgresFunction, TimeField, quoted_name};
 
 use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, cast_to_decimal, eval_quotient_expr};
@@ -128,7 +128,7 @@ pub fn eval_postgres_function(
         (PostgresFunction::Unescaped, [Value::Text(text)]) => leaph_gql::spelling::unescape(text)
             .map(Value::Text)
             .ok_or(INVALID),
-        (PostgresFunction::QuoteIdent, [Value::Text(name)]) => Ok(Value::Text(quoted(name))),
+        (PostgresFunction::QuoteIdent, [Value::Text(name)]) => Ok(Value::Text(quoted_name(name))),
         (PostgresFunction::BitAnd, [one, other]) => bits(one, other, |one, other| one & other),
         (PostgresFunction::BitOr, [one, other]) => bits(one, other, |one, other| one | other),
         (PostgresFunction::Quotient, [left, right]) => eval_quotient_expr(left, right),
@@ -484,21 +484,6 @@ fn series(first: &Value, last: &Value, step: i64) -> Result<Value, ExprEvaluatio
         next = one.checked_add(step);
     }
     Ok(Value::List(all))
-}
-
-/// `name` as a statement has it: in quotes unless it is of small letters, digits and `_`, and no
-/// word that `PostgreSQL` keeps for itself.
-fn quoted(name: &str) -> String {
-    let mut letters = name.chars();
-    let is_first = |c: char| c.is_ascii_lowercase() || c == '_';
-    let is_plain = letters.next().is_some_and(is_first)
-        && letters.all(|c| is_first(c) || c.is_ascii_digit())
-        && !is_quoted_word(name);
-    if is_plain {
-        name.to_owned()
-    } else {
-        format!("\"{}\"", name.replace('"', "\"\""))
-    }
 }
 
 /// `both` of the bits of two integers.

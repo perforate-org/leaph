@@ -8,8 +8,8 @@ use leaph_gql::token::Span;
 use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
 
 use super::day::{after_midnight, is_clock, is_interval, since_midnight};
-use super::expr::{Scope, compare};
-use super::function::{call, texts};
+use super::expr::{Scope, compare, dimensions};
+use super::function::{array_of, call, texts};
 use super::window::Ranked;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, SqlError};
@@ -313,7 +313,12 @@ impl Scope<'_> {
                 } else {
                     value
                 };
-                Ok(literal::cast(value, target.clone()).kind)
+                let depth = self.type_of(inner).map_or(0, |of| dimensions(&of));
+                let target = match dimensions(target) {
+                    0 => target.clone(),
+                    own => (own..depth).fold(target.clone(), |of, _| array_of(of)),
+                };
+                Ok(literal::cast(value, target).kind)
             }
             sql::Type::Object(registry) => {
                 let is_object = self.type_of(inner) == Some(ColumnType::Object.value_type());

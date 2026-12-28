@@ -4,9 +4,9 @@
 use leaph_gql::ast::{NullOrder, ValueType};
 
 use super::super::ast::{
-    AlterAction, AlterTable, CheckDef, ColumnAction, ColumnDef, Comment, Commented, ConstraintDef,
-    CreateIndex, CreateTable, DefaultDef, Dropped, ExprKind, Name, Numbered, ReferenceDef, RuleDef,
-    Statement, TableShape, Type,
+    AlterAction, AlterTable, ColumnAction, ColumnDef, Comment, Commented, ConstraintDef,
+    CreateIndex, CreateTable, DefaultDef, Dropped, Expr, ExprKind, FormulaDef, IndexKeyDef, Name,
+    Numbered, ReferenceDef, RuleDef, Statement, TableShape, Type,
 };
 use super::super::lexer::{Kind, Symbol};
 use super::{Level, Parser};
@@ -14,7 +14,7 @@ use crate::catalog::OWN_SCHEMA;
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{
     Action, Checked, Dependents, Direction, DropConstraint, Generated, Giving, Method, Mode,
-    Nullability, OnDelete, OnExisting, OnMissing, Options, Storage, Uniqueness,
+    Nullability, OnDelete, OnExisting, OnMissing, Options, Relation, Storage, Uniqueness,
 };
 
 /// Words after a column's type that end it: what may be said of the column.
@@ -109,12 +109,27 @@ impl Parser<'_> {
     /// `ALTER …`.
     pub(super) fn alters(&mut self) -> Result<Statement, SqlError> {
         self.expect("alter")?;
-        if self.eat("sequence") {
-            Ok(Statement::AlterSequence(self.alter_sequence()?))
-        } else if self.eat("type") {
-            Ok(Statement::AlterType(self.alter_type()?))
-        } else {
-            Ok(Statement::AlterTable(self.alter_table()?))
+        let refused = self.unsupported(Construct::Statement);
+        if self.eat("type") {
+            return Ok(Statement::AlterType(self.alter_type()?));
+        }
+        let mut of = [
+            ("table", Relation::Table),
+            ("index", Relation::Index),
+            ("sequence", Relation::Sequence),
+            ("view", Relation::View),
+        ]
+        .into_iter();
+        let Some((_, of)) = of.find(|(word, _)| self.eat(word)) else {
+            return Err(refused);
+        };
+        if self.at_renaming() {
+            return Ok(Statement::Rename(self.renaming(of)?));
+        }
+        match of {
+            Relation::Table => Ok(Statement::AlterTable(self.alter_table()?)),
+            Relation::Sequence => Ok(Statement::AlterSequence(self.alter_sequence()?)),
+            Relation::Index | Relation::View => Err(refused),
         }
     }
 
@@ -314,7 +329,7 @@ impl Parser<'_> {
                 Some(_) => Nullability::NotNull,
                 None => Nullability::Nullable,
             },
-            default: generated.map(|by| DefaultDef::Numbered(by, Options::default())),
+            default: generated.map(|by| DefaultDef::Numbered(by, Options::default(), None)),
             storage: Storage::Record,
         };
         loop {
@@ -340,10 +355,11 @@ impl Parser<'_> {
                 if column.default.is_some() {
                     return Err(self.unsupported(Construct::Constraint));
                 }
-                let (giving, options) = self.identity()?;
-                let by = Numbered::Identity(giving);
-                column.default = Some(DefaultDef::Numbered(by, options));
-                column.nullability = Nullability::NotNull;
+                let default = self.generated()?;
+                if matches!(default, DefaultDef::Numbered(..)) {
+                    column.nullability = Nullability::NotNull;
+                }
+                column.default = Some(default);
             } else if self.is_any(UNREAD) {
                 return Err(self.unsupported(Construct::Constraint));
             } else if named.is_some() {
@@ -375,7 +391,7 @@ impl Parser<'_> {
             self.refuse_nulls()?;
             RuleDef::Unique(columns)
         } else if self.eat("check") {
-            RuleDef::Check(self.check()?)
+            RuleDef::Check(self.formula()?)
         } else {
             RuleDef::References(self.references(columns)?)
         };
@@ -398,7 +414,7 @@ impl Parser<'_> {
             let columns = self.columns()?;
             RuleDef::References(self.references(columns)?)
         } else if self.eat("check") {
-            RuleDef::Check(self.check()?)
+            RuleDef::Check(self.formula()?)
         } else if self.at_constraint() {
             return Err(self.unsupported(Construct::Constraint));
         } else {
@@ -408,13 +424,22 @@ impl Parser<'_> {
     }
 
     /// `(condition)` after `CHECK`.
-    fn check(&mut self) -> Result<CheckDef, SqlError> {
+    fn formula(&mut self) -> Result<FormulaDef, SqlError> {
         self.expect_symbol(Symbol::Open, "(")?;
-        let first = self.next;
-        let condition = self.expr()?;
-        let written = self.written_since(first).unwrap_or_default().to_owned();
+        let formula = self.written(Self::expr)?;
         self.expect_symbol(Symbol::Close, ")")?;
-        Ok(CheckDef { condition, written })
+        Ok(formula)
+    }
+
+    /// What `read` reads, and that as written.
+    pub(super) fn written(
+        &mut self,
+        read: impl Fn(&mut Self) -> Result<Expr, SqlError>,
+    ) -> Result<FormulaDef, SqlError> {
+        let first = self.next;
+        let value = read(self)?;
+        let written = self.written_since(first).unwrap_or_default().to_owned();
+        Ok(FormulaDef { value, written })
     }
 
     /// Refuses `NULLS NOT DISTINCT` after `UNIQUE`; `NULLS DISTINCT` is what holds anyway.
@@ -520,21 +545,40 @@ impl Parser<'_> {
         Ok(action)
     }
 
-    /// `GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY [(option …)]`. A column computed from others is
-    /// not supported.
-    fn identity(&mut self) -> Result<(Giving, Options), SqlError> {
+    /// `GENERATED ALWAYS AS (expr) STORED`, or what [`Self::identity`] reads.
+    fn generated(&mut self) -> Result<DefaultDef, SqlError> {
         let giving = self.giving()?;
         self.expect("as")?;
-        if self.is_symbol(Symbol::Open) || !self.eat("identity") {
-            return Err(self.unsupported(Construct::Constraint));
+        if giving == Giving::Always && self.is_symbol(Symbol::Open) {
+            let formula = self.formula()?;
+            if !self.eat("stored") {
+                return Err(self.unsupported(Construct::Constraint));
+            }
+            return Ok(DefaultDef::Computed(formula));
         }
-        let mut options = Options::default();
+        let (options, called) = self.identity()?;
+        Ok(DefaultDef::Numbered(
+            Numbered::Identity(giving),
+            options,
+            called,
+        ))
+    }
+
+    /// `IDENTITY [(option …)]`.
+    fn identity(&mut self) -> Result<(Options, Option<String>), SqlError> {
+        self.expect("identity")?;
+        let (mut options, mut called) = (Options::default(), None);
         if self.eat_symbol(Symbol::Open) {
             while !self.eat_symbol(Symbol::Close) {
-                self.identity_option(&mut options)?;
+                if self.eat("sequence") {
+                    self.expect("name")?;
+                    called = Some(self.own_name()?.folded);
+                } else if !self.sequence_option(&mut options)? {
+                    return Err(self.error("an option of the sequence"));
+                }
             }
         }
-        Ok((giving, options))
+        Ok((options, called))
     }
 
     /// `GENERATED {ALWAYS | BY DEFAULT}`.
@@ -546,18 +590,6 @@ impl Parser<'_> {
         self.expect("by")?;
         self.expect("default")?;
         Ok(Giving::ByDefault)
-    }
-
-    /// One option of the sequence of an identity column. That is called by the names of the table
-    /// and the column, whatever `SEQUENCE NAME` says.
-    fn identity_option(&mut self, options: &mut Options) -> Result<(), SqlError> {
-        if self.eat("sequence") {
-            self.expect("name")?;
-            let _name = self.own_name()?;
-        } else if !self.sequence_option(options)? {
-            return Err(self.error("an option of the sequence"));
-        }
-        Ok(())
     }
 
     /// A new UUID, if that is next: also `(gen_random_uuid())::text`, since the column's own type
@@ -601,9 +633,8 @@ impl Parser<'_> {
             }
             return Ok(DefaultDef::Next(sequence));
         }
-        let first = self.next;
-        let value = self.operation(Level::Other)?;
-        let written = self.written_since(first).unwrap_or_default().to_owned();
+        let FormulaDef { value, written } =
+            self.written(|parser| parser.operation(Level::Other))?;
         Ok(DefaultDef::Value(value, written))
     }
 
@@ -657,12 +688,8 @@ impl Parser<'_> {
         Ok((self.value_type(first)?, None))
     }
 
-    /// `TABLE [ONLY] name action, …`, after `ALTER`.
+    /// `[ONLY] name action, …`, after `ALTER TABLE`.
     fn alter_table(&mut self) -> Result<AlterTable, SqlError> {
-        if !self.is_word(0, "table") {
-            return Err(self.unsupported(Construct::Statement));
-        }
-        self.expect("table")?;
         let missing = self.if_exists();
         let _alone = self.eat("only");
         let name = self.own_name()?;
@@ -716,8 +743,10 @@ impl Parser<'_> {
     fn column_action(&mut self, column: &Name) -> Result<ColumnAction, SqlError> {
         let refused = self.unsupported(Construct::Clause);
         if self.eat("add") {
-            let (giving, options) = self.identity()?;
-            return Ok(ColumnAction::Identity(giving, options));
+            let giving = self.giving()?;
+            self.expect("as")?;
+            let (options, called) = self.identity()?;
+            return Ok(ColumnAction::Identity(giving, options, called));
         }
         if self.eat("restart") {
             return Ok(ColumnAction::Restart(self.restart()?));
@@ -798,7 +827,7 @@ impl Parser<'_> {
     // ---- Indexes ----
 
     /// `[UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS] [name] ON [ONLY] table [USING method]
-    /// (column, …) [INCLUDE (column, …)]`, after `CREATE`. Every index is made while others write.
+    /// (key, …) [INCLUDE (column, …)] [WHERE condition]`, after `CREATE`. Every index is made while others write.
     fn create_index(&mut self) -> Result<CreateIndex, SqlError> {
         let uniqueness = if self.eat("unique") {
             Uniqueness::Unique
@@ -823,13 +852,20 @@ impl Parser<'_> {
         self.expect_symbol(Symbol::Open, "(")?;
         let columns = match method {
             Method::Ordered => self.list(Self::index_column)?,
-            Method::Words => vec![(self.words_column()?, Direction::Ascending, None)],
+            Method::Words => {
+                let column = IndexKeyDef::Column(self.words_column()?);
+                vec![(column, Direction::Ascending, None)]
+            }
         };
         self.expect_symbol(Symbol::Close, ")")?;
         self.refuse_nulls()?;
         let included = match method {
             Method::Words if self.eat("include") => self.included_columns()?,
             Method::Ordered | Method::Words => Vec::new(),
+        };
+        let condition = match method {
+            Method::Ordered if self.eat("where") => Some(self.written(Self::expr)?),
+            Method::Ordered | Method::Words => None,
         };
         if self.is_any(&["include", "tablespace", "where", "with"]) {
             return Err(self.unsupported(Construct::Clause));
@@ -840,6 +876,7 @@ impl Parser<'_> {
             method,
             columns,
             included,
+            condition,
             uniqueness,
             existing,
         })
@@ -888,15 +925,25 @@ impl Parser<'_> {
         Ok(name)
     }
 
-    /// `column [operator class] [ASC | DESC] [NULLS {FIRST | LAST}]`.
-    fn index_column(&mut self) -> Result<(Name, Direction, Option<NullOrder>), SqlError> {
-        if self.is_symbol(Symbol::Open) || matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
-            return Err(self.unsupported(Construct::Expression));
-        }
-        let name = self.catalog_name()?;
+    /// `{column | name(…) | (expr)} [operator class]`.
+    pub(super) fn index_key(&mut self) -> Result<IndexKeyDef, SqlError> {
+        let is_in_parentheses = self.is_symbol(Symbol::Open);
+        let is_call = matches!(self.kind(1), Kind::Symbol(Symbol::Open));
+        let key = if is_in_parentheses || is_call {
+            let formula = self.written(Self::primary)?;
+            within(formula)
+        } else {
+            IndexKeyDef::Column(self.catalog_name()?)
+        };
         if self.is_any(BY_BYTES) {
             self.bump();
         }
+        Ok(key)
+    }
+
+    /// `key [ASC | DESC] [NULLS {FIRST | LAST}]`.
+    fn index_column(&mut self) -> Result<(IndexKeyDef, Direction, Option<NullOrder>), SqlError> {
+        let key = self.index_key()?;
         let direction = if self.eat("desc") {
             Direction::Descending
         } else {
@@ -914,7 +961,35 @@ impl Parser<'_> {
         if !self.is_symbol(Symbol::Comma) && !self.is_symbol(Symbol::Close) {
             return Err(self.unsupported(Construct::Clause));
         }
-        Ok((name, direction, nulls))
+        Ok((key, direction, nulls))
+    }
+}
+
+/// What `formula`, which may be in parentheses, is to an index: the column that it is alone, and
+/// a call without them.
+fn within(formula: FormulaDef) -> IndexKeyDef {
+    let FormulaDef { value, written } = formula;
+    let ExprKind::Paren(inner) = value.kind else {
+        return IndexKeyDef::Computed(FormulaDef { value, written });
+    };
+    let bare = written.strip_prefix('(');
+    let bare = bare.and_then(|bare| bare.strip_suffix(')'));
+    match (inner.kind, bare) {
+        (
+            ExprKind::Column {
+                table: None,
+                column,
+            },
+            _,
+        ) => IndexKeyDef::Column(column),
+        (kind @ (ExprKind::Paren(_) | ExprKind::Function(_)), Some(bare)) => within(FormulaDef {
+            value: Expr { kind, at: inner.at },
+            written: bare.trim().to_owned(),
+        }),
+        (kind, _) => IndexKeyDef::Computed(FormulaDef {
+            value: Expr { kind, at: inner.at },
+            written,
+        }),
     }
 }
 

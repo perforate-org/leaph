@@ -16,10 +16,11 @@ use super::table::{Table as Read, one_of};
 use crate::error::{Construct, Location, SqlError};
 use crate::literal;
 use crate::schema::{
-    AddColumn, AlterColumn, AlterSequence, AlterTable, Check, Column, ColumnChange, ColumnDefault,
+    AddColumn, AlterColumn, AlterSequence, AlterTable, Column, ColumnChange, ColumnDefault,
     Comment, Commented, Connection, Constraint, CreateIndex, CreateSequence, DropColumn, Dropped,
-    EdgeShape, Generated, Giving, IndexColumn, Nullability, Options, Owner, Preset, Reference,
-    Rule, SchemaChange, SequenceChange, Shape, Steps, Table, TableChange,
+    EdgeShape, Formula, Generated, Giving, IndexColumn, IndexKey, Nullability, Options, Owner,
+    Part, Preset, Reference, Relation, Rename, Rule, SchemaChange, SequenceChange, Shape, Steps,
+    Table, TableChange, Truncate,
 };
 use crate::syntax::ast as sql;
 
@@ -68,6 +69,12 @@ pub(crate) fn create_table(
             (shape, EDGE_COLUMNS)
         }
     };
+    let definitions = create.columns.iter();
+    let own = Own {
+        table: &name,
+        columns: definitions.map(defined).collect(),
+        schema,
+    };
     let mut columns: Vec<Column> = Vec::with_capacity(create.columns.len());
     for definition in &create.columns {
         let column_name = &definition.name.folded;
@@ -78,7 +85,7 @@ pub(crate) fn create_table(
         {
             return Err(SqlError::RedeclaredColumn(definition.name.written.clone()));
         }
-        columns.push(column(definition)?);
+        columns.push(column(definition, &own)?);
     }
     let named = |name: &sql::Name| {
         let mut declared = columns.iter().map(|column| &column.name);
@@ -87,11 +94,6 @@ pub(crate) fn create_table(
             table: create.name.written.clone(),
             column: name.written.clone(),
         })
-    };
-    let own = Own {
-        table: &name,
-        columns: columns.iter().map(typed).collect(),
-        schema,
     };
     let constraints = create.constraints.iter();
     let constraints: Vec<_> = constraints
@@ -133,7 +135,7 @@ fn have_keys(columns: &mut [Column], constraint: &Constraint) {
 }
 
 /// The table that a constraint is of.
-struct Own<'a> {
+pub(super) struct Own<'a> {
     /// Its label.
     table: &'a str,
     /// Its columns and their types, as far as the statement and the schema tell.
@@ -142,7 +144,16 @@ struct Own<'a> {
     schema: &'a dyn PropertySchema,
 }
 
-impl Own<'_> {
+impl<'a> Own<'a> {
+    /// Those of `table`, as `schema` has them.
+    pub(super) fn of(table: &'a str, schema: &'a dyn PropertySchema) -> Self {
+        Self {
+            table,
+            columns: declared_columns(table, schema).collect(),
+            schema,
+        }
+    }
+
     /// The column that `name` refers to: the one that is declared in any case, or else the name
     /// as SQL folds it.
     fn named(&self, name: &sql::Name) -> Result<String, SqlError> {
@@ -155,35 +166,40 @@ impl Own<'_> {
         columns.find_map(|(column, value_type)| name.names(column).then_some(value_type))
     }
 
-    /// The condition that each of its rows is to keep to by `stated`, which is `at`.
-    fn check(&self, stated: &sql::CheckDef, at: Location) -> Result<Check, SqlError> {
+    /// What `stated`, which is `at`, says of each of its rows.
+    pub(super) fn formula(
+        &self,
+        stated: &sql::FormulaDef,
+        at: Location,
+    ) -> Result<Formula, SqlError> {
         let of_no_row = |expr: &sql::Expr| {
             matches!(expr.kind, sql::ExprKind::Parameter(_))
                 || is_aggregated(expr)
                 || gives_rows(expr)
         };
-        if stated.condition.any(&of_no_row) {
+        if stated.value.any(&of_no_row) {
             return Err(SqlError::unsupported(Construct::Constraint, at));
         }
         let row = Read::of_row(self.table.to_owned(), self.columns.clone());
-        let condition = Scope::new(&[row]).expr(&stated.condition)?;
+        let value = Scope::new(&[row]).expr(&stated.value)?;
         let reads = |column: &String| {
-            stated.condition.any(&|expr: &sql::Expr| {
+            stated.value.any(&|expr: &sql::Expr| {
                 matches!(&expr.kind, sql::ExprKind::Column { column: read, .. } if read.names(column))
             })
         };
         let columns = self.columns.iter().map(|(column, _)| column);
-        Ok(Check {
-            condition,
+        Ok(Formula {
+            value,
             columns: columns.filter(|column| reads(column)).cloned().collect(),
             written: stated.written.clone(),
         })
     }
 }
 
-/// The name and the type of `column`.
-fn typed(column: &Column) -> (String, ValueType) {
-    (column.name.clone(), column.value_type.clone())
+/// The name and the type of the column that `definition` declares.
+fn defined(definition: &sql::ColumnDef) -> (String, ValueType) {
+    let name = definition.name.folded.clone();
+    (name, definition.value_type.clone())
 }
 
 /// The constraint that `stated` is of the table `own`, whose column of a name `named` gives.
@@ -235,7 +251,7 @@ fn constraint(
                 on_update: reference.on_update,
             })
         }
-        sql::RuleDef::Check(check) => Rule::Check(own.check(check, stated.at)?),
+        sql::RuleDef::Check(check) => Rule::Check(own.formula(check, stated.at)?),
     };
     Ok(Constraint {
         name: stated.name.clone(),
@@ -273,11 +289,7 @@ pub(crate) fn alter_table(
     schema: &dyn PropertySchema,
 ) -> Result<SchemaChange, SqlError> {
     let table = label(&alter.name, schema)?;
-    let mut own = Own {
-        table: &table,
-        columns: declared_columns(&table, schema).collect(),
-        schema,
-    };
+    let mut own = Own::of(&table, schema);
     let changes = alter.actions.iter();
     let changes = changes.map(|action| table_change(action, &mut own));
     Ok(SchemaChange::AlterTable(AlterTable {
@@ -290,22 +302,16 @@ pub(crate) fn alter_table(
 /// The change that `action` makes to the table `own`, which has the columns that the actions
 /// before it add.
 fn table_change(action: &sql::AlterAction, own: &mut Own<'_>) -> Result<TableChange, SqlError> {
-    let mut labels = own.schema.edge_labels().into_iter();
-    let is_edge = labels.any(|label| label == own.table);
+    let is_edge = is_edge(own.table, own.schema);
     Ok(match action {
         sql::AlterAction::AddColumn(definition, constraints, existing) => {
-            let implicit = if is_edge {
-                EDGE_COLUMNS
-            } else {
-                VERTEX_COLUMNS
-            };
-            declarable(&definition.name, implicit)?;
+            declarable(&definition.name, implicit(own.table, own.schema))?;
             if let Some(key) = constraints.iter().find(|stated| stated.is_key()) {
                 return Err(SqlError::unsupported(Construct::Constraint, key.at));
             }
-            let column = column(definition)?;
+            let column = column(definition, own)?;
             if own.type_of(&definition.name).is_none() {
-                own.columns.push(typed(&column));
+                own.columns.push(defined(definition));
             }
             let constraints = constraints.iter();
             let constraints = constraints
@@ -333,26 +339,41 @@ fn table_change(action: &sql::AlterAction, own: &mut Own<'_>) -> Result<TableCha
         sql::AlterAction::DropConstraint(drop) => TableChange::DropConstraint(drop.clone()),
         sql::AlterAction::AlterColumn(name, action) => TableChange::AlterColumn(AlterColumn {
             column: own.named(name)?,
-            said: column_change(action, own.type_of(name))?,
+            said: column_change(action, own.type_of(name), own)?,
         }),
     })
 }
 
-/// What `action` declares of a column, whose type is `value_type` as far as is known.
+/// Whether `table` is a label of edges.
+fn is_edge(table: &str, schema: &dyn PropertySchema) -> bool {
+    schema.edge_labels().iter().any(|label| label == table)
+}
+
+/// The names that no column of `table` may have.
+fn implicit(table: &str, schema: &dyn PropertySchema) -> &'static [&'static str] {
+    if is_edge(table, schema) {
+        EDGE_COLUMNS
+    } else {
+        VERTEX_COLUMNS
+    }
+}
+
+/// What `action` declares of a column of `own`, whose type is `value_type` as far as is known.
 fn column_change(
     action: &sql::ColumnAction,
     value_type: Option<&ValueType>,
+    own: &Own<'_>,
 ) -> Result<ColumnChange, SqlError> {
     Ok(match action {
         sql::ColumnAction::Type(value_type) => ColumnChange::Type(value_type.clone()),
         sql::ColumnAction::Nullability(nullability) => ColumnChange::Nullability(*nullability),
         sql::ColumnAction::Default(stated) => {
             let stated = stated.as_ref();
-            let stated = stated.map(|stated| default(stated, value_type));
+            let stated = stated.map(|stated| default(stated, value_type, own));
             ColumnChange::Default(stated.transpose()?)
         }
-        sql::ColumnAction::Identity(giving, options) => {
-            ColumnChange::Identity(*giving, steps(*options, value_type)?)
+        sql::ColumnAction::Identity(giving, options, called) => {
+            ColumnChange::Identity(*giving, steps(*options, value_type)?, called.clone())
         }
         sql::ColumnAction::NoIdentity(missing) => ColumnChange::NoIdentity(*missing),
         sql::ColumnAction::Giving(giving) => ColumnChange::Giving(*giving),
@@ -387,46 +408,59 @@ pub(crate) fn create_index(
     schema: &dyn PropertySchema,
 ) -> Result<SchemaChange, SqlError> {
     let table = label(&create.table, schema)?;
+    let own = Own::of(&table, schema);
+    let formula = |stated: &sql::FormulaDef| own.formula(stated, stated.value.at);
     let mut columns: Vec<IndexColumn> = Vec::with_capacity(create.columns.len());
-    for (name, direction, nulls) in &create.columns {
+    for (key, direction, nulls) in &create.columns {
         columns.push(IndexColumn {
-            name: declared(name, &table, schema)?,
+            key: match key {
+                sql::IndexKeyDef::Column(name) => IndexKey::Column(own.named(name)?),
+                sql::IndexKeyDef::Computed(stated) => IndexKey::Computed(formula(stated)?),
+            },
             direction: *direction,
             nulls: *nulls,
         });
     }
     let included = create.included.iter();
-    let included = included.map(|name| declared(name, &table, schema));
+    let included = included.map(|name| own.named(name));
     let included = included.collect::<Result<_, _>>()?;
+    let condition = create.condition.as_ref().map(formula).transpose()?;
     Ok(SchemaChange::CreateIndex(CreateIndex {
         name: create.name.clone(),
-        table,
         method: create.method,
         columns,
         included,
+        condition,
+        table,
         uniqueness: create.uniqueness,
         existing: create.existing,
     }))
 }
 
-/// The column a column definition declares.
-fn column(definition: &sql::ColumnDef) -> Result<Column, SqlError> {
+/// The column of `own` that a column definition declares.
+fn column(definition: &sql::ColumnDef, own: &Own<'_>) -> Result<Column, SqlError> {
     let value_type = Some(&definition.value_type);
     let stated = definition.default.as_ref();
-    let default = stated.map(|stated| default(stated, value_type));
+    let default = stated.map(|stated| default(stated, value_type, own));
     Ok(Column {
         name: definition.name.folded.clone(),
         value_type: definition.value_type.clone(),
         nullability: definition.nullability,
         default: default.transpose()?,
+        sequence: match stated {
+            Some(sql::DefaultDef::Numbered(_, _, called)) => called.clone(),
+            Some(_) | None => None,
+        },
         storage: definition.storage,
     })
 }
 
-/// The default that `stated` is of a column, whose type is `value_type` as far as is known.
+/// The default that `stated` is of a column of `own`, whose type is `value_type` as far as is
+/// known.
 fn default(
     stated: &sql::DefaultDef,
     value_type: Option<&ValueType>,
+    own: &Own<'_>,
 ) -> Result<ColumnDefault, SqlError> {
     Ok(match stated {
         sql::DefaultDef::Value(value, written) => {
@@ -438,7 +472,7 @@ fn default(
             ColumnDefault::Value(Preset::new(value, written.clone()))
         }
         sql::DefaultDef::Generated(generated) => ColumnDefault::Generated(*generated),
-        sql::DefaultDef::Numbered(by, options) => {
+        sql::DefaultDef::Numbered(by, options, _) => {
             let steps = steps(*options, value_type)?;
             ColumnDefault::Generated(match by {
                 sql::Numbered::Serial => Generated::Serial(steps),
@@ -447,6 +481,9 @@ fn default(
             })
         }
         sql::DefaultDef::Next(sequence) => ColumnDefault::Next(sequence.clone()),
+        sql::DefaultDef::Computed(stated) => {
+            ColumnDefault::Computed(own.formula(stated, stated.value.at)?)
+        }
     })
 }
 
@@ -513,6 +550,45 @@ pub(crate) fn comment(
     };
     let text = comment.text.clone().filter(|text| !text.is_empty());
     Ok(SchemaChange::Comment(Comment { on, text }))
+}
+
+/// The schema change `ALTER … RENAME` makes.
+pub(crate) fn rename(
+    rename: &sql::Rename,
+    schema: &dyn PropertySchema,
+) -> Result<SchemaChange, SqlError> {
+    let name = match rename.of {
+        Relation::Table => label(&rename.name, schema)?,
+        Relation::Index | Relation::Sequence | Relation::View => rename.name.folded.clone(),
+    };
+    let part = match &rename.part {
+        sql::RenamedPart::Whole => Part::Whole,
+        sql::RenamedPart::Column(column) => {
+            declarable(&rename.to, implicit(&name, schema))?;
+            Part::Column(declared(column, &name, schema)?)
+        }
+        sql::RenamedPart::Constraint(constraint) => Part::Constraint(constraint.folded.clone()),
+    };
+    Ok(SchemaChange::Rename(Rename {
+        of: rename.of,
+        name,
+        missing: rename.missing,
+        part,
+        to: rename.to.folded.clone(),
+    }))
+}
+
+/// What `TRUNCATE` does.
+pub(crate) fn truncate(
+    truncate: &sql::Truncate,
+    schema: &dyn PropertySchema,
+) -> Result<SchemaChange, SqlError> {
+    let tables = truncate.tables.iter().map(|name| label(name, schema));
+    Ok(SchemaChange::Truncate(Truncate {
+        tables: tables.collect::<Result<_, _>>()?,
+        numbers: truncate.numbers,
+        dependents: truncate.dependents,
+    }))
 }
 
 /// The column that a sequence is said to belong to, if it is.

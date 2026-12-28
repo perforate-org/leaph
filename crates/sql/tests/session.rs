@@ -630,6 +630,67 @@ fn what_a_statement_is_of_is_asked_for() {
 }
 
 #[test]
+fn a_statement_is_explained() {
+    use leaph_sql::{Outcome, PlanFormat};
+    let (expected, actual) = (Outcome::Expected, Outcome::Actual);
+    let (text, json) = (PlanFormat::Text, PlanFormat::Json);
+    let one = "SELECT 1";
+    for (options, statement, outcome, format) in [
+        ("", one, expected, text),
+        ("", "(SELECT 1) UNION (SELECT 2)", expected, text),
+        ("", "((SELECT 1))", expected, text),
+        ("", "(VALUES (1))", expected, text),
+        ("ANALYZE", one, actual, text),
+        ("ANALYZE VERBOSE", one, actual, text),
+        ("VERBOSE", one, expected, text),
+        ("(ANALYZE, FORMAT json)", one, actual, json),
+        (
+            "(FORMAT 'JSON', COSTS off, ANALYZE false)",
+            one,
+            expected,
+            json,
+        ),
+        (
+            "(ANALYZE 1, BUFFERS, TIMING 'on', SERIALIZE none)",
+            "(SELECT 1)",
+            actual,
+            text,
+        ),
+        ("(ANALYZE on, ANALYZE 'OFF')", one, expected, text),
+        (
+            "(FORMAT TEXT, ANALYZE true)",
+            "INSERT INTO a VALUES (1)",
+            actual,
+            text,
+        ),
+    ] {
+        let whole = Session::Explain {
+            outcome,
+            format,
+            statement: statement.to_owned(),
+        };
+        let read = Session::of(&format!("EXPLAIN {options} {statement};"));
+        assert_eq!(read.unwrap(), Some(whole), "{options}");
+    }
+    for refused in [
+        "",
+        "ANALYZE",
+        "(FOO) SELECT 1",
+        "(FORMAT yaml) SELECT 1",
+        "(FORMAT) SELECT 1",
+        "(ANALYZE maybe) SELECT 1",
+        "(ANALYZE -) SELECT 1",
+        "(ANALYZE SELECT 1",
+        "() SELECT 1",
+    ] {
+        assert!(
+            Session::of(&format!("EXPLAIN {refused}")).is_err(),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
 fn a_cursor_is_declared_and_goes_both_ways() {
     let query = "SELECT 1 AS a FROM only".to_owned();
     for (says, held) in [

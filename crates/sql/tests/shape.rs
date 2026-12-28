@@ -266,6 +266,22 @@ fn a_function_says_what_it_gives() {
         ("array_agg(name)", "text[]"),
         ("array_agg(age) || 1", "int8[]"),
         ("array_positions(tags, 'a')", "int4[]"),
+        ("coalesce(age::int, 0)", "int4"),
+        ("coalesce(born::timestamp, now())", "timestamptz"),
+        ("(SELECT coalesce(max(age::int), 0) FROM person)", "int4"),
+        ("ARRAY(SELECT name FROM person)", "text[]"),
+        ("ARRAY(SELECT age::int * 2 FROM person)", "int4[]"),
+        ("ARRAY[ARRAY[1, 2], ARRAY[3, 4]]", "int4[][]"),
+        ("'{{1,2},{3,4}}'::int[]", "int4[][]"),
+        ("ARRAY[ARRAY[1, 2]]::text[]", "text[][]"),
+        ("ARRAY[1, 2]::text[]", "text[]"),
+        (
+            "date_bin('1 hour', born::timestamp, '2026-01-01'::timestamp)",
+            "timestamp",
+        ),
+        ("date_bin('1 hour', now(), now())", "timestamptz"),
+        ("date_trunc('hour', born::timestamp)", "timestamp"),
+        ("date_trunc('hour', now(), 'UTC')", "timestamptz"),
     ] {
         let sql = format!("SELECT {called} AS a FROM person");
         takes(&sql, &format!("; a {expected}"));

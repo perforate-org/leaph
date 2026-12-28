@@ -3,6 +3,20 @@
 use crate::ast::{Expr, Keyword, ValueType};
 use crate::postgres::Drawn;
 
+/// What tells the vertices with a label apart that is no plain key of theirs
+/// ([`PropertySchema::node_unique_keys`]): some of them only, or by what their properties come to.
+///
+/// Its expressions read each property as the variable of the property's name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arbiter {
+    /// What the host calls it.
+    pub name: String,
+    /// What no two have all alike, unless one is null.
+    pub parts: Vec<Expr>,
+    /// What is true of those that it tells apart, if they are not all.
+    pub among: Option<Expr>,
+}
+
 /// Abstract interface for schema-aware property type lookups.
 ///
 /// Implementations provide information about node/edge property types and
@@ -19,6 +33,12 @@ pub trait PropertySchema {
     /// property unset. When labels declare the same property, the first label's default is
     /// taken. The default declares none.
     fn node_property_defaults(&self, _labels: &[String]) -> Vec<(String, Expr)> {
+        Vec::new()
+    }
+
+    /// The defaults that the host gives a vertex with `labels` by itself, where they are the same
+    /// however often they are read: the planner only reads them. The default declares none.
+    fn node_steady_defaults(&self, _labels: &[String]) -> Vec<(String, Expr)> {
         Vec::new()
     }
 
@@ -54,6 +74,22 @@ pub trait PropertySchema {
             .collect()
     }
 
+    /// Those of [`PropertySchema::node_unique_keys`] of which each vertex with `label` has every
+    /// property, so that they tell all vertices apart. The default goes by what
+    /// [`PropertySchema::node_property_types`] says is required.
+    fn node_whole_keys(&self, label: &str) -> Vec<Vec<String>> {
+        let declared = self.node_property_types(&[label.to_owned()]);
+        let primary = self.node_key(label);
+        let is_there = |name: &String| {
+            let mut declared = declared.iter();
+            primary.as_ref() == Some(name)
+                || declared.any(|(property, _, required)| *required && property == name)
+        };
+        let mut keys = self.node_unique_keys(label);
+        keys.retain(|key| key.iter().all(is_there));
+        keys
+    }
+
     /// The one of [`PropertySchema::node_unique_keys`] that is of just these `properties`, in
     /// whichever order they are.
     fn node_unique_key(&self, label: &str, properties: &[String]) -> Option<Vec<String>> {
@@ -61,6 +97,36 @@ pub trait PropertySchema {
             key.iter().all(|property| properties.contains(property))
                 && properties.iter().all(|property| key.contains(property))
         })
+    }
+
+    /// The one of [`PropertySchema::node_unique_keys`] that the host's constraint `name` states,
+    /// which `ON CONFLICT ON CONSTRAINT` goes by. The default knows of no names.
+    fn node_constraint(&self, _label: &str, _name: &str) -> Option<Vec<String>> {
+        None
+    }
+
+    /// What else tells the vertices with `label` apart, which `INSERT … ON CONFLICT` can go by as
+    /// well. The default knows nothing.
+    fn node_arbiters(&self, _label: &str) -> Vec<Arbiter> {
+        Vec::new()
+    }
+
+    /// The one of [`PropertySchema::node_arbiters`] that is of just these `parts`, in whichever
+    /// order they are, and tells apart all of those for which `among` is true. The default asks
+    /// for the same expressions.
+    fn node_arbiter(&self, label: &str, parts: &[Expr], among: Option<&Expr>) -> Option<Arbiter> {
+        self.node_arbiters(label).into_iter().find(|arbiter| {
+            arbiter.parts.iter().all(|part| parts.contains(part))
+                && parts.iter().all(|part| arbiter.parts.contains(part))
+                && (arbiter.among.is_none() || arbiter.among.as_ref() == among)
+        })
+    }
+
+    /// The properties of the vertices with `label` that the host works out of the others whenever
+    /// it writes one, each with what it comes to, in which each property is the variable of its
+    /// name. The default knows none.
+    fn node_property_formulas(&self, _label: &str) -> Vec<(String, Expr)> {
+        Vec::new()
     }
 
     /// Every edge label the graph type declares.
