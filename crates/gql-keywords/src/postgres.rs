@@ -4,10 +4,12 @@
 //! those of [`json`](crate::json) are.
 
 mod field;
+mod words;
 
 use std::ops::RangeInclusive;
 
 pub use field::TimeField;
+pub use words::is_quoted_word;
 
 /// A function of values alone: of arrays, texts or the bits of an integer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

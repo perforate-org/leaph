@@ -100,7 +100,7 @@ impl Parser<'_> {
     /// `[IF EXISTS] name, … [CASCADE | RESTRICT]`.
     fn dropped(&mut self) -> Result<Dropped, SqlError> {
         Ok(Dropped {
-            missing: self.if_exists()?,
+            missing: self.if_exists(),
             names: self.list(Self::own_name)?,
             dependents: self.dependents(),
         })
@@ -190,10 +190,17 @@ impl Parser<'_> {
         Ok(names)
     }
 
+    /// Whether a constraint of a table comes next. `exclude` is also a name.
+    fn at_constraint(&self) -> bool {
+        let is_open = matches!(self.kind(1), Kind::Symbol(Symbol::Open));
+        let is_rule = is_open || self.is_word(1, "using");
+        self.is_any(CONSTRAINTS) && (is_rule || !self.is_word(0, "exclude"))
+    }
+
     /// `IF NOT EXISTS` or nothing.
     pub(super) fn if_not_exists(&mut self) -> Result<OnExisting, SqlError> {
-        if self.eat("if") {
-            self.expect("not")?;
+        if self.is_word(1, "not") && self.eat("if") {
+            self.bump();
             self.expect("exists")?;
             Ok(OnExisting::Keep)
         } else {
@@ -202,12 +209,12 @@ impl Parser<'_> {
     }
 
     /// `IF EXISTS` or nothing.
-    pub(super) fn if_exists(&mut self) -> Result<OnMissing, SqlError> {
-        if self.eat("if") {
-            self.expect("exists")?;
-            Ok(OnMissing::Ignore)
+    pub(super) fn if_exists(&mut self) -> OnMissing {
+        if self.is_word(1, "exists") && self.eat("if") {
+            self.bump();
+            OnMissing::Ignore
         } else {
-            Ok(OnMissing::Refuse)
+            OnMissing::Refuse
         }
     }
 
@@ -243,7 +250,7 @@ impl Parser<'_> {
                 let from = self.own_name()?;
                 self.expect("to")?;
                 connections.push((from, self.own_name()?));
-            } else if self.is_any(CONSTRAINTS) {
+            } else if self.at_constraint() {
                 constraints.push(self.constraint()?);
             } else if self.is_word(0, "like") {
                 return Err(self.unsupported(Construct::Constraint));
@@ -392,7 +399,7 @@ impl Parser<'_> {
             RuleDef::References(self.references(columns)?)
         } else if self.eat("check") {
             RuleDef::Check(self.check()?)
-        } else if self.is_any(CONSTRAINTS) {
+        } else if self.at_constraint() {
             return Err(self.unsupported(Construct::Constraint));
         } else {
             return Err(self.error("a constraint"));
@@ -553,22 +560,38 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// A new UUID, if that is next: also `(gen_random_uuid())::text`, since the column's own type
+    /// says what is kept of it.
+    fn default_uuid(&mut self) -> Result<Option<Generated>, SqlError> {
+        let wrapped = usize::from(self.is_symbol(Symbol::Open));
+        let is_called = |name: &str| self.is_word(wrapped, name);
+        let generated = if is_called("gen_random_uuid") || is_called("uuidv4") {
+            Generated::RandomUuid
+        } else if is_called("uuidv7") {
+            Generated::TimelyUuid
+        } else {
+            return Ok(None);
+        };
+        let rest = [Symbol::Open, Symbol::Close, Symbol::Close];
+        let rest = rest.iter().take(wrapped.saturating_add(2));
+        let mut after = (wrapped.saturating_add(1)..).zip(rest);
+        if !after
+            .all(|(place, symbol)| matches!(self.kind(place), Kind::Symbol(is) if is == symbol))
+        {
+            return Ok(None);
+        }
+        for _ in 0..wrapped.saturating_mul(2).saturating_add(3) {
+            self.bump();
+        }
+        if self.eat_symbol(Symbol::Cast) {
+            let _type = self.postfix_type()?;
+        }
+        Ok(Some(generated))
+    }
+
     /// The value after `DEFAULT`: a new UUID or number, which the host generates, or an expression.
     fn default_value(&mut self) -> Result<DefaultDef, SqlError> {
-        let generated = if self.is_word(0, "gen_random_uuid") || self.is_word(0, "uuidv4") {
-            Some(Generated::RandomUuid)
-        } else if self.is_word(0, "uuidv7") {
-            Some(Generated::TimelyUuid)
-        } else {
-            None
-        };
-        if let Some(generated) = generated
-            && matches!(self.kind(1), Kind::Symbol(Symbol::Open))
-            && matches!(self.kind(2), Kind::Symbol(Symbol::Close))
-        {
-            self.bump();
-            self.bump();
-            self.bump();
+        if let Some(generated) = self.default_uuid()? {
             return Ok(DefaultDef::Generated(generated));
         }
         if let Some(sequence) = self.default_sequence()? {
@@ -578,7 +601,10 @@ impl Parser<'_> {
             }
             return Ok(DefaultDef::Next(sequence));
         }
-        Ok(DefaultDef::Value(self.operation(Level::Other)?))
+        let first = self.next;
+        let value = self.operation(Level::Other)?;
+        let written = self.written_since(first).unwrap_or_default().to_owned();
+        Ok(DefaultDef::Value(value, written))
     }
 
     /// A column's type: every token up to its first constraint or the `,` or `)` after it; a
@@ -646,7 +672,7 @@ impl Parser<'_> {
     /// One action of an `ALTER TABLE`.
     fn alter_action(&mut self) -> Result<AlterAction, SqlError> {
         if self.eat("add") {
-            if self.is_any(CONSTRAINTS) {
+            if self.at_constraint() {
                 return Ok(AlterAction::AddConstraint(self.constraint()?));
             }
             self.eat("column");
@@ -660,7 +686,7 @@ impl Parser<'_> {
             ))
         } else if self.eat("drop") {
             if self.eat("constraint") {
-                let missing = self.if_exists()?;
+                let missing = self.if_exists();
                 return Ok(AlterAction::DropConstraint(DropConstraint {
                     name: self.name()?,
                     missing,
@@ -668,7 +694,7 @@ impl Parser<'_> {
                 }));
             }
             self.eat("column");
-            let missing = self.if_exists()?;
+            let missing = self.if_exists();
             let name = self.catalog_name()?;
             Ok(AlterAction::DropColumn(name, missing, self.dependents()))
         } else if self.eat("alter") {
@@ -696,7 +722,7 @@ impl Parser<'_> {
                 return Ok(ColumnAction::Default(None));
             }
             if self.eat("identity") {
-                return Ok(ColumnAction::NoIdentity(self.if_exists()?));
+                return Ok(ColumnAction::NoIdentity(self.if_exists()));
             }
             if !self.eat("not") {
                 return Err(refused);

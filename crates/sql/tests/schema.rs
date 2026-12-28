@@ -196,7 +196,8 @@ fn a_column_may_be_an_array_or_an_interval() {
         panic!("a default");
     };
     let day = leaph_gql::Value::Duration(0, 86_400_000_000_000);
-    assert_eq!(value.kind, leaph_gql::ast::ExprKind::Literal(day));
+    assert_eq!(value.value().kind, leaph_gql::ast::ExprKind::Literal(day));
+    assert_eq!(value.written(), "'1 day'");
     assert!(matches!(
         element(d.value_type()),
         ValueType::ZonedDateTime { .. }
@@ -919,7 +920,7 @@ fn an_alter_table_says_what_changes_in_order() {
                     let Some(ColumnDefault::Value(value)) = stated else {
                         panic!("{stated:?}");
                     };
-                    let leaph_gql::ast::ExprKind::Literal(said) = &value.kind else {
+                    let leaph_gql::ast::ExprKind::Literal(said) = &value.value().kind else {
                         panic!("{value:?}");
                     };
                     said.to_string()
@@ -1065,5 +1066,26 @@ fn a_statement_on_the_schema_says_what_it_is() {
         assert_eq!(parsed.verb().to_string(), verb);
         assert_eq!(parsed.effect(), Effect::Defines);
         assert!(!parsed.returns(), "{sql}");
+    }
+}
+
+#[test]
+fn a_new_uuid_may_be_made_a_text() {
+    for written in [
+        "gen_random_uuid()",
+        "(gen_random_uuid())",
+        "gen_random_uuid()::text",
+        "(gen_random_uuid())::text",
+        "(uuidv4())::varchar(36)",
+    ] {
+        let table = created(&format!(
+            "CREATE TABLE t (a text DEFAULT {written} NOT NULL)"
+        ));
+        let [a] = table.columns() else {
+            panic!("one column");
+        };
+        let made = ColumnDefault::Generated(Generated::RandomUuid);
+        assert_eq!(a.default(), Some(&made), "{written}");
+        assert_eq!(a.nullability(), Nullability::NotNull, "{written}");
     }
 }

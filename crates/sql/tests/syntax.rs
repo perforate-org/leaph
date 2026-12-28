@@ -471,3 +471,23 @@ fn what_is_computed_and_tested_with_between_is_written_once() {
         assert!(matches!(nested, SqlError::Unsupported { .. }), "{nested:?}");
     }
 }
+
+#[test]
+fn a_word_that_postgresql_does_not_reserve_is_a_name() {
+    for word in ["over", "set", "exclude", "if", "day", "value"] {
+        let plain = lowered(&format!(
+            "SELECT t.{word}, {word} AS x FROM {word} AS t WHERE {word} = 1 ORDER BY {word}"
+        ));
+        let quoted = format!("\"{word}\"");
+        let whole = lowered(&format!(
+            "SELECT t.{quoted}, {quoted} AS x FROM {quoted} AS t WHERE {quoted} = 1 \
+             ORDER BY {quoted}"
+        ));
+        assert_eq!(plain, whole, "{word}");
+    }
+    // After a table comes a clause, not another name for it.
+    assert!(matches!(
+        refused("SELECT 1 FROM t set"),
+        SqlError::Syntax { .. }
+    ));
+}

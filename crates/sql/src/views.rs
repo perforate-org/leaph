@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use leaph_gql::ast::Enumeration;
 
+use crate::catalog::OWN_SCHEMA;
+
 /// The views and the enumerated types of a host.
 pub trait Views {
     /// The one that an unquoted or quoted name reads as `name`, the case of whose ASCII letters
@@ -73,6 +75,8 @@ pub struct Mentions {
     pub(crate) tables: BTreeSet<String>,
     /// The enumerated types of the host that it names.
     pub(crate) types: BTreeSet<String>,
+    /// Where the name of one of either begins that does not say which schema it is of.
+    pub(crate) bare: BTreeSet<usize>,
     /// All its words, some of which are columns.
     pub(crate) words: BTreeSet<String>,
     /// That it reads all the columns of something, if it does.
@@ -89,6 +93,22 @@ impl Mentions {
     /// The names of the enumerated types of the host that it is read by.
     pub fn types(&self) -> impl Iterator<Item = &str> {
         self.types.iter().map(String::as_str)
+    }
+
+    /// `sql`, which says this, where each name of a table, a view or an enumerated type of the host
+    /// says that it is of the schema `public`.
+    #[must_use]
+    pub fn qualified(&self, sql: &str) -> String {
+        let mut whole = String::with_capacity(sql.len());
+        let mut from = 0;
+        for at in &self.bare {
+            whole.push_str(sql.get(from..*at).unwrap_or_default());
+            whole.push_str(OWN_SCHEMA);
+            whole.push('.');
+            from = *at;
+        }
+        whole.push_str(sql.get(from..).unwrap_or_default());
+        whole
     }
 
     /// Whether it may be that it reads the column called `column` of one of them. Where it does

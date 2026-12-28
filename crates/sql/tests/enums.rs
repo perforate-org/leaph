@@ -443,3 +443,35 @@ fn a_column_comes_to_labels_by_way_of_text() {
         );
     }
 }
+
+#[test]
+fn a_name_is_said_with_its_schema() {
+    for (sql, whole) in [
+        (
+            "SELECT p.m, 'ok'::mood FROM person p JOIN \"Team\" t ON p.id = t.id",
+            "SELECT p.m, 'ok'::public.mood FROM public.person p JOIN public.\"Team\" t ON p.id = t.id",
+        ),
+        (
+            "SELECT m::mood[], CAST('ok' AS mood) FROM public.person, glad",
+            "SELECT m::public.mood[], CAST('ok' AS public.mood) FROM public.person, public.glad",
+        ),
+        (
+            "SELECT 'ok'::public.mood, 1::int, 'person'",
+            "SELECT 'ok'::public.mood, 1::int, 'person'",
+        ),
+        (
+            "WITH p AS (SELECT * FROM person) SELECT * FROM p, (SELECT 1 FROM team) t WHERE EXISTS \
+             (SELECT 1 FROM p, pay)",
+            "WITH p AS (SELECT * FROM public.person) SELECT * FROM p, (SELECT 1 FROM public.team) t \
+             WHERE EXISTS (SELECT 1 FROM p, public.pay)",
+        ),
+        (
+            "WITH RECURSIVE up AS (SELECT id FROM team UNION ALL SELECT t.id FROM team t, up) \
+             SELECT * FROM up, generate_series(1, 2)",
+            "WITH RECURSIVE up AS (SELECT id FROM public.team UNION ALL SELECT t.id FROM \
+             public.team t, up) SELECT * FROM up, generate_series(1, 2)",
+        ),
+    ] {
+        assert_eq!(parsed(sql).mentions().qualified(sql), whole);
+    }
+}

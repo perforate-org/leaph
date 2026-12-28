@@ -12,11 +12,12 @@ use leaph_gql::type_check::types::is_string_vt;
 
 use super::day::{is_clock, is_interval, quoted, since_midnight};
 use super::function::{call, is_aggregate, json, makes_array, text, texts};
-use super::shown::is_written;
+use super::shown::{Shown, is_written};
 use super::subquery::{Given, Subqueries};
 use super::table::{Column, Sight, Table};
 use super::window::{Carrying, Windowing, Windows, reads};
 use super::{Kind, has_aggregate};
+use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, SqlError};
 use crate::label::ranked;
 use crate::literal;
@@ -859,20 +860,24 @@ impl<'a> Scope<'a> {
         }
     }
 
-    /// `array[place]`.
+    /// `array[place]`. A `name` is an array of letters, from 0 on.
     fn element(self, array: &sql::Expr, place: &sql::Expr) -> Result<ExprKind, SqlError> {
+        let one = || Expr::new(ExprKind::Literal(Value::Int64(1)));
+        let is_name = matches!(self.shown(array), Shown::Own(ColumnType::Name));
         let mut at = self.expr(place)?;
-        if self.is_vector(array) {
+        if is_name || self.is_vector(array) {
             at = Expr::new(ExprKind::BinaryOp {
                 left: Box::new(at),
                 op: BinaryOp::Add,
-                right: Box::new(Expr::new(ExprKind::Literal(Value::Int64(1)))),
+                right: Box::new(one()),
             });
         }
-        Ok(call(
-            PostgresFunction::Element.name(),
-            vec![self.expr(array)?, at],
-        ))
+        let array = self.expr(array)?;
+        Ok(if is_name {
+            call(PostgresFunction::Substring.name(), vec![array, at, one()])
+        } else {
+            call(PostgresFunction::Element.name(), vec![array, at])
+        })
     }
 
     /// `sql` lowered and boxed.

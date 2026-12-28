@@ -1493,6 +1493,12 @@ fn a_vector_is_counted_from_nothing() {
          array_subscript(pg_index.indkey, pg_index.indnatts + 1) AS __c2, \
          array_upper(pg_index.indkey, 1) - 1 AS array_upper",
     );
+    // So is a name, which is made of letters.
+    same_system(
+        "SELECT typname[0] = '_' AS is_array FROM pg_type",
+        "MATCH (pg_type:`pg_catalog.pg_type`) \
+         RETURN text_substr(pg_type.typname, 0 + 1, 1) = '_' AS is_array",
+    );
     same_system(
         "SELECT k FROM pg_index i, generate_subscripts(i.indkey::int2[], 1) k",
         "MATCH (i:`pg_catalog.pg_index`) \

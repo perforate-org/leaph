@@ -7,8 +7,9 @@
 )]
 #![cfg(feature = "format")]
 
+use leaph_gql::Value;
 use leaph_gql::ast::{
-    FixpointRows, FixpointStatement, GroupingSet, ResultStatement, ReturnBody,
+    Expr, ExprKind, FixpointRows, FixpointStatement, GroupingSet, ResultStatement, ReturnBody,
     SimpleQueryStatement, Statement, WindowFrame, WindowFunction, WindowItem, WindowStatement,
 };
 use leaph_gql::parser::parse;
@@ -34,9 +35,10 @@ fn parser_errors_are_not_silently_formatted() {
 
 #[test]
 fn unsupported_ast_shapes_return_explicit_errors() {
-    // Byte-string values are a documented formatter deferral; the point of this test is that a
-    // deferred shape reports `Unsupported` instead of inventing text.
-    let error = format_query("RETURN X'00FF'", &FormatOptions::default()).unwrap_err();
+    // A record as a value has no literal; the point of this test is that such a shape reports
+    // `Unsupported` instead of inventing text.
+    let record = Expr::new(ExprKind::Literal(Value::Record(Vec::new())));
+    let error = leaph_gql::format::format_expr(&record, &FormatOptions::default()).unwrap_err();
     assert!(matches!(error, FormatError::Unsupported(_)));
 }
 
@@ -1079,6 +1081,45 @@ fn a_type_or_an_expression_on_its_own_reads_back_as_itself() {
             leaph_gql::format::format_expr(&read, &options).unwrap(),
             printed,
             "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_value_that_has_no_literal_of_its_own_reads_back() {
+    let options = FormatOptions::default();
+    for (value, text) in [
+        (Value::Date(1), "CAST('1970-01-02' AS DATE)"),
+        (
+            Value::Duration(0, 86_400_000_000_000),
+            "CAST('P1D' AS DURATION)",
+        ),
+        (
+            Value::DateTime(0, 0),
+            "CAST('1970-01-01T00:00:00Z' AS TIMESTAMP WITHOUT TIME ZONE)",
+        ),
+        (
+            Value::ZonedDateTime(0, 0, 0),
+            "CAST('1970-01-01T00:00:00Z' AS TIMESTAMP WITH TIME ZONE)",
+        ),
+        (Value::Time(0), "CAST('00:00:00' AS TIME WITHOUT TIME ZONE)"),
+        (
+            Value::ZonedTime(0, 0),
+            "CAST('00:00:00Z' AS TIME WITH TIME ZONE)",
+        ),
+        (Value::Bytes(vec![0, 171]), "X'00AB'"),
+        (
+            Value::List(vec![Value::Text("a'b".to_owned()), Value::Null]),
+            "['a''b', NULL]",
+        ),
+    ] {
+        let value = Expr::new(ExprKind::Literal(value));
+        let printed = leaph_gql::format::format_expr(&value, &options).unwrap();
+        assert_eq!(printed, text);
+        let read = leaph_gql::parser::parse_expr(&printed).unwrap();
+        assert_eq!(
+            leaph_gql::format::format_expr(&read, &options).unwrap(),
+            printed
         );
     }
 }

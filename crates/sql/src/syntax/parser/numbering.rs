@@ -56,7 +56,7 @@ impl Parser<'_> {
 
     /// `[IF EXISTS] name {RESTART [[WITH] number] | OWNED BY …} …`, after `ALTER SEQUENCE`.
     pub(super) fn alter_sequence(&mut self) -> Result<AlterSequence, SqlError> {
-        let missing = self.if_exists()?;
+        let missing = self.if_exists();
         let name = self.own_name()?.folded;
         let mut actions = Vec::new();
         loop {

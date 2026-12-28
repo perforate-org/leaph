@@ -58,8 +58,11 @@ const CALLED: &[&str] = &[
     "user",
 ];
 
+/// Words that are names, and never an alias unless `AS` comes before them: `UPDATE t SET` has none.
+const APART: &[&str] = &["over", "set"];
+
 /// Words that are never a name unless quoted, so that a clause keyword is never read as an
-/// alias. PostgreSQL's reserved words, with `set` (so `UPDATE t SET` has no alias).
+/// alias: PostgreSQL's reserved words.
 const RESERVED: &[&str] = &[
     "all",
     "and",
@@ -115,13 +118,11 @@ const RESERVED: &[&str] = &[
     "or",
     "order",
     "outer",
-    "over",
     "primary",
     "references",
     "returning",
     "right",
     "select",
-    "set",
     "similar",
     "some",
     "table",
@@ -506,8 +507,13 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether the next token can be a name: an unreserved word or a quoted name.
+    /// Whether the next token can be a name where a clause may come instead.
     fn at_name(&self) -> bool {
+        self.at_any_name() && !self.is_any(APART)
+    }
+
+    /// Whether the next token can be a name: an unreserved word or a quoted name.
+    fn at_any_name(&self) -> bool {
         match self.kind(0) {
             Kind::Word(word) => !RESERVED.contains(&word.as_str()),
             Kind::Quoted(_) => true,
@@ -522,7 +528,7 @@ impl Parser<'_> {
 
     /// A name, which must come next.
     fn name(&mut self) -> Result<String, SqlError> {
-        if !self.at_name() {
+        if !self.at_any_name() {
             return Err(self.error("a name"));
         }
         match self.bump() {
@@ -1512,10 +1518,18 @@ impl Parser<'_> {
         }
         match value_type(&text) {
             Ok(found) => Ok(found),
-            Err(source) => self
-                .declared_type(&text)?
-                .ok_or(SqlError::Type { at, source }),
+            Err(source) => {
+                self.is_bare(first);
+                self.declared_type(&text)?
+                    .ok_or(SqlError::Type { at, source })
+            }
         }
+    }
+
+    /// Notes that the token of index `first` is a name of the host that says nothing of its schema.
+    fn is_bare(&mut self, first: usize) {
+        let token = self.tokens.get(first);
+        self.mentions.bare.extend(token.map(|token| token.start));
     }
 
     /// What is written in the tokens from index `first` up to the next token.

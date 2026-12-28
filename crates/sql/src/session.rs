@@ -3,6 +3,8 @@
 //! They mean nothing to a planner. A host that serves SQL to clients that hold a connection
 //! reads each statement with [`Session::of`] first, and with [`crate::Parsed`] when it is none.
 
+use std::fmt;
+
 use crate::SqlError;
 use crate::syntax;
 
@@ -68,6 +70,8 @@ pub enum Session {
     },
     /// `ALTER kind name OWNER TO role`.
     Own {
+        /// What it is.
+        kind: Owned,
         /// A query that fails where what it is of is not there; none for a database.
         of: Option<String>,
         /// Whose it is to be; none for whoever asks, as `CURRENT_USER` says.
@@ -77,6 +81,44 @@ pub enum Session {
     Close(Option<String>),
     /// `UNLISTEN name`, or all of them without one.
     Unlisten(Option<String>),
+}
+
+/// What has an owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Owned {
+    /// A table.
+    Table,
+    /// A view.
+    View,
+    /// A view whose rows are kept.
+    MaterializedView,
+    /// A sequence.
+    Sequence,
+    /// An index.
+    Index,
+    /// A type.
+    Type,
+    /// A schema.
+    Schema,
+    /// The database.
+    Database,
+}
+
+impl fmt::Display for Owned {
+    /// As a statement has it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Table => "TABLE",
+            Self::View => "VIEW",
+            Self::MaterializedView => "MATERIALIZED VIEW",
+            Self::Sequence => "SEQUENCE",
+            Self::Index => "INDEX",
+            Self::Type => "TYPE",
+            Self::Schema => "SCHEMA",
+            Self::Database => "DATABASE",
+        })
+    }
 }
 
 /// What a statement asks of the host and the connection, which the host answers: the lowered
