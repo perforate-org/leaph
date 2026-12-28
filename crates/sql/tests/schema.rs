@@ -54,9 +54,12 @@ fn indexed(sql: &str, schema: &dyn PropertySchema) -> CreateIndex {
 fn shown(constraint: &Constraint) -> String {
     let rule = match constraint.rule() {
         Rule::Primary(columns) => format!("key {}", columns.join(" ")),
-        Rule::Unique(columns, Nulls::Distinct) => format!("unique {}", columns.join(" ")),
-        Rule::Unique(columns, Nulls::Alike) => {
-            format!("unique, null as well, {}", columns.join(" "))
+        Rule::Unique(columns, nulls) => {
+            let alike = match nulls {
+                Nulls::Distinct => "",
+                Nulls::Alike => ", null as well,",
+            };
+            format!("unique{alike} {}", columns.join(" "))
         }
         Rule::References(reference) => format!(
             "{} names {}.{} {:?} {:?}",

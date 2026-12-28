@@ -5,7 +5,10 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
-use leaph_gql::ast::{Expr, ExprKind, Keyword, SimpleQueryStatement, Statement, ValueType};
+#[cfg(feature = "cypher")]
+use leaph_gql::ast::Expr;
+use leaph_gql::ast::{ExprKind, Keyword, SimpleQueryStatement, Statement, ValueType};
+#[cfg(feature = "cypher")]
 use leaph_gql::format::{FormatOptions, format_expr, format_program};
 #[cfg(feature = "cypher")]
 use leaph_gql::type_check::Arbiter;

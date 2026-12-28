@@ -10,7 +10,10 @@ fn read(body: &str) -> Block {
 }
 
 fn refused(body: &str) -> SqlError {
-    Session::of(&format!("DO $do$ {body} $do$")).expect_err(body)
+    match Session::of(&format!("DO $do$ {body} $do$")) {
+        Err(error) => error,
+        Ok(read) => panic!("{body}: {read:?}"),
+    }
 }
 
 fn run(sql: &str) -> Step {
@@ -45,7 +48,7 @@ fn the_language_may_be_said_on_either_side() {
         "do 'begin end;' language 'plpgsql'",
         "DO $$BEGIN END$$ LANGUAGE \"plpgsql\";",
     ] {
-        let read = Session::of(sql).expect(sql);
+        let read = Session::of(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
         let Some(Session::Do(block)) = read else {
             panic!("{sql}: {read:?}");
         };
@@ -216,7 +219,7 @@ fn what_postgresql_has_in_an_extension_may_be_asked_for() {
         "create extension if not exists \"uuid-ossp\" schema x",
     ] {
         let name = "uuid-ossp".to_owned();
-        let read = Session::of(sql).expect(sql);
+        let read = Session::of(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
         assert_eq!(read, Some(Session::Extend(name)), "{sql}");
     }
     let of_a_version = Session::of("CREATE EXTENSION a VERSION '1'");
