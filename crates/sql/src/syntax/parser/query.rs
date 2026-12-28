@@ -955,23 +955,32 @@ impl Parser<'_> {
             Some(_) => None,
         };
         let own = label.clone();
-        let is_common = common.is_some();
         let is_said = graph.is_some();
         let PlacedTable {
             graph,
             label,
             alias: called,
             schema,
-        } = self.placed_table((graph, label))?;
+        } = if common.is_some() {
+            // It is in no schema.
+            PlacedTable {
+                graph,
+                label,
+                alias: None,
+                schema: None,
+            }
+        } else {
+            self.placed_table((graph, label))?
+        };
         let is_own = schema.is_some();
         let common = match schema {
-            Some(schema) if !is_common => {
+            Some(schema) => {
                 if !is_said {
                     self.is_bare(begun, schema);
                 }
                 self.viewed(&label, at)?
             }
-            _ => common,
+            None => common,
         };
         if let Some(TableSource::Derived {
             rows,

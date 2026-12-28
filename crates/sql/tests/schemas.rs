@@ -105,6 +105,15 @@ fn a_table_is_looked_for_where_the_host_says() {
             "WITH item AS (SELECT 1 AS id) SELECT item.id FROM item",
             &[],
         ),
+        (
+            "WITH nothing AS (SELECT 1 AS id) SELECT nothing.id FROM nothing",
+            &[],
+        ),
+        (
+            "WITH RECURSIVE nothing AS (SELECT 1 AS id UNION \
+             SELECT nothing.id FROM nothing) SELECT id FROM nothing AS n",
+            &[],
+        ),
         ("UPDATE item SET id = 2 WHERE item.id = 1", &["shop.item"]),
         ("DELETE FROM shop.item WHERE item.id = 1", &["shop.item"]),
         (
