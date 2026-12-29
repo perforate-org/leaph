@@ -11,6 +11,7 @@ use super::Nest;
 use super::distinct::Firsts;
 use super::expr::{EACH, Scope};
 use super::from::From;
+use super::returning::is_of_before;
 use super::subquery::Subqueries;
 use super::table::Table;
 use super::window::reads;
@@ -92,7 +93,7 @@ impl<'q, 'n> Aim<'q, 'n> {
 
 /// `expr`, with what it reads of others than the variable `own` kept by `firsts`.
 fn of_others(expr: &Expr, own: &str, firsts: &mut Firsts) -> Expr {
-    let stays = |name: &str| name == own || name == EACH;
+    let stays = |name: &str| name == own || name == EACH || is_of_before(name);
     if !reads(expr, &|name| !stays(name)) {
         return expr.clone();
     }

@@ -284,6 +284,9 @@ pub enum Verb {
     Merge,
     /// `CREATE TABLE`, of an edge table too.
     CreateTable,
+    /// `CREATE TABLE … AS` or `SELECT … INTO`, whose table begins with these rows. PostgreSQL says
+    /// `SELECT` and how many there are, unless they are to be none.
+    CreateTableAs(schema::Filling),
     /// `ALTER TABLE`
     AlterTable,
     /// `DROP TABLE`
@@ -337,6 +340,7 @@ impl fmt::Display for Verb {
             Self::Delete => "DELETE",
             Self::Merge => "MERGE",
             Self::CreateTable => "CREATE TABLE",
+            Self::CreateTableAs(_) => "CREATE TABLE AS",
             Self::AlterTable => "ALTER TABLE",
             Self::DropTable => "DROP TABLE",
             Self::CreateIndex => "CREATE INDEX",
@@ -431,7 +435,10 @@ impl Parsed {
                 syntax::ast::Change::Delete(_) => Verb::Delete,
                 syntax::ast::Change::Merge(_) => Verb::Merge,
             },
-            syntax::ast::Statement::CreateTable(_) => Verb::CreateTable,
+            syntax::ast::Statement::CreateTable(_) | syntax::ast::Statement::LikeTable(_) => {
+                Verb::CreateTable
+            }
+            syntax::ast::Statement::FillTable(fill) => Verb::CreateTableAs(fill.rows),
             syntax::ast::Statement::AlterTable(_) => Verb::AlterTable,
             syntax::ast::Statement::DropTable(_) => Verb::DropTable,
             syntax::ast::Statement::CreateIndex(_) => Verb::CreateIndex,
@@ -483,6 +490,24 @@ impl Parsed {
         &self.recalls
     }
 
+    /// The table that it makes of the rows of a query, which a host does in steps.
+    #[must_use]
+    pub const fn fills(&self) -> Option<&schema::FillTable> {
+        let syntax::ast::Statement::FillTable(fill) = &self.whole.statement else {
+            return None;
+        };
+        Some(fill)
+    }
+
+    /// The table that it makes like others, which a host does in steps.
+    #[must_use]
+    pub const fn likens(&self) -> Option<&schema::LikeTable> {
+        let syntax::ast::Statement::LikeTable(like) = &self.whole.statement else {
+            return None;
+        };
+        Some(like)
+    }
+
     /// What it says of tables and columns, before anything is known of either.
     #[must_use]
     pub const fn mentions(&self) -> &Mentions {
@@ -500,6 +525,7 @@ impl Parsed {
                 Effect::Writes
             }
             Verb::CreateTable
+            | Verb::CreateTableAs(_)
             | Verb::AlterTable
             | Verb::DropTable
             | Verb::CreateIndex
@@ -530,6 +556,8 @@ impl Parsed {
             syntax::ast::Statement::Query(_) => true,
             syntax::ast::Statement::Change(change) => !change.returning().is_empty(),
             syntax::ast::Statement::CreateTable(_)
+            | syntax::ast::Statement::FillTable(_)
+            | syntax::ast::Statement::LikeTable(_)
             | syntax::ast::Statement::AlterTable(_)
             | syntax::ast::Statement::DropTable(_)
             | syntax::ast::Statement::CreateIndex(_)

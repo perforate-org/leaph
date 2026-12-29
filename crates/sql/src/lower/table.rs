@@ -215,6 +215,9 @@ enum Source {
     },
 }
 
+/// The columns of a table, and those that `*` leaves out.
+type Both = (Vec<Column>, Vec<Column>);
+
 /// What is kept of the rows of tables, for what reads them later: variables, and the value of each.
 pub(crate) struct Kept {
     /// What their names begin with.
@@ -243,14 +246,19 @@ impl Kept {
         name
     }
 
-    /// The variables that `is_read` accepts, with what each is made of: one at least, so that
-    /// there is something of each row.
-    pub(crate) fn read(self, is_read: impl Fn(&String) -> bool) -> Vec<(String, Expr)> {
+    /// The variables that `is_read` accepts, with what each is made of.
+    pub(crate) fn only(self, is_read: impl Fn(&String) -> bool) -> Vec<(String, Expr)> {
         let mut values = self.values;
         values.retain(|(name, _)| is_read(name));
+        values
+    }
+
+    /// The same, but one at least, so that there is something of each row.
+    pub(crate) fn read(self, is_read: impl Fn(&String) -> bool) -> Vec<(String, Expr)> {
+        let there = format!("{}_", self.prefix);
+        let mut values = self.only(is_read);
         if values.is_empty() {
-            let there = Expr::new(ExprKind::Literal(Value::Bool(true)));
-            values.push((format!("{}_", self.prefix), there));
+            values.push((there, Expr::new(ExprKind::Literal(Value::Bool(true)))));
         }
         values
     }
@@ -263,6 +271,8 @@ pub(crate) enum Row {
     Whole,
     /// The value of its one column: a function gives it.
     Itself,
+    /// None, so that every column is NULL.
+    None,
 }
 
 /// A declared column that is the key of its label: it, and not the element id, is what `src` and
@@ -500,6 +510,9 @@ impl Table {
 
     /// What is null just where a join has found no row of it, if one may.
     pub(crate) fn found(&self) -> Option<Expr> {
+        if matches!(&self.source, Source::Derived { row: Row::None, .. }) {
+            return Some(Expr::new(ExprKind::Literal(Value::Null)));
+        }
         match self.presence {
             Presence::Required => None,
             Presence::Optional => Some(super::variable(self.variable.clone())),
@@ -538,6 +551,11 @@ impl Table {
             Source::Derived { hidden, .. } => hidden,
             Source::Label { .. } | Source::Edge { .. } | Source::Graph { .. } => &[],
         }
+    }
+
+    /// It, read by `name`.
+    pub(crate) fn called(self, name: String) -> Self {
+        Self { name, ..self }
     }
 
     /// It where the statement writes it after `place` others.
@@ -615,11 +633,11 @@ impl Table {
     /// The table read by `name` whose rows are bound already, with each of `columns` and what
     /// reads it.
     #[cfg(feature = "cypher")]
-    pub(crate) fn bound(name: String, columns: Vec<(String, Expr)>) -> Self {
+    pub(crate) fn bound(&self, name: String, columns: Vec<(String, Expr)>) -> Self {
         let columns = columns.into_iter().map(|(name, read)| Column {
+            look: self.look(&name),
             name,
             read,
-            look: Look::PLAIN,
         });
         let columns = columns.collect();
         Self {
@@ -1565,6 +1583,39 @@ impl Table {
 
     /// The table as it is read once its rows are gone, of what is `kept` of them.
     pub(crate) fn kept(&self, kept: &mut Kept) -> Result<Self, SqlError> {
+        let row = match &self.source {
+            Source::Derived { row: Row::None, .. } => return Ok(self.clone()),
+            Source::Derived { row, .. } => *row,
+            Source::Label { .. } | Source::Edge { .. } | Source::Graph { .. } => Row::Whole,
+        };
+        let columns = self.read_by(|read| super::variable(kept.keep(read.clone())))?;
+        let found = self.where_found(Expr::new(ExprKind::Literal(Value::Bool(true))));
+        Ok(self.made(kept.keep(found), columns, row))
+    }
+
+    /// The table where there is no row of it.
+    pub(crate) fn without_row(&self) -> Result<Self, SqlError> {
+        let columns = self.read_by(|_| Expr::new(ExprKind::Literal(Value::Null)))?;
+        Ok(self.made(self.variable.clone(), columns, Row::None))
+    }
+
+    /// This table, whose rows are `row`, bound to `variable`, and have these columns.
+    fn made(&self, variable: String, (columns, hidden): Both, row: Row) -> Self {
+        Self {
+            variable,
+            source: Source::Derived {
+                rows: None,
+                columns,
+                hidden,
+                row,
+            },
+            system: None,
+            ..self.clone()
+        }
+    }
+
+    /// The columns, each read as `read` makes it of what reads it here.
+    fn read_by(&self, mut read: impl FnMut(&Expr) -> Expr) -> Result<Both, SqlError> {
         let mut columns = self.all_columns()?;
         let mut hidden = self.hidden().to_vec();
         for named in self.implicit_names() {
@@ -1577,24 +1628,9 @@ impl Table {
             }
         }
         for column in columns.iter_mut().chain(&mut hidden) {
-            column.read = super::variable(kept.keep(column.read.clone()));
+            column.read = read(&column.read);
         }
-        let found = self.where_found(Expr::new(ExprKind::Literal(Value::Bool(true))));
-        let row = match &self.source {
-            Source::Derived { row, .. } => *row,
-            Source::Label { .. } | Source::Edge { .. } | Source::Graph { .. } => Row::Whole,
-        };
-        Ok(Self {
-            variable: kept.keep(found),
-            source: Source::Derived {
-                rows: None,
-                columns,
-                hidden,
-                row,
-            },
-            system: None,
-            ..self.clone()
-        })
+        Ok((columns, hidden))
     }
 
     /// `value`, or null where a join has found no row of it.
@@ -1759,9 +1795,14 @@ impl Table {
     /// a moment is the date and the time that they show. A number is the nearest one that the
     /// column has.
     pub(crate) fn stored(&self, column: &str, value: Expr) -> Expr {
-        let Some(declared) = self.type_of_property(column) else {
-            return value;
-        };
+        match self.type_of_property(column) {
+            Some(declared) => self.stored_as(declared, value),
+            None => value,
+        }
+    }
+
+    /// `value` as it is written where a `declared` is kept, as [`Self::stored`] has it.
+    pub(crate) fn stored_as(&self, declared: &ValueType, value: Expr) -> Expr {
         let value = literal::said(value, declared);
         let declared = nullable(declared);
         if is_of_integers(&declared) {
@@ -1874,25 +1915,28 @@ impl Table {
             }
             Source::Label { .. } | Source::Edge { .. } => {
                 let declared = self.properties()?;
-                let declared = declared.into_iter().map(|name| {
-                    let column = sql::Name {
-                        folded: name.clone(),
-                        written: name.clone(),
-                    };
-                    Column {
-                        read: Expr::new(ExprKind::PropertyAccess {
-                            expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
-                            property: name.clone(),
-                        }),
-                        look: Look {
-                            shown: self.shown(&column),
-                            value_type: self.type_of_property(&name).map(nullable),
-                        },
-                        name,
-                    }
+                let declared = declared.into_iter().map(|name| Column {
+                    read: Expr::new(ExprKind::PropertyAccess {
+                        expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
+                        property: name.clone(),
+                    }),
+                    look: self.look(&name),
+                    name,
                 });
                 Ok(ends.chain(declared).collect())
             }
+        }
+    }
+
+    /// What is known of the values of the property `name`.
+    fn look(&self, name: &str) -> Look {
+        let column = sql::Name {
+            folded: name.to_owned(),
+            written: name.to_owned(),
+        };
+        Look {
+            shown: self.shown(&column),
+            value_type: self.type_of_property(name).map(nullable),
         }
     }
 

@@ -6,6 +6,7 @@
 )]
 
 mod asked;
+mod assigned;
 mod path;
 
 use leaph_gql::Value;
@@ -42,6 +43,12 @@ pub fn eval_json_function(
                 .filter(|value| !is_null(value))
                 .collect();
             return array(&full);
+        }
+        JsonFunction::Assigned => {
+            return match arguments.as_slice() {
+                [whole, value, places @ ..] => assigned::assigned(whole, value, places),
+                _ => Err(INVALID),
+            };
         }
         JsonFunction::BuildFullObject => return built(&without_empty(&arguments)),
         JsonFunction::OrNull => {
@@ -182,6 +189,7 @@ fn of_document(
         | JsonFunction::Pretty
         | JsonFunction::WithoutNulls
         | JsonFunction::OfTexts
+        | JsonFunction::Assigned
         | JsonFunction::BuildFullArray
         | JsonFunction::BuildFullObject
         | JsonFunction::IsDocument

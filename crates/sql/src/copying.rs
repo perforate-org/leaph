@@ -222,7 +222,7 @@ fn named(names: &[String]) -> String {
 }
 
 /// `name` in the quotes of a name.
-fn quoted(name: &str) -> String {
+pub(crate) fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 

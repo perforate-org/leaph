@@ -29,9 +29,9 @@ use super::aim::Aim;
 use super::expr::Scope;
 use super::from::From;
 use super::merge::merge;
-use super::returning::{Ended, Returning, Rows};
+use super::returning::{Ended, Fate, Returning, Rows};
 use super::subquery::Subqueries;
-use super::table::{EdgeRow, LabelRow, Table, Written};
+use super::table::{EdgeRow, LabelRow, Sight, Table, Written};
 #[cfg(feature = "cypher")]
 use super::upsert;
 use super::{Nest, Selected, derived};
@@ -70,7 +70,7 @@ impl Changed {
 /// `rows`.
 pub(super) fn change(
     change: &sql::Change,
-    returned: &[sql::SelectItem],
+    returned: &sql::Returned,
     nest: Nest<'_>,
     rows: Rows,
 ) -> Result<Changed, SqlError> {
@@ -85,7 +85,7 @@ pub(super) fn change(
 /// The statements of `INSERT INTO label [(columns)] VALUES (…), …`.
 fn insert(
     insert: &sql::Insert,
-    returned: &[sql::SelectItem],
+    returned: &sql::Returned,
     nest: Nest<'_>,
     rows: Rows,
 ) -> Result<Changed, SqlError> {
@@ -117,10 +117,15 @@ fn insert(
         beside,
     } = given(insert, &columns, nest)?;
     let tables: Vec<Table> = iter::once(table.clone()).chain(beside).collect();
-    let returning = Returning::of(returned, rows, (&insert.table, &tables), nest)?;
+    #[cfg(feature = "cypher")]
+    let fate = upsert::fate(&table, insert.conflict.as_deref());
+    #[cfg(not(feature = "cypher"))]
+    let fate = Fate::Added;
+    let given_back = (&insert.table, &fate, tables.as_slice());
+    let mut returning = Returning::of(returned, rows, given_back, nest)?;
     #[cfg(feature = "cypher")]
     if let Some(conflict) = insert.conflict.as_deref() {
-        let conflict = (conflict, insert.overriding);
+        let conflict = (conflict, insert.overriding, returning.was());
         parts.extend(upsert::upsert(table, conflict, (&columns, given), nest)?);
         return Ok(Changed::by(parts, returning));
     }
@@ -173,7 +178,7 @@ fn column_names(columns: &[Written]) -> Vec<String> {
 /// the row gives `src`, `dst` and then the declared properties.
 fn edge_insert(
     insert: &sql::Insert,
-    (table, returned): (Table, &[sql::SelectItem]),
+    (table, returned): (Table, &sql::Returned),
     nest: Nest<'_>,
     rows: Rows,
 ) -> Result<Changed, SqlError> {
@@ -196,7 +201,8 @@ fn edge_insert(
         beside,
     } = given(insert, &columns, nest)?;
     let tables: Vec<Table> = iter::once(table.clone()).chain(beside).collect();
-    let returning = Returning::of(returned, rows, (&insert.table, &tables), nest)?;
+    let given_back = (&insert.table, &Fate::Added, tables.as_slice());
+    let returning = Returning::of(returned, rows, given_back, nest)?;
     let rows = given
         .into_iter()
         .map(|row| {
@@ -240,7 +246,7 @@ fn edge_insert(
 /// The statements of `UPDATE label SET column = value, … [FROM …] [WHERE …]`.
 fn update(
     update: &sql::Update,
-    returned: &[sql::SelectItem],
+    returned: &sql::Returned,
     nest: Nest<'_>,
     rows: Rows,
 ) -> Result<Changed, SqlError> {
@@ -249,9 +255,15 @@ fn update(
     let variable = table.variable().to_owned();
     let aim = Aim::at(table.clone(), &update.from, update.filter.as_ref(), nest)?;
     let mut assignments = assigned(&table, &update.assignments, aim.scope(), nest.schema)?;
-    let mut returning = Returning::of(returned, rows, (&update.table, aim.tables()), nest)?;
+    let mut returning = Returning::of(
+        returned,
+        rows,
+        (&update.table, &Fate::Changed, aim.tables()),
+        nest,
+    )?;
     let values = assignments.iter_mut().map(|(_, value)| value);
     let mut parts = aim.into_rows(&variable, values, returning.values())?;
+    parts.extend(returning.was());
     parts.extend(set(&variable, assignments));
     Ok(Changed::by(parts, returning))
 }
@@ -264,8 +276,24 @@ pub(super) fn assigned(
     schema: &dyn PropertySchema,
 ) -> Result<Vec<(String, Expr)>, SqlError> {
     let mut assigned = Vec::with_capacity(assignments.len());
+    let mut parts: Vec<(String, Expr)> = Vec::new();
     for assignment in assignments {
         match assignment {
+            sql::Assignment::Part {
+                column,
+                places,
+                value,
+            } => {
+                let property = table.property(column)?;
+                let place = parts.iter().position(|(other, _)| *other == property);
+                // Each goes on with what the one before has made of the column.
+                let whole = match place.map(|place| parts.swap_remove(place)) {
+                    Some((_, whole)) => whole,
+                    None => table.column(column, Sight::Joined)?.0,
+                };
+                let whole = scope.with_part((table, &property, whole), places, value)?;
+                parts.push((property, whole));
+            }
             sql::Assignment::Values(values) => {
                 for (column, value) in values {
                     let column = table.property(column)?;
@@ -286,6 +314,7 @@ pub(super) fn assigned(
             }
         }
     }
+    assigned.extend(parts);
     let columns: Vec<String> = assigned.iter().map(|(column, _)| column.clone()).collect();
     unique(&columns)?;
     Ok(assigned)
@@ -299,7 +328,7 @@ pub(super) fn assigned(
 /// label the vertex keeps declares the same column; properties no label declares stay.
 fn delete(
     delete: &sql::Delete,
-    returned: &[sql::SelectItem],
+    returned: &sql::Returned,
     nest: Nest<'_>,
     rows: Rows,
 ) -> Result<Changed, SqlError> {
@@ -307,7 +336,12 @@ fn delete(
     let label = table.changed_label()?.to_owned();
     let variable = table.variable().to_owned();
     let aim = Aim::at(table.clone(), &delete.using, delete.filter.as_ref(), nest)?;
-    let mut returning = Returning::of(returned, rows, (&delete.table, aim.tables()), nest)?;
+    let mut returning = Returning::of(
+        returned,
+        rows,
+        (&delete.table, &Fate::Gone, aim.tables()),
+        nest,
+    )?;
     let mut parts = aim.into_rows(&variable, returning.values(), iter::empty())?;
     parts.extend(returning.kept());
     if table.is_edge() {

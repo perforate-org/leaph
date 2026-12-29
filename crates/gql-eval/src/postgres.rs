@@ -39,6 +39,29 @@ const INVALID: ExprEvaluationError = ExprEvaluationError::InvalidValue;
 /// How long a series may be: it is an array, which is all there at once.
 const LONGEST: usize = 1_000_000;
 
+/// Has `items` have `item` at `place`, after as many of `filling` as it takes.
+///
+/// # Errors
+///
+/// [`ExprEvaluationError::NumericOverflow`] when they are too many then.
+pub(crate) fn put_at<T: Clone>(
+    items: &mut Vec<T>,
+    place: usize,
+    item: T,
+    filling: T,
+) -> Result<(), ExprEvaluationError> {
+    if let Some(there) = items.get_mut(place) {
+        *there = item;
+        return Ok(());
+    }
+    if place >= LONGEST {
+        return Err(ExprEvaluationError::NumericOverflow);
+    }
+    items.resize(place, filling);
+    items.push(item);
+    Ok(())
+}
+
 /// What `function` makes of `arguments`.
 ///
 /// # Errors
@@ -189,6 +212,10 @@ fn of_null(
         }
         (PostgresFunction::Format, [Value::Text(template), values @ ..]) => {
             text::format(template, values).map(Value::Text)
+        }
+        (PostgresFunction::Assigned, [array, place, value]) => array::assigned(array, place, value),
+        (PostgresFunction::RangeAssigned, [array, first, last, values]) => {
+            array::range_assigned(array, [first, last], values)
         }
         // Unlike what it fills an array with, its lengths are no NULL.
         (PostgresFunction::Filled, [value, Value::List(lengths)]) => array::filled(value, lengths),

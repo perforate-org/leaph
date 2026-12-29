@@ -673,6 +673,7 @@ impl Parser<'_> {
         } else {
             self.list(Self::select_item)?
         };
+        self.into()?;
         let from = if self.eat("from") {
             self.list(Self::joined_tables)?
         } else {

@@ -34,6 +34,11 @@ pub enum JsonFunction {
     DeletePath,
     /// `jsonb_set(document, path, value [, whether to make it])`
     Set,
+    /// A document, a value and a path of keys and places: the document with the value at the end of
+    /// the path, as `UPDATE … SET document[key] = value` has it. What is missing on the way is
+    /// made, an array for a place and an object for a key, and an array that is too short is
+    /// filled with `null`. A NULL is a document of nothing, or the value `null`.
+    Assigned,
     /// `jsonb_typeof(document)`
     TypeOf,
     /// `jsonb_array_length(document)`
@@ -155,6 +160,7 @@ const NAMES: &[(JsonFunction, &[&str])] = &[
     (JsonFunction::Delete, &["jsonb_delete"]),
     (JsonFunction::DeletePath, &["jsonb_delete_path"]),
     (JsonFunction::Set, &["jsonb_set"]),
+    (JsonFunction::Assigned, &["jsonb_assigned"]),
     (JsonFunction::TypeOf, &["jsonb_typeof", "json_typeof"]),
     (
         JsonFunction::ArrayLength,
@@ -298,6 +304,7 @@ impl JsonFunction {
             | Self::Delete
             | Self::DeletePath
             | Self::Set
+            | Self::Assigned
             | Self::BuildObject
             | Self::BuildArray
             | Self::ToJson

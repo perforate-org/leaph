@@ -35,6 +35,15 @@ impl PropertySchema for Towns {
             }
             [label] if label == "city" => vec![text("name"), int("size")],
             [label] if label == "port" => vec![text("name"), int("pier"), int("berth")],
+            [label] if label == "note" => {
+                let tags = ValueType::List {
+                    keyword: Keyword::new("LIST"),
+                    element_type: Box::new(int("tag").1),
+                    max_length: None,
+                };
+                let doc = ("doc".to_owned(), ValueType::Json, false);
+                vec![int("id"), ("tags".to_owned(), tags, false), doc]
+            }
             _ => Vec::new(),
         }
     }
@@ -56,7 +65,9 @@ impl PropertySchema for Towns {
     }
 
     fn node_labels(&self) -> Vec<String> {
-        ["person", "city", "port"].map(str::to_owned).to_vec()
+        ["person", "city", "port", "note"]
+            .map(str::to_owned)
+            .to_vec()
     }
 
     fn edge_labels(&self) -> Vec<String> {
@@ -237,6 +248,118 @@ fn subqueries_say_which_rows_are_changed() {
         "OPTIONAL CALL { MATCH (__t0_person:person) RETURN count(*) AS __q0_0 } \
          INSERT (:city {name: 'Oslo', size: numeric_nearest(__q0_0)})",
     );
+}
+
+#[test]
+fn a_part_of_a_column_is_set() {
+    for (set, value) in [
+        ("tags[1] = 5", "tags = array_assigned(note.tags, 1, 5)"),
+        (
+            "tags[id] = '5'",
+            "tags = array_assigned(note.tags, note.id, CAST('5' AS INT64))",
+        ),
+        (
+            "tags[1] = 5, tags[2] = 6",
+            "tags = array_assigned(array_assigned(note.tags, 1, 5), 2, 6)",
+        ),
+        (
+            "tags[1:2] = tags",
+            "tags = array_range_assigned(note.tags, 1, 2, note.tags)",
+        ),
+        (
+            "tags[:] = NULL",
+            "tags = array_range_assigned(note.tags, 1, 2147483647, NULL)",
+        ),
+        (
+            "doc['a'][0] = to_jsonb(id)",
+            "doc = jsonb_assigned(note.doc, to_jsonb(note.id), 'a', 0)",
+        ),
+        (
+            "doc['a'] = '5'",
+            "doc = jsonb_assigned(note.doc, CAST('5' AS JSON), 'a')",
+        ),
+    ] {
+        same(
+            &format!("UPDATE note SET {set}"),
+            &format!("MATCH (note:note) SET note.{value}"),
+        );
+    }
+    let refused = |set: &str| {
+        let sql = format!("UPDATE note SET {set}");
+        leaph_sql::to_gql(&sql, &Towns).expect_err(set)
+    };
+    for set in [
+        "tags[1][1] = 5",
+        "tags[1] = DEFAULT",
+        "id[1] = 5",
+        "doc['a'] = 5",
+        "doc['a'] = id",
+        "doc[1.5] = '5'",
+        "doc['a'][1:2] = '5'",
+    ] {
+        let error = refused(set);
+        assert!(
+            matches!(error, SqlError::Unsupported { .. }),
+            "{set}: {error}"
+        );
+    }
+    let twice = refused("tags[1] = 5, tags = NULL");
+    assert!(matches!(twice, SqlError::DuplicateColumn(column) if column == "tags"));
+}
+
+#[cfg(feature = "cypher")]
+#[test]
+fn a_row_that_may_be_there_is_looked_for_before_it_changes() {
+    let insert = "INSERT INTO city VALUES ('Oslo', '1') ON CONFLICT (name) DO UPDATE";
+    let returned = format!("{insert} SET size = excluded.size + 1 RETURNING old.size AS was, size");
+    let found = planned(&leaph_sql::to_gql(&returned, &Towns).unwrap());
+    let wanted = "OPTIONAL MATCH (__there:city) WHERE __there.name = 'Oslo' \
+                  LET __was_1 = __there.size RETURN __was_1 AS was";
+    let program = leaph_gql::parser::parse(wanted).unwrap();
+    let wanted = planned(&program.transaction_activity.unwrap().body.unwrap().first);
+    let (looked_for, _) = wanted.rsplit_once(", Project").unwrap();
+    assert!(found.starts_with(looked_for), "{found}");
+    assert!(found.contains(r#"Variable("__was_1") }, alias: Some("was")"#));
+}
+
+#[test]
+fn a_row_is_given_back_as_it_was_and_as_it_is() {
+    same(
+        "UPDATE person SET age = 1 RETURNING old.age AS was, new.age, age AS own",
+        "MATCH (person:person) LET __was_2 = person.age SET person.age = 1 \
+         RETURN __was_2 AS was, person.age AS age, person.age AS own",
+    );
+    same(
+        "UPDATE person SET age = 1 RETURNING WITH (OLD AS o, NEW AS n) o.age, n.age AS now",
+        "MATCH (person:person) LET __was_2 = person.age SET person.age = 1 \
+         RETURN __was_2 AS age, person.age AS now",
+    );
+    same(
+        "INSERT INTO city VALUES ('Oslo', 1) RETURNING old.size AS was, new.size",
+        "INSERT (city:city {name: 'Oslo', size: 1}) RETURN NULL AS was, city.size AS size",
+    );
+    // What is not read is not kept.
+    same(
+        "UPDATE person SET age = 1 RETURNING new.age",
+        "MATCH (person:person) SET person.age = 1 RETURN person.age AS age",
+    );
+    // A table is meant before a side.
+    same(
+        "UPDATE person AS old SET age = 1 RETURNING old.age",
+        "MATCH (old:person) SET old.age = 1 RETURN old.age AS age",
+    );
+    let refused = |sql: &str| leaph_sql::to_gql(sql, &Towns).unwrap_err();
+    for (with, twice) in [("OLD AS person", "person"), ("OLD AS o, NEW AS o", "o")] {
+        let sql = format!("UPDATE person SET age = 1 RETURNING WITH ({with}) age");
+        let error = refused(&sql);
+        assert!(matches!(error, SqlError::DuplicateTable(name) if name == twice));
+    }
+    for with in ["OLD AS o, OLD AS p", "age AS o", "OLD o", ""] {
+        let sql = format!("UPDATE person SET age = 1 RETURNING WITH ({with}) age");
+        assert!(matches!(refused(&sql), SqlError::Syntax { .. }), "{with}");
+    }
+    let renamed = "UPDATE person SET age = 1 RETURNING WITH (OLD AS o) old.age";
+    assert!(matches!(refused(renamed), SqlError::NoTable { name } if name == "old"));
 }
 
 #[test]

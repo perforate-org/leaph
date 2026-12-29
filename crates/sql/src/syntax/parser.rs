@@ -12,6 +12,7 @@ mod copying;
 mod ddl;
 mod enumeration;
 mod explaining;
+mod filling;
 mod grant;
 mod grouping;
 mod merge;
@@ -38,7 +39,8 @@ use self::enumeration::Spelt;
 use self::query::{Common, Size};
 use super::ast::{
     Argument, Change, Duplicates, Expr, ExprKind, Function, LetterCase, Name, Negation, Operator,
-    Ordering, Over, Qualifier, Quantity, Registry, Spelling, Statement, Symmetry, Type, Whole,
+    Ordering, Over, Place, Qualifier, Quantity, Registry, Spelling, Statement, Symmetry, Type,
+    Whole,
 };
 use super::lexer::{self, Kind, Symbol, Token};
 use crate::catalog::OWN_SCHEMA;
@@ -313,6 +315,8 @@ struct Parser<'s> {
     names: Names,
     /// What the statement calls the table that it makes, and what the host does.
     made: Option<(String, Name)>,
+    /// The table that the query so far is to make.
+    into: Option<filling::Into>,
     /// The queries that `WITH` names, those of the innermost last.
     named: Vec<Common>,
     /// How many of them `RECURSIVE` lets read themselves.
@@ -367,6 +371,7 @@ impl<'s> Parser<'s> {
             named: Vec::new(),
             recursions: 0,
             drawn: 0,
+            into: None,
         })
     }
 
@@ -639,6 +644,7 @@ impl Parser<'_> {
 
     /// One statement, with what `WITH` names before it.
     fn whole(&mut self) -> Result<Whole, SqlError> {
+        let first = self.next;
         let mut asides = Vec::new();
         let statement = if self.is_word(0, "with") {
             self.with(Some(&mut asides), |parser| {
@@ -650,7 +656,7 @@ impl Parser<'_> {
         } else {
             self.statement()?
         };
-        Ok(Whole { asides, statement })
+        self.made_table(Whole { asides, statement }, first)
     }
 
     /// `INSERT …`, `UPDATE …`, `DELETE …` or `MERGE …`, if one comes next.
@@ -1088,6 +1094,23 @@ impl Parser<'_> {
     /// `place]` or `first:last]` after `array[`.
     fn at_place(&mut self, array: Expr) -> Result<ExprKind, SqlError> {
         let at = array.at;
+        let (first, last) = match self.part()? {
+            Place::One(place) => return Ok(ExprKind::Element(Box::new(array), Box::new(place))),
+            Place::Range(first, last) => (first, last),
+        };
+        if self.is_symbol(Symbol::OpenArray) {
+            // It is of the arrays within.
+            return Err(self.unsupported(Construct::Expression));
+        }
+        let name = PostgresFunction::Slice.name();
+        let function = Function::plain(at, Spelling::Slice, name, vec![array, first, last]);
+        Ok(ExprKind::Function(function))
+    }
+
+    /// `place]` or `first:last]` after `[`: the first is 1 and the last the greatest one where
+    /// they are not said.
+    fn part(&mut self) -> Result<Place, SqlError> {
+        let at = self.at();
         let end = |place: i64| {
             let kind = ExprKind::Literal(Value::Int64(place));
             Expr { kind, at }
@@ -1099,7 +1122,7 @@ impl Parser<'_> {
         };
         if !self.eat_symbol(Symbol::Colon) {
             self.expect_symbol(Symbol::CloseArray, "]")?;
-            return Ok(ExprKind::Element(Box::new(array), Box::new(first)));
+            return Ok(Place::One(first));
         }
         let last = if self.is_symbol(Symbol::CloseArray) {
             end(i64::from(i32::MAX))
@@ -1107,13 +1130,7 @@ impl Parser<'_> {
             self.expr()?
         };
         self.expect_symbol(Symbol::CloseArray, "]")?;
-        if self.is_symbol(Symbol::OpenArray) {
-            // It is of the arrays within.
-            return Err(self.unsupported(Construct::Expression));
-        }
-        let name = PostgresFunction::Slice.name();
-        let function = Function::plain(at, Spelling::Slice, name, vec![array, first, last]);
-        Ok(ExprKind::Function(function))
+        Ok(Place::Range(first, last))
     }
 
     /// The collation after `COLLATE`, which must be the one there is: texts are in the order of

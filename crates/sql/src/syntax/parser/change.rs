@@ -5,7 +5,7 @@ use leaph_gql::ast::Overriding;
 
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast::{
-    Assignment, Delete, Expr, FromItem, Insert, InsertRows, SelectItem, Update,
+    Assignment, Delete, Expr, FromItem, Insert, InsertRows, Returned, Update,
 };
 #[cfg(feature = "cypher")]
 use crate::syntax::ast::{ConflictAction, ConflictKey, OnConflict};
@@ -113,8 +113,24 @@ impl Parser<'_> {
         if self.is_symbol(Symbol::Dot) {
             return Err(self.unsupported(Construct::Clause));
         }
+        let mut places = Vec::new();
+        while self.eat_symbol(Symbol::OpenArray) {
+            places.push(self.part()?);
+        }
         self.expect_symbol(Symbol::Eq, "=")?;
-        Ok(Assignment::Values(vec![(column, self.or_default()?)]))
+        if places.is_empty() {
+            return Ok(Assignment::Values(vec![(column, self.or_default()?)]));
+        }
+        if self.is_word(0, "default") {
+            // A part has none of its own.
+            return Err(self.unsupported(Construct::Clause));
+        }
+        let value = self.expr()?;
+        Ok(Assignment::Part {
+            column,
+            places,
+            value,
+        })
     }
 
     /// `(column, …) = …`
@@ -190,17 +206,45 @@ impl Parser<'_> {
     }
 
     /// `RETURNING item, …`, if it comes next.
-    pub(super) fn returning(&mut self) -> Result<Vec<SelectItem>, SqlError> {
+    pub(super) fn returning(&mut self) -> Result<Returned, SqlError> {
         if !self.eat("returning") {
-            return Ok(Vec::new());
+            return Ok(Returned::default());
         }
+        let (old, new) = if self.eat("with") {
+            self.sides()?
+        } else {
+            (None, None)
+        };
         let before = self.recalls.len();
         let items = self.list(Self::select_item)?;
         // The numbers of the rows that it returns are not among those that the host knows of.
         match self.recalls.get(before) {
             Some((at, _)) => Err(SqlError::unsupported(Construct::Function, *at)),
-            None => Ok(items),
+            None => Ok(Returned { items, old, new }),
         }
+    }
+
+    /// `(OLD AS name, NEW AS name)`, each at most once.
+    fn sides(&mut self) -> Result<(Option<String>, Option<String>), SqlError> {
+        let (mut old, mut new) = (None, None);
+        self.expect_symbol(Symbol::Open, "(")?;
+        loop {
+            let side = if self.is_word(0, "old") && old.is_none() {
+                &mut old
+            } else if self.is_word(0, "new") && new.is_none() {
+                &mut new
+            } else {
+                return Err(self.error("OLD or NEW, each once"));
+            };
+            self.bump();
+            self.expect("as")?;
+            *side = Some(self.own_name()?.folded);
+            if !self.eat_symbol(Symbol::Comma) {
+                break;
+            }
+        }
+        self.expect_symbol(Symbol::Close, ")")?;
+        Ok((old, new))
     }
 
     /// `DELETE FROM table [USING …] [WHERE …] [RETURNING …]`.

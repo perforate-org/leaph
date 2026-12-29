@@ -7,7 +7,7 @@ use leaph_gql::ast::{NullOrder, SortDirection};
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::value::group_key::GroupKey;
 
-use super::{INVALID, LONGEST};
+use super::{INVALID, LONGEST, put_at};
 use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, compare_property_values};
 use crate::sort_order::{SortKey, try_sort_by};
@@ -19,6 +19,56 @@ fn entries(array: &Value) -> Result<&[Value], ExprEvaluationError> {
         Value::Null => Ok(&[]),
         _ => Err(INVALID),
     }
+}
+
+/// The index that `place` is in an array, whose first is 1.
+fn index(place: &Value) -> Result<usize, ExprEvaluationError> {
+    let index = integer(place).and_then(|place| place.checked_sub(1));
+    index
+        .and_then(|index| usize::try_from(index).ok())
+        .ok_or(INVALID)
+}
+
+/// `array` with `value` at `place`.
+pub(super) fn assigned(
+    array: &Value,
+    place: &Value,
+    value: &Value,
+) -> Result<Value, ExprEvaluationError> {
+    with(array, index(place)?, std::slice::from_ref(value))
+}
+
+/// `array` with `values` from the first of the two places to the last.
+pub(super) fn range_assigned(
+    array: &Value,
+    [first, last]: [&Value; 2],
+    values: &Value,
+) -> Result<Value, ExprEvaluationError> {
+    if *values == Value::Null {
+        return Ok(array.clone());
+    }
+    let first = index(first)?;
+    let end = match integer(last) {
+        Some(last) if last == i64::from(i32::MAX) => entries(array)?.len(),
+        Some(last) => usize::try_from(last).map_err(|_| INVALID)?,
+        None => return Err(INVALID),
+    };
+    let count = end.checked_sub(first).filter(|count| *count > 0);
+    let values = entries(values)?.get(..count.ok_or(INVALID)?);
+    with(array, first, values.ok_or(INVALID)?)
+}
+
+/// `array` with `values` from the one at `index` on.
+fn with(array: &Value, index: usize, values: &[Value]) -> Result<Value, ExprEvaluationError> {
+    let mut all = entries(array)?.to_vec();
+    if index > 0 && all.is_empty() || lengths(&all).count() > 1 {
+        // It would begin at another place than 1, or an entry is of the arrays within.
+        return Err(INVALID);
+    }
+    for (index, value) in (index..).zip(values) {
+        put_at(&mut all, index, value.clone(), Value::Null)?;
+    }
+    Ok(Value::List(all))
 }
 
 /// `array` with `more` after it.
@@ -510,6 +560,79 @@ mod tests {
         }
         let given = [all, Value::Null, Value::Int64(1)];
         assert_eq!(eval_postgres_function(F::Slice, &given), Ok(Value::Null));
+    }
+
+    #[test]
+    fn a_value_takes_a_place_in_an_array() {
+        let two = || list(&[1, 2]);
+        let place = Value::Int32;
+        let given = |array, at, value| eval_postgres_function(F::Assigned, &[array, at, value]);
+        let holed = [1, 2, 0, 7].map(|value| match value {
+            0 => Value::Null,
+            value => Value::Int64(value),
+        });
+        let seven = || Value::Int64(7);
+        for (array, at, made) in [
+            (two(), 1, list(&[7, 2])),
+            (two(), 3, list(&[1, 2, 7])),
+            (two(), 4, Value::List(holed.to_vec())),
+            (Value::Null, 1, list(&[7])),
+            (list(&[]), 1, list(&[7])),
+        ] {
+            assert_eq!(given(array, place(at), seven()), Ok(made), "{at}");
+        }
+        let of_null = given(two(), place(1), Value::Null);
+        let holed = vec![Value::Null, Value::Int64(2)];
+        assert_eq!(of_null, Ok(Value::List(holed)));
+        let nested = Value::List(vec![two()]);
+        for (array, at, error) in [
+            (two(), place(0), ExprEvaluationError::InvalidValue),
+            (two(), place(-1), ExprEvaluationError::InvalidValue),
+            (two(), Value::Null, ExprEvaluationError::InvalidValue),
+            (Value::Null, place(2), ExprEvaluationError::InvalidValue),
+            (nested, place(1), ExprEvaluationError::InvalidValue),
+            (
+                two(),
+                place(1_000_001),
+                ExprEvaluationError::NumericOverflow,
+            ),
+        ] {
+            assert_eq!(given(array, at, seven()), Err(error));
+        }
+        let longest = given(two(), place(1_000_000), seven()).unwrap();
+        assert!(matches!(longest, Value::List(all) if all.len() == 1_000_000));
+    }
+
+    #[test]
+    fn values_take_the_places_of_a_range() {
+        let given = |array, first, last, values| {
+            let places = [first, last].map(Value::Int32);
+            let [first, last] = places;
+            eval_postgres_function(F::RangeAssigned, &[array, first, last, values])
+        };
+        let two = || list(&[1, 2]);
+        for (array, (first, last), values, made) in [
+            (two(), (1, 2), list(&[8, 9]), list(&[8, 9])),
+            (two(), (2, 3), list(&[8, 9, 10]), list(&[1, 8, 9])),
+            (two(), (2, i32::MAX), list(&[8]), list(&[1, 8])),
+            (two(), (3, 3), list(&[8]), list(&[1, 2, 8])),
+            (two(), (1, 2), Value::Null, two()),
+            (Value::Null, (1, 2), two(), two()),
+        ] {
+            let found = given(array, first, last, values);
+            assert_eq!(found, Ok(made), "{first} {last}");
+        }
+        for (array, (first, last), values) in [
+            (two(), (2, 4), list(&[8])),
+            (two(), (2, 1), list(&[8])),
+            (two(), (0, 1), list(&[8, 9])),
+            (list(&[]), (1, i32::MAX), list(&[8])),
+            (list(&[]), (2, 2), list(&[8])),
+        ] {
+            let found = given(array, first, last, values);
+            let refused = Err(ExprEvaluationError::InvalidValue);
+            assert_eq!(found, refused, "{first} {last}");
+        }
     }
 
     #[test]

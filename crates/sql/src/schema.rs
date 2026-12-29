@@ -16,8 +16,10 @@ mod comment;
 mod constraint;
 mod dropped;
 mod enumeration;
+mod filled;
 mod formula;
 mod index;
+mod like;
 mod namespace;
 mod rename;
 mod sequence;
@@ -40,8 +42,10 @@ pub use self::comment::{Comment, Commented};
 pub use self::constraint::{Action, Checked, Constraint, Reference, Rule};
 pub use self::dropped::{Dependents, Dropped, OnMissing};
 pub use self::enumeration::{AlterType, CreateType, LabelPlace, TypeChange};
+pub use self::filled::{FillTable, Filling};
 pub use self::formula::Formula;
 pub use self::index::{CreateIndex, Direction, IndexColumn, IndexKey, Method};
+pub use self::like::{Included, Like, LikeTable};
 pub use self::namespace::CreateSchema;
 pub use self::rename::{Part, Relation, Rename, recalled};
 pub(crate) use self::sequence::Options;
@@ -56,6 +60,10 @@ use crate::SqlError;
 pub enum SchemaChange {
     /// `CREATE [EDGE] TABLE`: declare a label.
     CreateTable(Table),
+    /// `CREATE TABLE … AS`: declare a label for the rows of a query.
+    FillTable(FillTable),
+    /// A table some of whose columns are those of others.
+    LikeTable(LikeTable),
     /// `ALTER TABLE`: declare something else of a label.
     AlterTable(AlterTable),
     /// `DROP TABLE`: stop declaring a label, which the host refuses while any element has it.
@@ -146,7 +154,9 @@ impl SchemaChange {
                 Ok(alterations)
             }
             // A graph type says nothing of the others, nor how to give another name.
-            Self::CreateIndex(_)
+            Self::FillTable(_)
+            | Self::LikeTable(_)
+            | Self::CreateIndex(_)
             | Self::DropIndex(_)
             | Self::CreateSequence(_)
             | Self::AlterSequence(_)
