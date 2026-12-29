@@ -431,6 +431,8 @@ fn a_type_is_named_as_postgresql_does() {
         ("NULL", "unknown"),
         ("'a'::text", "text"),
         ("'a'::varchar(3)", "character varying"),
+        ("'a'::character varying(3)", "character varying"),
+        ("'{a}'::character varying (3)[]", "character varying[]"),
         ("'a'::char(3)", "character"),
         ("'a'::bytea", "bytea"),
         ("'{}'::json", "jsonb"),

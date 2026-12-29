@@ -53,6 +53,14 @@ fn a_table_has_the_columns_of_its_query() {
              now()::timestamp(3) AS b, CURRENT_TIME(0) AS c, now()::timestamptz(9) AS d",
         ),
         (
+            "CREATE TABLE t AS SELECT 'ab'::char(3) AS a, 'ab'::varchar(4) AS b, \
+             '{ab}'::char(3)[] AS c",
+            "CREATE TABLE t (\"a\" character(3), \"b\" character varying(4), \
+             \"c\" character(3)[])",
+            "INSERT INTO t (\"a\", \"b\", \"c\") SELECT 'ab'::char(3) AS a, \
+             'ab'::varchar(4) AS b, '{ab}'::char(3)[] AS c",
+        ),
+        (
             "SELECT 1 AS a INTO t WHERE 1 < 2",
             "CREATE TABLE t (\"a\" integer)",
             "INSERT INTO t (\"a\") SELECT 1 AS a WHERE 1 < 2",

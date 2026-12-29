@@ -1583,6 +1583,8 @@ impl Parser<'_> {
         if self.eat_symbol(Symbol::Dot) {
             self.name()?;
         }
+        // `character varying (5)` has its length after both words.
+        let _varying = self.eat("varying");
         if self.is_symbol(Symbol::Open) {
             let mut depth = 0_usize;
             loop {
@@ -1605,7 +1607,7 @@ impl Parser<'_> {
                 }
             }
         }
-        while self.is_any(&["precision", "varying", "time", "zone"])
+        while self.is_any(&["precision", "time", "zone"])
             || self.is_any(&["with", "without"]) && self.is_word(1, "time")
         {
             self.bump();
