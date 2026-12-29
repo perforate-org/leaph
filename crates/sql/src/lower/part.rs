@@ -1,10 +1,11 @@
 //! `UPDATE … SET column[place] = value`: a part of an array or a document is given a value, which
 //! makes another of the whole.
 
-use leaph_gql::ast::{Expr, ValueType};
+use leaph_gql::Value;
+use leaph_gql::ast::{Expr, ExprKind, ValueType};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
-use leaph_gql::type_check::types::is_integer_vt;
+use leaph_gql::type_check::types::{is_integer_vt, is_numeric_vt};
 
 use super::expr::{Scope, entry, nullable};
 use super::function::{call, json, text};
@@ -37,7 +38,18 @@ impl Scope<'_> {
         };
         let made = match places {
             [sql::Place::One(at)] => {
-                let value = table.stored_as(&held, literal::told(self.expr(value)?, held.clone()));
+                let own = self.known(value).beside();
+                let is_number = own.is_some_and(|own| is_numeric_vt(&nullable(&own)));
+                let value = literal::told(self.expr(value)?, held.clone());
+                let value = if is_number && !is_integer_vt(&held) {
+                    // Whoever keeps the whole looks at no number in it.
+                    Expr::new(ExprKind::Cast {
+                        expr: Box::new(value),
+                        target: held,
+                    })
+                } else {
+                    table.stored_as(&held, value)
+                };
                 call(
                     PostgresFunction::Assigned.name(),
                     vec![whole, place(at)?, value],
@@ -64,8 +76,8 @@ impl Scope<'_> {
         places: &[sql::Place],
         value: &sql::Expr,
     ) -> Result<Expr, SqlError> {
-        let is_quoted = matches!(&value.kind, sql::ExprKind::Literal(_));
-        let own = self.type_of(value);
+        let is_quoted = matches!(&value.kind, sql::ExprKind::Literal(Value::Text(_)));
+        let own = self.known(value).beside();
         if !is_quoted && own.is_some_and(|own| nullable(&own) != ValueType::Json) {
             return Err(SqlError::unsupported(Construct::Expression, value.at));
         }
@@ -83,7 +95,7 @@ impl Scope<'_> {
 
     /// `place`, which says a field or a place of a document.
     pub(super) fn field(self, place: &sql::Expr) -> Result<Expr, SqlError> {
-        let own = self.type_of(place);
+        let own = self.known(place).beside();
         if !(self.is_text(place) || own.as_ref().is_none_or(is_integer_vt)) {
             return Err(SqlError::unsupported(Construct::Expression, place.at));
         }

@@ -275,8 +275,8 @@ fn a_part_of_a_column_is_set() {
             "doc = jsonb_assigned(note.doc, to_jsonb(note.id), 'a', 0)",
         ),
         (
-            "doc['a'] = $1",
-            "doc = jsonb_assigned(note.doc, CAST($1 AS JSON), 'a')",
+            "doc['a'] = '5'",
+            "doc = jsonb_assigned(note.doc, CAST('5' AS JSON), 'a')",
         ),
     ] {
         same(
@@ -286,7 +286,7 @@ fn a_part_of_a_column_is_set() {
     }
     let refused = |set: &str| {
         let sql = format!("UPDATE note SET {set}");
-        leaph_sql::to_gql(&sql, &Towns).unwrap_err()
+        leaph_sql::to_gql(&sql, &Towns).expect_err(set)
     };
     for set in [
         "tags[1][1] = 5",
@@ -305,6 +305,57 @@ fn a_part_of_a_column_is_set() {
     }
     let twice = refused("tags[1] = 5, tags = NULL");
     assert!(matches!(twice, SqlError::DuplicateColumn(column) if column == "tags"));
+}
+
+#[test]
+fn a_row_is_given_back_as_it_was_and_as_it_is() {
+    same(
+        "UPDATE person SET age = 1 RETURNING old.age AS was, new.age, age AS own",
+        "MATCH (person:person) LET __was_2 = person.age SET person.age = 1 \
+         RETURN __was_2 AS was, person.age AS age, person.age AS own",
+    );
+    same(
+        "UPDATE person SET age = 1 RETURNING WITH (OLD AS o, NEW AS n) o.age, n.age AS now",
+        "MATCH (person:person) LET __was_2 = person.age SET person.age = 1 \
+         RETURN __was_2 AS age, person.age AS now",
+    );
+    same(
+        "INSERT INTO city VALUES ('Oslo', 1) RETURNING old.size AS was, new.size",
+        "INSERT (city:city {name: 'Oslo', size: 1}) RETURN NULL AS was, city.size AS size",
+    );
+    // The row that may be there is looked for first.
+    let insert = "INSERT INTO city VALUES ('Oslo', '1') ON CONFLICT (name) DO UPDATE";
+    let returned = format!("{insert} SET size = excluded.size + 1 RETURNING old.size AS was, size");
+    let found = planned(&leaph_sql::to_gql(&returned, &Towns).unwrap());
+    let wanted = "OPTIONAL MATCH (__there:city) WHERE __there.name = 'Oslo' \
+                  LET __was_1 = __there.size RETURN __was_1 AS was";
+    let program = leaph_gql::parser::parse(wanted).unwrap();
+    let wanted = planned(&program.transaction_activity.unwrap().body.unwrap().first);
+    let (looked_for, _) = wanted.rsplit_once(", Project").unwrap();
+    assert!(found.starts_with(looked_for), "{found}");
+    assert!(found.contains(r#"Variable("__was_1") }, alias: Some("was")"#));
+    // What is not read is not kept.
+    same(
+        "UPDATE person SET age = 1 RETURNING new.age",
+        "MATCH (person:person) SET person.age = 1 RETURN person.age AS age",
+    );
+    // A table is meant before a side.
+    same(
+        "UPDATE person AS old SET age = 1 RETURNING old.age",
+        "MATCH (old:person) SET old.age = 1 RETURN old.age AS age",
+    );
+    let refused = |sql: &str| leaph_sql::to_gql(sql, &Towns).unwrap_err();
+    for (with, twice) in [("OLD AS person", "person"), ("OLD AS o, NEW AS o", "o")] {
+        let sql = format!("UPDATE person SET age = 1 RETURNING WITH ({with}) age");
+        let error = refused(&sql);
+        assert!(matches!(error, SqlError::DuplicateTable(name) if name == twice));
+    }
+    for with in ["OLD AS o, OLD AS p", "age AS o", "OLD o", ""] {
+        let sql = format!("UPDATE person SET age = 1 RETURNING WITH ({with}) age");
+        assert!(matches!(refused(&sql), SqlError::Syntax { .. }), "{with}");
+    }
+    let renamed = "UPDATE person SET age = 1 RETURNING WITH (OLD AS o) old.age";
+    assert!(matches!(refused(renamed), SqlError::NoTable { name } if name == "old"));
 }
 
 #[test]

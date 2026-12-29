@@ -14,29 +14,46 @@ use leaph_gql::ast::{
     PropertySetting, SetItem, SimpleQueryStatement, ValueType,
 };
 use leaph_gql::token::Span;
+use leaph_gql::type_check::types::is_string_vt;
 use leaph_gql::type_check::{Arbiter, PropertySchema};
 use leaph_gql_planner::Given;
 
 use super::ddl::Own;
-use super::expr::{Scope, compare};
+use super::expr::{Scope, compare, nullable};
 use super::fresh::Fresh;
+use super::returning::Fate;
 use super::subquery::Subqueries;
 use super::table::{Presence, Table, Written};
 use super::window::reads;
 use super::{Nest, dml, returning, variable};
 use crate::error::{Construct, SqlError};
+use crate::literal;
 use crate::syntax::ast as sql;
 
 /// The variable that several rows are bound to.
 const ROW: &str = "__row";
 
-/// The variable that the row which is there already is bound to, where a subquery reads it.
+/// The variable that the row which is there already is bound to, where a subquery or `RETURNING old.…`
+/// reads it.
 const THERE: &str = "__there";
 
+/// What becomes of the rows of `table` that an `INSERT` with this `conflict` returns.
+pub(super) fn fate(table: &Table, conflict: Option<&sql::OnConflict>) -> Fate {
+    match conflict.map(|conflict| &conflict.action) {
+        Some(sql::ConflictAction::Update { .. }) => {
+            let mut there = table.bound_to(THERE.to_owned());
+            there.may_be_missing();
+            Fate::Met(Box::new(there))
+        }
+        Some(sql::ConflictAction::Nothing) | None => Fate::Added,
+    }
+}
+
 /// The statements that add `rows`, the values of `columns` of `table`, as `conflict` says.
+/// `was` is to read the row that is there before, if there is one.
 pub(super) fn upsert(
     table: Table,
-    (conflict, overriding): (&sql::OnConflict, Overriding),
+    (conflict, overriding, was): (&sql::OnConflict, Overriding, Option<SimpleQueryStatement>),
     (columns, rows): (&[Written], Vec<dml::Given>),
     nest: Nest<'_>,
 ) -> Result<Vec<SimpleQueryStatement>, SqlError> {
@@ -63,11 +80,7 @@ pub(super) fn upsert(
     let (fresh, defaults) = Fresh::apart(schema.node_property_defaults(label));
     let all = with_defaults(&given, defaults);
     let all = Given::new(schema, label, all);
-    let nothing = |name| (name, Expr::new(ExprKind::Literal(Value::Null)));
-    let unfilled = schema.node_unfilled_properties(name);
-    let unfilled = unfilled.into_iter().map(nothing).collect();
-    let excluded = with_defaults(all.values(), unfilled);
-    let excluded = Table::bound("excluded".to_owned(), excluded);
+    let excluded = excluded(&table, all.values(), schema.node_unfilled_properties(name));
     let tables = [table, excluded];
     let mut asked = Vec::new();
     let (action, set) = match &conflict.action {
@@ -87,7 +100,7 @@ pub(super) fn upsert(
             };
             let asking = Subqueries::new(nest);
             let own = update(&tables, &asking)?;
-            if asking.is_empty() {
+            if asking.is_empty() && was.is_none() {
                 own
             } else {
                 let [table, excluded] = &tables;
@@ -99,6 +112,7 @@ pub(super) fn upsert(
                 let asking = Subqueries::new(nest);
                 let update = update(&[there, excluded.clone()], &asking)?;
                 asked.extend(asking.into_calls());
+                asked.extend(was);
                 update
             }
         }
@@ -280,7 +294,10 @@ fn one_row(
     let stored = |row: dml::Given| {
         let values = names.iter().zip(row);
         let values = values.filter_map(|(name, value)| Some((name, table.stored(name, value?))));
-        let values = values.map(|(name, value)| (name.clone(), value));
+        let values = values.map(|(name, value)| {
+            let value = spelt(value, table.type_of_property(name));
+            (name.clone(), value)
+        });
         values.collect::<Vec<_>>()
     };
     let mut rows: Vec<_> = rows.into_iter().map(stored).collect();
@@ -311,6 +328,30 @@ fn one_row(
         (name, Expr::new(read))
     });
     Some((Some(bound), reads.collect()))
+}
+
+/// The row that would have been added to `table`, which has `values` and is NULL where it is
+/// `unfilled`.
+fn excluded(table: &Table, values: &[(String, Expr)], unfilled: Vec<String>) -> Table {
+    let nothing = |name| (name, Expr::new(ExprKind::Literal(Value::Null)));
+    let unfilled = unfilled.into_iter().map(nothing).collect();
+    let values = with_defaults(values, unfilled).into_iter();
+    let values = values.map(|(name, value)| {
+        let value = spelt(value, table.type_of_property(&name));
+        (name, value)
+    });
+    table.bound("excluded".to_owned(), values.collect())
+}
+
+/// `value`, or what it says as the type `declared` of the column it is for if it is a quoted literal
+/// yet: whoever keeps it reads it, but not what looks for it or reads it before.
+fn spelt(value: Expr, declared: Option<&ValueType>) -> Expr {
+    match declared.map(nullable).filter(|held| !is_string_vt(held)) {
+        Some(declared) if matches!(value.kind, ExprKind::Literal(Value::Text(_))) => {
+            literal::told(value, declared)
+        }
+        Some(_) | None => value,
+    }
 }
 
 /// `value` with the type `declared` of the column it is for, if nothing else tells that a

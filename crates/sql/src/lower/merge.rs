@@ -30,7 +30,7 @@ pub(super) const MERGE_ACTION: &str = "merge_action";
 /// The statements that do `merge`, and what it returns, which is `returned`; they end in `rows`.
 pub(super) fn merge(
     merge: &sql::Merge,
-    returned: &[sql::SelectItem],
+    returned: &sql::Returned,
     nest: Nest<'_>,
     rows: Rows,
 ) -> Result<Changed, SqlError> {
@@ -43,13 +43,16 @@ pub(super) fn merge(
         ..nest
     };
     // Something is returned of each row, so that they are counted.
-    let one = [sql::SelectItem::Expr {
-        expr: sql::Expr {
-            kind: sql::ExprKind::Literal(Value::Bool(true)),
-            at: Location::START,
-        },
-        alias: None,
-    }];
+    let one = sql::Returned {
+        items: vec![sql::SelectItem::Expr {
+            expr: sql::Expr {
+                kind: sql::ExprKind::Literal(Value::Bool(true)),
+                at: Location::START,
+            },
+            alias: None,
+        }],
+        ..sql::Returned::default()
+    };
     let items = if returned.is_empty() { &one } else { returned };
     let n = nest.tally.take();
     let prefix = format!("__m{n}_");
@@ -70,14 +73,14 @@ pub(super) fn merge(
     let of_each = each(all.variable.clone(), done);
     let (of_all, columns) = all.rows(n);
     let returning = if returned.is_empty() {
-        Returning::Nothing(rows)
+        Returning::nothing(rows)
     } else {
         let every = (of_all.clone(), columns);
         let every = [Table::derived(String::new(), every, Row::Whole, n)];
         let every = Selected::lower(&[sql::SelectItem::Star], &Called::AsWritten, |_| {
             Scope::new(&every)
         })?;
-        Returning::Columns(every)
+        Returning::columns(every)
     };
     Ok(Changed {
         before,

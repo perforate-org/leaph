@@ -12,7 +12,7 @@ use leaph_gql::ast::{CmpOp, Overriding};
 use super::super::ast::{
     Aside, Assignment, Change, Delete, DerivedRows, Expr, ExprKind, FromItem, Insert, InsertRows,
     Join, JoinCondition, JoinKind, MERGED_ARM, MERGED_ROW, MERGED_SOURCE, Meeting, Merge,
-    MergeAction, Name, Negation, Operator, Qualifier, Query, Reach, SelectItem, TableRef,
+    MergeAction, Name, Negation, Operator, Qualifier, Query, Reach, Returned, SelectItem, TableRef,
     TableSource, Update,
 };
 use super::query::{selected, whole};
@@ -200,7 +200,7 @@ impl Sides {
             first: derived(self.at, DerivedRows::Merged(done.action()), &self.source),
             joins: Vec::new(),
         };
-        let returning = Vec::new();
+        let returning = Returned::default();
         let is_its = || {
             let row = self.column(&self.source, MERGED_ROW);
             self.equal(self.id(), row)
@@ -296,15 +296,15 @@ impl Parser<'_> {
         // Any column of the source may be read later.
         self.mentions.all = Some(());
         let before = self.tables();
-        let returning = self.returning()?;
+        let mut returning = self.returning()?;
         let sides = Sides {
             at,
             table,
             source: source_name,
             kind: join_for(&whens),
         };
-        let returning = returning.into_iter().flat_map(|item| sides.every(item));
-        let returning = returning.collect();
+        let items = returning.items.into_iter();
+        returning.items = items.flat_map(|item| sides.every(item)).collect();
         // Each arm returns the same; and either side is read again for the rows that only the
         // other has.
         let again = self.tables().saturating_sub(before).saturating_add(1);
@@ -401,7 +401,7 @@ impl Sides {
         &self,
         (source, target, on): (TableRef, TableRef, Expr),
         whens: Vec<When>,
-        returning: Vec<SelectItem>,
+        returning: Returned,
     ) -> Result<Merge, SqlError> {
         let refused = || SqlError::unsupported(Construct::TableFactor, target.at);
         let mut arms = Vec::new();

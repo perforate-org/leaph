@@ -656,14 +656,32 @@ pub(crate) enum Change {
     Merge(Merge),
 }
 
+/// `RETURNING [WITH (OLD AS name, NEW AS name)] item, …`
+#[derive(Debug, Default)]
+pub(crate) struct Returned {
+    /// What it returns: nothing without one.
+    pub(crate) items: Vec<SelectItem>,
+    /// What it calls each row as it was before the change, if not `old`.
+    pub(crate) old: Option<String>,
+    /// What it calls each row as the change leaves it, if not `new`.
+    pub(crate) new: Option<String>,
+}
+
+impl Returned {
+    /// Whether there is none.
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
 impl Change {
     /// `RETURNING`: nothing without one.
-    pub(crate) const fn returning(&self) -> &[SelectItem] {
+    pub(crate) const fn returning(&self) -> &Returned {
         match self {
-            Self::Insert(insert) => insert.returning.as_slice(),
-            Self::Update(update) => update.returning.as_slice(),
-            Self::Delete(delete) => delete.returning.as_slice(),
-            Self::Merge(merge) => merge.returning.as_slice(),
+            Self::Insert(insert) => &insert.returning,
+            Self::Update(update) => &update.returning,
+            Self::Delete(delete) => &delete.returning,
+            Self::Merge(merge) => &merge.returning,
         }
     }
 }
@@ -683,7 +701,7 @@ pub(crate) struct Insert {
     #[cfg(feature = "cypher")]
     pub(crate) conflict: Option<Box<OnConflict>>,
     /// `RETURNING`: nothing without one.
-    pub(crate) returning: Vec<SelectItem>,
+    pub(crate) returning: Returned,
 }
 
 /// `MERGE INTO table USING source ON condition WHEN … [RETURNING …]`.
@@ -698,7 +716,7 @@ pub(crate) struct Merge {
     /// returns.
     pub(crate) arms: Vec<Change>,
     /// `RETURNING`: nothing without one.
-    pub(crate) returning: Vec<SelectItem>,
+    pub(crate) returning: Returned,
 }
 
 /// What the names begin with of the columns that a `MERGE` adds to those of its source.
@@ -784,7 +802,7 @@ pub(crate) struct Update {
     /// `WHERE`.
     pub(crate) filter: Option<Expr>,
     /// `RETURNING`: nothing without one.
-    pub(crate) returning: Vec<SelectItem>,
+    pub(crate) returning: Returned,
 }
 
 /// `DELETE FROM table [USING …] [WHERE …] [RETURNING …]`.
@@ -797,7 +815,7 @@ pub(crate) struct Delete {
     /// `WHERE`.
     pub(crate) filter: Option<Expr>,
     /// `RETURNING`: nothing without one.
-    pub(crate) returning: Vec<SelectItem>,
+    pub(crate) returning: Returned,
 }
 
 /// A value expression and where it begins.
