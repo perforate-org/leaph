@@ -51,6 +51,8 @@ pub(crate) enum Statement {
     Change(Box<Change>),
     /// `CREATE [EDGE] TABLE …`
     CreateTable(CreateTable),
+    /// `CREATE TABLE … AS …` or `SELECT … INTO …`
+    FillTable(crate::schema::FillTable),
     /// `ALTER TABLE …`
     AlterTable(AlterTable),
     /// `DROP TABLE …`

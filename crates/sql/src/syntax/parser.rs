@@ -12,6 +12,7 @@ mod copying;
 mod ddl;
 mod enumeration;
 mod explaining;
+mod filling;
 mod grant;
 mod grouping;
 mod merge;
@@ -314,6 +315,8 @@ struct Parser<'s> {
     names: Names,
     /// What the statement calls the table that it makes, and what the host does.
     made: Option<(String, Name)>,
+    /// The table that the query so far is to make.
+    into: Option<filling::Into>,
     /// The queries that `WITH` names, those of the innermost last.
     named: Vec<Common>,
     /// How many of them `RECURSIVE` lets read themselves.
@@ -368,6 +371,7 @@ impl<'s> Parser<'s> {
             named: Vec::new(),
             recursions: 0,
             drawn: 0,
+            into: None,
         })
     }
 
@@ -640,6 +644,7 @@ impl Parser<'_> {
 
     /// One statement, with what `WITH` names before it.
     fn whole(&mut self) -> Result<Whole, SqlError> {
+        let first = self.next;
         let mut asides = Vec::new();
         let statement = if self.is_word(0, "with") {
             self.with(Some(&mut asides), |parser| {
@@ -651,7 +656,7 @@ impl Parser<'_> {
         } else {
             self.statement()?
         };
-        Ok(Whole { asides, statement })
+        self.made_table(Whole { asides, statement }, first)
     }
 
     /// `INSERT …`, `UPDATE …`, `DELETE …` or `MERGE …`, if one comes next.

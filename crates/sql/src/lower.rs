@@ -144,6 +144,7 @@ fn stated(
             (ended.body, ended.headings)
         }
         sql::Statement::CreateTable(_)
+        | sql::Statement::FillTable(_)
         | sql::Statement::AlterTable(_)
         | sql::Statement::DropTable(_)
         | sql::Statement::CreateIndex(_)
@@ -191,6 +192,7 @@ fn schema_change(
 ) -> Result<Option<SchemaChange>, SqlError> {
     match statement {
         sql::Statement::CreateTable(create) => ddl::create_table(create, schema).map(Some),
+        sql::Statement::FillTable(fill) => Ok(Some(SchemaChange::FillTable(fill.clone()))),
         sql::Statement::AlterTable(alter) => ddl::alter_table(alter, schema).map(Some),
         sql::Statement::DropTable(drop) => ddl::drop_tables(drop, schema).map(Some),
         sql::Statement::CreateIndex(create) => ddl::create_index(create, schema).map(Some),
