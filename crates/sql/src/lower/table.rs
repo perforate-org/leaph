@@ -271,6 +271,8 @@ pub(crate) enum Row {
     Whole,
     /// The value of its one column: a function gives it.
     Itself,
+    /// All of its columns, which only its name reads: `*` leaves them out.
+    Listed,
     /// None, so that every column is NULL.
     None,
 }
@@ -549,8 +551,19 @@ impl Table {
         Ok(one_of(named, column)?.or_else(itself))
     }
 
+    /// Whether only its name reads its columns.
+    pub(crate) const fn is_listed(&self) -> bool {
+        matches!(
+            self.source,
+            Source::Derived {
+                row: Row::Listed,
+                ..
+            }
+        )
+    }
+
     /// The columns that `*` leaves out, where the statement says what computes them.
-    fn hidden(&self) -> &[Column] {
+    pub(super) fn hidden(&self) -> &[Column] {
         match &self.source {
             Source::Derived { hidden, .. } => hidden,
             Source::Label { .. } | Source::Edge { .. } | Source::Graph { .. } => &[],
@@ -1257,7 +1270,7 @@ impl Table {
             name: PLACE,
             by: By::Element,
         };
-        let place = Some(place).filter(|_| is_known && !self.has(|name| name == PLACE));
+        let place = (is_known && !self.has(|name| name == PLACE)).then_some(place);
         let plain = self.plain().map(Named::plain);
         systems.chain(place).chain(plain)
     }
@@ -1505,7 +1518,8 @@ impl Table {
                 let found = self
                     .found()
                     .unwrap_or_else(|| Expr::new(ExprKind::Literal(Value::Bool(true))));
-                let read = read_by(columns).into_iter().map(of);
+                let read = read_by(columns.iter().chain(self.hidden()));
+                let read = read.into_iter().map(of);
                 read.chain([(found, self.variable.clone())]).collect()
             }
         }
@@ -1521,7 +1535,7 @@ impl Table {
                 Binds::Edge(self.variable.clone(), ends)
             }
             Source::Graph { columns, .. } | Source::Derived { columns, .. } => {
-                Binds::Made(read_by(columns))
+                Binds::Made(read_by(columns.iter().chain(self.hidden())))
             }
         }
     }
@@ -1782,7 +1796,7 @@ impl Table {
     }
 
     /// The columns, where the statement says what computes each.
-    fn computed(&self) -> Option<&[Column]> {
+    pub(super) fn computed(&self) -> Option<&[Column]> {
         match &self.source {
             Source::Graph { columns, .. } | Source::Derived { columns, .. } => Some(columns),
             Source::Label { .. } | Source::Edge { .. } => None,
@@ -1963,8 +1977,13 @@ impl Table {
         presence: Presence,
     ) -> Vec<SimpleQueryStatement> {
         let (graph, pattern, after) = match self.source {
-            Source::Derived { rows, columns, .. } => {
-                let bound = (rows.map(|rows| *rows), columns.as_slice());
+            Source::Derived {
+                rows,
+                columns,
+                hidden,
+                ..
+            } => {
+                let bound = (rows.map(|rows| *rows), columns.iter().chain(&hidden));
                 return derived_rows(bound, filter, (presence, self.variable));
             }
             Source::Label { label, graph, .. } => (
@@ -2018,7 +2037,7 @@ impl Table {
 }
 
 /// The variables that `columns` read, each once.
-fn read_by(columns: &[Column]) -> Vec<String> {
+fn read_by<'a>(columns: impl IntoIterator<Item = &'a Column>) -> Vec<String> {
     let mut bound: Vec<String> = Vec::new();
     for column in columns {
         for name in collect_expr_variables(&column.read) {
@@ -2032,8 +2051,11 @@ fn read_by(columns: &[Column]) -> Vec<String> {
 
 /// The statements that bind the `rows` of a derived table that `filter` accepts. Where they may be
 /// missing, an optional call gives what `columns` read, and as `found` that there is a row.
-fn derived_rows(
-    (rows, columns): (Option<SimpleQueryStatement>, &[Column]),
+fn derived_rows<'a>(
+    (rows, columns): (
+        Option<SimpleQueryStatement>,
+        impl IntoIterator<Item = &'a Column>,
+    ),
     filter: Option<Expr>,
     (presence, found): (Presence, String),
 ) -> Vec<SimpleQueryStatement> {

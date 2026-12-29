@@ -181,6 +181,9 @@ impl Scope<'_> {
                 Known::of(self.as_deep(inner, &nullable(&Self::cast_type(target))))
             }
             sql::ExprKind::Column { table, column } => {
+                if let Some((owner, field)) = self.part(table.as_ref(), column) {
+                    return Known::said(owner.type_of(&field).map(nullable));
+                }
                 let owner = self.owner(table.as_ref(), column).ok();
                 let declared = owner.and_then(|owner| owner.type_of(column).map(nullable));
                 Known::said(declared.or_else(|| self.is_row(sql).then(text)))

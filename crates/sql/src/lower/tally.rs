@@ -22,17 +22,26 @@ pub(crate) struct Tally {
     /// Where the queries are whose rows are one group because a subquery makes a value of them.
     /// Those who count on from here share it.
     wholes: Rc<RefCell<BTreeSet<Location>>>,
+    /// What the statement reads of values that are rows.
+    fields: Rc<BTreeSet<String>>,
 }
 
 impl Tally {
-    /// That of a statement which is known to ask `source`, if it is.
-    pub(super) fn of(source: Option<Source>) -> Self {
+    /// That of a statement which is known to ask `source`, if it is, and which reads these `fields`
+    /// of values that are rows.
+    pub(super) fn of(source: Option<Source>, fields: &BTreeSet<String>) -> Self {
         Self {
             next: Cell::new(0),
             source: RefCell::new(source),
             looks: Rc::default(),
             wholes: Rc::default(),
+            fields: Rc::new(fields.clone()),
         }
+    }
+
+    /// What the statement reads of values that are rows, if it reads any: `*` is all of one.
+    pub(super) fn fields(&self) -> Option<Rc<BTreeSet<String>>> {
+        (!self.fields.is_empty()).then(|| Rc::clone(&self.fields))
     }
 
     /// The number of the next subquery.

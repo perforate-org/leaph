@@ -112,6 +112,20 @@ fn alike(one: &str, other: &str) {
     assert_eq!(plan(one), plan(other), "{one}");
 }
 
+/// The steps of the plan of `sql`, without the names that a subquery or a call is read by.
+fn unnamed(sql: &str) -> String {
+    let steps = does(sql);
+    let mut kept = String::new();
+    let mut words = steps.split("__");
+    kept.extend(words.next());
+    for word in words {
+        kept.push_str("__");
+        let name = word.trim_start_matches(|letter: char| letter.is_ascii_alphanumeric());
+        kept.push_str(name);
+    }
+    kept
+}
+
 /// The same over those of the system.
 fn same_system(sql: &str, gql: &str) {
     same_of(&Source::System, sql, gql);
@@ -244,7 +258,6 @@ fn documents_give_rows() {
         "FOR __d0 IN jsonb_array_elements('[1]') LET __d0_0 = __d0 \
          RETURN __d0_0 AS jsonb_array_elements",
     );
-    unsupported("SELECT jsonb_each('{}')", Construct::Function);
     unsupported("SELECT jsonb_to_record('{}')", Construct::Function);
     let error = refused("SELECT e.x FROM jsonb_array_elements('[1]') e");
     assert!(matches!(error, SqlError::UnknownColumn { .. }), "{error:?}");
@@ -674,11 +687,132 @@ fn a_row_is_asked_of_by_its_values() {
         );
     }
     for sql in [
-        "SELECT (name + 1).a FROM person",
         "SELECT (p). FROM person p",
+        "SELECT (p).* + 1 FROM person p",
     ] {
         assert!(matches!(refused(sql), SqlError::Syntax { .. }), "{sql}");
     }
+}
+
+#[test]
+fn a_call_in_the_select_list_gives_rows_of_several_columns() {
+    let each = "FROM person p, jsonb_each('{\"a\": 1}') e WHERE p.age > 1";
+    let call = "jsonb_each('{\"a\": 1}')";
+    let of = "FROM person p WHERE p.age > 1";
+    for (listed, joined) in [
+        (
+            format!("SELECT ({call}).key {of}"),
+            format!("SELECT e.key {each}"),
+        ),
+        (
+            // What is written alike is called once.
+            format!("SELECT ({call}).value, p.name, ({call}).key {of}"),
+            format!("SELECT e.value, p.name, e.key {each}"),
+        ),
+        (
+            format!("SELECT ({call}).* {of}"),
+            format!("SELECT e.* {each}"),
+        ),
+        (
+            format!("SELECT {call} {of}"),
+            format!("SELECT e AS jsonb_each {each}"),
+        ),
+        (
+            // Nothing but the call itself reads its columns.
+            format!("SELECT *, {call} {of}"),
+            format!("SELECT p.*, e AS jsonb_each {each}"),
+        ),
+        (
+            String::from("SELECT (information_schema._pg_expandarray(ARRAY[5, 6])).n"),
+            String::from(
+                "SELECT e.n FROM (SELECT x, n FROM unnest(ARRAY[5, 6]) WITH ORDINALITY u(x, n)) e",
+            ),
+        ),
+        (
+            String::from("SELECT * FROM information_schema._pg_expandarray(ARRAY[5, 6])"),
+            String::from(
+                "SELECT * FROM (SELECT x, n FROM unnest(ARRAY[5, 6]) WITH ORDINALITY u(x, n)) e",
+            ),
+        ),
+        (
+            String::from("SELECT (pg_options_to_table(ARRAY['a=b'])).option_name"),
+            String::from("SELECT o.option_name FROM pg_options_to_table(ARRAY['a=b']) o"),
+        ),
+    ] {
+        assert_eq!(unnamed(&listed), unnamed(&joined), "{listed}");
+    }
+    for sql in [
+        // The rows of several would be side by side.
+        "SELECT jsonb_each('{}'), jsonb_each_text('{}')",
+        "SELECT jsonb_each('{}'), unnest(ARRAY[1])",
+        // They come after groups and windows.
+        "SELECT jsonb_each('{}'), count(*) FROM person",
+        "SELECT jsonb_each('{}'), row_number() OVER () FROM person",
+        "SELECT name, jsonb_each('{}') FROM person GROUP BY name",
+        // No other clause has a place for them.
+        "SELECT name FROM person WHERE jsonb_each('{}') IS NULL",
+        "SELECT information_schema.jsonb_each('{}')",
+    ] {
+        unsupported(sql, Construct::Function);
+    }
+    let sorted = "SELECT name FROM person ORDER BY (jsonb_each('{}')).key";
+    unsupported(sorted, Construct::Expression);
+}
+
+#[test]
+fn a_column_that_is_a_row_has_fields() {
+    let rows = "(SELECT p AS whole, (p.age, p.name) AS pair, p.age AS n FROM person p) x";
+    for (fields, read) in [
+        ("(x.whole).age", "age"),
+        ("(whole).age", "age"),
+        ("(x.pair).f1", "age"),
+        ("(x.pair).f1, (pair).f2", "age, name"),
+        ("(x.pair).*", "age, name"),
+        ("(x.whole).*", "name, age, tags"),
+    ] {
+        let sql = format!("SELECT {fields} FROM {rows} WHERE n > 1");
+        let plan = does(&sql);
+        for field in read.split(", ") {
+            assert!(plan.contains(field), "{sql}: {plan}");
+        }
+    }
+    // It has them where it is given on, by any name.
+    does("SELECT (y.r).age FROM (SELECT x.whole AS r FROM (SELECT p AS whole FROM person p) x) y");
+    does("SELECT (y.whole).age FROM (SELECT * FROM (SELECT p AS whole FROM person p) x LIMIT 1) y");
+    does("WITH y(r) AS (SELECT p FROM person p) SELECT (y.r).age FROM y");
+    does("SELECT (SELECT (x.p).age) FROM (SELECT p FROM person p) x");
+    does("SELECT q.name, (x.p).age FROM person q LEFT JOIN (SELECT p FROM person p) x ON true");
+    alike(
+        "SELECT (ROW(name, age)).f2 AS a FROM person",
+        "SELECT (age) AS a FROM person",
+    );
+    for sql in [
+        "SELECT (x.whole).nope FROM (SELECT p AS whole FROM person p) x",
+        "SELECT (x.n).age FROM (SELECT p.age AS n FROM person p) x",
+        "SELECT (x.n).* FROM (SELECT p.age AS n FROM person p) x",
+        // Only what they are grouped by is still there.
+        "SELECT (x.p).age FROM (SELECT p, count(*) FROM person p GROUP BY p) x",
+        "SELECT (x.p).age FROM (SELECT p FROM person p UNION SELECT p FROM person p) x",
+    ] {
+        assert!(matches!(refused(sql), SqlError::NoTable { .. }), "{sql}");
+    }
+    unsupported("SELECT (name || 'a').b FROM person", Construct::Expression);
+    unsupported("SELECT (ROW(name)).f2 FROM person", Construct::Expression);
+    unsupported("SELECT (ROW(name)).f0 FROM person", Construct::Expression);
+}
+
+#[test]
+fn the_words_of_postgresql_are_told() {
+    let words = "SELECT word, catcode FROM pg_catalog.pg_get_keywords() WHERE NOT barelabel";
+    let asked = format!("{:?}", leaph_sql::to_gql(words, &People));
+    for word in ["select", "varying", "authorization", "requires AS"] {
+        assert!(asked.contains(&format!("Text(\"{word}\")")), "{word}");
+    }
+    does("SELECT * FROM pg_get_keywords() AS k(a, b) WHERE k.a = 'x' AND catdesc <> baredesc");
+    assert!(matches!(
+        refused("SELECT * FROM pg_get_keywords(1)"),
+        SqlError::Syntax { .. }
+    ));
 }
 
 #[test]
@@ -1776,7 +1910,6 @@ fn what_a_dump_reads_besides_tables() {
         "SELECT pg_sequence_last_value('s', 1)",
         "SELECT * FROM pg_options_to_table()",
         "SELECT * FROM pg_options_to_table(ARRAY['a'], ARRAY['b'])",
-        "SELECT pg_options_to_table(ARRAY['a'])",
     ] {
         assert!(leaph_sql::lower(sql, &People).is_err(), "{sql}");
     }

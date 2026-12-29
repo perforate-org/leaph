@@ -589,7 +589,12 @@ impl Parsed {
         if let Some(lowered) = lower::beside_data(&self.whole.statement, schema)? {
             return Ok(lowered);
         }
-        let stated = lower::statement(&self.whole, schema, (self.rows, self.source.clone()))?;
+        let stated = lower::statement(
+            &self.whole,
+            schema,
+            (self.rows, self.source.clone()),
+            &self.mentions.fields,
+        )?;
         Ok(stated.lowered)
     }
 
@@ -602,7 +607,12 @@ impl Parsed {
         if matches!(self.effect(), Effect::Defines | Effect::Grants) {
             return Ok(Shape::default());
         }
-        let stated = lower::statement(&self.whole, schema, (self.rows, self.source.clone()))?;
+        let stated = lower::statement(
+            &self.whole,
+            schema,
+            (self.rows, self.source.clone()),
+            &self.mentions.fields,
+        )?;
         let Lowered::Gql {
             statement,
             columns,

@@ -227,7 +227,9 @@ impl<'a> Scope<'a> {
                     let sql::ExprKind::Column { table, column } = &expr.kind else {
                         return None;
                     };
-                    self.owner(table.as_ref(), column).ok()
+                    let part = self.part(table.as_ref(), column);
+                    let part = part.map(|(owner, _)| owner);
+                    part.or_else(|| self.owner(table.as_ref(), column).ok())
                 });
                 read.borrow_mut().extend(table);
                 false
@@ -305,6 +307,12 @@ impl<'a> Scope<'a> {
         table: Option<&sql::Qualifier>,
         column: &sql::Name,
     ) -> Result<(Expr, String), SqlError> {
+        if let Some((owner, field)) = self.part(table, column) {
+            return Ok((
+                owner.column(&field, Sight::Joined)?.0,
+                column.folded.clone(),
+            ));
+        }
         let owner = self.owner(table, column)?;
         let sight = match self.joining {
             Some(place) if place == owner.place() => Sight::Joining,
@@ -345,7 +353,8 @@ impl<'a> Scope<'a> {
         let candidates = self
             .tables
             .iter()
-            .filter(|table| table.may_have(column) && !table.hides(column, self.tables));
+            .filter(|table| table.may_have(column) && !table.hides(column, self.tables))
+            .filter(|table| !table.is_listed());
         // An `id` that somebody declares, here or around, is meant before one that nobody does.
         let (lent, own): (Vec<_>, Vec<_>) = candidates.partition(|table| table.lends(column));
         let outer = || {
@@ -377,7 +386,8 @@ impl<'a> Scope<'a> {
     /// Every column of the tables. Those that a `USING` has made one are first among those of the
     /// tables that it joins, and once.
     pub(crate) fn all_columns(self) -> Result<Vec<Column>, SqlError> {
-        let mut tables: Vec<_> = self.tables.iter().collect();
+        let shown = self.tables.iter().filter(|table| !table.is_listed());
+        let mut tables: Vec<_> = shown.collect();
         tables.sort_by_key(|table| table.place());
         let mut all = Vec::new();
         for table in &tables {

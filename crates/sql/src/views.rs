@@ -160,6 +160,8 @@ pub struct Mentions {
     pub(crate) bare: BTreeMap<usize, String>,
     /// All its words, some of which are columns.
     pub(crate) words: BTreeSet<String>,
+    /// What it reads of values that are rows, as `(value).field` does. `*` is all of one.
+    pub(crate) fields: BTreeSet<String>,
     /// That it reads all the columns of something, if it does.
     pub(crate) all: Option<()>,
 }

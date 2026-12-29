@@ -14,6 +14,8 @@ use super::super::ast::{
     JoinKind, Limit, Name, Operator, OrderKey, Ordinality, Qualifier, Query, Reach, Recursive,
     SelectItem, Spelling, TableRef, TableSource, Ties, Type,
 };
+use super::keywords;
+use super::listed::{EXPANDING, OPTIONS, is_expanding};
 use super::view::PlacedTable;
 use super::{Kind, Parser, SYSTEM, Symbol, row_in_parentheses};
 use crate::error::{Construct, Location, Misrecursion, SqlError};
@@ -184,7 +186,7 @@ pub(super) fn whole(rows: DerivedRows, at: Location) -> Box<Query> {
 }
 
 /// `SELECT * FROM first`
-fn every_row_of(first: TableRef, at: Location) -> Box<Query> {
+pub(super) fn every_row_of(first: TableRef, at: Location) -> Box<Query> {
     let joins = Vec::new();
     selected(vec![SelectItem::Star], vec![FromItem { first, joins }], at)
 }
@@ -668,13 +670,13 @@ impl Parser<'_> {
         };
         // What only asks whether there are rows may select nothing of them.
         let is_empty = self.is_word(0, "from");
-        let items = if is_empty {
-            Vec::new()
+        let (items, listed) = if is_empty {
+            (Vec::new(), None)
         } else {
-            self.list(Self::select_item)?
+            self.listing(|parser| parser.list(Self::select_item))?
         };
         self.into()?;
-        let from = if self.eat("from") {
+        let mut from = if self.eat("from") {
             self.list(Self::joined_tables)?
         } else {
             Vec::new()
@@ -687,6 +689,7 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
+        from.extend(listed);
         Ok(Box::new(Query {
             at,
             quantifier,
@@ -729,6 +732,7 @@ impl Parser<'_> {
         {
             self.expect_symbol(Symbol::Star, "*")?;
             self.mentions.all = Some(());
+            let _new = self.mentions.fields.insert(String::from("*"));
             return Ok(SelectItem::TableStar(row));
         }
         let alias = if self.eat("as") {
@@ -736,6 +740,7 @@ impl Parser<'_> {
         } else {
             self.alias()?
         };
+        let alias = alias.or_else(|| self.name_of_listed(&expr));
         Ok(SelectItem::Expr { expr, alias })
     }
 
@@ -931,7 +936,8 @@ impl Parser<'_> {
             table.alias = table.alias.or(Some(label.folded));
             return Ok(table);
         }
-        if self.is_symbol(Symbol::Open) && graph.as_ref().is_none_or(|graph| graph == SYSTEM) {
+        let is_ours = |schema: &String| schema == SYSTEM || is_expanding(schema, &label.folded);
+        if self.is_symbol(Symbol::Open) && graph.as_ref().is_none_or(is_ours) {
             let is_of_records = JsonFunction::named(&label.folded)
                 .is_some_and(|function| function.result() == JsonResult::Records);
             if is_of_records {
@@ -1111,9 +1117,21 @@ impl Parser<'_> {
 
     /// `(argument, …) [WITH ORDINALITY]` after the name of a function in `FROM`. Several arguments
     /// of `unnest` are as many calls, side by side.
-    fn function_rows(&mut self, name: String, at: Location) -> Result<DerivedRows, SqlError> {
-        if name == "pg_options_to_table" {
+    pub(super) fn function_rows(
+        &mut self,
+        name: String,
+        at: Location,
+    ) -> Result<DerivedRows, SqlError> {
+        if name == OPTIONS {
             return self.options(at);
+        }
+        if name == EXPANDING {
+            return self.numbered(at);
+        }
+        if name == keywords::CALLED {
+            self.expect_symbol(Symbol::Open, "(")?;
+            self.expect_symbol(Symbol::Close, ")")?;
+            return Ok(keywords::rows(at));
         }
         let function = self.function(name, at)?;
         let ordinality = self.ordinality();
