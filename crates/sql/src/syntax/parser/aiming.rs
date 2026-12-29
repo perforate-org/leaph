@@ -8,7 +8,13 @@ use crate::views::Naming;
 
 impl Parser<'_> {
     /// `[GLOBAL | LOCAL] {TEMPORARY | TEMP}`, before what is made for the connection only.
+    ///
+    /// An `UNLOGGED` table may lose its rows in a crash; it need not, so it is like any other.
     pub(super) fn is_passing(&mut self) -> bool {
+        if self.is_word(0, "unlogged") && self.is_word(1, "table") {
+            self.bump();
+            return false;
+        }
         let is_said = |parser: &Self, ahead| {
             parser.is_word(ahead, "temporary") || parser.is_word(ahead, "temp")
         };
