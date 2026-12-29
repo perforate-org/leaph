@@ -1529,7 +1529,7 @@ impl Parser<'_> {
     }
 
     #[cfg(feature = "gleaph")]
-    fn parse_grant_subject_literal(&mut self) -> Result<GrantSubjectLiteral, GqlError> {
+    pub(super) fn parse_grant_subject_literal(&mut self) -> Result<GrantSubjectLiteral, GqlError> {
         if self.eat_keyword("PUBLIC") {
             return Ok(GrantSubjectLiteral::Public);
         }
