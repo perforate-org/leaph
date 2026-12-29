@@ -252,16 +252,6 @@ fn a_path_is_made_of_what_it_goes_through() {
         ),
         // What may be missing is one, and not a list of one.
         (
-            "MATCH p = (a)-[e]->?(b)-[]->(c) RETURN e",
-            "MATCH (a)-[e]->?(b)-[__value_0]->(c) LET p = PATH [a, e, b, __value_0, c], e = e[0] \
-             RETURN e",
-        ),
-        (
-            "MATCH (a)((u)-[e]->(v WHERE v.x = 1))?(b) WHERE v.x = b.x RETURN e",
-            "MATCH (a)((u)-[e]->(v WHERE v.x = 1))?(b) LET e = e[0], u = u[0], v = v[0] \
-             FILTER v.x = b.x RETURN e",
-        ),
-        (
             "MATCH p = (a)((u)-[]->(v)){1,2}(b)-[]->(c) RETURN p",
             "MATCH (a)((u)-[__value_0]->(v)){1,2}(b)-[__value_1]->(c) \
              LET p = PATH [a, __value_0, b, __value_1, c] RETURN p",
@@ -283,6 +273,26 @@ fn a_path_is_made_of_what_it_goes_through() {
             "OPTIONAL MATCH p = (a)-[e]->(b) WHERE PATH_LENGTH(p) = 1 RETURN p",
             "OPTIONAL CALL { MATCH (a)-[e]->(b) LET p = PATH [a, e, b] FILTER PATH_LENGTH(p) = 1 \
              RETURN a AS a, b AS b, e AS e, p AS p } RETURN p",
+        ),
+    ] {
+        assert_eq!(said(text), meant);
+    }
+}
+
+/// Without the dialect there is no `[0]`, and it stays the list of them.
+#[cfg(feature = "cypher")]
+#[test]
+fn what_may_be_left_out_is_no_list() {
+    for (text, meant) in [
+        (
+            "MATCH p = (a)-[e]->?(b)-[]->(c) RETURN e",
+            "MATCH (a)-[e]->?(b)-[__value_0]->(c) LET p = PATH [a, e, b, __value_0, c], e = e[0] \
+             RETURN e",
+        ),
+        (
+            "MATCH (a)((u)-[e]->(v WHERE v.x = 1))?(b) WHERE v.x = b.x RETURN e",
+            "MATCH (a)((u)-[e]->(v WHERE v.x = 1))?(b) LET e = e[0], u = u[0], v = v[0] \
+             FILTER v.x = b.x RETURN e",
         ),
     ] {
         assert_eq!(said(text), meant);
