@@ -141,6 +141,9 @@ fn written(value_type: &ValueType) -> Option<String> {
         ValueType::Varchar {
             max_length: Some(most),
             ..
+        }
+        | ValueType::Char {
+            length: Some(most), ..
         } => format!("{name}({most})"),
         ValueType::LocalTime {
             precision: Some(digits),
