@@ -15,6 +15,7 @@ impl Parser<'_> {
     /// `INSERT INTO [graph.]label [AS alias] [(columns)] [OVERRIDING {SYSTEM | USER} VALUE]
     /// VALUES (…), … | SELECT … [RETURNING …]`.
     pub(super) fn insert(&mut self) -> Result<Insert, SqlError> {
+        let begins = self.next;
         self.expect("insert")?;
         self.expect("into")?;
         let at = self.at();
@@ -37,6 +38,7 @@ impl Parser<'_> {
             Vec::new()
         };
         let overriding = self.overriding()?;
+        let first = self.next;
         let rows = if !self.is_word(0, "values") && self.at_query() {
             InsertRows::Query(self.query()?)
         } else if columns.is_empty() && self.eat("default") {
@@ -46,11 +48,15 @@ impl Parser<'_> {
             self.expect("values")?;
             InsertRows::Values(self.rows(Self::or_default)?)
         };
+        let added = [begins, first, self.next];
         #[cfg(feature = "cypher")]
         let conflict = self
             .is_word(0, "on")
             .then(|| self.conflict().map(Box::new))
             .transpose()?;
+        let returning = self.returning()?;
+        // One that is read on the way comes before.
+        self.added = Some(added);
         Ok(Insert {
             table,
             columns,
@@ -58,7 +64,7 @@ impl Parser<'_> {
             rows,
             #[cfg(feature = "cypher")]
             conflict,
-            returning: self.returning()?,
+            returning,
         })
     }
 

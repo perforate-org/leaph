@@ -181,6 +181,9 @@ impl Parser<'_> {
     /// The table that a change is of.
     pub(super) fn changed_table(&mut self) -> Result<TableRef, SqlError> {
         let table = self.table_ref()?;
+        if let TableSource::Named { label, .. } = &table.source {
+            let _new = self.aims.names.insert(label.folded.clone());
+        }
         match (&table.source, &table.alias) {
             (TableSource::Derived { .. }, Some(name)) => Err(SqlError::IntoQuery(name.clone())),
             _ => Ok(table),
@@ -197,6 +200,7 @@ impl Parser<'_> {
         if table.schema.is_some() && self.viewed(&table.label, at)?.is_some() {
             return Err(SqlError::IntoQuery(table.label.folded));
         }
+        let _new = self.aims.names.insert(table.label.folded.clone());
         Ok(table.named(at))
     }
 

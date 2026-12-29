@@ -3,8 +3,8 @@
 use leaph_gql::ast::ValueType;
 use leaph_gql::type_check::{PropertySchema, Type};
 use leaph_sql::{
-    Access, Construct, Effect, Heeded, Held, Hold, LockAct, Motion, Next, Owned, Parsed, Passed,
-    Session, SetOf, SetTo, SqlError, Tending, Term, Turn, split,
+    Access, Construct, Discarded, Effect, Heeded, Held, Hold, LockAct, Motion, Next, Owned, Parsed,
+    Passed, Session, SetOf, SetTo, SqlError, Tending, Term, Turn, split,
 };
 
 /// Declares nothing.
@@ -118,7 +118,15 @@ fn a_session_is_set() {
     );
     let all = "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY";
     assert_eq!(read(all), Session::Transactions(only));
-    assert_eq!(read("DISCARD ALL"), Session::Discard);
+    for (word, what) in [
+        ("ALL", Discarded::All),
+        ("PLANS", Discarded::Plans),
+        ("SEQUENCES", Discarded::Sequences),
+        ("TEMP", Discarded::Temporary),
+        ("TEMPORARY", Discarded::Temporary),
+    ] {
+        assert_eq!(read(&format!("DISCARD {word}")), Session::Discard(what));
+    }
     assert_eq!(read("DEALLOCATE ALL"), Session::Deallocate(None));
     let prepared = Session::Deallocate(Some(name()));
     assert_eq!(read("DEALLOCATE PREPARE x"), prepared);

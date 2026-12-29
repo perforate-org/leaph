@@ -29,6 +29,20 @@ pub enum Next {
     Alike,
 }
 
+/// What is to be as it was when the connection began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "a host must tell every one apart")]
+pub enum Discarded {
+    /// All of it.
+    All,
+    /// The plans that are kept.
+    Plans,
+    /// What is known of the numbers that sequences gave.
+    Sequences,
+    /// The tables that are for the connection only.
+    Temporary,
+}
+
 /// A statement about a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -61,7 +75,7 @@ pub enum Session {
     /// `SHOW name`.
     Show(String),
     /// `DISCARD …`.
-    Discard,
+    Discard(Discarded),
     /// `DEALLOCATE name`, or all of them without one.
     Deallocate(Option<String>),
     /// `PREPARE name [(type, …)] AS statement`.

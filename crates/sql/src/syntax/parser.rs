@@ -5,6 +5,7 @@
 //! [`SqlError::Unsupported`] and the [`Construct`] it is; anything else that does not parse is a
 //! [`SqlError::Syntax`] error.
 
+mod aiming;
 mod asked;
 mod block;
 mod change;
@@ -47,6 +48,7 @@ use super::ast::{
     Whole,
 };
 use super::lexer::{self, Kind, Symbol, Token};
+use crate::aims::Aims;
 use crate::catalog::OWN_SCHEMA;
 use crate::copying::CopyStatement;
 use crate::error::{Construct, Location, SqlError};
@@ -265,6 +267,8 @@ pub(crate) struct Script {
     pub(crate) effect: Effect,
     /// What it says of tables and columns.
     pub(crate) mentions: Mentions,
+    /// What it changes.
+    pub(crate) aims: Aims,
 }
 
 /// What `sql` holds, where `views` say which names stand for queries.
@@ -284,6 +288,7 @@ pub(crate) fn script(sql: &str, views: &dyn Views) -> Result<Script, SqlError> {
                 recalls: parser.recalls,
                 effect: parser.effect,
                 mentions: parser.mentions,
+                aims: parser.aims,
             });
         }
         statements.push(parser.whole()?);
@@ -319,6 +324,10 @@ struct Parser<'s> {
     effect: Effect,
     /// What is said of tables and columns.
     mentions: Mentions,
+    /// What is changed.
+    aims: Aims,
+    /// Where the `INSERT` that was read last begins and its rows do, and what comes after them.
+    added: Option<[usize; 3]>,
     /// The queries that the names of the host stand for.
     views: &'s dyn Views,
     /// The columns that the text of a view knows of tables.
@@ -369,6 +378,8 @@ impl<'s> Parser<'s> {
             sql,
             tokens,
             mentions,
+            aims: Aims::default(),
+            added: None,
             views,
             known: Known::new(),
             names: Names::Asked,
@@ -671,7 +682,9 @@ impl Parser<'_> {
         } else {
             self.statement()?
         };
-        self.made_table(Whole { asides, statement }, first)
+        let whole = Whole { asides, statement };
+        self.aims.fed = self.fed(&whole, first);
+        self.made_table(whole, first)
     }
 
     /// `INSERT …`, `UPDATE …`, `DELETE …` or `MERGE …`, if one comes next.

@@ -2,7 +2,7 @@
 
 use super::{Kind, Parser, Symbol};
 use crate::error::{Construct, SqlError};
-use crate::session::{Access, Next, Passed, Session, Tending};
+use crate::session::{Access, Discarded, Next, Passed, Session, Tending};
 
 impl Parser<'_> {
     /// The statement about a session that comes next, if one does.
@@ -224,8 +224,17 @@ impl Parser<'_> {
     }
 
     fn discard(&mut self) -> Result<Session, SqlError> {
-        self.expect_any(&["all", "plans", "sequences", "temp", "temporary"], "ALL")?;
-        Ok(Session::Discard)
+        Ok(Session::Discard(if self.eat("all") {
+            Discarded::All
+        } else if self.eat("plans") {
+            Discarded::Plans
+        } else if self.eat("sequences") {
+            Discarded::Sequences
+        } else if self.eat("temp") || self.eat("temporary") {
+            Discarded::Temporary
+        } else {
+            return Err(self.error("ALL"));
+        }))
     }
 
     fn deallocate(&mut self) -> Result<Session, SqlError> {
