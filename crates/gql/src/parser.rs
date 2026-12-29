@@ -19,6 +19,8 @@ fn normalize_doc_comment_text(text: &str) -> String {
     text.trim().to_owned()
 }
 
+#[cfg(feature = "gleaph")]
+mod access;
 mod clause;
 #[cfg(feature = "opencypher")]
 mod cypher;
@@ -140,6 +142,21 @@ pub fn parse_index_statements(
             Err(parser.expected("end of input"))
         }
     })
+}
+
+/// Parses `EXPLAIN ACCESS FOR …`, which asks what someone may see. `None` when the text is something
+/// else: it is for [`parse`].
+///
+/// Whether what follows is a query is for [`parse`] to say of the text at
+/// [`ExplainAccess::query`](crate::ast::ExplainAccess::query).
+#[cfg(feature = "gleaph")]
+#[must_use]
+pub fn parse_explain_access(input: &str) -> Option<Result<crate::ast::ExplainAccess, GqlError>> {
+    let tokens = lexer::tokenize(input).ok()?;
+    let mut parser = Parser::new(&tokens);
+    parser
+        .at_explain_access()
+        .then(|| parser.parse_explain_access())
 }
 
 /// Parses a single GQL expression from a source string.

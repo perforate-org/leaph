@@ -3,6 +3,8 @@
 //! This module defines all AST types covering the full GQL grammar, organized
 //! by section. All types derive `Clone`, `Debug`, and `PartialEq`.
 
+#[cfg(feature = "gleaph")]
+mod access;
 mod catalog;
 mod children;
 mod expr;
@@ -17,6 +19,8 @@ mod program;
 mod query;
 mod window;
 
+#[cfg(feature = "gleaph")]
+pub use access::*;
 pub use catalog::*;
 pub use children::for_each_immediate_child_expr;
 pub use expr::*;
