@@ -1,10 +1,13 @@
-//! Tables that are made of the rows of a query: `CREATE TABLE … AS` and `SELECT … INTO`.
+//! Tables that are made as something else is: `CREATE TABLE … AS`, `SELECT … INTO` and `LIKE`.
+
+use std::collections::BTreeSet;
+use std::ops::Range;
 
 use super::super::ast::{Statement, Whole};
 use super::super::lexer::{self, Kind, Symbol};
 use super::Parser;
 use crate::error::{Construct, Location, SqlError};
-use crate::schema::{FillTable, Filling, OnExisting};
+use crate::schema::{FillTable, Filling, Included, Like, LikeTable, OnExisting};
 
 /// The words that begin the second operand of a query.
 const OPERATORS: &[&str] = &["union", "intersect", "except"];
@@ -66,6 +69,65 @@ impl Parser<'_> {
             rows,
             at,
         }))
+    }
+
+    /// `LIKE table [INCLUDING …] [EXCLUDING …]`, and the tokens that it is of.
+    pub(super) fn likeness(&mut self) -> Result<(Like, Range<usize>), SqlError> {
+        let start = self.next;
+        self.expect("like")?;
+        let first = self.next;
+        let _other = self.own_name()?;
+        let written = self.written_since(first).unwrap_or_default().to_owned();
+        let mut included = BTreeSet::new();
+        loop {
+            let is_in = self.eat("including");
+            if !is_in && !self.eat("excluding") {
+                break;
+            }
+            let word = self.kind(0).clone();
+            let said =
+                |name: &str| matches!(&word, Kind::Word(word) if word == name || word == "all");
+            let all = Included::ALL.iter().filter(|(name, _)| said(name));
+            let what: Vec<_> = all.map(|(_, what)| *what).collect();
+            if what.is_empty() {
+                return Err(self.error("what to take along"));
+            }
+            self.bump();
+            if is_in {
+                included.extend(what);
+            } else {
+                included.retain(|one| !what.contains(one));
+            }
+        }
+        Ok((Like { written, included }, start..self.next))
+    }
+
+    /// The statement that is over now and began at the token `start` after `CREATE`, with `likes`.
+    pub(super) fn likened(
+        &self,
+        (name, written, existing): (String, String, OnExisting),
+        start: usize,
+        likes: Vec<(Like, Range<usize>)>,
+    ) -> Statement {
+        let said = |from: usize, to: usize| {
+            let tokens = self.tokens.get(from..to)?;
+            let text = tokens.first()?.start..tokens.last()?.end;
+            self.sql.get(text)
+        };
+        let next = likes.iter().skip(1).map(|(_, place)| place.start);
+        let ends: Vec<_> = next.chain([self.next]).collect();
+        let first = likes.first().map_or(self.next, |(_, place)| place.start);
+        let likes = likes.into_iter().zip(ends).map(|((like, place), end)| {
+            let after = said(place.end, end).unwrap_or_default();
+            (like, [" ", after, " "].concat())
+        });
+        Statement::LikeTable(LikeTable {
+            name,
+            written,
+            existing,
+            start: ["CREATE ", said(start, first).unwrap_or_default(), " "].concat(),
+            likes: likes.collect(),
+        })
     }
 
     /// Refuses a query for a table that does something with the connection, which only a host that

@@ -435,7 +435,9 @@ impl Parsed {
                 syntax::ast::Change::Delete(_) => Verb::Delete,
                 syntax::ast::Change::Merge(_) => Verb::Merge,
             },
-            syntax::ast::Statement::CreateTable(_) => Verb::CreateTable,
+            syntax::ast::Statement::CreateTable(_) | syntax::ast::Statement::LikeTable(_) => {
+                Verb::CreateTable
+            }
             syntax::ast::Statement::FillTable(fill) => Verb::CreateTableAs(fill.rows),
             syntax::ast::Statement::AlterTable(_) => Verb::AlterTable,
             syntax::ast::Statement::DropTable(_) => Verb::DropTable,
@@ -497,6 +499,15 @@ impl Parsed {
         Some(fill)
     }
 
+    /// The table that it makes like others, which a host does in steps.
+    #[must_use]
+    pub const fn likens(&self) -> Option<&schema::LikeTable> {
+        let syntax::ast::Statement::LikeTable(like) = &self.whole.statement else {
+            return None;
+        };
+        Some(like)
+    }
+
     /// What it says of tables and columns, before anything is known of either.
     #[must_use]
     pub const fn mentions(&self) -> &Mentions {
@@ -546,6 +557,7 @@ impl Parsed {
             syntax::ast::Statement::Change(change) => !change.returning().is_empty(),
             syntax::ast::Statement::CreateTable(_)
             | syntax::ast::Statement::FillTable(_)
+            | syntax::ast::Statement::LikeTable(_)
             | syntax::ast::Statement::AlterTable(_)
             | syntax::ast::Statement::DropTable(_)
             | syntax::ast::Statement::CreateIndex(_)

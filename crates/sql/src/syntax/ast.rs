@@ -53,6 +53,8 @@ pub(crate) enum Statement {
     CreateTable(CreateTable),
     /// `CREATE TABLE … AS …` or `SELECT … INTO …`
     FillTable(crate::schema::FillTable),
+    /// `CREATE TABLE` with `LIKE` among its columns.
+    LikeTable(crate::schema::LikeTable),
     /// `ALTER TABLE …`
     AlterTable(AlterTable),
     /// `DROP TABLE …`

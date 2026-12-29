@@ -19,6 +19,7 @@ mod enumeration;
 mod filled;
 mod formula;
 mod index;
+mod like;
 mod namespace;
 mod rename;
 mod sequence;
@@ -44,6 +45,7 @@ pub use self::enumeration::{AlterType, CreateType, LabelPlace, TypeChange};
 pub use self::filled::{FillTable, Filling};
 pub use self::formula::Formula;
 pub use self::index::{CreateIndex, Direction, IndexColumn, IndexKey, Method};
+pub use self::like::{Included, Like, LikeTable};
 pub use self::namespace::CreateSchema;
 pub use self::rename::{Part, Relation, Rename, recalled};
 pub(crate) use self::sequence::Options;
@@ -60,6 +62,8 @@ pub enum SchemaChange {
     CreateTable(Table),
     /// `CREATE TABLE … AS`: declare a label for the rows of a query.
     FillTable(FillTable),
+    /// A table some of whose columns are those of others.
+    LikeTable(LikeTable),
     /// `ALTER TABLE`: declare something else of a label.
     AlterTable(AlterTable),
     /// `DROP TABLE`: stop declaring a label, which the host refuses while any element has it.
@@ -151,6 +155,7 @@ impl SchemaChange {
             }
             // A graph type says nothing of the others, nor how to give another name.
             Self::FillTable(_)
+            | Self::LikeTable(_)
             | Self::CreateIndex(_)
             | Self::DropIndex(_)
             | Self::CreateSequence(_)

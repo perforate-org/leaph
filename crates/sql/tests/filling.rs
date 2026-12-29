@@ -3,7 +3,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails by it")]
 
 use leaph_gql::type_check::NoSchema;
-use leaph_sql::schema::{FillTable, Filling, OnExisting, SchemaChange};
+use leaph_sql::schema::{FillTable, Filling, Included, OnExisting, SchemaChange};
 use leaph_sql::{Effect, Lowered, Parsed, SqlError, Verb};
 
 /// The table that `sql` makes.
@@ -117,4 +117,41 @@ fn a_table_is_made_of_a_whole_query_alone() {
     }
     let (declared, _) = steps("CREATE TABLE t (a, b) AS SELECT 1");
     assert!(matches!(declared, Err(SqlError::Unsupported { .. })));
+}
+
+#[test]
+fn a_table_is_made_like_others() {
+    let sql = "CREATE TABLE IF NOT EXISTS \"Big\" (id INT PRIMARY KEY, LIKE public.t INCLUDING ALL \
+               EXCLUDING Indexes EXCLUDING storage, CHECK (id > 0), LIKE u) STRICT";
+    let parsed = Parsed::of(sql).unwrap();
+    assert_eq!(parsed.verb(), Verb::CreateTable);
+    assert_eq!(parsed.effect(), Effect::Defines);
+    assert_eq!(parsed.fills(), None);
+    let like = parsed.likens().unwrap();
+    assert_eq!(
+        (like.name(), like.written(), like.existing()),
+        ("Big", "\"Big\"", OnExisting::Keep)
+    );
+    let [first, second] = like.likes().collect::<Vec<_>>()[..] else {
+        panic!("{like:?}");
+    };
+    assert_eq!((first.written(), second.written()), ("public.t", "u"));
+    assert!(first.includes(Included::Comments) && first.includes(Included::Defaults));
+    assert!(!first.includes(Included::Indexes) && !first.includes(Included::Storage));
+    assert!(!second.includes(Included::Comments));
+    let columns = ["a int, b text".to_owned(), "c int".to_owned()];
+    let declaring = like.declaring(&columns);
+    assert_eq!(
+        declaring,
+        "CREATE TABLE IF NOT EXISTS \"Big\" (id INT PRIMARY KEY, a int, b text , CHECK (id > 0), \
+         c int ) STRICT "
+    );
+    assert!(Parsed::of(&declaring).unwrap().likens().is_none());
+    for refused in [
+        "CREATE TABLE t (LIKE u INCLUDING nothing)",
+        "CREATE TABLE t (LIKE u INCLUDING)",
+        "CREATE TABLE t (LIKE)",
+    ] {
+        assert!(Parsed::of(refused).is_err(), "{refused}");
+    }
 }

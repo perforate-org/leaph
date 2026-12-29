@@ -539,7 +539,6 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         "CREATE TABLE p (a int4, CHECK (generate_series(1, a) > 0))",
         "CREATE TABLE p (a int4, CHECK (a > 0) DEFERRABLE)",
         "CREATE TABLE p (a text COLLATE \"C\")",
-        "CREATE TABLE p (LIKE q)",
         "CREATE TABLE p (a int4 REFERENCES q (a) MATCH FULL)",
         "CREATE TABLE p (a int4 REFERENCES q (a) ON DELETE SET NULL (a))",
         "ALTER TABLE p ADD COLUMN a int4 PRIMARY KEY",

@@ -314,6 +314,7 @@ impl Parser<'_> {
     /// `[EDGE] TABLE [IF NOT EXISTS] name ( element, … ) [ON DELETE …] [STRICT]`, where an
     /// element is a column, a constraint, or in an edge table `FROM label TO label`.
     fn create_table(&mut self) -> Result<Statement, SqlError> {
+        let start = self.next;
         let edge = self.eat("edge");
         if !self.is_word(0, "table") {
             return Err(self.unsupported(Construct::Statement));
@@ -324,8 +325,8 @@ impl Parser<'_> {
         let (at, first) = (self.at(), self.next);
         let said = self.kind(0).clone();
         let name = self.new_name()?;
+        let written = self.written_since(first).unwrap_or_default().to_owned();
         if !edge && self.at_filling() {
-            let written = self.written_since(first).unwrap_or_default().to_owned();
             return self.filled((name.folded, written, at), existing);
         }
         if let (true, Kind::Word(said) | Kind::Quoted(said)) = (is_bare, said) {
@@ -336,6 +337,7 @@ impl Parser<'_> {
         let mut connections = Vec::new();
         let mut columns = Vec::new();
         let mut constraints = Vec::new();
+        let mut likes = Vec::new();
         loop {
             if edge && self.is_word(0, "from") {
                 self.bump();
@@ -345,7 +347,7 @@ impl Parser<'_> {
             } else if self.at_constraint() {
                 constraints.push(self.constraint()?);
             } else if self.is_word(0, "like") {
-                return Err(self.unsupported(Construct::Constraint));
+                likes.push(self.likeness()?);
             } else {
                 columns.push(self.column_def(&mut constraints)?);
             }
@@ -384,6 +386,10 @@ impl Parser<'_> {
         } else {
             TableShape::Vertex
         };
+        if !likes.is_empty() {
+            let table = (name.folded, written, existing);
+            return Ok(self.likened(table, start, likes));
+        }
         Ok(Statement::CreateTable(CreateTable {
             name,
             existing,
