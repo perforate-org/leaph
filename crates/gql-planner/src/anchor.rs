@@ -460,8 +460,8 @@ pub fn like_literal_prefix(pattern: &str, escape: Option<char>) -> std::borrow::
 /// leading-wildcard patterns never match. A non-literal escape (`$param`,
 /// concatenation) cannot resolve statically, so it stays residual-only — the
 /// same fail-closed direction as `$param` patterns. An empty or multi-scalar
-/// literal escape likewise never fuses; the residual recheck fails closed
-/// per-row at execution. The full LIKE predicate stays residual — the bound
+/// literal escape likewise never fuses; the residual recheck decides per-row
+/// at execution. The full LIKE predicate stays residual — the bound
 /// only narrows candidates.
 #[cfg(feature = "cypher")]
 pub(crate) fn extract_like_prefix_predicate(expr: &Expr) -> Option<(String, String, ScanValue)> {

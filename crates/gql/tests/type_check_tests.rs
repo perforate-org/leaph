@@ -1103,18 +1103,22 @@ fn string_predicate_strings_ok() {
 #[cfg(feature = "cypher")]
 #[test]
 fn like_escape_single_character_contract_warns() {
-    // A single-character Text escape is statically clean; empty and
+    // A Text escape of one character or none is statically clean;
     // multi-scalar literals warn (strict mode turns this into `TypeError`)
     // and always fail closed per-row at execution.
-    let clean = parse_and_check("MATCH (n) WHERE '100%' LIKE '100#%' ESCAPE '#' RETURN n");
-    assert!(
-        !clean
-            .iter()
-            .any(|w| w.kind == WarningKind::ComparisonMismatch),
-        "single-character ESCAPE must not warn: {clean:?}"
-    );
     for query in [
+        "MATCH (n) WHERE '100%' LIKE '100#%' ESCAPE '#' RETURN n",
         "MATCH (n) WHERE '100%' LIKE '100%' ESCAPE '' RETURN n",
+    ] {
+        let clean = parse_and_check(query);
+        assert!(
+            !clean
+                .iter()
+                .any(|w| w.kind == WarningKind::ComparisonMismatch),
+            "ESCAPE of one character or none must not warn: {clean:?}"
+        );
+    }
+    for query in [
         "MATCH (n) WHERE '100%' LIKE '100%' ESCAPE '##' RETURN n",
         "MATCH (n) WHERE '100%' ILIKE '100%' ESCAPE '##' RETURN n",
     ] {
@@ -1122,7 +1126,7 @@ fn like_escape_single_character_contract_warns() {
             parse_and_check(query)
                 .iter()
                 .any(|w| w.kind == WarningKind::ComparisonMismatch),
-            "empty/multi-character ESCAPE must warn for {query}"
+            "multi-character ESCAPE must warn for {query}"
         );
     }
 }

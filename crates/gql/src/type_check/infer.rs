@@ -1290,9 +1290,8 @@ pub(crate) fn check_unary_op(env: &mut TypeEnv<'_>, op: UnaryOp, inner: &Expr) {
 }
 
 /// Check string predicate operands are string-compatible, plus the SQL
-/// `ESCAPE <char>` single-character contract for LIKE/ILIKE: a Text-literal
-/// escape must be exactly one scalar (empty or multi-scalar literals warn
-/// here — strict mode turns this into `TypeError` — and always fail closed
+/// `ESCAPE <char>` contract for LIKE/ILIKE: a Text-literal escape must be one
+/// scalar, or empty for none (multi-scalar literals warn here — strict mode turns this into `TypeError` — and always fail closed
 /// at execution). Non-literal escapes (`$param`, concatenation) skip static
 /// validation and are enforced per-row by the executor.
 pub(crate) fn check_string_predicate(
@@ -1314,11 +1313,11 @@ pub(crate) fn check_string_predicate(
         let ExprKind::Literal(crate::Value::Text(literal)) = &escape.kind else {
             return;
         };
-        if literal.chars().count() != 1 {
+        if literal.chars().nth(1).is_some() {
             env.warn_at(
                 WarningKind::ComparisonMismatch,
                 format!(
-                    "LIKE ESCAPE must be a single character, got {literal:?} (empty or multi-character escapes fail closed at execution)"
+                    "LIKE ESCAPE must be empty or a single character, got {literal:?} (longer escapes fail closed at execution)"
                 ),
                 escape.span,
             );
