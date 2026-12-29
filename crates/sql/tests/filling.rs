@@ -45,6 +45,14 @@ fn a_table_has_the_columns_of_its_query() {
             "INSERT INTO t (\"one\", \"yes\", \"n\") SELECT now(), true AS yes, 2::bigint AS n",
         ),
         (
+            "CREATE TABLE t AS SELECT NULL AS a, now()::timestamp(3) AS b, CURRENT_TIME(0) AS c, \
+             now()::timestamptz(9) AS d",
+            "CREATE TABLE t (\"a\" text, \"b\" timestamp(3) without time zone, \
+             \"c\" time(0) with time zone, \"d\" timestamp(6) with time zone)",
+            "INSERT INTO t (\"a\", \"b\", \"c\", \"d\") SELECT NULL AS a, \
+             now()::timestamp(3) AS b, CURRENT_TIME(0) AS c, now()::timestamptz(9) AS d",
+        ),
+        (
             "SELECT 1 AS a INTO t WHERE 1 < 2",
             "CREATE TABLE t (\"a\" integer)",
             "INSERT INTO t (\"a\") SELECT 1 AS a WHERE 1 < 2",

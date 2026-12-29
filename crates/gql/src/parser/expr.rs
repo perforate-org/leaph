@@ -904,7 +904,7 @@ impl Parser<'_> {
         }
 
         // ELEMENTS(expr)
-        if self.at_keyword("ELEMENTS") {
+        if self.at_keyword("ELEMENTS") && matches!(self.peek_ahead(1), Some(Token::LParen)) {
             self.advance();
             self.expect_token(&Token::LParen)?;
             let arg = self.parse_expr()?;
@@ -919,7 +919,7 @@ impl Parser<'_> {
         // SOURCE(expr), DESTINATION(expr)
         #[cfg(feature = "cypher")]
         {
-            if self.at_keyword("NODES") {
+            if self.at_keyword("NODES") && matches!(self.peek_ahead(1), Some(Token::LParen)) {
                 self.advance();
                 self.expect_token(&Token::LParen)?;
                 let arg = self.parse_expr()?;
@@ -929,7 +929,7 @@ impl Parser<'_> {
                     kind: ExprKind::Nodes(Box::new(arg)),
                 });
             }
-            if self.at_keyword("EDGES") {
+            if self.at_keyword("EDGES") && matches!(self.peek_ahead(1), Some(Token::LParen)) {
                 self.advance();
                 self.expect_token(&Token::LParen)?;
                 let arg = self.parse_expr()?;
@@ -939,7 +939,7 @@ impl Parser<'_> {
                     kind: ExprKind::Edges(Box::new(arg)),
                 });
             }
-            if self.at_keyword("LABELS") {
+            if self.at_keyword("LABELS") && matches!(self.peek_ahead(1), Some(Token::LParen)) {
                 self.advance();
                 self.expect_token(&Token::LParen)?;
                 let arg = self.parse_expr()?;
@@ -949,7 +949,7 @@ impl Parser<'_> {
                     kind: ExprKind::Labels(Box::new(arg)),
                 });
             }
-            if self.at_keyword("LABEL") {
+            if self.at_keyword("LABEL") && matches!(self.peek_ahead(1), Some(Token::LParen)) {
                 self.advance();
                 self.expect_token(&Token::LParen)?;
                 let arg = self.parse_expr()?;

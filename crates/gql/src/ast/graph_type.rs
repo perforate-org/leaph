@@ -303,16 +303,32 @@ pub enum ValueType {
     /// TIME — UTC time without timezone info
     Time,
     /// LOCAL TIME / TIME WITHOUT TIME ZONE / `LOCAL_TIME`
-    LocalTime { keyword: Keyword },
+    LocalTime {
+        keyword: Keyword,
+        /// How many digits of a second values are rounded to, if it says.
+        precision: Option<u8>,
+    },
     /// ZONED TIME / TIME WITH TIME ZONE / `ZONED_TIME`
-    ZonedTime { keyword: Keyword },
+    ZonedTime {
+        keyword: Keyword,
+        /// How many digits of a second values are rounded to, if it says.
+        precision: Option<u8>,
+    },
     /// DATETIME
     DateTime,
     /// LOCAL DATETIME / LOCAL TIMESTAMP / TIMESTAMP WITHOUT TIME ZONE /
     /// `LOCAL_DATETIME` / `LOCAL_TIMESTAMP`
-    LocalDateTime { keyword: Keyword },
+    LocalDateTime {
+        keyword: Keyword,
+        /// How many digits of a second values are rounded to, if it says.
+        precision: Option<u8>,
+    },
     /// ZONED DATETIME / TIMESTAMP WITH TIME ZONE / `ZONED_DATETIME`
-    ZonedDateTime { keyword: Keyword },
+    ZonedDateTime {
+        keyword: Keyword,
+        /// How many digits of a second values are rounded to, if it says.
+        precision: Option<u8>,
+    },
     /// bare TIMESTAMP (no WITH/WITHOUT qualifier; those go through
     /// `ZonedDateTime` / `LocalDateTime` respectively)
     Timestamp,

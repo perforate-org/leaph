@@ -8,7 +8,7 @@
 )]
 
 use leaph_gql::Value;
-use leaph_gql::ast::BinaryOp;
+use leaph_gql::ast::{BinaryOp, ValueType};
 use leaph_gql::value::temporal::{days_in_month, days_to_ymd, ymd_to_days};
 
 use crate::scalar::{ExprEvaluationError, numeric_to_i128};
@@ -143,6 +143,67 @@ impl Moment {
             nanos,
             offset: self.offset,
         })
+    }
+}
+
+/// `value`, a date or a time or both, with as many digits of a second as `target` keeps: the nearest
+/// that has no more. `None` where that is too late to be told.
+pub(crate) fn rounded(value: Value, target: &ValueType) -> Option<Value> {
+    let (ValueType::LocalTime { precision, .. }
+    | ValueType::ZonedTime { precision, .. }
+    | ValueType::LocalDateTime { precision, .. }
+    | ValueType::ZonedDateTime { precision, .. }) = target
+    else {
+        return Some(value);
+    };
+    let Some(dropped) = precision.and_then(|digits| 9_u32.checked_sub(u32::from(digits))) else {
+        return Some(value);
+    };
+    let step = 10_u32.pow(dropped);
+    Some(match value {
+        Value::LocalTime(nanos) => Value::LocalTime(nearest_time(nanos, step)),
+        Value::ZonedTime(nanos, offset) => Value::ZonedTime(nearest_time(nanos, step), offset),
+        Value::LocalDateTime(seconds, nanos) => {
+            let (seconds, nanos) = nearest_moment((seconds, nanos), step)?;
+            Value::LocalDateTime(seconds, nanos)
+        }
+        Value::ZonedDateTime(seconds, nanos, offset) => {
+            let (seconds, nanos) = nearest_moment((seconds, nanos), step)?;
+            Value::ZonedDateTime(seconds, nanos, offset)
+        }
+        value => value,
+    })
+}
+
+/// The multiple of `step` nearest to `nanos`, those since midnight, on the same day.
+fn nearest_time(nanos: u64, step: u32) -> u64 {
+    let step = u64::from(step);
+    let down = nanos - nanos % step;
+    let up = down + step;
+    if nanos - down < up - nanos || i64::try_from(up).is_ok_and(|up| up >= NANOS_PER_DAY) {
+        down
+    } else {
+        up
+    }
+}
+
+/// 2000-01-01 in seconds since 1970, from which PostgreSQL counts.
+const MILLENNIUM: i64 = 946_684_800;
+
+/// The multiple of `step` nanoseconds nearest to `nanos` after `seconds`: of two that are as near,
+/// the one further from 2000, as in PostgreSQL.
+fn nearest_moment((seconds, nanos): (i64, u32), step: u32) -> Option<(i64, u32)> {
+    let half = step / 2;
+    let half = if seconds < MILLENNIUM {
+        half.saturating_sub(1)
+    } else {
+        half
+    };
+    let nanos = (nanos + half) / step * step;
+    if nanos < 1_000_000_000 {
+        Some((seconds, nanos))
+    } else {
+        Some((seconds.checked_add(1)?, 0))
     }
 }
 
@@ -415,6 +476,83 @@ mod tests {
 
     fn computed(left: &str, op: BinaryOp, right: &str) -> Result<Value, ExprEvaluationError> {
         eval_binary_expr(value(left), op, value(right))
+    }
+
+    /// The answers are those of PostgreSQL 18, but for a time of day, which has no 24:00:00.
+    #[test]
+    fn a_time_has_as_many_digits_of_a_second_as_its_type() {
+        for (target, spelt, kept) in [
+            (
+                "LOCAL DATETIME(3)",
+                "2026-01-02T03:04:05.6785",
+                "2026-01-02T03:04:05.679",
+            ),
+            (
+                "LOCAL DATETIME(3)",
+                "2026-01-02T03:04:05.6784",
+                "2026-01-02T03:04:05.678",
+            ),
+            (
+                "LOCAL DATETIME(3)",
+                "2025-12-31T23:59:59.9995",
+                "2026-01-01T00:00:00",
+            ),
+            (
+                "LOCAL DATETIME(0)",
+                "2026-01-02T03:04:05.5",
+                "2026-01-02T03:04:06",
+            ),
+            (
+                "LOCAL DATETIME(9)",
+                "1969-01-02T03:04:05.000000001",
+                "1969-01-02T03:04:05.000000001",
+            ),
+            (
+                "LOCAL DATETIME(3)",
+                "1969-12-31T23:59:59.9995",
+                "1969-12-31T23:59:59.999",
+            ),
+            (
+                "LOCAL DATETIME(3)",
+                "1969-12-31T23:59:59.9996",
+                "1970-01-01T00:00:00",
+            ),
+            (
+                "LOCAL DATETIME(0)",
+                "1999-12-31T23:59:59.5",
+                "1999-12-31T23:59:59",
+            ),
+            (
+                "LOCAL DATETIME(0)",
+                "2000-01-01T00:00:00.5",
+                "2000-01-01T00:00:01",
+            ),
+            (
+                "ZONED DATETIME(1)",
+                "2026-01-02T03:04:05.55+09:00",
+                "2026-01-02T03:04:05.6+09:00",
+            ),
+            ("LOCAL TIME(1)", "10:20:30.55", "10:20:30.6"),
+            ("LOCAL TIME(1)", "10:20:30.549", "10:20:30.5"),
+            ("LOCAL TIME(3)", "23:59:59.9999", "23:59:59.999"),
+            ("ZONED TIME(3)", "23:59:59.9994+02:00", "23:59:59.999+02:00"),
+        ] {
+            let any = target.split_once('(').expect("digits").0;
+            let read = value(&format!("{any}: {spelt}"));
+            let wanted = value(&format!("{any}: {kept}"));
+            assert_eq!(value(&format!("{target}: {spelt}")), wanted, "{spelt}");
+            // The same is kept of a value, and where a column is declared so.
+            let target = parse_value_type(target).expect("a type");
+            assert_eq!(eval_cast_expr(read.clone(), &target).as_ref(), Ok(&wanted));
+            assert_eq!(crate::store::store(read, &target), Ok(wanted), "{spelt}");
+        }
+        let last = Value::LocalDateTime(i64::MAX, 999_999_999);
+        let target = parse_value_type("LOCAL DATETIME(0)").expect("a type");
+        assert_eq!(rounded(last, &target), None);
+        assert_eq!(
+            rounded(Value::Date(1), &ValueType::Date),
+            Some(Value::Date(1))
+        );
     }
 
     #[test]

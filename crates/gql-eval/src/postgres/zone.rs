@@ -425,9 +425,11 @@ mod tests {
     fn read(spelt: &str) -> (Value, Value) {
         let zoned = ValueType::ZonedDateTime {
             keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+            precision: None,
         };
         let local = ValueType::LocalDateTime {
             keyword: Keyword::new("TIMESTAMP"),
+            precision: None,
         };
         let read = |declared| eval_cast_expr(text(spelt), &declared).expect("a moment");
         (read(zoned), read(local))

@@ -1548,9 +1548,12 @@ impl Formatter<'_> {
             .join(".")
     }
     /// Renders `s` as an identifier, quoting it when the unquoted spelling would parse as
-    /// something else: a non-identifier character sequence, or a reserved keyword.
+    /// something else: a non-identifier character sequence, a reserved keyword, or a truth value.
     fn ident(&self, s: &str) -> String {
-        if is_plain_identifier(s) && !leaph_gql_keywords::is_reserved_keyword(s) {
+        let is_truth = ["TRUE", "FALSE", "UNKNOWN"]
+            .iter()
+            .any(|word| word.eq_ignore_ascii_case(s));
+        if is_plain_identifier(s) && !is_truth && !leaph_gql_keywords::is_reserved_keyword(s) {
             s.to_string()
         } else {
             format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\"\""))
@@ -3113,11 +3116,18 @@ impl Formatter<'_> {
             | ValueType::Float16 { keyword }
             | ValueType::Float32 { keyword }
             | ValueType::Float64 { keyword }
-            | ValueType::LocalTime { keyword }
-            | ValueType::ZonedTime { keyword }
-            | ValueType::LocalDateTime { keyword }
-            | ValueType::ZonedDateTime { keyword }
             | ValueType::GraphRef { keyword } => self.kw(&keyword.0),
+            ValueType::LocalTime { keyword, precision }
+            | ValueType::ZonedTime { keyword, precision }
+            | ValueType::LocalDateTime { keyword, precision }
+            | ValueType::ZonedDateTime { keyword, precision } => {
+                let digits = length_suffix(precision.map(u64::from));
+                // `TIMESTAMP(3) WITH TIME ZONE`, but `LOCAL DATETIME(3)`.
+                match keyword.0.split_once(" WITH") {
+                    Some((time, zone)) => self.kw(&[time, &digits, " WITH", zone].concat()),
+                    None => format!("{}{digits}", self.kw(&keyword.0)),
+                }
+            }
             ValueType::Char { keyword, length } => {
                 format!("{}{}", self.kw(&keyword.0), length_suffix(*length))
             }

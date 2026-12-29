@@ -427,12 +427,16 @@ impl Parser<'_> {
             Some(Token::Ident(s)) if kw_eq(s, "ZONED") => {
                 self.advance();
                 if self.eat_keyword("DATETIME") {
+                    let precision = self.digits_of_a_second()?;
                     Ok(self.wrap_not_null(ValueType::ZonedDateTime {
                         keyword: Keyword::new("ZONED DATETIME"),
+                        precision,
                     }))
                 } else if self.eat_keyword("TIME") {
+                    let precision = self.digits_of_a_second()?;
                     Ok(self.wrap_not_null(ValueType::ZonedTime {
                         keyword: Keyword::new("ZONED TIME"),
+                        precision,
                     }))
                 } else {
                     Err(self.expected("DATETIME or TIME after ZONED"))
@@ -441,16 +445,22 @@ impl Parser<'_> {
             Some(Token::Ident(s)) if kw_eq(s, "LOCAL") => {
                 self.advance();
                 if self.eat_keyword("DATETIME") {
+                    let precision = self.digits_of_a_second()?;
                     Ok(self.wrap_not_null(ValueType::LocalDateTime {
                         keyword: Keyword::new("LOCAL DATETIME"),
+                        precision,
                     }))
                 } else if self.eat_keyword("TIME") {
+                    let precision = self.digits_of_a_second()?;
                     Ok(self.wrap_not_null(ValueType::LocalTime {
                         keyword: Keyword::new("LOCAL TIME"),
+                        precision,
                     }))
                 } else if self.eat_keyword("TIMESTAMP") {
+                    let precision = self.digits_of_a_second()?;
                     Ok(self.wrap_not_null(ValueType::LocalDateTime {
                         keyword: Keyword::new("LOCAL TIMESTAMP"),
+                        precision,
                     }))
                 } else {
                     Err(self.expected("DATETIME, TIME, or TIMESTAMP after LOCAL"))
@@ -462,17 +472,25 @@ impl Parser<'_> {
             }
             Some(Token::Ident(s)) if kw_eq(s, "TIMESTAMP") => {
                 self.advance();
+                let precision = self.digits_of_a_second()?;
                 if self.eat_keyword("WITH") {
                     self.expect_keyword("TIME")?;
                     self.expect_keyword("ZONE")?;
                     Ok(self.wrap_not_null(ValueType::ZonedDateTime {
                         keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+                        precision,
                     }))
                 } else if self.eat_keyword("WITHOUT") {
                     self.expect_keyword("TIME")?;
                     self.expect_keyword("ZONE")?;
                     Ok(self.wrap_not_null(ValueType::LocalDateTime {
                         keyword: Keyword::new("TIMESTAMP WITHOUT TIME ZONE"),
+                        precision,
+                    }))
+                } else if precision.is_some() {
+                    Ok(self.wrap_not_null(ValueType::LocalDateTime {
+                        keyword: Keyword::new("TIMESTAMP WITHOUT TIME ZONE"),
+                        precision,
                     }))
                 } else {
                     // bare TIMESTAMP
@@ -481,17 +499,25 @@ impl Parser<'_> {
             }
             Some(Token::Ident(s)) if kw_eq(s, "TIME") => {
                 self.advance();
+                let precision = self.digits_of_a_second()?;
                 if self.eat_keyword("WITH") {
                     self.expect_keyword("TIME")?;
                     self.expect_keyword("ZONE")?;
                     Ok(self.wrap_not_null(ValueType::ZonedTime {
                         keyword: Keyword::new("TIME WITH TIME ZONE"),
+                        precision,
                     }))
                 } else if self.eat_keyword("WITHOUT") {
                     self.expect_keyword("TIME")?;
                     self.expect_keyword("ZONE")?;
                     Ok(self.wrap_not_null(ValueType::LocalTime {
                         keyword: Keyword::new("TIME WITHOUT TIME ZONE"),
+                        precision,
+                    }))
+                } else if precision.is_some() {
+                    Ok(self.wrap_not_null(ValueType::LocalTime {
+                        keyword: Keyword::new("TIME WITHOUT TIME ZONE"),
+                        precision,
                     }))
                 } else {
                     // bare TIME
@@ -526,32 +552,42 @@ impl Parser<'_> {
             //    LOCAL_TIMESTAMP — single-token variants ────────────────────
             Some(Token::Ident(s)) if kw_eq(s, "ZONED_DATETIME") => {
                 self.advance();
+                let precision = self.digits_of_a_second()?;
                 Ok(self.wrap_not_null(ValueType::ZonedDateTime {
                     keyword: Keyword::new("ZONED_DATETIME"),
+                    precision,
                 }))
             }
             Some(Token::Ident(s)) if kw_eq(s, "ZONED_TIME") => {
                 self.advance();
+                let precision = self.digits_of_a_second()?;
                 Ok(self.wrap_not_null(ValueType::ZonedTime {
                     keyword: Keyword::new("ZONED_TIME"),
+                    precision,
                 }))
             }
             Some(Token::Ident(s)) if kw_eq(s, "LOCAL_DATETIME") => {
                 self.advance();
+                let precision = self.digits_of_a_second()?;
                 Ok(self.wrap_not_null(ValueType::LocalDateTime {
                     keyword: Keyword::new("LOCAL_DATETIME"),
+                    precision,
                 }))
             }
             Some(Token::Ident(s)) if kw_eq(s, "LOCAL_TIME") => {
                 self.advance();
+                let precision = self.digits_of_a_second()?;
                 Ok(self.wrap_not_null(ValueType::LocalTime {
                     keyword: Keyword::new("LOCAL_TIME"),
+                    precision,
                 }))
             }
             Some(Token::Ident(s)) if kw_eq(s, "LOCAL_TIMESTAMP") => {
                 self.advance();
+                let precision = self.digits_of_a_second()?;
                 Ok(self.wrap_not_null(ValueType::LocalDateTime {
                     keyword: Keyword::new("LOCAL_TIMESTAMP"),
+                    precision,
                 }))
             }
 
@@ -1010,6 +1046,20 @@ impl Parser<'_> {
         } else {
             Ok(None)
         }
+    }
+
+    /// How many digits of a second a type of times keeps, if `(` and that come next.
+    ///
+    /// GQL has none of it: it is a dialect's, for the types of SQL that say so. A value has nine.
+    fn digits_of_a_second(&mut self) -> Result<Option<u8>, GqlError> {
+        #[cfg(feature = "gleaph")]
+        if let Some(digits) = self.try_parse_paren_single()? {
+            let digits = u8::try_from(digits).ok().filter(|digits| *digits <= 9);
+            return digits
+                .map(Some)
+                .ok_or_else(|| self.error("a second has at most nine digits after the point"));
+        }
+        Ok(None)
     }
 
     /// Tries to parse `[ unsigned_int ]` returning `Some(value)` or `None`.

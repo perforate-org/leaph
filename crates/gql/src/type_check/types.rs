@@ -237,16 +237,20 @@ pub fn infer_literal(v: &Value) -> Type {
         Value::Time(_) => Type::Scalar(ValueType::Time),
         Value::LocalTime(_) => Type::Scalar(ValueType::LocalTime {
             keyword: Keyword::new("LOCAL TIME"),
+            precision: None,
         }),
         Value::DateTime(_, _) => Type::Scalar(ValueType::DateTime),
         Value::LocalDateTime(_, _) => Type::Scalar(ValueType::LocalDateTime {
             keyword: Keyword::new("LOCAL DATETIME"),
+            precision: None,
         }),
         Value::ZonedDateTime(_, _, _) => Type::Scalar(ValueType::ZonedDateTime {
             keyword: Keyword::new("ZONED DATETIME"),
+            precision: None,
         }),
         Value::ZonedTime(_, _) => Type::Scalar(ValueType::ZonedTime {
             keyword: Keyword::new("ZONED TIME"),
+            precision: None,
         }),
         Value::Duration(_, _) => Type::Scalar(ValueType::Duration),
         Value::List(_) => Type::TypedList(Box::new(Type::Unknown)),
@@ -469,6 +473,38 @@ pub fn is_temporal_vt(vt: &ValueType) -> bool {
     )
 }
 
+/// `vt`, which says nothing of how many digits of a second it keeps: what is computed of times may
+/// have any.
+#[must_use]
+pub fn of_any_precision(mut vt: ValueType) -> ValueType {
+    match &mut vt {
+        ValueType::LocalTime { precision, .. }
+        | ValueType::ZonedTime { precision, .. }
+        | ValueType::LocalDateTime { precision, .. }
+        | ValueType::ZonedDateTime { precision, .. } => *precision = None,
+        ValueType::NotNull(inner) => {
+            let of = std::mem::replace(&mut **inner, ValueType::Null);
+            **inner = of_any_precision(of);
+        }
+        ValueType::List { element_type, .. } => {
+            let of = std::mem::replace(&mut **element_type, ValueType::Null);
+            **element_type = of_any_precision(of);
+        }
+        _ => {}
+    }
+    vt
+}
+
+/// The same of a type of a value.
+pub(super) fn imprecise(of: Type) -> Type {
+    match of {
+        Type::Scalar(vt) => Type::Scalar(of_any_precision(vt)),
+        Type::NonNull(inner) => Type::NonNull(Box::new(imprecise(*inner))),
+        Type::TypedList(entry) => Type::TypedList(Box::new(imprecise(*entry))),
+        other => other,
+    }
+}
+
 #[must_use]
 pub fn is_duration_vt(vt: &ValueType) -> bool {
     matches!(
@@ -599,6 +635,11 @@ pub fn make_union(types: Vec<Type>) -> Type {
     if types.is_empty() {
         return Type::Never;
     }
+    let first = &types[0];
+    if types.iter().all(|t| t == first) {
+        return first.clone();
+    }
+    types = types.into_iter().map(imprecise).collect();
     let first = &types[0];
     if types.iter().all(|t| t == first) {
         return first.clone();

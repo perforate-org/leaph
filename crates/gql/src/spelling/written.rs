@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use super::interval;
+use super::IntervalStyle;
 use crate::Value;
 use crate::value::temporal::{days_to_ymd, format_date, format_time};
 
@@ -58,7 +58,7 @@ fn by(clock: Clock, value: &Value) -> Option<String> {
         Value::DateTime(seconds, nanos) | Value::ZonedDateTime(seconds, nanos, _) => {
             instant(*seconds, *nanos, "+00")
         }
-        Value::Duration(months, nanos) => interval::write(*months, *nanos),
+        Value::Duration(months, nanos) => IntervalStyle::Postgres.write(*months, *nanos),
         value => value.to_string(),
     })
 }

@@ -1345,6 +1345,7 @@ pub(super) fn float() -> ValueType {
 pub(super) fn zoned_datetime() -> ValueType {
     ValueType::ZonedDateTime {
         keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+        precision: None,
     }
 }
 
@@ -1352,6 +1353,7 @@ pub(super) fn zoned_datetime() -> ValueType {
 fn zoned_time() -> ValueType {
     ValueType::ZonedTime {
         keyword: Keyword::new("TIME WITH TIME ZONE"),
+        precision: None,
     }
 }
 
@@ -1359,5 +1361,6 @@ fn zoned_time() -> ValueType {
 fn local_time() -> ValueType {
     ValueType::LocalTime {
         keyword: Keyword::new("TIME WITHOUT TIME ZONE"),
+        precision: None,
     }
 }

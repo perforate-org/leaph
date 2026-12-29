@@ -2086,11 +2086,7 @@ fn the_session_and_the_clock_are_asked() {
         let sql = format!("SELECT {column} FROM t");
         assert!(!plan(&sql).contains("SessionUser"), "{column}");
     }
-    for refused in [
-        "SELECT now(1)",
-        "SELECT other.version()",
-        "SELECT current_timestamp(3)",
-    ] {
+    for refused in ["SELECT now(1)", "SELECT other.version()"] {
         assert!(leaph_sql::to_gql(refused, &NoSchema).is_err(), "{refused}");
     }
 }
