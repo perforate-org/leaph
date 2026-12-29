@@ -1277,4 +1277,5 @@ pub use composite::{
 pub(crate) use composite::{
     build_composite_plan_seeded, build_composite_plan_with_binding_kinds_and_options,
 };
+pub(crate) use match_plan::flatten_conjunction;
 pub(crate) use validate::{apply_type_checker_dml_diagnostics, validate_plan};

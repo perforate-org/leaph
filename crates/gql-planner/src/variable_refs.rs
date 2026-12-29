@@ -3,6 +3,7 @@
 //! Includes variables inside [`SimpleQueryStatement::InlineProcedureCall`] bodies (`CALL { ... }`).
 
 use std::collections::BTreeSet;
+use std::iter;
 
 use leaph_gql::ast::*;
 
@@ -40,6 +41,69 @@ fn add_composite_vars(c: &CompositeQueryExpr, out: &mut BTreeSet<String>) {
     for (_, q) in &c.rest {
         linear_query_referenced_variables_into(q, out);
     }
+}
+
+/// Every name in `query`, whether it reads what the name stands for, or a pattern of it does or
+/// says what it stands for.
+pub(crate) fn mentioned_names(query: &CompositeQueryExpr) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    add_composite_vars(query, &mut names);
+    let rest = query.rest.iter().map(|(_, one)| one);
+    for part in iter::once(&query.left)
+        .chain(rest)
+        .flat_map(|one| &one.parts)
+    {
+        names.extend(bound_names(part));
+    }
+    names
+}
+
+/// The names in `part` that stand for something from it on, and those that they are made of.
+pub(crate) fn part_names(part: &SimpleQueryStatement) -> BTreeSet<String> {
+    let mut names = bound_names(part);
+    simple_statement_vars(part, &mut names);
+    names
+}
+
+fn bound_names(part: &SimpleQueryStatement) -> BTreeSet<String> {
+    match part {
+        SimpleQueryStatement::Match(m) => graph_pattern_bound_names(&m.pattern),
+        SimpleQueryStatement::Let(l) => l.bindings.iter().map(|b| b.variable.clone()).collect(),
+        SimpleQueryStatement::For(f) => {
+            let place = f.ordinality.iter().map(|place| place.variable.clone());
+            iter::once(f.variable.clone()).chain(place).collect()
+        }
+        SimpleQueryStatement::InlineProcedureCall(call) => {
+            let mut names = mentioned_names(&call.body);
+            names.extend(column_names(&call.body.left));
+            names
+        }
+        SimpleQueryStatement::CallProcedure(call) => {
+            let items = call.yield_items.iter().flatten();
+            items
+                .map(|item| item.alias.as_ref().unwrap_or(&item.name).clone())
+                .collect()
+        }
+        SimpleQueryStatement::Focused {
+            body: Some(body), ..
+        } => bound_names(body),
+        _ => BTreeSet::new(),
+    }
+}
+
+/// The names of the columns that `query` returns.
+pub(crate) fn column_names(query: &LinearQueryStatement) -> BTreeSet<String> {
+    let Some(ResultStatement::Return(returned)) = &query.result else {
+        return BTreeSet::new();
+    };
+    let ReturnBody::Items { items, .. } = &returned.body else {
+        return BTreeSet::new();
+    };
+    let named = items.iter().map(|item| {
+        let alias = item.alias.clone();
+        alias.unwrap_or_else(|| item.expr.column_name())
+    });
+    named.collect()
 }
 
 fn add_expr_vars(expr: &Expr, out: &mut BTreeSet<String>) {

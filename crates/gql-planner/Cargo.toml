@@ -32,6 +32,7 @@ sql-compat = ["leaph-gql/sql-compat"]
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
+leaph-gql = { workspace = true, features = ["format"] }
 
 [[bench]]
 name = "planner_bench"
