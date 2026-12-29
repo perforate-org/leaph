@@ -65,7 +65,9 @@ impl Parser<'_> {
     /// `CREATE …`.
     pub(super) fn create(&mut self) -> Result<Statement, SqlError> {
         self.expect("create")?;
-        if self.is_word(0, "unique") || self.is_word(0, "index") {
+        if self.is_passing() {
+            self.create_table()
+        } else if self.is_word(0, "unique") || self.is_word(0, "index") {
             Ok(Statement::CreateIndex(self.create_index()?))
         } else if self.eat("sequence") {
             Ok(Statement::CreateSequence(self.create_sequence()?))
@@ -151,15 +153,21 @@ impl Parser<'_> {
 
     /// The name of a table, an index or a sequence that is there: `[schema.]name`.
     pub(super) fn own_name(&mut self) -> Result<Name, SqlError> {
-        self.host_name(Naming::There)
+        self.aimed_at(Naming::There)
     }
 
     /// The same of one that the statement makes.
     pub(super) fn new_name(&mut self) -> Result<Name, SqlError> {
-        self.host_name(Naming::New)
+        self.aimed_at(self.made_for())
     }
 
-    fn host_name(&mut self, naming: Naming) -> Result<Name, SqlError> {
+    fn aimed_at(&mut self, naming: Naming) -> Result<Name, SqlError> {
+        let name = self.host_name(naming)?;
+        let _new = self.aims.names.insert(name.folded.clone());
+        Ok(name)
+    }
+
+    pub(super) fn host_name(&mut self, naming: Naming) -> Result<Name, SqlError> {
         let refused = self.unsupported(Construct::Clause);
         let (schema, name) = self.graph_and_label()?;
         let made = self.made.as_ref().filter(|(said, _)| *said == name.folded);
@@ -170,6 +178,7 @@ impl Parser<'_> {
             return Ok(name);
         }
         match (naming, schema) {
+            (Naming::Temporary, _) => Err(refused),
             (_, Some(schema)) if Namespace::named(&schema).is_some() => Err(refused),
             (Naming::New, schema) => Err(SqlError::NoSchema(schema)),
             // Nothing is there, which may be as well.
@@ -358,7 +367,8 @@ impl Parser<'_> {
             }
         }
         self.expect_symbol(Symbol::Close, ")")?;
-        let on_delete = if self.eat("on") {
+        let on_delete = if self.is_word(0, "on") && !self.at_commit() {
+            self.bump();
             self.expect("delete")?;
             if self.eat("cascade") {
                 OnDelete::Cascade
@@ -388,6 +398,7 @@ impl Parser<'_> {
         } else {
             TableShape::Vertex
         };
+        self.on_commit()?;
         if !likes.is_empty() {
             let table = (name.folded, written, existing);
             return Ok(self.likened(table, start, likes));

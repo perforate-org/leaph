@@ -8,6 +8,7 @@ use super::super::lexer::{self, Kind, Symbol};
 use super::Parser;
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{FillTable, Filling, Included, Like, LikeTable, OnExisting};
+use crate::views::Naming;
 
 /// The words that begin the second operand of a query.
 const OPERATORS: &[&str] = &["union", "intersect", "except"];
@@ -30,6 +31,7 @@ impl Parser<'_> {
     /// of columns that say no types.
     pub(super) fn at_filling(&self) -> bool {
         self.is_word(0, "as")
+            || self.at_commit()
             || (self.is_symbol(Symbol::Open)
                 && matches!(self.kind(1), Kind::Word(_) | Kind::Quoted(_))
                 && matches!(self.kind(2), Kind::Symbol(Symbol::Comma | Symbol::Close)))
@@ -43,6 +45,7 @@ impl Parser<'_> {
         existing: OnExisting,
     ) -> Result<Statement, SqlError> {
         let columns = self.column_names()?;
+        self.on_commit()?;
         self.expect("as")?;
         let first = self.next;
         // It is read for what is wrong with it: the host reads it again.
@@ -76,7 +79,7 @@ impl Parser<'_> {
         let start = self.next;
         self.expect("like")?;
         let first = self.next;
-        let _other = self.own_name()?;
+        let _other = self.host_name(Naming::There)?;
         let written = self.written_since(first).unwrap_or_default().to_owned();
         let mut included = BTreeSet::new();
         loop {
@@ -116,6 +119,10 @@ impl Parser<'_> {
         };
         let next = likes.iter().skip(1).map(|(_, place)| place.start);
         let ends: Vec<_> = next.chain([self.next]).collect();
+        let create = match self.made_for() {
+            Naming::Temporary => "CREATE TEMPORARY ",
+            Naming::New | Naming::There => "CREATE ",
+        };
         let first = likes.first().map_or(self.next, |(_, place)| place.start);
         let likes = likes.into_iter().zip(ends).map(|((like, place), end)| {
             let after = said(place.end, end).unwrap_or_default();
@@ -125,7 +132,7 @@ impl Parser<'_> {
             name,
             written,
             existing,
-            start: ["CREATE ", said(start, first).unwrap_or_default(), " "].concat(),
+            start: [create, said(start, first).unwrap_or_default(), " "].concat(),
             likes: likes.collect(),
         })
     }
@@ -141,11 +148,21 @@ impl Parser<'_> {
         }
     }
 
-    /// `[INTO [TABLE] name]`, after what a `SELECT` gives.
+    /// Whether a word comes next that is not the last before something else.
+    fn names_next(&self) -> bool {
+        matches!(self.kind(1), Kind::Quoted(_))
+            || matches!(self.kind(1), Kind::Word(word) if word != "from")
+    }
+
+    /// `[INTO [TEMPORARY] [TABLE] name]`, after what a `SELECT` gives.
     pub(super) fn into(&mut self) -> Result<(), SqlError> {
         let (at, first) = (self.at(), self.next);
         if !self.eat("into") {
             return Ok(());
+        }
+        // It may be what the table is called.
+        if self.names_next() {
+            let _temporary = self.is_passing();
         }
         let _said = self.eat("table");
         let start = self.next;

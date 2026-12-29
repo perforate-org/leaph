@@ -22,9 +22,11 @@ pub trait Views {
     /// says it is called is what [`Self::view`], [`Self::enumeration`] and everything else of the
     /// host is asked for.
     ///
-    /// By default there is one schema, `public`, and any other is a graph.
-    fn placed(&self, schema: Option<&str>, name: &str, _naming: Naming) -> Place {
+    /// By default there is one schema, `public`, any other is a graph, and there is none for what
+    /// is [of one connection](Naming::Temporary) only.
+    fn placed(&self, schema: Option<&str>, name: &str, naming: Naming) -> Place {
         match schema {
+            _ if naming == Naming::Temporary => Place::Nowhere,
             Some(schema) if schema != OWN_SCHEMA => Place::Graph,
             Some(_) | None => Place::Host(Placed::own(name)),
         }
@@ -59,6 +61,8 @@ pub enum Naming {
     There,
     /// What it makes.
     New,
+    /// What it makes for the connection only that it comes by.
+    Temporary,
 }
 
 /// Where something is that a statement names.

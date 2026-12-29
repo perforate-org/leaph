@@ -120,6 +120,7 @@
 //! the parameter of a [`Setting`]. `COPY` between a table and what a client sends or is sent is a
 //! [`CopyStatement`], which gives the statements that find and add the rows.
 
+mod aims;
 pub mod catalog;
 mod copying;
 mod error;
@@ -135,6 +136,7 @@ mod sets;
 mod syntax;
 mod views;
 
+pub use aims::{Aims, Fed, OnCommit};
 pub use copying::{
     CopyColumns, CopyHeader, CopyLayout, CopyMarks, CopyQuotes, CopyStatement, CopyWay,
 };
@@ -143,8 +145,8 @@ pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use lower::type_name::type_name;
 pub use numbering::Recall;
 pub use session::{
-    Access, Block, Handler, Heeded, Held, Level, Motion, Next, Outcome, Owned, Passed, PlanFormat,
-    Session, Setting, Step, Tending, split,
+    Access, Block, Discarded, Handler, Heeded, Held, Level, Motion, Next, Outcome, Owned, Passed,
+    PlanFormat, Session, Setting, Step, Tending, split,
 };
 pub use views::{Mentions, Naming, Place, Placed, View, Views};
 
@@ -219,6 +221,8 @@ pub struct Parsed {
     called: Effect,
     /// What it says of tables and columns.
     mentions: Mentions,
+    /// What it changes.
+    aims: Aims,
 }
 
 /// What `set_config` in a statement sets of the connection that it is sent on.
@@ -414,6 +418,7 @@ impl Parsed {
             recalls,
             called: script.effect,
             mentions: script.mentions,
+            aims: script.aims,
         })
     }
 
@@ -426,6 +431,12 @@ impl Parsed {
             rows: lower::returning::Rows::Each,
             ..self
         }
+    }
+
+    /// What it changes, as far as it says so itself.
+    #[must_use]
+    pub const fn aims(&self) -> &Aims {
+        &self.aims
     }
 
     /// What it says to do.
