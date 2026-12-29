@@ -8,9 +8,12 @@ mod conditions;
 
 use std::fmt;
 
+use leaph_gql::ast::ValueType;
+
 pub(crate) use self::block::Caught;
 pub use self::block::{Block, Handler, Level, Step};
 use crate::SqlError;
+use crate::catalog::ColumnType;
 use crate::syntax;
 
 /// What follows a transaction that ends.
@@ -284,14 +287,49 @@ pub enum Setting {
     /// `current_schemas(…)`: all the schemas that a name is looked for in which does not say its
     /// own, but for those of the system that nobody named.
     Schemas,
+    /// `pg_backend_pid()`: the number that the client was told of its connection.
+    Backend,
+    /// `inet_client_addr()`: where the client is.
+    Client,
+    /// `inet_client_port()`
+    ClientPort,
+    /// `inet_server_addr()`: where the client found the host.
+    Server,
+    /// `inet_server_port()`
+    ServerPort,
 }
 
 impl Setting {
     /// All of them.
-    pub const ALL: [Self; 4] = [Self::Version, Self::Database, Self::Schema, Self::Schemas];
+    pub const ALL: [Self; 9] = [
+        Self::Version,
+        Self::Database,
+        Self::Schema,
+        Self::Schemas,
+        Self::Backend,
+        Self::Client,
+        Self::ClientPort,
+        Self::Server,
+        Self::ServerPort,
+    ];
 
-    /// The parameter that a host is to give a statement for it, a text or, for [`Self::Schemas`], a list
-    /// of them.
+    /// What the function called `name` (already folded) asks for that takes no arguments.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "version" => Self::Version,
+            "current_database" | "current_catalog" => Self::Database,
+            "current_schema" => Self::Schema,
+            "pg_backend_pid" => Self::Backend,
+            "inet_client_addr" => Self::Client,
+            "inet_client_port" => Self::ClientPort,
+            "inet_server_addr" => Self::Server,
+            "inet_server_port" => Self::ServerPort,
+            _ => return None,
+        })
+    }
+
+    /// The parameter that a host is to give a statement for it: a list of texts for
+    /// [`Self::Schemas`], and one of the [type](Self::value_type) of it otherwise, or NULL.
     #[must_use]
     pub const fn parameter(self) -> &'static str {
         match self {
@@ -299,7 +337,24 @@ impl Setting {
             Self::Database => "session.database",
             Self::Schema => "session.schema",
             Self::Schemas => "session.schemas",
+            Self::Backend => "session.backend",
+            Self::Client => "session.client",
+            Self::ClientPort => "session.client.port",
+            Self::Server => "session.server",
+            Self::ServerPort => "session.server.port",
         }
+    }
+
+    /// The type of what the function gives that asks for it.
+    #[must_use]
+    pub fn value_type(self) -> ValueType {
+        let column = match self {
+            Self::Version | Self::Database | Self::Schema => ColumnType::Text,
+            Self::Schemas => ColumnType::Names,
+            Self::Backend | Self::ClientPort | Self::ServerPort => ColumnType::Int4,
+            Self::Client | Self::Server => ColumnType::Address,
+        };
+        column.value_type()
     }
 }
 

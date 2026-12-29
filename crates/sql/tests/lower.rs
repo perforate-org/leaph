@@ -2081,10 +2081,18 @@ fn the_session_and_the_clock_are_asked() {
         typed("SELECT current_time, localtime"),
         "current_time: Scalar(ZonedTime, localtime: Scalar(LocalTime",
     );
+    assert_eq!(
+        typed("SELECT pg_backend_pid(), inet_client_addr(), inet_server_port()"),
+        "pg_backend_pid: Scalar(Int32, inet_client_addr: Scalar(Inet, \
+         inet_server_port: Scalar(Int32",
+    );
     let plan = |sql: &str| format!("{:?}", leaph_sql::to_gql(sql, &NoSchema).unwrap());
     for setting in Setting::ALL {
-        let all =
-            plan("SELECT version(), current_database(), current_schema(), current_schemas(true)");
+        let all = plan(
+            "SELECT version(), current_database(), current_schema(), current_schemas(true), \
+             pg_backend_pid(), inet_client_addr(), inet_client_port(), inet_server_addr(), \
+             inet_server_port()",
+        );
         assert!(all.contains(setting.parameter()), "{setting:?}");
     }
     let since = |day: &str| plan(&format!("SELECT x FROM t WHERE now() > {day}"));

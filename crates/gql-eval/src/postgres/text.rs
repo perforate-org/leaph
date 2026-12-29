@@ -697,6 +697,7 @@ mod tests {
             (text("a'b"), "'a''b'"),
             (text("a'b\\c"), "E'a''b\\\\c'"),
             (Value::Int64(12), "'12'"),
+            (Value::Bool(true), "'true'"),
         ] {
             assert_eq!(quote(F::QuoteLiteral, value.clone()), Ok(text(made)));
             assert_eq!(quote(F::QuoteNullable, value), Ok(text(made)));
