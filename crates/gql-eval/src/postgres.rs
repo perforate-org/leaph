@@ -315,7 +315,7 @@ fn of_one(function: PostgresFunction, arguments: &[Value]) -> Result<Value, Expr
         (PostgresFunction::MomentRead, [seconds]) => when::since_1970(seconds),
         (PostgresFunction::Age, [end, start]) => when::age(end, start),
         (PostgresFunction::QuoteLiteral | PostgresFunction::QuoteNullable, [value]) => {
-            text::written(value).map(|value| Value::Text(text::literal(&value)))
+            text::cast(value, 0).map(|value| Value::Text(text::literal(&value)))
         }
         (PostgresFunction::Hexadecimal, [number]) => text::hexadecimal(number).map(Value::Text),
         (PostgresFunction::Letter, [number]) => text::letter(number).map(Value::Text),

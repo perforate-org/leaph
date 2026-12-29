@@ -15,16 +15,14 @@ pub(super) fn made(
 ) -> Option<Result<Value, ExprEvaluationError>> {
     let (address, rest) = arguments.split_first()?;
     let address = of(address)?;
-    Some(match rest {
-        [] => of_one(function, address, arguments),
+    match rest {
+        [] => of_one(function, address, arguments).map(Ok),
         [other] => match of(other) {
             Some(other) => of_two(function, address, other),
-            None => integer(other)
-                .ok_or(INVALID)
-                .and_then(|number| with_number(function, address, number)),
+            None => with_number(function, address, integer(other)?),
         },
-        _ => Err(INVALID),
-    })
+        _ => None,
+    }
 }
 
 /// The address or the network that `value` is.
@@ -35,13 +33,9 @@ const fn of(value: &Value) -> Option<Network> {
     }
 }
 
-/// What `function` makes of `address`, which is what `arguments` are.
-fn of_one(
-    function: PostgresFunction,
-    address: Network,
-    arguments: &[Value],
-) -> Result<Value, ExprEvaluationError> {
-    Ok(match function {
+/// What `function` makes of `address`, which is what `arguments` are, if it is one of these.
+fn of_one(function: PostgresFunction, address: Network, arguments: &[Value]) -> Option<Value> {
+    Some(match function {
         PostgresFunction::Host => Value::Text(Network::host(address.address()).to_string()),
         PostgresFunction::Abbreviated => Value::Text(match arguments {
             [Value::Cidr(_)] => address.abbreviated(),
@@ -54,21 +48,21 @@ fn of_one(
         PostgresFunction::HostMask => Value::Inet(address.rest_mask()),
         PostgresFunction::Broadcast => Value::Inet(address.last()),
         PostgresFunction::AddressInverted => Value::Inet(address.inverted()),
-        _ => return Err(INVALID),
+        _ => return None,
     })
 }
 
-/// What `function` makes of two addresses.
+/// What `function` makes of two addresses, if it is one of these.
 fn of_two(
     function: PostgresFunction,
     one: Network,
     other: Network,
-) -> Result<Value, ExprEvaluationError> {
+) -> Option<Result<Value, ExprEvaluationError>> {
     let bits = |made| {
         let combined = one.combined(other, made);
-        combined.map(Value::Inet).ok_or(INVALID)
+        Some(combined.map(Value::Inet).ok_or(INVALID))
     };
-    Ok(Value::Bool(match function {
+    Some(Ok(Value::Bool(match function {
         PostgresFunction::IsWithin => other.has(one) && one.bits() > other.bits(),
         PostgresFunction::IsWithinOrSame => other.has(one),
         PostgresFunction::HasWithin => one.has(other) && other.bits() > one.bits(),
@@ -76,24 +70,24 @@ fn of_two(
         PostgresFunction::NetworksOverlap => one.has(other) || other.has(one),
         PostgresFunction::IsSameFamily => one.width() == other.width(),
         PostgresFunction::Merged => {
-            return one.merged(other).map(Value::Cidr).ok_or(INVALID);
+            return Some(one.merged(other).map(Value::Cidr).ok_or(INVALID));
         }
         PostgresFunction::AddressAnd => return bits(|one, other| one & other),
         PostgresFunction::AddressOr => return bits(|one, other| one | other),
         PostgresFunction::AddressesBetween if one.width() == other.width() => {
             let between = one.since(other).map(Value::Int64);
-            return between.ok_or(ExprEvaluationError::NumericOverflow);
+            return Some(between.ok_or(ExprEvaluationError::NumericOverflow));
         }
-        _ => return Err(INVALID),
-    }))
+        _ => return None,
+    })))
 }
 
-/// What `function` makes of `address` and `number`.
+/// What `function` makes of `address` and `number`, if it is one of these.
 fn with_number(
     function: PostgresFunction,
     address: Network,
     number: i64,
-) -> Result<Value, ExprEvaluationError> {
+) -> Option<Result<Value, ExprEvaluationError>> {
     let moved = |steps: Option<i64>| {
         let moved = steps.and_then(|steps| address.stepped(steps));
         let moved = moved.map(Value::Inet);
@@ -109,13 +103,13 @@ fn with_number(
         let within = bits.and_then(|bits| Network::new(address.address(), bits));
         within.ok_or(INVALID)
     };
-    match function {
+    Some(match function {
         PostgresFunction::AddressMoved => moved(Some(number)),
         PostgresFunction::AddressMovedBack => moved(number.checked_neg()),
         PostgresFunction::AddressWithin => within().map(Value::Inet),
         PostgresFunction::NetworkWithin => within().map(|within| Value::Cidr(within.network())),
-        _ => Err(INVALID),
-    }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -169,6 +163,36 @@ mod tests {
             eval_postgres_function(F::Host, &[Value::Null]),
             Ok(Value::Null)
         );
+    }
+
+    #[test]
+    fn what_takes_any_value_takes_an_address() {
+        for (function, given, made) in [
+            (F::Written, vec![inet("1.2.3.4")], text("1.2.3.4/32")),
+            (
+                F::Written,
+                vec![cidr("10.1"), Value::Int64(0)],
+                text("10.1.0.0/16"),
+            ),
+            (F::QuoteLiteral, vec![inet("::1")], text("'::1/128'")),
+            (
+                F::Concat,
+                vec![inet("::1"), cidr("10")],
+                text("::110.0.0.0/8"),
+            ),
+            (
+                F::Distinct,
+                vec![inet("::1"), inet("::1")],
+                Value::Bool(false),
+            ),
+            (F::Greatest, vec![inet("::1"), inet("1.2.3.4")], inet("::1")),
+        ] {
+            assert_eq!(
+                eval_postgres_function(function, &given),
+                Ok(made),
+                "{function:?}"
+            );
+        }
     }
 
     #[test]
