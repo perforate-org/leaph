@@ -763,7 +763,9 @@ impl Parser<'_> {
 
         // MATCH / OPTIONAL MATCH.
         if self.at_keyword("MATCH")
-            || (self.at_keyword("OPTIONAL") && self.at_keyword_ahead(1, "MATCH"))
+            || (self.at_keyword("OPTIONAL")
+                && (self.at_keyword_ahead(1, "MATCH")
+                    || matches!(self.peek_ahead(1), Some(Token::LBrace | Token::LParen))))
         {
             return Ok(Some(SimpleQueryStatement::Match(
                 self.parse_match_statement()?,
@@ -904,6 +906,12 @@ impl Parser<'_> {
     ) -> Result<MatchStatement, GqlError> {
         let start = self.save();
         let optional = self.eat_keyword("OPTIONAL");
+        if optional && self.eat_token(&Token::LBrace) {
+            return self.parse_optional_block(start, &Token::RBrace);
+        }
+        if optional && self.eat_token(&Token::LParen) {
+            return self.parse_optional_block(start, &Token::RParen);
+        }
 
         self.expect_keyword("MATCH")?;
 
@@ -931,6 +939,31 @@ impl Parser<'_> {
             pattern,
             yield_items,
         })
+    }
+
+    /// Parses the rest of `OPTIONAL { MATCH … MATCH … }`, up to `close`: the match of all their
+    /// patterns at once, which has the same rows.
+    fn parse_optional_block(
+        &mut self,
+        start: usize,
+        close: &Token,
+    ) -> Result<MatchStatement, GqlError> {
+        let mut whole = self.parse_match_statement()?;
+        while !self.eat_token(close) {
+            let next = self.parse_match_statement()?;
+            if !(is_plain(&whole) && is_plain(&next)) {
+                return Err(self.expected("one MATCH, or several without OPTIONAL, YIELD, KEEP and a match mode, in a block"));
+            }
+            whole.pattern.paths.extend(next.pattern.paths);
+            let conditions = [whole.pattern.where_clause.take(), next.pattern.where_clause];
+            whole.pattern.where_clause = conditions
+                .into_iter()
+                .flatten()
+                .reduce(|one, other| Expr::new(ExprKind::And(Box::new(one), Box::new(other))));
+        }
+        whole.optional = true;
+        whole.span = self.span_since(start);
+        Ok(whole)
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -3843,4 +3876,13 @@ fn statement_of(mut query: CompositeQueryExpr) -> Statement {
         }
     }
     Statement::Query(Box::new(query))
+}
+
+/// Whether matching `one` and then another such statement is matching both patterns at once.
+const fn is_plain(one: &MatchStatement) -> bool {
+    !one.optional
+        && one.graph_name.is_none()
+        && one.yield_items.is_none()
+        && one.pattern.keep.is_none()
+        && one.pattern.match_mode.is_none()
 }

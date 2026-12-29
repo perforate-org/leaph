@@ -9,7 +9,6 @@
 //! a repeated part of a pattern, in an `ORDER BY` of what is returned, or within an expression
 //! that has variables of its own.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::Value;
@@ -17,38 +16,39 @@ use leaph_gql::ast::{
     AggregateFunc, CmpOp, CompositeQueryExpr, Expr, ExprKind, FilterStatement, ForStatement,
     GraphPattern, GroupByClause, InlineProcedureCall, InlineProcedureScope, InsertElement,
     InsertStatement, LetBinding, LetStatement, LimitClause, LinearQueryStatement, MatchStatement,
-    NextStatement, ObjectName, OrderByClause, PathPatternExpr, PathPrimary, ResultStatement,
-    ReturnBody, ReturnItem, ReturnStatement, SetItem, SetQuantifier, SetStatement,
-    SimpleQueryStatement, SortItem, Statement, StatementBlock,
+    NextStatement, ObjectName, OrderByClause, PathPattern, PathPatternExpr, PathPrimary,
+    ResultStatement, ReturnBody, ReturnItem, ReturnStatement, SetItem, SetOp, SetQuantifier,
+    SetStatement, SimpleQueryStatement, SortItem, Statement, StatementBlock,
 };
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 
 use crate::expr_alias::{map_immediate_children_expr, substitute_return_aliases_in_expr};
 use crate::expr_children::for_each_immediate_child_expr;
+use crate::plain::{is_current, path_of, plain, unnamed, unrestrict};
 use crate::plan::SUBQUERY;
 use crate::planner::flatten_conjunction;
-use crate::variable_refs::{column_names, mentioned_names, part_names};
+use crate::pushdown::collect_variables as collect_expr_variables;
+use crate::variable_refs::{
+    column_names, graph_pattern_bound_names, mentioned_names, part_names, path_bound_names,
+};
 
-/// `block` with each query within an expression as a call before the statement that reads it.
+/// `block` in the statements that there are plans for: what others can say is said by those, and
+/// each query within an expression by a call before the statement that reads it.
 ///
 /// What it returns has the names that `block` gives it.
 #[must_use]
-pub fn set_apart(block: &StatementBlock) -> Cow<'_, StatementBlock> {
+pub fn restated(block: &StatementBlock) -> StatementBlock {
     let mut apart = Apart::default();
     let first = apart.statement(&block.first);
     let next = block.next.iter().map(|next| NextStatement {
         statement: apart.statement(&next.statement),
         ..next.clone()
     });
-    let set = StatementBlock {
+    StatementBlock {
         span: block.span,
         next: next.collect(),
         first,
-    };
-    match apart.taken {
-        0 => Cow::Borrowed(block),
-        _ => Cow::Owned(set),
     }
 }
 
@@ -65,7 +65,12 @@ struct Apart {
     /// Every name in the statements so far, but for those within queries that were set apart: all
     /// that such a query can see is among them.
     seen: BTreeSet<String>,
+    /// Those in the statements before the one at hand.
+    before: BTreeSet<String>,
 }
+
+/// That the statements that there are plans for do not say what one does.
+struct Untold;
 
 /// What a call binds: the same for all rows that are the same in what the call reads.
 struct Bound {
@@ -93,26 +98,30 @@ impl Apart {
     }
 
     fn linear(&mut self, query: &LinearQueryStatement) -> LinearQueryStatement {
+        let query = plain(query);
         let mut parts = Calls::new();
         for part in &query.parts {
+            self.before = self.seen.clone();
             self.seen.extend(part_names(part));
             let part = self.part(part, &mut parts);
             parts.extend(part);
         }
         let result = query.result.as_ref();
         let result = result.map(|result| self.result(result, &mut parts));
-        self.seen.extend(column_names(query));
+        self.seen.extend(column_names(&query));
         LinearQueryStatement {
             parts,
             result,
-            ..query.clone()
+            ..query.into_owned()
         }
     }
 
     /// `part`, and what comes after it, once `calls` are made.
     fn part(&mut self, part: &SimpleQueryStatement, calls: &mut Calls) -> Calls {
         let part = match part {
-            SimpleQueryStatement::Match(pattern) if !pattern.optional => {
+            SimpleQueryStatement::Match(pattern) => {
+                let mut pattern = pattern.clone();
+                pattern.pattern.paths.iter_mut().for_each(unrestrict);
                 return self.matched(pattern);
             }
             SimpleQueryStatement::Filter(filter) => {
@@ -155,6 +164,7 @@ impl Apart {
             }
             SimpleQueryStatement::InlineProcedureCall(call) => {
                 SimpleQueryStatement::InlineProcedureCall(InlineProcedureCall {
+                    use_graph: call.use_graph.clone().filter(|graph| !is_current(graph)),
                     body: Box::new(self.composite(&call.body)),
                     ..call.clone()
                 })
@@ -191,27 +201,96 @@ impl Apart {
         insert
     }
 
-    /// `pattern`, with what it asks of its rows by queries asked after it.
-    fn matched(&mut self, pattern: &MatchStatement) -> Calls {
-        let mut plain = pattern.clone();
-        // A `YIELD` lets go of what the conditions read.
+    /// `pattern`, then the paths that it names, and what it asks of its rows by those and by
+    /// queries.
+    fn matched(&mut self, mut pattern: MatchStatement) -> Calls {
+        // A `YIELD` lets go of what those read.
         if pattern.yield_items.is_some() {
-            return vec![SimpleQueryStatement::Match(plain)];
+            return vec![SimpleQueryStatement::Match(pattern)];
         }
+        let whole = pattern.clone();
+        let Ok(either) = self.alternatives(&mut pattern) else {
+            return vec![SimpleQueryStatement::Match(whole)];
+        };
+        let paths = pattern.pattern.paths.iter_mut();
+        let paths = paths.filter_map(|path| unnamed(path, || self.take()));
+        let paths: Vec<_> = paths.collect();
+        let reads_path = |name: &str| paths.iter().any(|path| path.variable == name);
         let mut asked = Vec::new();
-        for_each_condition(&mut plain.pattern, |condition| {
-            let (querying, others) = halves(&condition);
-            asked.extend(querying);
+        for_each_condition(&mut pattern.pattern, |condition| {
+            let (after, others) = halves(&condition, |part| {
+                has_query(part)
+                    || collect_expr_variables(part)
+                        .iter()
+                        .any(|name| reads_path(name))
+            });
+            asked.extend(after);
             others
         });
-        let mut parts = vec![SimpleQueryStatement::Match(plain)];
+        // A row stays without a match where the pattern is optional.
+        let is_split = either.len() + usize::from(!pattern.pattern.paths.is_empty()) > 1;
+        if pattern.optional && (is_split || !asked.is_empty()) {
+            return vec![SimpleQueryStatement::Match(whole)];
+        }
+        if !either.is_empty()
+            && let Some(condition) = pattern.pattern.where_clause.take()
+        {
+            asked.insert(0, condition);
+        }
+        let mut parts = Calls::new();
+        if !pattern.pattern.paths.is_empty() {
+            parts.push(SimpleQueryStatement::Match(pattern));
+        }
+        parts.extend(either);
+        if !paths.is_empty() {
+            parts.push(SimpleQueryStatement::Let(LetStatement {
+                span: Span::DUMMY,
+                bindings: paths,
+            }));
+        }
         parts.extend(self.all_of(asked));
         parts
     }
 
+    /// Takes the paths of `pattern` that match one of several things out of it: a call for each.
+    ///
+    /// # Errors
+    ///
+    /// [`Untold`] where no call says what one of them does.
+    fn alternatives(&mut self, pattern: &mut MatchStatement) -> Result<Calls, Untold> {
+        let is_either = |path: &PathPattern| !matches!(path.expr, PathPatternExpr::Term(_));
+        let paths = std::mem::take(&mut pattern.pattern.paths);
+        let (either, others): (Vec<_>, Vec<_>) = paths.into_iter().partition(is_either);
+        pattern.pattern.paths = others;
+        if either.is_empty() {
+            return Ok(Calls::new());
+        }
+        if pattern.pattern.match_mode.is_some() || pattern.pattern.keep.is_some() {
+            return Err(Untold);
+        }
+        let mut known = self.before.clone();
+        known.extend(graph_pattern_bound_names(&pattern.pattern));
+        let mut calls = Calls::new();
+        for path in either {
+            let names = path_bound_names(&path);
+            let new: Vec<_> = names.difference(&known).cloned().collect();
+            let body = either_of(&path, &new, || self.take()).ok_or(Untold)?;
+            let mut body = self.within(|apart| apart.composite(&body));
+            body.span = path.span;
+            calls.push(SimpleQueryStatement::InlineProcedureCall(
+                InlineProcedureCall {
+                    optional: pattern.optional,
+                    ..call(body)
+                },
+            ));
+            known.extend(names);
+        }
+        Ok(calls)
+    }
+
     /// What has only the rows of which `condition` holds.
     fn filtered(&mut self, condition: &Expr) -> Calls {
-        let (querying, others) = halves(condition);
+        let (querying, others) = halves(condition, has_query);
         let mut parts: Calls = others.map(filter).into_iter().collect();
         parts.extend(self.all_of(querying));
         parts
@@ -320,10 +399,10 @@ impl Apart {
     /// nothing for the statement at hand.
     fn within<T>(&mut self, made: impl FnOnce(&mut Self) -> T) -> T {
         let bound = std::mem::take(&mut self.bound);
-        let seen = self.seen.clone();
+        let (seen, before) = (self.seen.clone(), self.before.clone());
         let made = made(self);
         self.bound = bound;
-        self.seen = seen;
+        (self.seen, self.before) = (seen, before);
         made
     }
 
@@ -382,6 +461,53 @@ impl Apart {
     }
 }
 
+/// The rows of each of the patterns that `path` is one of, with what each binds of `new`: null for
+/// those of others. `|` has no two rows for the same path.
+fn either_of(
+    path: &PathPattern,
+    new: &[String],
+    mut named: impl FnMut() -> String,
+) -> Option<CompositeQueryExpr> {
+    let (terms, op) = match &path.expr {
+        PathPatternExpr::Term(_) => return None,
+        PathPatternExpr::PatternUnion(terms) => (terms, SetOp::UnionDistinct),
+        PathPatternExpr::MultisetAlternation(terms) => (terms, SetOp::UnionAll),
+    };
+    if path.prefix.is_some() || !path.extensions.is_empty() {
+        return None;
+    }
+    let whole = path.variable.clone().unwrap_or_else(&mut named);
+    let mut queries = Vec::new();
+    for term in terms {
+        let mut one = PathPattern {
+            variable: Some(whole.clone()),
+            expr: PathPatternExpr::Term(term.clone()),
+            ..path.clone()
+        };
+        let known = path_bound_names(&one);
+        let told = path_of(&mut one, &mut named)?;
+        let mut items: Vec<_> = new
+            .iter()
+            .filter(|name| **name != whole)
+            .map(|name| {
+                let is_known = known.contains(name);
+                let value = is_known.then(|| variable(name.clone()));
+                item(value.unwrap_or_else(null), name)
+            })
+            .collect();
+        items.push(item(told.value, &whole));
+        let matched = matching(&GraphPattern::simple(vec![one])).left.parts;
+        queries.push(selecting(matched, items).left);
+    }
+    let mut queries = queries.into_iter();
+    let left = queries.next()?;
+    Some(CompositeQueryExpr {
+        span: path.span,
+        left,
+        rest: queries.map(|query| (op, query)).collect(),
+    })
+}
+
 /// Puts what `made` makes of each condition of `pattern` in its place, but for those that say which
 /// of several paths are chosen, or what is repeated.
 fn for_each_condition(pattern: &mut GraphPattern, mut made: impl FnMut(Expr) -> Option<Expr>) {
@@ -407,15 +533,14 @@ fn for_each_condition(pattern: &mut GraphPattern, mut made: impl FnMut(Expr) -> 
     }
 }
 
-/// The parts of `condition` that have queries, and all others as one.
-fn halves(condition: &Expr) -> (Vec<Expr>, Option<Expr>) {
-    let (querying, others): (Vec<_>, Vec<_>) = flatten_conjunction(condition)
-        .into_iter()
-        .partition(has_query);
+/// The parts of `condition` that are `wanted`, and all others as one.
+fn halves(condition: &Expr, wanted: impl Fn(&Expr) -> bool) -> (Vec<Expr>, Option<Expr>) {
+    let (some, others): (Vec<_>, Vec<_>) =
+        flatten_conjunction(condition).into_iter().partition(wanted);
     let others = others
         .into_iter()
         .reduce(|one, other| Expr::new(ExprKind::And(Box::new(one), Box::new(other))));
-    (querying, others)
+    (some, others)
 }
 
 /// Whether a query is within `expr`.
@@ -583,16 +708,24 @@ fn matching(pattern: &GraphPattern) -> CompositeQueryExpr {
 
 /// `parts RETURN expr AS name`.
 fn returning(parts: Calls, expr: Expr, name: &str) -> CompositeQueryExpr {
-    let item = ReturnItem {
+    selecting(parts, vec![item(expr, name)])
+}
+
+fn item(expr: Expr, name: &str) -> ReturnItem {
+    ReturnItem {
         span: Span::DUMMY,
         expr,
         alias: Some(name.to_owned()),
-    };
+    }
+}
+
+/// `parts RETURN items`.
+fn selecting(parts: Calls, items: Vec<ReturnItem>) -> CompositeQueryExpr {
     let returned = ReturnStatement {
         span: Span::DUMMY,
         set_quantifier: SetQuantifier::None,
         body: ReturnBody::Items {
-            items: vec![item],
+            items,
             group_by: None,
             having: None,
             order_by: None,
@@ -664,6 +797,10 @@ fn function(function: PostgresFunction, arg: Expr) -> Expr {
 
 fn number(value: i64) -> Expr {
     Expr::new(ExprKind::Literal(Value::Int64(value)))
+}
+
+fn null() -> Expr {
+    Expr::new(ExprKind::Literal(Value::Null))
 }
 
 fn variable(name: String) -> Expr {
