@@ -5,6 +5,9 @@
 //! `VALUE { … }` is what such a call returns of the only row that there is. The call sees all that
 //! is bound before it, as the query within the expression does.
 //!
+//! `SUM(k.x)` of a `k` that is repeated in a pattern is of its edges and not of the rows, as
+//! `VALUE { FOR e IN k RETURN SUM(e.x) }` is.
+//!
 //! What cannot be said so stays where it is, for the host to refuse: one in an `OPTIONAL MATCH`, in
 //! a repeated part of a pattern, in an `ORDER BY` of what is returned, or within an expression
 //! that has variables of its own.
@@ -33,7 +36,8 @@ use crate::plan::SUBQUERY;
 use crate::planner::flatten_conjunction;
 use crate::pushdown::collect_variables as collect_expr_variables;
 use crate::variable_refs::{
-    column_names, graph_pattern_bound_names, mentioned_names, part_names, path_bound_names,
+    column_names, graph_pattern_bound_names, group_names, mentioned_names, part_names,
+    path_bound_names,
 };
 
 /// `block` in the statements that there are plans for: what others can say is said by those, and
@@ -55,6 +59,10 @@ pub fn restated(block: &StatementBlock) -> StatementBlock {
     }
 }
 
+/// What the name of an entry of a list has after the name of the list, which no name that is written
+/// has.
+const ENTRY: &str = "$entry";
+
 /// The calls that come before a statement.
 type Calls = Vec<SimpleQueryStatement>;
 
@@ -70,6 +78,8 @@ struct Apart {
     seen: BTreeSet<String>,
     /// Those in the statements before the one at hand.
     before: BTreeSet<String>,
+    /// Those that stand for the list of what is repeated in a pattern.
+    groups: BTreeSet<String>,
 }
 
 /// That the statements that there are plans for do not say what one does.
@@ -92,11 +102,19 @@ impl Apart {
     }
 
     fn composite(&mut self, query: &CompositeQueryExpr) -> CompositeQueryExpr {
-        let rest = query.rest.iter();
+        let groups = self.groups.clone();
+        let left = self.linear(&query.left);
+        let of_columns = self.groups.clone();
+        let rest = query.rest.iter().map(|(op, one)| {
+            self.groups.clone_from(&groups);
+            (*op, self.linear(one))
+        });
+        let rest = rest.collect();
+        self.groups = of_columns;
         CompositeQueryExpr {
             span: query.span,
-            left: self.linear(&query.left),
-            rest: rest.map(|(op, one)| (*op, self.linear(one))).collect(),
+            left,
+            rest,
         }
     }
 
@@ -106,17 +124,52 @@ impl Apart {
         for part in &query.parts {
             self.before = self.seen.clone();
             self.seen.extend(part_names(part));
+            self.regroup(part);
             let part = self.part(part, &mut parts);
             parts.extend(part);
         }
         let result = query.result.as_ref();
         let result = result.map(|result| self.result(result, &mut parts));
         self.seen.extend(column_names(&query));
+        self.returned(&query);
         LinearQueryStatement {
             parts,
             result,
             ..query.into_owned()
         }
+    }
+
+    /// Has the names that `part` binds stand for lists of what it repeats, or no longer.
+    fn regroup(&mut self, part: &SimpleQueryStatement) {
+        match part {
+            SimpleQueryStatement::Match(matched) => {
+                self.groups.extend(group_names(&matched.pattern));
+            }
+            SimpleQueryStatement::Let(bound) => {
+                for binding in &bound.bindings {
+                    self.groups.remove(&binding.variable);
+                }
+            }
+            SimpleQueryStatement::For(each) => {
+                self.groups.remove(&each.variable);
+            }
+            _ => {}
+        }
+    }
+
+    /// Goes on to what comes after `query`, for which only its columns stand for anything.
+    fn returned(&mut self, query: &LinearQueryStatement) {
+        let Some(ResultStatement::Return(returned)) = &query.result else {
+            return;
+        };
+        let ReturnBody::Items { items, .. } = &returned.body else {
+            return;
+        };
+        let groups = items.iter().filter_map(|item| {
+            let name = name_of(&item.expr).filter(|name| self.groups.contains(*name))?;
+            Some(item.alias.clone().unwrap_or_else(|| name.to_owned()))
+        });
+        self.groups = groups.collect();
     }
 
     /// `part`, and what comes after it, once `calls` are made.
@@ -226,7 +279,9 @@ impl Apart {
         let paths: Vec<_> = paths.collect();
         let reads_path = |name: &str| paths.iter().any(|path| path.variable == name);
         let mut asked = Vec::new();
+        let groups = &self.groups;
         for_each_condition(&mut pattern.pattern, |condition| {
+            let condition = of_lists(&condition, groups);
             let (after, others) = halves(&condition, |part| {
                 has_query(part)
                     || collect_expr_variables(part)
@@ -317,7 +372,8 @@ impl Apart {
 
     /// What has only the rows of which `condition` holds.
     fn filtered(&mut self, condition: &Expr) -> Calls {
-        let (querying, others) = halves(condition, has_query);
+        let condition = of_lists(condition, &self.groups);
+        let (querying, others) = halves(&condition, has_query);
         let mut parts: Calls = others.map(filter).into_iter().collect();
         parts.extend(self.all_of(querying));
         parts
@@ -386,6 +442,12 @@ impl Apart {
 
     /// `expr`, where `calls` bind what the queries within it come to.
     fn expr(&mut self, expr: &Expr, calls: &mut Calls) -> Expr {
+        let expr = of_lists(expr, &self.groups);
+        self.apart(&expr, calls)
+    }
+
+    /// The same, of one that has no aggregates of lists.
+    fn apart(&mut self, expr: &Expr, calls: &mut Calls) -> Expr {
         let value = match &expr.kind {
             ExprKind::ExistsPattern(pattern) => Some(self.exists(&matching(pattern), calls)),
             ExprKind::ExistsSubquery(query) => Some(self.exists(query, calls)),
@@ -394,12 +456,12 @@ impl Apart {
             ExprKind::Aggregate { .. } => {
                 // What the rows of a group are made one of is not what they are grouped by.
                 let bound = self.bound.len();
-                let made = map_immediate_children_expr(expr, |one| self.expr(one, calls));
+                let made = map_immediate_children_expr(expr, |one| self.apart(one, calls));
                 self.bound.truncate(bound);
                 Some(made)
             }
             _ => Some(map_immediate_children_expr(expr, |one| {
-                self.expr(one, calls)
+                self.apart(one, calls)
             })),
         };
         value.unwrap_or_else(|| expr.clone())
@@ -427,9 +489,10 @@ impl Apart {
     fn within<T>(&mut self, made: impl FnOnce(&mut Self) -> T) -> T {
         let bound = std::mem::take(&mut self.bound);
         let (seen, before) = (self.seen.clone(), self.before.clone());
+        let groups = self.groups.clone();
         let made = made(self);
         self.bound = bound;
-        (self.seen, self.before) = (seen, before);
+        (self.seen, self.before, self.groups) = (seen, before, groups);
         made
     }
 
@@ -485,6 +548,62 @@ impl Apart {
         let made = call(returning(vec![rows, at_most(2)], all, &name));
         let all = self.bind(calls, name, made);
         Some(function(PostgresFunction::Only, all))
+    }
+}
+
+/// `expr`, each aggregate of what the elements of one of `groups` have as a query over that.
+fn of_lists(expr: &Expr, groups: &BTreeSet<String>) -> Expr {
+    if groups.is_empty() || has_variables(expr) {
+        return expr.clone();
+    }
+    let expr = map_immediate_children_expr(expr, |one| of_lists(one, groups));
+    let ExprKind::Aggregate {
+        expr: Some(value),
+        expr2,
+        ..
+    } = &expr.kind
+    else {
+        return expr;
+    };
+    let mut names = collect_expr_variables(value);
+    names.extend(expr2.iter().flat_map(|other| collect_expr_variables(other)));
+    let mut lists = names.iter().filter(|name| groups.contains(name.as_str()));
+    let (Some(list), None) = (lists.next(), lists.next()) else {
+        return expr;
+    };
+    let is_whole = name_of(value) == Some(list);
+    if !is_whole && !reads_elements(value, list) {
+        return expr;
+    }
+    let entry = format!("{list}{ENTRY}");
+    let of_entry = BTreeMap::from([(list.clone(), variable(entry.clone()))]);
+    let each = SimpleQueryStatement::For(ForStatement {
+        span: Span::DUMMY,
+        variable: entry,
+        list: variable(list.clone()),
+        ordinality: None,
+    });
+    let made = substitute_return_aliases_in_expr(&expr, &of_entry);
+    let query = returning(vec![each], made, &expr.column_name());
+    Expr {
+        span: expr.span,
+        kind: ExprKind::ValueSubquery(Box::new(query)),
+    }
+}
+
+/// Whether all that `expr` reads of `list` is what an element has: the size of a list is one for
+/// each row.
+fn reads_elements(expr: &Expr, list: &str) -> bool {
+    let is_list = |expr: &Expr| name_of(expr) == Some(list);
+    match &expr.kind {
+        ExprKind::PropertyAccess { expr: of, .. } | ExprKind::ElementId(of) if is_list(of) => true,
+        _ => {
+            let mut is_so = !is_list(expr);
+            for_each_immediate_child_expr(expr, |one| {
+                is_so = is_so && reads_elements(one, list);
+            });
+            is_so
+        }
     }
 }
 

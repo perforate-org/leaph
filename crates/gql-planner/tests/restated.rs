@@ -300,6 +300,46 @@ fn what_may_be_left_out_is_no_list() {
 }
 
 #[test]
+fn an_aggregate_of_what_is_repeated_is_of_its_list() {
+    for (text, meant) in [
+        (
+            "MATCH (a)-[k:X]->{1,3}(b) RETURN SUM(k.x), a.y",
+            "MATCH (a)-[k:X]->{1,3}(b) OPTIONAL CALL { FOR \"k$entry\" IN k RETURN \
+             SUM(\"k$entry\".x) AS __value_0_0 } RETURN __value_0_0 AS expr, a.y",
+        ),
+        (
+            "MATCH (a)-[k:X]->{1,3}(b) RETURN a.y, MIN(COUNT(k)) AS n",
+            "MATCH (a)-[k:X]->{1,3}(b) OPTIONAL CALL { FOR \"k$entry\" IN k RETURN \
+             COUNT(\"k$entry\") AS __value_0_0 } RETURN a.y, MIN(__value_0_0) AS n",
+        ),
+        (
+            "MATCH (a)-[k:X]->{1,3}(b) WHERE MAX(k.x + b.y) < 3 RETURN b",
+            "MATCH (a)-[k:X]->{1,3}(b) OPTIONAL CALL { FOR \"k$entry\" IN k RETURN \
+             MAX(\"k$entry\".x + b.y) AS __value_0_0 } FILTER __value_0_0 < 3 RETURN b",
+        ),
+        (
+            "MATCH (a)-[k:X]->{1,3}(b) FILTER AVG(k.x) < 3 RETURN k NEXT RETURN \
+             COUNT(k)",
+            "MATCH (a)-[k:X]->{1,3}(b) OPTIONAL CALL { FOR \"k$entry\" IN k RETURN \
+             AVG(\"k$entry\".x) AS __value_0_0 } FILTER __value_0_0 < 3 RETURN k NEXT \
+             OPTIONAL CALL { FOR \"k$entry\" IN k RETURN COUNT(\"k$entry\") AS \
+             __value_1_0 } RETURN __value_1_0 AS expr",
+        ),
+    ] {
+        assert_eq!(said(text), meant);
+    }
+    // The size of a list is one for each row, and so is a name that is given again.
+    for text in [
+        "MATCH (a)-[k:X]->{1,3}(b) RETURN SUM(SIZE(k)) AS n",
+        "MATCH (a)-[k:X]->{1,3}(b) RETURN COUNT(*) AS n",
+        "MATCH (a)-[k:X]->{1,3}(b) LET k = 1 RETURN COUNT(k) AS n",
+        "MATCH (a)-[k:X]->{1,3}(b) RETURN k.x AS k NEXT RETURN COUNT(k)",
+    ] {
+        assert_eq!(said(text), text);
+    }
+}
+
+#[test]
 fn one_of_several_patterns_is_a_union() {
     for (text, meant) in [
         (
