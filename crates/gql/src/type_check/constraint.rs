@@ -127,9 +127,12 @@ impl ConstraintSet {
     pub(super) fn into_likely_types(self) -> BTreeMap<String, Type> {
         let mut types = self.likely_types;
         types.extend(self.parameter_types);
-        // A value that is compared with one of a column has as many digits as it has.
+        // A value that is compared with one of a column has as many digits as it has, and one
+        // that is compared with numbers of several types is a number.
         let types = types.into_iter();
-        types.map(|(name, of)| (name, imprecise(of))).collect()
+        types
+            .map(|(name, of)| (name, imprecise(settled(of))))
+            .collect()
     }
 
     /// Takes `ty` for the likely type of `expr` if that is a parameter.

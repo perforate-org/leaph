@@ -2390,12 +2390,14 @@ fn a_parameter_beside_a_decimal_is_not_held_to_its_digits() {
 
 /// Numbers of several types are all of the widest of them, which is what a parameter beside them is.
 #[test]
+#[cfg(feature = "cypher")]
 fn a_parameter_beside_numbers_of_several_types_is_a_number() {
     use leaph_gql::ast::ValueType;
     use leaph_gql::type_check::{Type, guess_parameter_types_with_schema};
     let program = parser::parse(
         "MATCH (p) WHERE COALESCE(CAST(1 AS INT32), CAST(0 AS INT64)) < $compared \
          AND COALESCE(CAST(1 AS INT32), CAST(0 AS INT64)) IN [1, $listed] \
+         AND ($twice = CAST(1 AS INT32) OR $twice = CAST(0 AS INT64)) \
          AND $sought IN [COALESCE(CAST(1 AS INT32), CAST(0 AS INT64))] \
          RETURN COALESCE(CAST(1 AS INT32), CAST(0 AS INT64)) + $added AS a, \
          COALESCE($first, COALESCE(CAST(1 AS INT32), CAST(0 AS INT64))) AS b, \
@@ -2404,7 +2406,7 @@ fn a_parameter_beside_numbers_of_several_types_is_a_number() {
     .expect("parse");
     let types =
         guess_parameter_types_with_schema(&program, &NoSchema, std::collections::BTreeMap::new());
-    for name in ["compared", "listed", "sought", "added", "first"] {
+    for name in ["compared", "listed", "twice", "sought", "added", "first"] {
         let ty = types.get(name);
         assert!(
             matches!(ty, Some(Type::Scalar(ValueType::Int64 { .. }))),
