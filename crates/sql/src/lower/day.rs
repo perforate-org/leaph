@@ -8,6 +8,7 @@ use leaph_gql::type_check::types::is_temporal_vt;
 use super::expr::{Scope, is_quoted};
 use super::function::{call, float};
 use super::known::{Known, known_reckoned};
+use super::network;
 use crate::error::SqlError;
 use crate::literal;
 use crate::literal::is_moment;
@@ -149,6 +150,9 @@ fn reckoned(
     op: BinaryOp,
     (right, of_right, mut to): (&sql::Expr, Known, Expr),
 ) -> ExprKind {
+    if let Some(made) = network::reckoned((&from, &of_left), op, (&to, &of_right)) {
+        return made;
+    }
     let clocked = clocked(&of_left, op, &of_right);
     match clocked {
         Some(Clocked::Left) => from = since_midnight(from),

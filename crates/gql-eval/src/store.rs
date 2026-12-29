@@ -20,6 +20,7 @@ use std::cmp::Ordering;
 use std::fmt;
 
 use leaph_gql::value::json::Json;
+use leaph_gql::value::network::Network;
 
 use crate::scalar::convert_number;
 use crate::temporal::rounded;
@@ -122,6 +123,8 @@ pub fn store(value: Value, declared: &ValueType) -> Result<Value, NotStored> {
             _ => Err(NotStored::Mistyped),
         },
         ValueType::Uuid => uuid(value),
+        ValueType::Inet => inet(value),
+        ValueType::Cidr => cidr(value),
         ValueType::Json => match value {
             Value::Json(_) => Ok(value),
             Value::Text(text) => text
@@ -199,6 +202,31 @@ fn uuid(value: Value) -> Result<Value, NotStored> {
         Value::Text(text) => {
             let read = text.trim().parse();
             read.map_err(|_| NotStored::Mistyped).map(Value::Uuid)
+        }
+        _ => Err(NotStored::Mistyped),
+    }
+}
+
+/// `value` as an address of the Internet.
+fn inet(value: Value) -> Result<Value, NotStored> {
+    match value {
+        Value::Inet(address) | Value::Cidr(address) => Ok(Value::Inet(address)),
+        Value::Text(text) => {
+            let read = Network::read(&text);
+            read.map_err(|_| NotStored::Mistyped).map(Value::Inet)
+        }
+        _ => Err(NotStored::Mistyped),
+    }
+}
+
+/// `value` as a network of the Internet: that of an address, but a text may name no host in it.
+fn cidr(value: Value) -> Result<Value, NotStored> {
+    match value {
+        Value::Inet(address) => Ok(Value::Cidr(address.network())),
+        Value::Cidr(_) => Ok(value),
+        Value::Text(text) => {
+            let read = Network::read_block(&text);
+            read.map_err(|_| NotStored::Mistyped).map(Value::Cidr)
         }
         _ => Err(NotStored::Mistyped),
     }
@@ -294,6 +322,7 @@ fn text(value: Value, least: Option<u64>, most: Option<u64>) -> Result<Value, No
     let text = match value {
         Value::Text(text) => text,
         Value::Uuid(uuid) => uuid.to_string(),
+        Value::Inet(address) | Value::Cidr(address) => address.block().to_string(),
         _ => return Err(NotStored::Mistyped),
     };
     if least.is_some() || most.is_some() {

@@ -39,6 +39,7 @@ pub(super) fn cast(value: &Value, digits: i64) -> Result<String, ExprEvaluationE
             });
             written(&Value::List(entries.collect::<Result<_, _>>()?))
         }
+        Value::Inet(address) => Ok(address.block().to_string()),
         value => written(value),
     }
 }

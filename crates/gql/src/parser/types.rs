@@ -147,6 +147,14 @@ impl Parser<'_> {
                 self.advance();
                 Ok(self.wrap_not_null(ValueType::Uuid))
             }
+            Some(Token::Ident(s)) if kw_eq(s, "INET") => {
+                self.advance();
+                Ok(self.wrap_not_null(ValueType::Inet))
+            }
+            Some(Token::Ident(s)) if kw_eq(s, "CIDR") => {
+                self.advance();
+                Ok(self.wrap_not_null(ValueType::Cidr))
+            }
             Some(Token::Ident(s)) if kw_eq(s, "JSON") => {
                 self.advance();
                 Ok(self.wrap_not_null(ValueType::Json))

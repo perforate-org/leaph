@@ -1793,6 +1793,7 @@ fn cast_to_char() {
 #[test]
 fn parse_cast_uuid() {
     parse_ok("RETURN CAST('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' AS UUID NOT NULL)");
+    parse_ok("RETURN CAST('10.1.2.3/8' AS INET), CAST('10.0.0.0/8' AS CIDR NOT NULL)");
     parse_ok("MATCH (uuid {uuid: 1}) RETURN uuid.uuid");
 }
 

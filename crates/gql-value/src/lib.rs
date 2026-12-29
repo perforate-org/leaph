@@ -17,6 +17,8 @@
 //! - tags 23, 24, 25: the same three where it does not = seconds in an `i64`, then the
 //!   nanoseconds past them in a `u32` (12 bytes)
 //! - tag 38: `Uuid` = its bytes, the first of its digits first (16 bytes)
+//! - tags 40 and 41: `Inet` and `Cidr` = how many bits name the network, the family (4 or 6) and
+//!   the address (6 or 18 bytes)
 //! - tag 39: `Json` = a `u32` length and the bytes of [`json::Json`]
 //! - tag 31: `Float128` bits (see `f128::to_bits()`) (16 bytes)
 //! - tag 32: `Float256` little-endian bytes (32 bytes)
@@ -69,6 +71,7 @@ pub mod impls;
 pub mod join_hash;
 pub mod json;
 pub mod moment;
+pub mod network;
 pub mod numeric_order;
 #[cfg(feature = "rkyv")]
 pub mod rkyv_support;
@@ -96,6 +99,8 @@ pub enum ValueBinaryError {
     InvalidDecimal,
     /// A datetime's nanoseconds are a second or more, or its bytes are longer than it takes.
     InvalidDateTime,
+    /// The bytes of an address of the Internet are none.
+    InvalidNetwork,
     /// The bytes of a JSON document are none.
     InvalidJson,
     /// A signed 256-bit integer payload is malformed.
@@ -123,6 +128,7 @@ impl fmt::Display for ValueBinaryError {
             Self::InvalidUtf8 => write!(f, "invalid UTF-8 in binary value bytes"),
             Self::InvalidDecimal => write!(f, "invalid decimal in binary value bytes"),
             Self::InvalidDateTime => write!(f, "invalid datetime in a binary value"),
+            Self::InvalidNetwork => write!(f, "invalid network address in a binary value"),
             Self::InvalidJson => write!(f, "invalid JSON document in a binary value"),
             Self::InvalidInt256 => write!(f, "invalid i256 in binary value bytes"),
             Self::InvalidUint256 => write!(f, "invalid u256 in binary value bytes"),

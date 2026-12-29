@@ -162,6 +162,7 @@ fn text(value: &Value, most: Option<u64>) -> Result<Value, ExprEvaluationError> 
         | Value::Path(_)
         | Value::Record(_)
         | Value::Extension(_) => return Err(ExprEvaluationError::InvalidValue),
+        Value::Inet(address) => address.block().to_string(),
         value => value.to_string(),
     };
     let most = most.map_or(usize::MAX, |most| {
@@ -312,6 +313,36 @@ mod tests {
             (Value::Bytes(vec![0; 16]), ExprEvaluationError::InvalidValue),
         ] {
             assert_eq!(cast(other, "UUID"), Err(why));
+        }
+    }
+
+    #[test]
+    fn an_address_is_cast_as_postgresql_does() {
+        let shown = |value: Result<Value, _>| value.map(|value| value.to_string());
+        for (from, by, to, made) in [
+            ("10.1.2.3/8", "INET", "INET", "10.1.2.3/8"),
+            ("10.1.2.3/8", "INET", "CIDR", "10.0.0.0/8"),
+            ("10.1.2.3", "INET", "STRING", "10.1.2.3/32"),
+            ("10.1", "CIDR", "INET", "10.1.0.0/16"),
+            ("10.1", "CIDR", "CIDR", "10.1.0.0/16"),
+            ("10.1.2.3", "CIDR", "STRING", "10.1.2.3/32"),
+            ("10.1.2.3", "CIDR", "INET", "10.1.2.3"),
+        ] {
+            let read = cast(text(from), by).expect("an address");
+            assert_eq!(
+                shown(cast(read, to)).as_deref(),
+                Ok(made),
+                "{from} {by} {to}"
+            );
+        }
+        for (spelt, by) in [("10.1", "INET"), ("10.1.2.3/8", "CIDR")] {
+            assert_eq!(cast(text(spelt), by), Err(ExprEvaluationError::Misspelt));
+        }
+        for by in ["INET", "CIDR"] {
+            assert_eq!(
+                cast(Value::Int64(1), by),
+                Err(ExprEvaluationError::UnsupportedNumericConversion)
+            );
         }
     }
 

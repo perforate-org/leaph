@@ -3169,6 +3169,8 @@ impl Formatter<'_> {
             }
             ValueType::Enumerated(_) => return self.unsupported("enumerated type"),
             ValueType::Uuid => self.kw("UUID"),
+            ValueType::Inet => self.kw("INET"),
+            ValueType::Cidr => self.kw("CIDR"),
             ValueType::Json => self.kw("JSON"),
             ValueType::Float128 => self.kw("FLOAT128"),
             ValueType::Float256 => self.kw("FLOAT256"),
@@ -3288,6 +3290,8 @@ impl Formatter<'_> {
                 }
             }
             Value::Uuid(uuid) => self.cast_text(uuid, "UUID"),
+            Value::Inet(_) => self.cast_text(v, "INET"),
+            Value::Cidr(_) => self.cast_text(v, "CIDR"),
             Value::Json(whole) => self.cast_text(whole, "JSON"),
             Value::Date(_) => self.cast_text(v, "DATE"),
             Value::Time(_) => self.cast_text(v, "TIME WITHOUT TIME ZONE"),

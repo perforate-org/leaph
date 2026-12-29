@@ -55,6 +55,9 @@ impl Scope<'_> {
         if let Some(of_type) = OfType::named(&function.name) {
             return self.labels(of_type, function, call);
         }
+        if let Some(own) = self.of_addresses(function) {
+            return self.addressed(function, own);
+        }
         let made = self.function_made(function, call)?;
         Ok(match self.extreme_of(function) {
             Some(of) => label::at_place(made, &of),
@@ -1252,6 +1255,8 @@ pub(super) fn given(result: PostgresResult) -> Option<ValueType> {
         }
         PostgresResult::Timestamp => return Some(ValueType::Timestamp),
         PostgresResult::Interval => return Some(ValueType::Duration),
+        PostgresResult::Inet => return Some(ValueType::Inet),
+        PostgresResult::Cidr => return Some(ValueType::Cidr),
         PostgresResult::Moment => return Some(zoned_datetime()),
         PostgresResult::Texts | PostgresResult::TextLists => return Some(texts()),
         PostgresResult::Bytes => ColumnType::Bytes,

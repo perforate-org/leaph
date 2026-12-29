@@ -965,6 +965,8 @@ pub(super) fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &
             precision: None,
         }),
         PostgresResult::Interval => Type::Scalar(ValueType::Duration),
+        PostgresResult::Inet => Type::Scalar(ValueType::Inet),
+        PostgresResult::Cidr => Type::Scalar(ValueType::Cidr),
         PostgresResult::Texts => Type::TypedList(Box::new(Type::Scalar(ValueType::String {
             min_length: None,
             max_length: None,

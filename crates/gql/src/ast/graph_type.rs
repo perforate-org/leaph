@@ -240,6 +240,10 @@ pub enum ValueType {
     Enumerated(Box<Enumeration>),
     /// UUID, which ISO GQL does not have
     Uuid,
+    /// INET, an address of the Internet in a network, which ISO GQL does not have
+    Inet,
+    /// CIDR, a network of the Internet, which ISO GQL does not have
+    Cidr,
     /// JSON, a document, which ISO GQL does not have
     Json,
 

@@ -19,6 +19,7 @@ mod grouping;
 mod known;
 mod label;
 mod merge;
+mod network;
 mod part;
 mod parted;
 mod recursive;
@@ -1219,6 +1220,8 @@ fn value_type_name(target: &ValueType) -> &str {
         ValueType::Duration => "interval",
         ValueType::Json => "jsonb",
         ValueType::Uuid => "uuid",
+        ValueType::Inet => "inet",
+        ValueType::Cidr => "cidr",
         ValueType::Enumerated(of) => of.name(),
         _ => "text",
     }

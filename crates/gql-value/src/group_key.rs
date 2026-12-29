@@ -74,6 +74,9 @@ fn is_alike(left: &Value, right: &Value) -> bool {
                     |((name, value), (other, against))| name == other && is_alike(value, against),
                 )
         }
+        (Value::Inet(left) | Value::Cidr(left), Value::Inet(right) | Value::Cidr(right)) => {
+            left == right
+        }
         (left, right) => left == right,
     }
 }
@@ -177,6 +180,7 @@ mod tests {
 
     use super::GroupKey;
     use crate::Value;
+    use crate::network::Network;
 
     fn distinct(values: &[Value]) -> usize {
         let keys = values.iter().cloned().map(GroupKey::new);
@@ -195,6 +199,9 @@ mod tests {
         let fives = [Value::Int8(5), Value::Float64(5.0), Value::Uint128(5)];
         let lists = fives.clone().map(|five| Value::List(vec![five]));
         assert_eq!((distinct(&fives), distinct(&lists)), (1, 1));
+        let network = Network::read_block("10.1").unwrap();
+        let networks = [Value::Inet(network), Value::Cidr(network)];
+        assert_eq!(distinct(&networks), 1);
         let field = |name: &str, value| (name.to_owned(), value);
         let records = [
             Value::Record(vec![

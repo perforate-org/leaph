@@ -4,6 +4,7 @@ use std::str;
 use super::{DenyExtensionBinaryDecode, ExtensionBinaryDecode, Value, ValueBinaryError};
 use crate::json::Json;
 use crate::moment::Moment;
+use crate::network::Network;
 #[cfg(feature = "decimal")]
 use crate::types::Decimal;
 #[cfg(feature = "i256")]
@@ -47,6 +48,8 @@ impl Clone for Value {
             Self::Text(v) => Self::Text(v.clone()),
             Self::Bytes(v) => Self::Bytes(v.clone()),
             Self::Uuid(v) => Self::Uuid(*v),
+            Self::Inet(v) => Self::Inet(*v),
+            Self::Cidr(v) => Self::Cidr(*v),
             Self::Json(v) => Self::Json(v.clone()),
             Self::Date(v) => Self::Date(*v),
             Self::Time(v) => Self::Time(*v),
@@ -98,6 +101,8 @@ impl fmt::Debug for Value {
             Self::Text(v) => write!(f, "Text({v:?})"),
             Self::Bytes(v) => write!(f, "Bytes(len={})", v.len()),
             Self::Uuid(v) => write!(f, "Uuid({v})"),
+            Self::Inet(v) => write!(f, "Inet({v})"),
+            Self::Cidr(v) => write!(f, "Cidr({v})"),
             Self::Json(v) => write!(f, "{v:?}"),
             Self::Date(v) => write!(f, "Date({v})"),
             Self::Time(v) => write!(f, "Time({v})"),
@@ -149,6 +154,7 @@ impl PartialEq for Value {
             (Self::Text(a), Self::Text(b)) => a == b,
             (Self::Bytes(a), Self::Bytes(b)) => a == b,
             (Self::Uuid(a), Self::Uuid(b)) => a == b,
+            (Self::Inet(a), Self::Inet(b)) | (Self::Cidr(a), Self::Cidr(b)) => a == b,
             (Self::Json(a), Self::Json(b)) => a == b,
             (Self::Date(a), Self::Date(b)) => a == b,
             (Self::Time(a), Self::Time(b)) => a == b,
@@ -203,6 +209,8 @@ impl fmt::Display for Value {
             Self::Text(v) => write!(f, "{v}"),
             Self::Bytes(v) => write!(f, "0x{}", hex_encode(v)),
             Self::Uuid(v) => write!(f, "{v}"),
+            Self::Inet(v) => write!(f, "{v}"),
+            Self::Cidr(v) => write!(f, "{}", v.block()),
             Self::Json(v) => write!(f, "{v}"),
             Self::Date(v) => write!(f, "{}", crate::temporal::format_date(*v)),
             Self::Time(v) | Self::LocalTime(v) => {
@@ -311,6 +319,13 @@ impl<'a> BinaryCursor<'a> {
 
     fn peek_u8(&self) -> Option<u8> {
         self.bytes.get(self.offset).copied()
+    }
+
+    fn read_network(&mut self) -> Result<Network, ValueBinaryError> {
+        let rest = self.bytes.get(self.offset..).unwrap_or_default();
+        let (network, after) = Network::from_bytes(rest).ok_or(ValueBinaryError::InvalidNetwork)?;
+        self.offset = self.bytes.len().saturating_sub(after.len());
+        Ok(network)
     }
 
     #[cfg(feature = "decimal")]
@@ -737,6 +752,14 @@ impl Value {
                 out.push(38);
                 out.extend_from_slice(&v.into_bytes());
             }
+            Self::Inet(v) => {
+                out.push(40);
+                out.extend_from_slice(&v.to_bytes());
+            }
+            Self::Cidr(v) => {
+                out.push(41);
+                out.extend_from_slice(&v.to_bytes());
+            }
             Self::Json(v) => {
                 out.push(39);
                 write_len_prefixed_bytes(out, v.as_bytes());
@@ -879,6 +902,8 @@ impl Value {
             18 => Ok(Self::Text(cursor.read_string()?)),
             19 => Ok(Self::Bytes(cursor.read_len_prefixed_bytes()?.to_vec())),
             38 => Ok(Self::Uuid(Uuid::from_bytes(cursor.read_array()?))),
+            40 => cursor.read_network().map(Self::Inet),
+            41 => cursor.read_network().map(Self::Cidr),
             39 => Json::from_bytes(cursor.read_len_prefixed_bytes()?)
                 .map(Self::Json)
                 .map_err(|_| ValueBinaryError::InvalidJson),
@@ -2376,6 +2401,32 @@ mod tests {
         assert_eq!(uuid.clone(), uuid);
         assert_ne!(uuid, Value::Uuid(Uuid::from_bytes([0; 16])));
         assert_eq!(uuid.to_string(), "30313233-3435-3637-3839-616263646566");
+    }
+
+    #[test]
+    fn an_address_is_kept_in_as_few_bytes_as_it_has() {
+        let long = Network::read("2001:db8::1/64").unwrap();
+        let short = Network::read_block("10.1").unwrap();
+        for (value, bytes, shown) in [
+            (Value::Inet(long), 19, "2001:db8::1/64"),
+            (Value::Inet(short), 7, "10.1.0.0/16"),
+            (Value::Cidr(short), 7, "10.1.0.0/16"),
+        ] {
+            let kept = value.to_binary_bytes().unwrap();
+            assert_eq!(kept.len(), bytes);
+            assert_eq!(Value::from_binary_bytes(&kept).unwrap(), value);
+            assert_eq!(value.clone(), value);
+            assert_eq!(value.to_string(), shown);
+        }
+        assert_ne!(Value::Inet(short), Value::Inet(long));
+        assert_ne!(Value::Cidr(short), Value::Inet(short));
+        let host = Network::read("10.1.2.3").unwrap();
+        assert_eq!(Value::Inet(host).to_string(), "10.1.2.3");
+        assert_eq!(Value::Cidr(host).to_string(), "10.1.2.3/32");
+        let broken = Value::from_binary_bytes(&[40, 33, 4, 1, 2, 3, 4]);
+        assert_eq!(broken, Err(ValueBinaryError::InvalidNetwork));
+        let short = Value::from_binary_bytes(&[41, 8, 4, 1, 2]);
+        assert_eq!(short, Err(ValueBinaryError::InvalidNetwork));
     }
 
     #[test]
