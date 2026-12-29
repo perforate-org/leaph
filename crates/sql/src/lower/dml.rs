@@ -122,7 +122,9 @@ fn insert(
     #[cfg(not(feature = "cypher"))]
     let fate = Fate::Added;
     let given_back = (&insert.table, &fate, tables.as_slice());
-    let mut returning = Returning::of(returned, rows, given_back, nest)?;
+    let returning = Returning::of(returned, rows, given_back, nest)?;
+    #[cfg(feature = "cypher")]
+    let mut returning = returning;
     #[cfg(feature = "cypher")]
     if let Some(conflict) = insert.conflict.as_deref() {
         let conflict = (conflict, insert.overriding, returning.was());
