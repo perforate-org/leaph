@@ -7,11 +7,12 @@ use std::iter;
 use leaph_gql::Value;
 use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
-use leaph_gql::postgres::{Drawn, PostgresFunction};
+use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
 
 use super::day::{is_clock, is_interval, quoted, since_midnight};
+use super::fresh::drawing;
 use super::function::{call, is_aggregate, json, makes_array, text, texts};
 use super::merge::MERGE_ACTION;
 use super::shown::{Shown, is_written};
@@ -167,15 +168,8 @@ impl<'a> Scope<'a> {
     /// `value`, the default of a column, for a row of this scope: what each row has one of its
     /// own of is drawn for it.
     pub(super) fn default_value(self, value: Expr) -> Expr {
-        let ExprKind::FunctionCall { name, args, .. } = &value.kind else {
-            return value;
-        };
-        let drawn = match name.parts.as_slice() {
-            [name] => Drawn::named(name),
-            _ => None,
-        };
-        match (drawn, self.asking()) {
-            (Some(drawn), Some(draws)) => Expr::new(draws.draw(drawn, args.clone())),
+        match (drawing(&value), self.asking()) {
+            (Some((drawn, args)), Some(draws)) => Expr::new(draws.draw(drawn, args.to_vec())),
             _ => value,
         }
     }

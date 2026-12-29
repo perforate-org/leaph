@@ -11,6 +11,7 @@ mod derived;
 mod distinct;
 mod dml;
 mod expr;
+mod fresh;
 mod from;
 mod function;
 mod grant;

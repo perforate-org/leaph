@@ -34,6 +34,7 @@ impl PropertySchema for Towns {
                 vec![int("id"), text("name"), int("age"), text("city")]
             }
             [label] if label == "city" => vec![text("name"), int("size")],
+            [label] if label == "port" => vec![text("name"), int("pier"), int("berth")],
             _ => Vec::new(),
         }
     }
@@ -42,6 +43,10 @@ impl PropertySchema for Towns {
         match labels {
             [label] if label == "person" => vec![("age".to_owned(), number(18))],
             [label] if label == "city" => vec![("size".to_owned(), next("sizes"))],
+            [label] if label == "port" => {
+                let own = |column: &str| (column.to_owned(), next(column));
+                vec![own("pier"), own("berth")]
+            }
             _ => Vec::new(),
         }
     }
@@ -51,7 +56,7 @@ impl PropertySchema for Towns {
     }
 
     fn node_labels(&self) -> Vec<String> {
-        vec!["person".to_owned(), "city".to_owned()]
+        ["person", "city", "port"].map(str::to_owned).to_vec()
     }
 
     fn edge_labels(&self) -> Vec<String> {
@@ -498,4 +503,59 @@ fn what_overrides_is_a_value_of_the_system_or_the_user() {
     ] {
         refused(&format!("INSERT INTO person (id) {said} VALUES (1)"));
     }
+}
+
+#[cfg(feature = "cypher")]
+#[test]
+fn a_default_that_is_drawn_is_drawn_once_where_a_conflict_reads_it() {
+    let plan = |sql: &str| {
+        let plan = leaph_sql::plan(sql, &Towns, None).unwrap();
+        format!("{:?}", plan.ops())
+    };
+    let insert = "INSERT INTO city (name) VALUES ('Oslo') ON CONFLICT (name)";
+    // What the row that is there gets is what the new one would have.
+    let read = plan(&format!("{insert} DO UPDATE SET size = excluded.size"));
+    let calls = read.matches("nextval").count();
+    assert_eq!(calls, 1, "{read}");
+    assert_eq!(read.matches("__own0").count(), 3, "{read}");
+    assert!(read.contains("overriding: System"), "{read}");
+    let filtered = plan(&format!(
+        "{insert} DO UPDATE SET name = 'Rome' WHERE city.size < excluded.size"
+    ));
+    assert_eq!(filtered.matches("nextval").count(), 1, "{filtered}");
+    let asked = plan(&format!(
+        "{insert} DO UPDATE SET name = (SELECT max(p.name) FROM person p WHERE p.id < excluded.size)"
+    ));
+    assert_eq!(asked.matches("nextval").count(), 1, "{asked}");
+    // Where nothing reads it, it is left to the row that is new.
+    for left in [
+        "DO NOTHING",
+        "DO UPDATE SET size = 3",
+        "DO UPDATE SET name = excluded.name",
+    ] {
+        let left = plan(&format!("{insert} {left}"));
+        assert!(!left.contains("__own0"), "{left}");
+        assert!(left.contains("overriding: Unsaid"), "{left}");
+    }
+    // What the row says is no default.
+    let said = "INSERT INTO city (name, size) VALUES ('Oslo', 7) ON CONFLICT (name) \
+                DO UPDATE SET size = excluded.size";
+    let said = plan(said);
+    assert!(
+        !said.contains("nextval") && !said.contains("__own0"),
+        "{said}"
+    );
+
+    // Whether the pier may be given is for the host to say, and so is not said with the berth.
+    let port = |given: &str| {
+        let sql = format!(
+            "INSERT INTO port (name, pier) {given} ('Oslo', 7) ON CONFLICT (name) \
+             DO UPDATE SET berth = excluded.berth"
+        );
+        leaph_sql::plan(&sql, &Towns, None).map(|plan| format!("{:?}", plan.ops()))
+    };
+    let err = port("VALUES").unwrap_err();
+    assert!(matches!(err, SqlError::Unsupported { .. }), "{err}");
+    let system = port("OVERRIDING SYSTEM VALUE VALUES").unwrap();
+    assert_eq!(system.matches("nextval").count(), 1, "{system}");
 }

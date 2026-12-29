@@ -2,7 +2,8 @@
 //!
 //! All rows are of one GQL `INSERT … ON CONFLICT`, so that none sees what another does: several of
 //! `VALUES` are first bound with a `FOR` over records. What a row would have added is the table
-//! `excluded` to `DO UPDATE`.
+//! `excluded` to `DO UPDATE`. A default that is drawn for each row, such as the next number of a
+//! sequence, is drawn before the `INSERT` where that reads it, and the row gets the same.
 //!
 //! A subquery in `DO UPDATE` is asked before the `INSERT`, as those of an `UPDATE` are, for which
 //! the row that is there already is found by its key first.
@@ -18,8 +19,10 @@ use leaph_gql_planner::Given;
 
 use super::ddl::Own;
 use super::expr::{Scope, compare};
+use super::fresh::Fresh;
 use super::subquery::Subqueries;
 use super::table::{Presence, Table, Written};
+use super::window::reads;
 use super::{Nest, dml, returning, variable};
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast as sql;
@@ -57,7 +60,8 @@ pub(super) fn upsert(
     let (bound, given) = one_row(&table, &names, rows).ok_or_else(refused)?;
     let name = label;
     let label = std::slice::from_ref(label);
-    let all = with_defaults(&given, schema.node_property_defaults(label));
+    let (fresh, defaults) = Fresh::apart(schema.node_property_defaults(label));
+    let all = with_defaults(&given, defaults);
     let all = Given::new(schema, label, all);
     let nothing = |name| (name, Expr::new(ExprKind::Literal(Value::Null)));
     let unfilled = schema.node_unfilled_properties(name);
@@ -100,11 +104,28 @@ pub(super) fn upsert(
         }
     };
     let [table, _] = tables;
-    let properties = given.into_iter().map(|(name, value)| PropertySetting {
-        span: Span::DUMMY,
-        name,
-        value,
-    });
+    let condition = match &action {
+        ConflictAction::Update { filter } => filter.as_ref(),
+        ConflictAction::Nothing => None,
+    };
+    let read = set.iter().map(|(_, value)| value).chain(condition);
+    // One of what is asked before may read it as well.
+    let is_read = |variable: &str| {
+        let is_it = |name: &str| name == variable;
+        !asked.is_empty() || read.clone().any(|value| reads(value, &is_it))
+    };
+    let (fresh, overriding) =
+        Fresh::read(fresh, &given, overriding, is_read).ok_or_else(refused)?;
+    let draws: Vec<_> = fresh.iter().map(Fresh::call).collect();
+    let theirs = fresh.into_iter().map(Fresh::given);
+    let properties = given
+        .into_iter()
+        .chain(theirs)
+        .map(|(name, value)| PropertySetting {
+            span: Span::DUMMY,
+            name,
+            value,
+        });
     let of_table = table.variable().to_owned();
     let set = set.into_iter().map(|(property, value)| SetItem::Property {
         span: Span::DUMMY,
@@ -118,7 +139,7 @@ pub(super) fn upsert(
         overriding,
     };
     let insert = table.into_upsert(properties.collect(), conflict, set.collect())?;
-    let first = bound.into_iter().chain(asked);
+    let first = bound.into_iter().chain(draws).chain(asked);
     Ok(first.chain([insert]).collect())
 }
 
