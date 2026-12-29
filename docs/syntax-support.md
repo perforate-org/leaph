@@ -45,6 +45,8 @@ Silent semantic degradation is not a class: a parsed clause either changes the p
   the changes to a stored definition; the host checks its data against them.
 - `UUID` is a value type of 16 bytes, which ISO GQL does not have. A value is written as
   `CAST('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' AS UUID)`.
+- `INET` is a value type of an address of the Internet in a network, and `CIDR` one of a network,
+  which ISO GQL does not have either: `CAST('10.1.2.3/8' AS INET)`. Both are as in PostgreSQL.
 - `JSON` is a value type of a document, which ISO GQL does not have. A value is written as
   `CAST('{"a": [1, null]}' AS JSON)`, and its parts are read by the functions that PostgreSQL has
   for `jsonb`, such as `jsonb_extract_path(doc, 'a', '0')` and `jsonb_contains(doc, other)`.

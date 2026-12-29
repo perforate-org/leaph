@@ -316,6 +316,52 @@ pub enum PostgresFunction {
     Labelled,
     /// The label at a [place](Self::LabelPlace).
     LabelAt,
+    /// `host(inet)`: the text of an address without its network.
+    Host,
+    /// `abbrev(inet)`: a network without the parts that are not in its name.
+    Abbreviated,
+    /// `masklen(inet)`: how many bits name the network.
+    MaskLength,
+    /// `family(inet)`: 4 or 6.
+    Family,
+    /// `network(inet)`: the network that an address is in.
+    NetworkOf,
+    /// `netmask(inet)`
+    Mask,
+    /// `hostmask(inet)`
+    HostMask,
+    /// `broadcast(inet)`: the last address of its network.
+    Broadcast,
+    /// `set_masklen(inet, integer)`: an address in a network that so many bits name.
+    AddressWithin,
+    /// `set_masklen(cidr, integer)`: the network that so many bits name.
+    NetworkWithin,
+    /// `inet_same_family(inet, inet)`
+    IsSameFamily,
+    /// `inet_merge(inet, inet)`: the least network that has both.
+    Merged,
+    /// `inet << inet`: whether one is in the network of the other, which is wider.
+    IsWithin,
+    /// `inet <<= inet`: the same, or the network itself.
+    IsWithinOrSame,
+    /// `inet >> inet`
+    HasWithin,
+    /// `inet >>= inet`
+    HasWithinOrSame,
+    /// `inet && inet`: whether one has the other.
+    NetworksOverlap,
+    /// `inet + integer`: the address so many after it.
+    AddressMoved,
+    /// `inet - integer`: the address so many before it.
+    AddressMovedBack,
+    /// `inet - inet`: how many addresses one is after the other.
+    AddressesBetween,
+    /// `inet & inet`
+    AddressAnd,
+    /// `inet | inet`
+    AddressOr,
+    /// `~ inet`
+    AddressInverted,
 }
 
 /// As many arguments as there are.
@@ -1142,6 +1188,144 @@ const FUNCTIONS: &[(
         2..=2,
         PostgresResult::Text,
     ),
+    (
+        PostgresFunction::Host,
+        "network_host",
+        1..=1,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Abbreviated,
+        "network_abbrev",
+        1..=1,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::MaskLength,
+        "network_masklen",
+        1..=1,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::Family,
+        "network_family",
+        1..=1,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::NetworkOf,
+        "network_network",
+        1..=1,
+        PostgresResult::Cidr,
+    ),
+    (
+        PostgresFunction::Mask,
+        "network_netmask",
+        1..=1,
+        PostgresResult::Inet,
+    ),
+    (
+        PostgresFunction::HostMask,
+        "network_hostmask",
+        1..=1,
+        PostgresResult::Inet,
+    ),
+    (
+        PostgresFunction::Broadcast,
+        "network_broadcast",
+        1..=1,
+        PostgresResult::Inet,
+    ),
+    (
+        PostgresFunction::AddressWithin,
+        "inet_set_masklen",
+        2..=2,
+        PostgresResult::Inet,
+    ),
+    (
+        PostgresFunction::NetworkWithin,
+        "cidr_set_masklen",
+        2..=2,
+        PostgresResult::Cidr,
+    ),
+    (
+        PostgresFunction::IsSameFamily,
+        "inet_same_family",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::Merged,
+        "inet_merge",
+        2..=2,
+        PostgresResult::Cidr,
+    ),
+    (
+        PostgresFunction::IsWithin,
+        "network_sub",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::IsWithinOrSame,
+        "network_subeq",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::HasWithin,
+        "network_sup",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::HasWithinOrSame,
+        "network_supeq",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::NetworksOverlap,
+        "network_overlap",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::AddressMoved,
+        "inetpl",
+        2..=2,
+        PostgresResult::Inet,
+    ),
+    (
+        PostgresFunction::AddressMovedBack,
+        "inetmi_int8",
+        2..=2,
+        PostgresResult::Inet,
+    ),
+    (
+        PostgresFunction::AddressesBetween,
+        "inetmi",
+        2..=2,
+        PostgresResult::Integer,
+    ),
+    (
+        PostgresFunction::AddressAnd,
+        "inetand",
+        2..=2,
+        PostgresResult::Inet,
+    ),
+    (
+        PostgresFunction::AddressOr,
+        "inetor",
+        2..=2,
+        PostgresResult::Inet,
+    ),
+    (
+        PostgresFunction::AddressInverted,
+        "inetnot",
+        1..=1,
+        PostgresResult::Inet,
+    ),
 ];
 
 /// The names that a statement in SQL has for those that are called by another.
@@ -1178,6 +1362,15 @@ const IN_SQL: &[(&str, PostgresFunction)] = &[
     ("div", PostgresFunction::WholeQuotient),
     ("encode", PostgresFunction::Encoded),
     ("decode", PostgresFunction::Decoded),
+    ("host", PostgresFunction::Host),
+    ("abbrev", PostgresFunction::Abbreviated),
+    ("masklen", PostgresFunction::MaskLength),
+    ("family", PostgresFunction::Family),
+    ("network", PostgresFunction::NetworkOf),
+    ("netmask", PostgresFunction::Mask),
+    ("hostmask", PostgresFunction::HostMask),
+    ("broadcast", PostgresFunction::Broadcast),
+    ("set_masklen", PostgresFunction::AddressWithin),
 ];
 
 /// A function whose value nobody can tell before: each row has one of its own, and it is no
@@ -1514,6 +1707,10 @@ pub enum PostgresResult {
     Moment,
     /// An interval.
     Interval,
+    /// An address of the Internet.
+    Inet,
+    /// A network of the Internet.
+    Cidr,
     /// What its arguments say and no type tells.
     Any,
 }
@@ -1557,6 +1754,9 @@ impl PostgresFunction {
     /// tells that it is a text, or that nothing is known.
     #[must_use]
     pub const fn argument(self, place: usize, count: usize) -> Option<PostgresResult> {
+        if let Some(address) = self.of_address(place) {
+            return Some(address);
+        }
         Some(match (self, place, count) {
             (
                 Self::Element
@@ -1649,6 +1849,41 @@ impl PostgresFunction {
             | (Self::EntryReplaced, 1 | 2, _)
             | (Self::Prepended, 0, _) => PostgresResult::Element,
             // A text, or of any type.
+            _ => return None,
+        })
+    }
+
+    /// The same of a function of addresses.
+    const fn of_address(self, place: usize) -> Option<PostgresResult> {
+        Some(match (self, place) {
+            (Self::AddressWithin | Self::NetworkWithin, 1) => PostgresResult::Count,
+            (Self::AddressMoved | Self::AddressMovedBack, 1) => PostgresResult::Integer,
+            (Self::NetworkWithin, _) => PostgresResult::Cidr,
+            (
+                Self::Host
+                | Self::Abbreviated
+                | Self::MaskLength
+                | Self::Family
+                | Self::NetworkOf
+                | Self::Mask
+                | Self::HostMask
+                | Self::Broadcast
+                | Self::AddressWithin
+                | Self::IsSameFamily
+                | Self::Merged
+                | Self::IsWithin
+                | Self::IsWithinOrSame
+                | Self::HasWithin
+                | Self::HasWithinOrSame
+                | Self::NetworksOverlap
+                | Self::AddressMoved
+                | Self::AddressMovedBack
+                | Self::AddressesBetween
+                | Self::AddressAnd
+                | Self::AddressOr
+                | Self::AddressInverted,
+                _,
+            ) => PostgresResult::Inet,
             _ => return None,
         })
     }

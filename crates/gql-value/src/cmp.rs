@@ -84,6 +84,7 @@ pub fn compare_values(left: &Value, right: &Value) -> Option<Ordering> {
         (Value::Text(a), Value::Text(b)) => Some(a.cmp(b)),
         (Value::Bytes(a), Value::Bytes(b)) => Some(a.cmp(b)),
         (Value::Uuid(a), Value::Uuid(b)) => Some(a.cmp(b)),
+        (Value::Inet(a) | Value::Cidr(a), Value::Inet(b) | Value::Cidr(b)) => Some(a.cmp(b)),
         (Value::Json(a), Value::Json(b)) => Some(a.cmp(b)),
         (Value::Json(a), b) => compare_values(&a.root().plain()?, b),
         (a, Value::Json(b)) => compare_values(a, &b.root().plain()?),

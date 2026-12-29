@@ -11,11 +11,12 @@ use leaph_gql::type_check::types::{
 use super::day::{Dated, clocked, dated, lasting, later};
 use super::expr::{Scope, dimensions, entry, innermost, is_quoted, is_whole, nullable};
 use super::function::{
-    Bits, GROUPING, array_of, float, gives_array, gives_one, of_bits, result, text, type_given,
-    zoned_datetime,
+    Bits, GROUPING, array_of, float, given, gives_array, gives_one, of_bits, result, text,
+    type_given, zoned_datetime,
 };
 use super::label::OfType;
 use super::merge::MERGE_ACTION;
+use super::network;
 use super::shown::{Look, wider};
 use super::window::Ranked;
 use crate::catalog::ColumnType;
@@ -333,6 +334,9 @@ impl Scope<'_> {
             let declared = values().find_map(|value| self.type_of(value));
             return Known::said(declared.map(|declared| of_type.given(declared)));
         }
+        if let Some(own) = self.of_addresses(function) {
+            return Known::said(given(own.result()));
+        }
         match name {
             "min" | "max" | "any_value" | "abs" => first(),
             "nullif" => self.known_of_any(values()),
@@ -461,6 +465,9 @@ pub(super) fn known_reckoned(
     op: BinaryOp,
     (right, of_right): (&sql::Expr, Known),
 ) -> Known {
+    if let Some(of) = network::type_between(&of_left, op, &of_right) {
+        return Known::of(of);
+    }
     let clocked = clocked(&of_left, op, &of_right);
     let (of_left, of_right) = lasting(clocked, of_left, of_right);
     match dated((left, &of_left), op, (right, &of_right)) {

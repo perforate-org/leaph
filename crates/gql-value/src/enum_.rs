@@ -1,5 +1,6 @@
 use super::ExtensionValue;
 use crate::json::Json;
+use crate::network::Network;
 #[cfg(feature = "decimal")]
 use crate::types::Decimal;
 #[cfg(feature = "i256")]
@@ -93,6 +94,10 @@ pub enum Value {
     Bytes(Vec<u8>),
     /// Universally unique identifier.
     Uuid(Uuid),
+    /// Address of the Internet, in a network.
+    Inet(Network),
+    /// Network of the Internet, which is an address of nothing more.
+    Cidr(Network),
     /// JSON document.
     Json(Json),
 

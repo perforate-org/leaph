@@ -7,6 +7,7 @@ use crate::Value;
 use crate::numeric_order::{NumericOrderError, normalized_numeric_parts, small_integer};
 use crate::types::PathElement;
 use crate::value::moment::Moment;
+use crate::value::network::Network;
 use crate::value::uuid::Uuid;
 use leaph_decimal::{Decimal, Key, Sign, read_number_key, write_number_key};
 use std::fmt;
@@ -53,6 +54,8 @@ const INDEX_KEY_RECORD: u8 = 10;
 const INDEX_KEY_EXTENSION: u8 = 11;
 /// The 16 bytes of a UUID.
 const INDEX_KEY_UUID: u8 = 13;
+/// The key of a [`Network`], in which an address and a network that are the same are.
+const INDEX_KEY_NETWORK: u8 = 14;
 /// The subtypes, the byte after [`INDEX_KEY_TEMPORAL`], of each kind that sorts as time does.
 /// A kind's subtypes lie side by side, so that its keys are one interval.
 const DATE: Subtypes = Subtypes::one(1);
@@ -129,8 +132,9 @@ pub fn index_key_bytes_to_value(bytes: &[u8]) -> Option<Value> {
 
 /// The value whose key is at the front of `bytes`, and what follows it: the keys of several values
 /// may lie one after the other. A number is an integer of 64 bits where it is one, else a decimal,
-/// else the nearest float. `None` for bytes that are no key, and for the keys of lists, records,
-/// paths, extensions and of what has a zone, which do not say all of their value.
+/// else the nearest float, and a network an address. `None` for bytes that are no key, and for the
+/// keys of lists, records, paths, extensions and of what has a zone, which do not say all of their
+/// value.
 #[must_use]
 pub fn read_index_key(bytes: &[u8]) -> Option<(Value, &[u8])> {
     let (&tag, rest) = bytes.split_first()?;
@@ -152,6 +156,10 @@ pub fn read_index_key(bytes: &[u8]) -> Option<(Value, &[u8])> {
         INDEX_KEY_UUID => {
             let (bytes, rest) = rest.split_first_chunk()?;
             Some((Value::Uuid(Uuid::from_bytes(*bytes)), rest))
+        }
+        INDEX_KEY_NETWORK => {
+            let (network, rest) = Network::from_key(rest)?;
+            Some((Value::Inet(network), rest))
         }
         INDEX_KEY_TEMPORAL => read_temporal(rest),
         _ => None,
@@ -275,6 +283,10 @@ fn encode_value_key(value: &Value, out: &mut Vec<u8>) -> Result<(), ValueIndexKe
         Value::Uuid(value) => {
             out.push(INDEX_KEY_UUID);
             out.extend_from_slice(&value.into_bytes());
+        }
+        Value::Inet(value) | Value::Cidr(value) => {
+            out.push(INDEX_KEY_NETWORK);
+            out.extend_from_slice(&value.to_key());
         }
         Value::Date(value) => {
             out.extend_from_slice(&[INDEX_KEY_TEMPORAL, DATE.first]);
@@ -669,7 +681,8 @@ fn one_sided_domain_interval(
 fn comparison_domain_interval(key: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let (&tag, rest) = key.split_first()?;
     let floor = match tag {
-        INDEX_KEY_NUMERIC | INDEX_KEY_TEXT | INDEX_KEY_BYTES | INDEX_KEY_UUID => vec![tag],
+        INDEX_KEY_NUMERIC | INDEX_KEY_TEXT | INDEX_KEY_BYTES | INDEX_KEY_UUID
+        | INDEX_KEY_NETWORK => vec![tag],
         INDEX_KEY_TEMPORAL => {
             let (&subtype, _) = rest.split_first()?;
             let subtypes = CHRONOLOGICAL.iter().find(|kind| kind.has(subtype))?;
@@ -816,6 +829,8 @@ mod tests {
             Value::Text(String::new()),
             Value::Bytes(vec![0, 255, 0]),
             Value::Uuid(Uuid::from_bytes([7; 16])),
+            Value::Inet(Network::read("10.0.1.255/24").unwrap()),
+            Value::Inet(Network::read("::1/0").unwrap()),
             Value::Date(-3),
             Value::Time(5),
             Value::LocalTime(6),
@@ -851,6 +866,20 @@ mod tests {
             assert_eq!(read_index_key(&key), None, "{unsaid:?}");
         }
         assert_eq!(read_index_key(&[INDEX_KEY_TEXT, 0, 7]), None);
+    }
+
+    #[test]
+    fn a_network_has_one_key_whether_it_is_an_inet_or_a_cidr() {
+        let network = Network::read_block("10.1").unwrap();
+        let key = value_to_index_key_bytes(&Value::Cidr(network)).unwrap();
+        assert_eq!(
+            key,
+            value_to_index_key_bytes(&Value::Inet(network)).unwrap()
+        );
+        assert_eq!(
+            index_key_bytes_to_value(&key.unwrap()),
+            Some(Value::Inet(network))
+        );
     }
 
     #[test]
@@ -1313,6 +1342,11 @@ mod tests {
                 Value::Uuid(Uuid::from_bytes([u8::MAX; 16])),
                 vec![INDEX_KEY_UUID],
                 vec![INDEX_KEY_UUID + 1],
+            ),
+            (
+                Value::Cidr(Network::read_block("10.1").unwrap()),
+                vec![INDEX_KEY_NETWORK],
+                vec![INDEX_KEY_NETWORK + 1],
             ),
             (
                 Value::Date(19_000),

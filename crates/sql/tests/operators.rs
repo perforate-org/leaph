@@ -435,6 +435,8 @@ fn a_type_is_named_as_postgresql_does() {
         ("'a'::bytea", "bytea"),
         ("'{}'::json", "jsonb"),
         ("gen_random_uuid()::uuid", "uuid"),
+        ("'::1'::inet", "inet"),
+        ("'::1'::cidr", "cidr"),
         ("1::oid", "oid"),
         ("current_date", "date"),
         ("localtime", "time without time zone"),
@@ -597,4 +599,71 @@ fn what_a_time_is_compared_with_or_moved_by_has_as_many_digits_as_it_has() {
     ] {
         assert!(!digits(&format!("SELECT {other}")), "{other}");
     }
+}
+
+#[test]
+fn an_address_has_operators_of_its_own() {
+    let (ip, net) = ("'10.1.2.3'::inet", "'10.1'::cidr");
+    for (written, called) in [
+        (
+            format!("{ip} << {net}"),
+            format!("network_sub({ip}, {net})"),
+        ),
+        (
+            format!("{ip} << '10.1/16'"),
+            format!("network_sub({ip}, '10.1/16'::inet)"),
+        ),
+        (
+            format!("'10.1.2.3' << {net}"),
+            format!("network_sub('10.1.2.3'::inet, {net})"),
+        ),
+        (
+            format!("{ip} <<= {net}"),
+            format!("network_subeq({ip}, {net})"),
+        ),
+        (
+            format!("{net} >> {ip}"),
+            format!("network_sup({net}, {ip})"),
+        ),
+        (
+            format!("{net} >>= '10.1/16'"),
+            format!("network_supeq({net}, '10.1/16'::inet)"),
+        ),
+        (
+            format!("{net} && {net}"),
+            format!("network_overlap({net}, {net})"),
+        ),
+        (
+            format!("{ip} & '0.0.0.255'"),
+            format!("inetand({ip}, '0.0.0.255'::inet)"),
+        ),
+        (format!("{ip} | {ip}"), format!("inetor({ip}, {ip})")),
+        (format!("~ {ip}"), format!("inetnot({ip})")),
+        (format!("{ip} + 5"), format!("inetpl({ip}, 5)")),
+        (format!("5 + {ip}"), format!("inetpl({ip}, 5)")),
+        (format!("{ip} - 5"), format!("inetmi_int8({ip}, 5)")),
+        (format!("{ip} - {net}"), format!("inetmi({ip}, {net})")),
+        (
+            format!("{ip} - '10.0.0.0'"),
+            format!("inetmi({ip}, '10.0.0.0'::inet)"),
+        ),
+        (
+            format!("set_masklen({net}, 8)"),
+            format!("cidr_set_masklen({net}, 8)"),
+        ),
+        (
+            format!("set_masklen({ip}, 8)"),
+            format!("inet_set_masklen({ip}, 8)"),
+        ),
+    ] {
+        same(&written, &called);
+    }
+    let shape = columns(&format!(
+        "SELECT {ip} + 5 AS a, {ip} - {net} AS b, {ip} << {net} AS c, network({ip}) AS d, \
+         host({ip}) AS e, masklen({ip}) AS f, set_masklen({net}, 8) AS g, ~ {net} AS h, \
+         inet '::1' AS i, 1 << 2 AS j, max({ip}) AS k, {ip} & {net} AS l"
+    ));
+    let types = "a: Inet, b: Int64, c: Bool, d: Cidr, e: String, f: Int32, g: Cidr, h: Inet, \
+                 i: Inet, j: Int32, k: Inet, l: Inet";
+    assert_eq!(shape, types);
 }

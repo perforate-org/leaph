@@ -175,6 +175,10 @@ pub fn hash_value_for_join<H: Hasher>(value: &Value, hasher: &mut H) {
             hasher.write_u8(54);
             hasher.write(&v.into_bytes());
         }
+        Value::Inet(v) | Value::Cidr(v) => {
+            hasher.write_u8(56);
+            hasher.write(&v.to_bytes());
+        }
         Value::Json(v) => {
             hasher.write_u8(55);
             hasher.write_u64(v.as_bytes().len() as u64);
