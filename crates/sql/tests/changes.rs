@@ -307,6 +307,21 @@ fn a_part_of_a_column_is_set() {
     assert!(matches!(twice, SqlError::DuplicateColumn(column) if column == "tags"));
 }
 
+#[cfg(feature = "cypher")]
+#[test]
+fn a_row_that_may_be_there_is_looked_for_before_it_changes() {
+    let insert = "INSERT INTO city VALUES ('Oslo', '1') ON CONFLICT (name) DO UPDATE";
+    let returned = format!("{insert} SET size = excluded.size + 1 RETURNING old.size AS was, size");
+    let found = planned(&leaph_sql::to_gql(&returned, &Towns).unwrap());
+    let wanted = "OPTIONAL MATCH (__there:city) WHERE __there.name = 'Oslo' \
+                  LET __was_1 = __there.size RETURN __was_1 AS was";
+    let program = leaph_gql::parser::parse(wanted).unwrap();
+    let wanted = planned(&program.transaction_activity.unwrap().body.unwrap().first);
+    let (looked_for, _) = wanted.rsplit_once(", Project").unwrap();
+    assert!(found.starts_with(looked_for), "{found}");
+    assert!(found.contains(r#"Variable("__was_1") }, alias: Some("was")"#));
+}
+
 #[test]
 fn a_row_is_given_back_as_it_was_and_as_it_is() {
     same(
@@ -323,17 +338,6 @@ fn a_row_is_given_back_as_it_was_and_as_it_is() {
         "INSERT INTO city VALUES ('Oslo', 1) RETURNING old.size AS was, new.size",
         "INSERT (city:city {name: 'Oslo', size: 1}) RETURN NULL AS was, city.size AS size",
     );
-    // The row that may be there is looked for first.
-    let insert = "INSERT INTO city VALUES ('Oslo', '1') ON CONFLICT (name) DO UPDATE";
-    let returned = format!("{insert} SET size = excluded.size + 1 RETURNING old.size AS was, size");
-    let found = planned(&leaph_sql::to_gql(&returned, &Towns).unwrap());
-    let wanted = "OPTIONAL MATCH (__there:city) WHERE __there.name = 'Oslo' \
-                  LET __was_1 = __there.size RETURN __was_1 AS was";
-    let program = leaph_gql::parser::parse(wanted).unwrap();
-    let wanted = planned(&program.transaction_activity.unwrap().body.unwrap().first);
-    let (looked_for, _) = wanted.rsplit_once(", Project").unwrap();
-    assert!(found.starts_with(looked_for), "{found}");
-    assert!(found.contains(r#"Variable("__was_1") }, alias: Some("was")"#));
     // What is not read is not kept.
     same(
         "UPDATE person SET age = 1 RETURNING new.age",
