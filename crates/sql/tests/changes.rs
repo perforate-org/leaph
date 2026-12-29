@@ -35,6 +35,15 @@ impl PropertySchema for Towns {
             }
             [label] if label == "city" => vec![text("name"), int("size")],
             [label] if label == "port" => vec![text("name"), int("pier"), int("berth")],
+            [label] if label == "note" => {
+                let tags = ValueType::List {
+                    keyword: Keyword::new("LIST"),
+                    element_type: Box::new(int("tag").1),
+                    max_length: None,
+                };
+                let doc = ("doc".to_owned(), ValueType::Json, false);
+                vec![int("id"), ("tags".to_owned(), tags, false), doc]
+            }
             _ => Vec::new(),
         }
     }
@@ -56,7 +65,9 @@ impl PropertySchema for Towns {
     }
 
     fn node_labels(&self) -> Vec<String> {
-        ["person", "city", "port"].map(str::to_owned).to_vec()
+        ["person", "city", "port", "note"]
+            .map(str::to_owned)
+            .to_vec()
     }
 
     fn edge_labels(&self) -> Vec<String> {
@@ -237,6 +248,63 @@ fn subqueries_say_which_rows_are_changed() {
         "OPTIONAL CALL { MATCH (__t0_person:person) RETURN count(*) AS __q0_0 } \
          INSERT (:city {name: 'Oslo', size: numeric_nearest(__q0_0)})",
     );
+}
+
+#[test]
+fn a_part_of_a_column_is_set() {
+    for (set, value) in [
+        ("tags[1] = 5", "tags = array_assigned(note.tags, 1, 5)"),
+        (
+            "tags[id] = '5'",
+            "tags = array_assigned(note.tags, note.id, CAST('5' AS INT64))",
+        ),
+        (
+            "tags[1] = 5, tags[2] = 6",
+            "tags = array_assigned(array_assigned(note.tags, 1, 5), 2, 6)",
+        ),
+        (
+            "tags[1:2] = tags",
+            "tags = array_range_assigned(note.tags, 1, 2, note.tags)",
+        ),
+        (
+            "tags[:] = NULL",
+            "tags = array_range_assigned(note.tags, 1, 2147483647, NULL)",
+        ),
+        (
+            "doc['a'][0] = to_jsonb(id)",
+            "doc = jsonb_assigned(note.doc, to_jsonb(note.id), 'a', 0)",
+        ),
+        (
+            "doc['a'] = $1",
+            "doc = jsonb_assigned(note.doc, CAST($1 AS JSON), 'a')",
+        ),
+    ] {
+        same(
+            &format!("UPDATE note SET {set}"),
+            &format!("MATCH (note:note) SET note.{value}"),
+        );
+    }
+    let refused = |set: &str| {
+        let sql = format!("UPDATE note SET {set}");
+        leaph_sql::to_gql(&sql, &Towns).unwrap_err()
+    };
+    for set in [
+        "tags[1][1] = 5",
+        "tags[1] = DEFAULT",
+        "id[1] = 5",
+        "doc['a'] = 5",
+        "doc['a'] = id",
+        "doc[1.5] = '5'",
+        "doc['a'][1:2] = '5'",
+    ] {
+        let error = refused(set);
+        assert!(
+            matches!(error, SqlError::Unsupported { .. }),
+            "{set}: {error}"
+        );
+    }
+    let twice = refused("tags[1] = 5, tags = NULL");
+    assert!(matches!(twice, SqlError::DuplicateColumn(column) if column == "tags"));
 }
 
 #[test]

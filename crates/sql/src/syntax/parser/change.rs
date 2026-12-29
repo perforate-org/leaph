@@ -113,8 +113,24 @@ impl Parser<'_> {
         if self.is_symbol(Symbol::Dot) {
             return Err(self.unsupported(Construct::Clause));
         }
+        let mut places = Vec::new();
+        while self.eat_symbol(Symbol::OpenArray) {
+            places.push(self.part()?);
+        }
         self.expect_symbol(Symbol::Eq, "=")?;
-        Ok(Assignment::Values(vec![(column, self.or_default()?)]))
+        if places.is_empty() {
+            return Ok(Assignment::Values(vec![(column, self.or_default()?)]));
+        }
+        if self.is_word(0, "default") {
+            // A part has none of its own.
+            return Err(self.unsupported(Construct::Clause));
+        }
+        let value = self.expr()?;
+        Ok(Assignment::Part {
+            column,
+            places,
+            value,
+        })
     }
 
     /// `(column, …) = …`

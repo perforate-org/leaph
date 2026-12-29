@@ -19,6 +19,7 @@ mod grouping;
 mod known;
 mod label;
 mod merge;
+mod part;
 mod recursive;
 pub(crate) mod returning;
 mod row;

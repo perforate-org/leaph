@@ -1759,9 +1759,14 @@ impl Table {
     /// a moment is the date and the time that they show. A number is the nearest one that the
     /// column has.
     pub(crate) fn stored(&self, column: &str, value: Expr) -> Expr {
-        let Some(declared) = self.type_of_property(column) else {
-            return value;
-        };
+        match self.type_of_property(column) {
+            Some(declared) => self.stored_as(declared, value),
+            None => value,
+        }
+    }
+
+    /// `value` as it is written where a `declared` is kept, as [`Self::stored`] has it.
+    pub(crate) fn stored_as(&self, declared: &ValueType, value: Expr) -> Expr {
         let value = literal::said(value, declared);
         let declared = nullable(declared);
         if is_of_integers(&declared) {

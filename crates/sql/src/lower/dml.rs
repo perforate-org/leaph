@@ -31,7 +31,7 @@ use super::from::From;
 use super::merge::merge;
 use super::returning::{Ended, Returning, Rows};
 use super::subquery::Subqueries;
-use super::table::{EdgeRow, LabelRow, Table, Written};
+use super::table::{EdgeRow, LabelRow, Sight, Table, Written};
 #[cfg(feature = "cypher")]
 use super::upsert;
 use super::{Nest, Selected, derived};
@@ -264,8 +264,24 @@ pub(super) fn assigned(
     schema: &dyn PropertySchema,
 ) -> Result<Vec<(String, Expr)>, SqlError> {
     let mut assigned = Vec::with_capacity(assignments.len());
+    let mut parts: Vec<(String, Expr)> = Vec::new();
     for assignment in assignments {
         match assignment {
+            sql::Assignment::Part {
+                column,
+                places,
+                value,
+            } => {
+                let property = table.property(column)?;
+                let place = parts.iter().position(|(other, _)| *other == property);
+                // Each goes on with what the one before has made of the column.
+                let whole = match place.map(|place| parts.swap_remove(place)) {
+                    Some((_, whole)) => whole,
+                    None => table.column(column, Sight::Joined)?.0,
+                };
+                let whole = scope.with_part((table, &property, whole), places, value)?;
+                parts.push((property, whole));
+            }
             sql::Assignment::Values(values) => {
                 for (column, value) in values {
                     let column = table.property(column)?;
@@ -286,6 +302,7 @@ pub(super) fn assigned(
             }
         }
     }
+    assigned.extend(parts);
     let columns: Vec<String> = assigned.iter().map(|(column, _)| column.clone()).collect();
     unique(&columns)?;
     Ok(assigned)

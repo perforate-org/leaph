@@ -9,7 +9,7 @@ use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
-use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
+use leaph_gql::type_check::types::is_string_vt;
 
 use super::day::{is_clock, is_interval, quoted, since_midnight};
 use super::fresh::drawing;
@@ -897,15 +897,8 @@ impl<'a> Scope<'a> {
     /// as places, also from 0 on.
     fn element(self, array: &sql::Expr, place: &sql::Expr) -> Result<ExprKind, SqlError> {
         if matches!(self.type_of(array), Some(ValueType::Json)) {
-            let at = self.type_of(place);
-            if !(self.is_text(place) || at.as_ref().is_none_or(is_integer_vt)) {
-                return Err(SqlError::Unsupported {
-                    construct: Construct::Expression,
-                    at: place.at,
-                });
-            }
             let place = Expr::new(ExprKind::Cast {
-                expr: Box::new(literal::said(self.expr(place)?, &text())),
+                expr: Box::new(self.field(place)?),
                 target: text(),
             });
             let path = Expr::new(ExprKind::ListLiteral(vec![place]));

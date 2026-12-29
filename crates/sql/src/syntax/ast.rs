@@ -752,6 +752,24 @@ pub(crate) enum Assignment {
     Values(Vec<(Name, Option<Expr>)>),
     /// Those of the only row of a query, NULL when there is none.
     Row(Vec<Name>, Box<Query>),
+    /// `column[place]… = value`: a value to a part of what one has.
+    Part {
+        /// The column.
+        column: Name,
+        /// Which part, each place within the one before.
+        places: Vec<Place>,
+        /// The value.
+        value: Expr,
+    },
+}
+
+/// Which part of an array or a document is set.
+#[derive(Debug)]
+pub(crate) enum Place {
+    /// `[place]`
+    One(Expr),
+    /// `[first:last]`
+    Range(Expr, Expr),
 }
 
 /// `UPDATE table SET column = value, … [FROM …] [WHERE …] [RETURNING …]`.

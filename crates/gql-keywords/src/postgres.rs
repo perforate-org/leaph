@@ -38,6 +38,14 @@ pub enum PostgresFunction {
     /// How many elements an array has, and an error where two are alike: `MERGE` changes no row
     /// twice.
     Unrepeated,
+    /// An array, a place and a value: the array with the value at the place, as
+    /// `UPDATE … SET array[place] = value` has it. One that is too short is filled with NULLs,
+    /// and a NULL is an array of nothing.
+    Assigned,
+    /// An array, two places and an array of values: the first array with the values from one
+    /// place to the other, in the same way. The array ends where the last place is the greatest
+    /// one, and NULL for the values changes nothing.
+    RangeAssigned,
     /// The entries of the arrays of an array one after the other, and NULL for none: what
     /// `array_agg` makes of the arrays of one that it has collected, among which is one of a NULL.
     Gathered,
@@ -375,6 +383,18 @@ const FUNCTIONS: &[(
         "array_unrepeated",
         1..=1,
         PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::Assigned,
+        "array_assigned",
+        3..=3,
+        PostgresResult::Array,
+    ),
+    (
+        PostgresFunction::RangeAssigned,
+        "array_range_assigned",
+        4..=4,
+        PostgresResult::Array,
     ),
     (
         PostgresFunction::Gathered,

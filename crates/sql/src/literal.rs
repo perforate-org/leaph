@@ -26,6 +26,17 @@ pub(crate) fn listed(value: Expr, array: &ValueType) -> Expr {
     said(value, array)
 }
 
+/// `value`, which is to be a `target`: a quoted literal and a parameter are one.
+pub(crate) fn told(value: Expr, target: ValueType) -> Expr {
+    if matches!(
+        value.kind,
+        ExprKind::Parameter(_) | ExprKind::Literal(Value::Text(_))
+    ) {
+        return cast(said(value, &target), target);
+    }
+    value
+}
+
 /// `value`, which is compared with one of the type `other`: of that type too if it is a quoted
 /// literal, whatever its length or number of digits, or a parameter beside an array.
 pub(crate) fn beside(value: Expr, other: &ValueType) -> Expr {
