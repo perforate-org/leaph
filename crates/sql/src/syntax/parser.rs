@@ -2127,6 +2127,8 @@ fn gql_type(text: &str) -> Cow<'_, str> {
         "oid" => "UINT32",
         "bytea" => "BYTES",
         "jsonb" => "JSON",
+        // GQL's bare `TIME` is of another type than the times without a zone are.
+        "time" => "TIME WITHOUT TIME ZONE",
         "timestamptz" => "TIMESTAMP WITH TIME ZONE",
         "timetz" => "TIME WITH TIME ZONE",
         _ => text,

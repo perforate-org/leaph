@@ -337,6 +337,10 @@ enum Implicit {
 /// The column of every table of the system that says which one it is.
 const TABLE_OBJECT: &str = "tableoid";
 
+/// What PostgreSQL calls the place of a row, by which statements name the rows that a query finds.
+/// Here it is another name of the element id, unless the table declares a column of that name.
+const PLACE: &str = "ctid";
+
 impl Implicit {
     /// The columns every edge table has.
     const EDGE: &[Self] = &[Self::Id, Self::Src, Self::Dst];
@@ -1247,7 +1251,15 @@ impl Table {
             name: implicit.system_name(),
             by: By::Element,
         });
-        systems.chain(self.plain().map(Named::plain))
+        let is_known = !all.is_empty() && self.declared().is_some();
+        let place = Named {
+            column: Implicit::Id,
+            name: PLACE,
+            by: By::Element,
+        };
+        let place = Some(place).filter(|_| is_known && !self.has(|name| name == PLACE));
+        let plain = self.plain().map(Named::plain);
+        systems.chain(place).chain(plain)
     }
 
     /// The value of an implicit column: the `ELEMENT_ID` of the element it reads, or its key.

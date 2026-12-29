@@ -561,3 +561,19 @@ fn a_type_that_the_client_says_decides_what_is_meant() {
     // One that is not in the text is not told of.
     takes_told(&Told(int()), "SELECT 1 AS x", "; x int4");
 }
+/// A time of day is of one type however SQL spells it, so that any two of them compare.
+#[test]
+fn a_time_of_day_is_without_a_zone() {
+    let spelt = ["time", "TIME WITHOUT TIME ZONE", "time(3)"];
+    for target in spelt {
+        let sql = format!("SELECT CAST('01:02' AS {target}) AS a WHERE now()::{target} > $1");
+        let shape = Parsed::of(&sql).unwrap().shape(&Friends).unwrap();
+        let types = shape.columns.iter().map(|column| &column.value_type);
+        for ty in types.chain(shape.parameters.values()) {
+            assert!(
+                matches!(ty, Type::Scalar(ValueType::LocalTime { .. })),
+                "{sql}: {ty:?}"
+            );
+        }
+    }
+}

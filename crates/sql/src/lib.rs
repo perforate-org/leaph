@@ -12,7 +12,8 @@
 //! read and never written, and no table declares a column of these names. A table may declare a
 //! column called `id`, which is then a property like any other, in GQL too, where
 //! `ELEMENT_ID(v)` reads what `_id` does. In a declared vertex table that does not, and in an
-//! edge table, `id` is another name of `_id`. A vertex label with no declared columns reads `id`
+//! edge table, `id` is another name of `_id`. So is `ctid`, PostgreSQL's place of a row, unless a
+//! table declares a column of that name. A vertex label with no declared columns reads `id`
 //! as a property. The columns `src` and `dst` of an edge table read what a new edge names its
 //! endpoints by: the primary key of the one label the endpoint may have, whatever it is called,
 //! and the element id where there is none or there are several labels.
