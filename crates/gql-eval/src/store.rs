@@ -22,6 +22,7 @@ use std::fmt;
 use leaph_gql::value::json::Json;
 
 use crate::scalar::convert_number;
+use crate::temporal::rounded;
 
 /// Why a value cannot be kept as the type that is declared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,7 +141,10 @@ pub fn store(value: Value, declared: &ValueType) -> Result<Value, NotStored> {
         | ValueType::DateTime
         | ValueType::LocalDateTime { .. }
         | ValueType::ZonedDateTime { .. }
-        | ValueType::Timestamp => instant(value, declared).ok_or(NotStored::Mistyped),
+        | ValueType::Timestamp => {
+            let value = instant(value, declared).ok_or(NotStored::Mistyped)?;
+            rounded(value, declared).ok_or(NotStored::OutOfRange)
+        }
         ValueType::Duration | ValueType::DurationYearToMonth | ValueType::DurationDayToSecond => {
             duration(value, declared)
         }

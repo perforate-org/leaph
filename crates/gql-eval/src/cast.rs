@@ -16,7 +16,7 @@ use leaph_gql::value::json::{Json, JsonRef, Node};
 
 use crate::scalar::{ExprEvaluationError, convert_number};
 use crate::store::{NotStored, store};
-use crate::temporal::{Clock, Moment};
+use crate::temporal::{self, Clock, Moment};
 
 /// `CAST(value AS target)`.
 ///
@@ -54,7 +54,9 @@ pub fn eval_cast_expr(value: Value, target: &ValueType) -> Result<Value, ExprEva
         (value, target) if value.is_numeric() && !is_open(target) => convert_number(value, target),
         (Value::Text(spelt), target) => of_text(spelt, target),
         (value, target) => match instant(&value, target) {
-            Some(value) => Ok(value),
+            Some(value) => {
+                temporal::rounded(value, target).ok_or(ExprEvaluationError::NumericOverflow)
+            }
             None => store(value, target).map_err(refused),
         },
     }

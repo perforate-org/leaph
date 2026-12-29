@@ -1,43 +1,274 @@
-//! A span of time as PostgreSQL writes it: `1 year 2 mons 3 days 04:05:06`.
+//! A span of time as PostgreSQL writes it: `1 year 2 mons 3 days 04:05:06`, or in the other ways
+//! that a session of it may ask for.
 //!
 //! It is months and nanoseconds, as [`crate::Value::Duration`] has it: a day is 24 hours.
+
+use std::borrow::Cow;
 
 const SECOND: i64 = 1_000_000_000;
 const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
-/// `months` and `nanos` in words, down to a microsecond.
-pub(super) fn write(months: i32, nanos: i64) -> String {
-    let mut parts = Vec::new();
-    let mut part = |count: i64, unit: &str| {
-        if count != 0 {
-            let plural = if count == 1 { "" } else { "s" };
-            parts.push(format!("{count} {unit}{plural}"));
-        }
-    };
-    let months = i64::from(months);
-    part(months.wrapping_div(12), "year");
-    part(months.wrapping_rem(12), "mon");
-    part(nanos.wrapping_div(DAY), "day");
-    let time = nanos.wrapping_rem(DAY);
-    if time != 0 || parts.is_empty() {
-        let sign = if time < 0 { "-" } else { "" };
-        let time = time.unsigned_abs();
-        let micros = time.div_euclid(1000);
-        let (seconds, micros) = (micros.div_euclid(1_000_000), micros.rem_euclid(1_000_000));
-        let (minutes, seconds) = (seconds.div_euclid(60), seconds.rem_euclid(60));
-        let (hours, minutes) = (minutes.div_euclid(60), minutes.rem_euclid(60));
-        let fraction = if micros == 0 {
-            String::new()
-        } else {
-            format!(".{micros:06}").trim_end_matches('0').to_owned()
-        };
-        parts.push(format!(
-            "{sign}{hours:02}:{minutes:02}:{seconds:02}{fraction}"
-        ));
+/// How a session has spans of time written: what `SET IntervalStyle` says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IntervalStyle {
+    /// `1 year 2 mons 3 days 04:05:06`.
+    #[default]
+    Postgres,
+    /// `@ 1 year 2 mons 3 days 4 hours 5 mins 6 secs`.
+    Verbose,
+    /// `+1-2 +3 +4:05:06`, or as short as the literals of the standard where those can say it.
+    Standard,
+    /// `P1Y2M3DT4H5M6S`.
+    Iso8601,
+}
+
+impl IntervalStyle {
+    const NAMED: [(&'static str, Self); 4] = [
+        ("postgres", Self::Postgres),
+        ("postgres_verbose", Self::Verbose),
+        ("sql_standard", Self::Standard),
+        ("iso_8601", Self::Iso8601),
+    ];
+
+    /// The one called `name`, in any case.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        let mut all = Self::NAMED.into_iter();
+        all.find_map(|(called, style)| called.eq_ignore_ascii_case(name).then_some(style))
     }
-    parts.join(" ")
+
+    /// What `SHOW IntervalStyle` has it called.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Postgres => "postgres",
+            Self::Verbose => "postgres_verbose",
+            Self::Standard => "sql_standard",
+            Self::Iso8601 => "iso_8601",
+        }
+    }
+
+    /// `months` and `nanos` in this style, down to a microsecond.
+    #[must_use]
+    pub fn write(self, months: i32, nanos: i64) -> String {
+        let parts = Parts::of(months, nanos);
+        match self {
+            Self::Postgres => parts.in_words(),
+            Self::Verbose => parts.in_all_words(),
+            Self::Standard => parts.standard(),
+            Self::Iso8601 => parts.iso_8601(),
+        }
+    }
+
+    /// `spelt`, a span of time, with each part of the sign that it has in this style: in that of
+    /// the standard a `-` before the first is of all, if no other has a sign.
+    #[must_use]
+    pub fn signed(self, spelt: &str) -> Cow<'_, str> {
+        let mut words = spelt.split_ascii_whitespace();
+        let is_of_all = self == Self::Standard
+            && words.next().is_some_and(|first| first.starts_with('-'))
+            && !words.clone().any(|word| word.starts_with(['+', '-']));
+        if !is_of_all {
+            return Cow::Borrowed(spelt);
+        }
+        let first = spelt.split_ascii_whitespace().take(1);
+        let mut signed: String = first.collect();
+        for word in words {
+            let sign = if word.starts_with(|first: char| first.is_ascii_digit()) {
+                " -"
+            } else {
+                " "
+            };
+            signed.extend([sign, word]);
+        }
+        Cow::Owned(signed)
+    }
+}
+
+/// The parts that a span of time is written in. Those of its time of day are of one sign.
+struct Parts {
+    years: i64,
+    months: i64,
+    days: i64,
+    hours: i64,
+    minutes: i64,
+    /// The seconds, in microseconds.
+    micros: i64,
+}
+
+impl Parts {
+    fn of(months: i32, nanos: i64) -> Self {
+        let months = i64::from(months);
+        let time = nanos.wrapping_rem(DAY);
+        Self {
+            years: months.wrapping_div(12),
+            months: months.wrapping_rem(12),
+            days: nanos.wrapping_div(DAY),
+            hours: time.wrapping_div(HOUR),
+            minutes: time.wrapping_rem(HOUR).wrapping_div(MINUTE),
+            micros: time.wrapping_rem(MINUTE).wrapping_div(1000),
+        }
+    }
+
+    /// The parts before the time of day, and what each is called.
+    const fn dated(&self) -> [(i64, &'static str); 3] {
+        [
+            (self.years, "year"),
+            (self.months, "mon"),
+            (self.days, "day"),
+        ]
+    }
+
+    /// The parts of the time of day.
+    const fn timed(&self) -> [i64; 3] {
+        [self.hours, self.minutes, self.micros]
+    }
+
+    /// The time of day with `hours` digits of the hour at least, and without its sign.
+    fn clock(&self, hours: usize) -> String {
+        let seconds = seconds(self.micros);
+        // Two digits are before the point.
+        let filled = if self.micros.unsigned_abs() < 10_000_000 {
+            "0"
+        } else {
+            ""
+        };
+        let (hour, minute) = (self.hours.unsigned_abs(), self.minutes.unsigned_abs());
+        format!("{hour:0hours$}:{minute:02}:{filled}{seconds}")
+    }
+
+    /// What is more than nothing says so after what is less.
+    fn in_words(&self) -> String {
+        let mut parts = Vec::new();
+        let mut is_after_less = false;
+        for (count, unit) in self.dated() {
+            if count != 0 {
+                let sign = if is_after_less && count > 0 { "+" } else { "" };
+                parts.push([sign, &counted(count, unit)].concat());
+                is_after_less = count < 0;
+            }
+        }
+        if parts.is_empty() || self.timed() != [0; 3] {
+            let sign = sign_of(&self.timed(), if is_after_less { "+" } else { "" });
+            parts.push([sign, &self.clock(2)].concat());
+        }
+        parts.join(" ")
+    }
+
+    /// The first part is without a sign, and the others are to it as they are to that.
+    fn in_all_words(&self) -> String {
+        let [years, months, days] = self.dated();
+        let units = [
+            years,
+            months,
+            days,
+            (self.hours, "hour"),
+            (self.minutes, "min"),
+        ];
+        let first = units.map(|(count, _)| count).into_iter();
+        let first = first.chain([self.micros]).find(|count| *count != 0);
+        let Some(first) = first.map(i64::signum) else {
+            return "@ 0".to_owned();
+        };
+        let mut parts = vec!["@".to_owned()];
+        let units = units.into_iter().filter(|(count, _)| *count != 0);
+        parts.extend(units.map(|(count, unit)| counted(count.wrapping_mul(first), unit)));
+        if self.micros != 0 {
+            let sign = if self.micros.signum() == first {
+                ""
+            } else {
+                "-"
+            };
+            let plural = if self.micros.unsigned_abs() == 1_000_000 {
+                ""
+            } else {
+                "s"
+            };
+            parts.push(format!("{sign}{} sec{plural}", seconds(self.micros)));
+        }
+        if first < 0 {
+            parts.push("ago".to_owned());
+        }
+        parts.join(" ")
+    }
+
+    /// A literal of the standard is of years and months or of days and a time, and of one sign.
+    fn standard(&self) -> String {
+        let (dated, timed) = ([self.years, self.months], self.timed());
+        let of_days = [self.days, self.hours, self.minutes, self.micros];
+        let all = || dated.iter().chain(&of_days);
+        let is_mixed = all().any(|part| *part < 0) && all().any(|part| *part > 0);
+        let (has_months, has_days) = (dated != [0; 2], of_days != [0; 4]);
+        let months = format!(
+            "{}-{}",
+            self.years.unsigned_abs(),
+            self.months.unsigned_abs()
+        );
+        let days = self.days.unsigned_abs();
+        let time = self.clock(1);
+        if is_mixed || (has_months && has_days) {
+            return format!(
+                "{}{months} {}{days} {}{time}",
+                sign_of(&dated, "+"),
+                sign_of(&[self.days], "+"),
+                sign_of(&timed, "+"),
+            );
+        }
+        let sign = if all().any(|part| *part < 0) { "-" } else { "" };
+        if has_months {
+            format!("{sign}{months}")
+        } else if days != 0 {
+            format!("{sign}{days} {time}")
+        } else if has_days {
+            format!("{sign}{time}")
+        } else {
+            "0".to_owned()
+        }
+    }
+
+    fn iso_8601(&self) -> String {
+        let named = |(count, unit): (i64, char)| (count != 0).then(|| format!("{count}{unit}"));
+        let dated = [(self.years, 'Y'), (self.months, 'M'), (self.days, 'D')];
+        let dated: String = dated.into_iter().filter_map(named).collect();
+        let timed = [(self.hours, 'H'), (self.minutes, 'M')];
+        let mut timed: String = timed.into_iter().filter_map(named).collect();
+        if self.micros != 0 || (timed.is_empty() && dated.is_empty()) {
+            let sign = sign_of(&[self.micros], "");
+            timed.extend([sign, &seconds(self.micros), "S"]);
+        }
+        let between = if timed.is_empty() { "" } else { "T" };
+        format!("P{dated}{between}{timed}")
+    }
+}
+
+/// `-` if one of `parts` is less than nothing, and else `other`.
+fn sign_of<'a>(parts: &[i64], other: &'a str) -> &'a str {
+    if parts.iter().any(|part| *part < 0) {
+        "-"
+    } else {
+        other
+    }
+}
+
+/// `count` of `unit`.
+fn counted(count: i64, unit: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
+}
+
+/// The seconds that `micros` are, without their sign.
+fn seconds(micros: i64) -> String {
+    let micros = micros.unsigned_abs();
+    let (whole, micros) = (micros.div_euclid(1_000_000), micros.rem_euclid(1_000_000));
+    if micros == 0 {
+        whole.to_string()
+    } else {
+        let fraction = format!("{whole}.{micros:06}");
+        fraction.trim_end_matches('0').to_owned()
+    }
 }
 
 /// The months and nanoseconds that `spelt` says in such words, or `None` where it says none.
@@ -202,7 +433,7 @@ fn times(count: &str, unit: i64) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY, HOUR, MINUTE, SECOND, read, write};
+    use super::{DAY, HOUR, IntervalStyle, MINUTE, SECOND, read};
 
     #[test]
     fn a_span_is_written_in_words_and_read_back() {
@@ -216,11 +447,104 @@ mod tests {
             ("-1 mons", -1, 0),
             ("1 day", 0, DAY),
             ("-00:00:01.5", 0, -1_500_000_000),
+            ("-1 mons +1 day 02:00:00", -1, DAY + 2 * HOUR),
+            ("-1 years +02:00:00", -12, 2 * HOUR),
+            ("1 mon -1 days", 1, -DAY),
             ("-2 days -03:00:00", 0, -2 * DAY - 3 * HOUR),
             ("00:00:00.000001", 0, 1000),
         ] {
-            assert_eq!(write(months, nanos), spelt);
+            assert_eq!(IntervalStyle::Postgres.write(months, nanos), spelt);
             assert_eq!(read(spelt), Some((months, nanos)), "{spelt}");
+        }
+    }
+
+    #[test]
+    fn a_style_is_called_as_in_postgresql() {
+        for (name, style) in IntervalStyle::NAMED {
+            assert_eq!(IntervalStyle::named(&name.to_uppercase()), Some(style));
+            assert_eq!(style.name(), name);
+        }
+        assert_eq!(IntervalStyle::named("iso"), None);
+        assert_eq!(IntervalStyle::default(), IntervalStyle::Postgres);
+    }
+
+    /// The answers are those of PostgreSQL 18.
+    #[test]
+    fn a_span_is_written_in_each_style() {
+        let half = SECOND / 2;
+        for (months, nanos, iso_8601, verbose, standard) in [
+            (0, 0, "PT0S", "@ 0", "0"),
+            (
+                14,
+                3 * DAY + 4 * HOUR + 5 * MINUTE + 6 * SECOND + half,
+                "P1Y2M3DT4H5M6.5S",
+                "@ 1 year 2 mons 3 days 4 hours 5 mins 6.5 secs",
+                "+1-2 +3 +4:05:06.5",
+            ),
+            (
+                0,
+                -(4 * HOUR + 5 * MINUTE + 6 * SECOND + 123_456_000),
+                "PT-4H-5M-6.123456S",
+                "@ 4 hours 5 mins 6.123456 secs ago",
+                "-4:05:06.123456",
+            ),
+            (
+                -14,
+                -3 * DAY - SECOND,
+                "P-1Y-2M-3DT-1S",
+                "@ 1 year 2 mons 3 days 1 sec ago",
+                "-1-2 -3 -0:00:01",
+            ),
+            (1, -DAY, "P1M-1D", "@ 1 mon -1 days", "+0-1 -1 +0:00:00"),
+            (
+                -1,
+                DAY + HOUR + MINUTE + 12 * SECOND,
+                "P-1M1DT1H1M12S",
+                "@ 1 mon -1 days -1 hours -1 mins -12 secs ago",
+                "-0-1 +1 +1:01:12",
+            ),
+            (12, 0, "P1Y", "@ 1 year", "1-0"),
+            (-1, 0, "P-1M", "@ 1 mon ago", "-0-1"),
+            (0, DAY, "P1D", "@ 1 day", "1 0:00:00"),
+            (
+                0,
+                -2 * DAY - HOUR,
+                "P-2DT-1H",
+                "@ 2 days 1 hour ago",
+                "-2 1:00:00",
+            ),
+            (0, MINUTE, "PT1M", "@ 1 min", "0:01:00"),
+            (0, -half, "PT-0.5S", "@ 0.5 secs ago", "-0:00:00.5"),
+            (
+                0,
+                11 * HOUR + 10 * SECOND,
+                "PT11H10S",
+                "@ 11 hours 10 secs",
+                "11:00:10",
+            ),
+            (12, SECOND, "P1YT1S", "@ 1 year 1 sec", "+1-0 +0 +0:00:01"),
+        ] {
+            let written = |style: IntervalStyle| style.write(months, nanos);
+            assert_eq!(written(IntervalStyle::Iso8601), iso_8601);
+            assert_eq!(written(IntervalStyle::Verbose), verbose);
+            assert_eq!(written(IntervalStyle::Standard), standard);
+        }
+    }
+
+    #[test]
+    fn a_sign_before_all_is_of_all_in_the_standard() {
+        for (spelt, standard) in [
+            ("-1 2:00", "-1 -2:00"),
+            (" -1 day 2 hours", "-1 day -2 hours"),
+            ("-1-2 3 4:05", "-1-2 -3 -4:05"),
+            ("-1 +2:00", "-1 +2:00"),
+            ("-1 -2:00", "-1 -2:00"),
+            ("1 2:00", "1 2:00"),
+            ("1 day", "1 day"),
+            ("", ""),
+        ] {
+            assert_eq!(IntervalStyle::Standard.signed(spelt), standard, "{spelt}");
+            assert_eq!(IntervalStyle::Postgres.signed(spelt), spelt);
         }
     }
 

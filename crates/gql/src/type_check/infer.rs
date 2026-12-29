@@ -181,9 +181,11 @@ pub(crate) fn infer_expr(env: &TypeEnv<'_>, expr: &Expr) -> Type {
         ExprKind::CurrentTimestamp => Type::Scalar(ValueType::Timestamp),
         ExprKind::CurrentLocalTime => Type::Scalar(ValueType::LocalTime {
             keyword: Keyword::new("LOCAL_TIME"),
+            precision: None,
         }),
         ExprKind::CurrentLocalTimestamp => Type::Scalar(ValueType::LocalDateTime {
             keyword: Keyword::new("LOCAL_TIMESTAMP"),
+            precision: None,
         }),
 
         // Element ID — always present for the referenced element, so never null. Over a
@@ -205,20 +207,25 @@ pub(crate) fn infer_expr(env: &TypeEnv<'_>, expr: &Expr) -> Type {
         ExprKind::TimeLiteral(_) => Type::Scalar(ValueType::Time),
         ExprKind::TimeFunction(_) => Type::Scalar(ValueType::LocalTime {
             keyword: Keyword::new("LOCAL_TIME"),
+            precision: None,
         }),
         ExprKind::DatetimeLiteral(_) => Type::Scalar(ValueType::DateTime),
         ExprKind::TimestampLiteral(_) => Type::Scalar(ValueType::Timestamp),
         ExprKind::ZonedTimeFunction(_) => Type::Scalar(ValueType::ZonedTime {
             keyword: Keyword::new("ZONED_TIME"),
+            precision: None,
         }),
         ExprKind::ZonedDatetimeFunction(_) => Type::Scalar(ValueType::ZonedDateTime {
             keyword: Keyword::new("ZONED_DATETIME"),
+            precision: None,
         }),
         ExprKind::LocalTimeFunction(_) => Type::Scalar(ValueType::LocalTime {
             keyword: Keyword::new("LOCAL_TIME"),
+            precision: None,
         }),
         ExprKind::LocalDatetimeFunction(_) => Type::Scalar(ValueType::LocalDateTime {
             keyword: Keyword::new("LOCAL_DATETIME"),
+            precision: None,
         }),
         ExprKind::DurationLiteral(_) | ExprKind::DurationFunction(_) => {
             Type::Scalar(ValueType::Duration)
@@ -545,10 +552,10 @@ fn infer_add(lt: &Type, rt: &Type) -> Type {
                 return Type::Scalar(promoted);
             }
             if is_temporal_vt(a) && is_duration_vt(b) {
-                return lt.clone();
+                return Type::Scalar(of_any_precision(a.clone()));
             }
             if is_duration_vt(a) && is_temporal_vt(b) {
-                return rt.clone();
+                return Type::Scalar(of_any_precision(b.clone()));
             }
             if is_duration_vt(a) && is_duration_vt(b) {
                 return Type::Scalar(ValueType::Duration);
@@ -569,7 +576,7 @@ fn infer_sub(lt: &Type, rt: &Type) -> Type {
                 return Type::Scalar(ValueType::Duration);
             }
             if is_temporal_vt(a) && is_duration_vt(b) {
-                return lt.clone();
+                return Type::Scalar(of_any_precision(a.clone()));
             }
             if is_duration_vt(a) && is_duration_vt(b) {
                 return Type::Scalar(ValueType::Duration);
@@ -625,7 +632,7 @@ fn infer_aggregate(env: &TypeEnv<'_>, func: AggregateFunc, arg: Option<&Expr>) -
         | AggregateFunc::Max
         | AggregateFunc::BitAnd
         | AggregateFunc::BitOr
-        | AggregateFunc::BitXor => arg.map_or(Type::Unknown, |e| infer_expr(env, e)),
+        | AggregateFunc::BitXor => arg.map_or(Type::Unknown, |e| imprecise(infer_expr(env, e))),
         AggregateFunc::Avg => {
             let inner = arg.map_or(Type::Unknown, |e| infer_expr(env, e));
             match scalar_type(&inner) {
@@ -750,6 +757,7 @@ fn infer_beginning(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     let when = args.get(1).map(|when| strip_nonnull(infer_expr(env, when)));
     let zoned = Type::Scalar(ValueType::ZonedDateTime {
         keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+        precision: None,
     });
     let third = args
         .get(2)
@@ -762,7 +770,7 @@ fn infer_beginning(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
         Some(Type::Scalar(ValueType::Time | ValueType::LocalTime { .. })) => {
             Type::Scalar(ValueType::Duration)
         }
-        Some(when) => when,
+        Some(when) => imprecise(when),
         None => Type::Unknown,
     }
 }
@@ -777,14 +785,17 @@ fn infer_converted(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
         ValueType::Date | ValueType::DateTime | ValueType::ZonedDateTime { .. } => {
             ValueType::LocalDateTime {
                 keyword: Keyword::new("TIMESTAMP WITHOUT TIME ZONE"),
+                precision: None,
             }
         }
         ValueType::LocalDateTime { .. } | ValueType::Timestamp => ValueType::ZonedDateTime {
             keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+            precision: None,
         },
         ValueType::Time | ValueType::LocalTime { .. } | ValueType::ZonedTime { .. } => {
             ValueType::ZonedTime {
                 keyword: Keyword::new("TIME WITH TIME ZONE"),
+                precision: None,
             }
         }
         _ => return Type::Unknown,
@@ -806,8 +817,9 @@ fn infer_steps(env: &TypeEnv<'_>, args: &[Expr]) -> Type {
     {
         Some(Type::Scalar(ValueType::Date)) => Type::Scalar(ValueType::ZonedDateTime {
             keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+            precision: None,
         }),
-        Some(Type::Scalar(from)) if is_temporal_vt(&from) => Type::Scalar(from),
+        Some(Type::Scalar(from)) if is_temporal_vt(&from) => Type::Scalar(of_any_precision(from)),
         Some(Type::Unknown) | None => Type::Unknown,
         Some(_) => integer,
     }
@@ -943,12 +955,14 @@ pub(super) fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &
         PostgresResult::Date => Type::Scalar(ValueType::Date),
         PostgresResult::Time => Type::Scalar(ValueType::LocalTime {
             keyword: Keyword::new("LOCAL TIME"),
+            precision: None,
         }),
         PostgresResult::Decimal => Type::Scalar(decimal_vt(None)),
         PostgresResult::Filled => infer_filled(env, args),
         PostgresResult::Timestamp => Type::Scalar(ValueType::Timestamp),
         PostgresResult::Moment => Type::Scalar(ValueType::ZonedDateTime {
             keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+            precision: None,
         }),
         PostgresResult::Interval => Type::Scalar(ValueType::Duration),
         PostgresResult::Texts => Type::TypedList(Box::new(Type::Scalar(ValueType::String {

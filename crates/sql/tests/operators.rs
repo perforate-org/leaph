@@ -528,3 +528,73 @@ fn a_time_is_so_long_after_midnight_beside_a_day() {
         "a: Duration, b: Duration, c: Duration, d: Duration, e: Time, f: LocalTime"
     );
 }
+
+#[test]
+fn a_time_is_of_as_many_digits_as_it_is_asked_with() {
+    for (written, called) in [
+        (
+            "CURRENT_TIMESTAMP(3)",
+            "CAST(CURRENT_TIMESTAMP AS timestamptz(3))",
+        ),
+        (
+            "CURRENT_TIME(0)",
+            "CAST(CURRENT_TIME AS time(0) with time zone)",
+        ),
+        ("LOCALTIME(2)", "CAST(LOCALTIME AS time(2))"),
+        ("LOCALTIMESTAMP(6)", "CAST(LOCALTIMESTAMP AS timestamp(6))"),
+        ("LOCALTIMESTAMP(9)", "CAST(LOCALTIMESTAMP AS timestamp(6))"),
+        ("timestamp(3) '2026-01-02'", "'2026-01-02'::timestamp(3)"),
+        (
+            "timestamp(3) with time zone '2026-01-02'",
+            "'2026-01-02'::timestamptz(3)",
+        ),
+        ("time(0) '10:20'", "'10:20'::time(0) without time zone"),
+        (
+            "now()::timestamp(7)",
+            "now()::timestamp(6) without time zone",
+        ),
+    ] {
+        same(written, called);
+    }
+    for wrong in [
+        "now()::timestamp(-1)",
+        "now()::date(3)",
+        "CURRENT_TIMESTAMP()",
+        "CURRENT_DATE(3)",
+    ] {
+        assert!(
+            leaph_sql::to_gql(&format!("SELECT {wrong}"), &NoSchema).is_err(),
+            "{wrong}"
+        );
+    }
+    let shown = columns("SELECT CURRENT_TIMESTAMP(3), now()::time(1) AS at");
+    assert_eq!(shown, "current_timestamp: ZonedDateTime, at: LocalTime");
+}
+
+#[test]
+fn what_a_time_is_compared_with_or_moved_by_has_as_many_digits_as_it_has() {
+    let at = "now()::timestamp(3)";
+    let spelt = "'2026-01-02 03:04:05.6785'";
+    same(
+        &format!("{at} > {spelt}"),
+        &format!("{at} > {spelt}::timestamp without time zone"),
+    );
+    let digits = |sql: &str| {
+        let shape = Parsed::of(sql).unwrap().shape(&NoSchema).unwrap();
+        let shown = format!("{:?}", shape.columns[0].value_type);
+        shown.contains("Some(3)")
+    };
+    assert!(digits(&format!("SELECT {at}")));
+    assert!(digits(&format!("SELECT coalesce({at}, {at})")));
+    for other in [
+        format!("{at} + interval '1 us'"),
+        format!("interval '1 us' + {at}"),
+        format!("{at} - interval '1 us'"),
+        format!("coalesce({at}, now()::timestamp(6))"),
+        format!("{at} AT TIME ZONE 'UTC'"),
+        format!("date_trunc('day', {at})"),
+        format!("max({at})"),
+    ] {
+        assert!(!digits(&format!("SELECT {other}")), "{other}");
+    }
+}

@@ -67,6 +67,14 @@ const CALLED: &[&str] = &[
     "user",
 ];
 
+/// Those of them that take in `( )` how many digits of a second they tell, and the type of that.
+const CLOCKS: &[(&str, &str)] = &[
+    ("current_time", "timetz"),
+    ("current_timestamp", "timestamptz"),
+    ("localtime", "time"),
+    ("localtimestamp", "timestamp"),
+];
+
 /// Words that are names, and never an alias unless `AS` comes before them: `UPDATE t SET` has none.
 const APART: &[&str] = &["over", "set"];
 
@@ -1308,11 +1316,27 @@ impl Parser<'_> {
     /// Whether a text comes after the name of a type, which is next, and after `with[out] time
     /// zone` if that is a part of it.
     fn is_typed_text(&self) -> bool {
-        let is_zoned = matches!(self.kind(0), Kind::Word(word) if word.starts_with("time"))
-            && (self.is_word(1, "with") || self.is_word(1, "without"))
-            && self.is_word(2, "time")
-            && self.is_word(3, "zone");
-        matches!(self.kind(if is_zoned { 4 } else { 1 }), Kind::Text(_))
+        let is_time = matches!(self.kind(0), Kind::Word(word) if word.starts_with("time"));
+        let digits = [1, 2, 3].map(|place| self.kind(place));
+        let is_precise = is_time
+            && matches!(
+                digits,
+                [
+                    Kind::Symbol(Symbol::Open),
+                    Kind::Number(_),
+                    Kind::Symbol(Symbol::Close)
+                ]
+            );
+        let next = if is_precise { 4_usize } else { 1 };
+        let after = |words: usize| next.saturating_add(words);
+        let is_zoned = is_time
+            && (self.is_word(next, "with") || self.is_word(next, "without"))
+            && self.is_word(after(1), "time")
+            && self.is_word(after(2), "zone");
+        matches!(
+            self.kind(if is_zoned { after(3) } else { next }),
+            Kind::Text(_)
+        )
     }
 
     /// The `ANY`, `SOME` or `ALL` that is next, before `(`.
@@ -1645,27 +1669,37 @@ impl Parser<'_> {
         (!text.is_empty()).then_some(text)
     }
 
+    /// What the function `name` tells, of the type `timed`, in as many digits of a second as `( … )`
+    /// says, which comes next.
+    fn clock(&mut self, name: &str, timed: &str, at: Location) -> Result<Expr, SqlError> {
+        self.expect_symbol(Symbol::Open, "(")?;
+        let Kind::Number(digits) = self.kind(0).clone() else {
+            return Err(self.error("a number of digits"));
+        };
+        self.bump();
+        self.expect_symbol(Symbol::Close, ")")?;
+        let target = value_type(&format!("{timed}({digits})"));
+        let target = target.map_err(|source| SqlError::Type { at, source })?;
+        Ok(Expr {
+            kind: ExprKind::Cast(Box::new(called(name, at)), Type::Value(target)),
+            at,
+        })
+    }
+
     /// A column `[[schema.]table.]column` or a call `name(…)`, beginning at `at`.
     fn named(&mut self, at: Location) -> Result<Expr, SqlError> {
         let is_quoted = matches!(self.kind(0), Kind::Quoted(_));
         let first = self.catalog_name()?;
+        let timed = CLOCKS.iter().find(|(name, _)| *name == first.folded);
+        if let Some((_, timed)) = timed.filter(|_| !is_quoted && self.is_symbol(Symbol::Open)) {
+            return self.clock(&first.folded, timed, at);
+        }
         if self.is_symbol(Symbol::Open) {
             return self.call(first.folded, at);
         }
         let is_called = !is_quoted && CALLED.contains(&first.folded.as_str());
         if is_called && !self.is_symbol(Symbol::Dot) {
-            let function = Function {
-                spelling: Spelling::Call,
-                at,
-                name: first.folded,
-                duplicates: Duplicates::All,
-                args: Vec::new(),
-                order_by: Vec::new(),
-                ordering: Ordering::Arguments,
-                filter: None,
-            };
-            let kind = ExprKind::Function(function);
-            return Ok(Expr { kind, at });
+            return Ok(called(&first.folded, at));
         }
         let kind = if self.eat_symbol(Symbol::Dot) {
             if self.eat_symbol(Symbol::Star) {
@@ -1840,6 +1874,14 @@ impl Parser<'_> {
     }
 }
 
+/// The call of the function `name`, which takes no `( )`.
+fn called(name: &str, at: Location) -> Expr {
+    Expr {
+        kind: ExprKind::Function(Function::plain(at, Spelling::Call, name, Vec::new())),
+        at,
+    }
+}
+
 /// What holds of two values that are not NULL where `op` does not.
 const fn contrary(op: CmpOp) -> CmpOp {
     match op {
@@ -1885,7 +1927,7 @@ fn value_type(text: &str) -> Result<ValueType, GqlError> {
     if text.eq_ignore_ascii_case("interval") {
         return Ok(ValueType::Duration);
     }
-    leaph_gql::parser::parse_value_type(gql_type(text))
+    leaph_gql::parser::parse_value_type(&gql_type(text))
 }
 
 /// `text`, a type, without the quotes about its name if it is one that PostgreSQL has. Its `"char"`
@@ -1924,7 +1966,7 @@ fn in_brackets(text: &str) -> Option<String> {
 fn gql_spelling(text: &str) -> String {
     let text = &*unquoted(text);
     element_of(text).map_or_else(
-        || gql_type(text).to_owned(),
+        || gql_type(text).into_owned(),
         |element| format!("LIST<{}>", gql_spelling(element)),
     )
 }
@@ -2065,12 +2107,15 @@ fn cast(inner: Expr, target: Type) -> ExprKind {
 
 /// The GQL spelling of the PostgreSQL type `text`, where the two differ: PostgreSQL's `int8`
 /// is 64 bits where GQL's is 8, and `int` and `float` have PostgreSQL's widths.
-fn gql_type(text: &str) -> &str {
+fn gql_type(text: &str) -> Cow<'_, str> {
+    if let Some(timed) = timed(text) {
+        return Cow::Owned(timed);
+    }
     let words: Vec<String> = text
         .split_whitespace()
         .map(str::to_ascii_lowercase)
         .collect();
-    match words.join(" ").as_str() {
+    Cow::Borrowed(match words.join(" ").as_str() {
         "int2" | "smallint" => "INT16",
         "int" | "int4" | "integer" => "INT32",
         "int8" | "bigint" => "INT64",
@@ -2085,7 +2130,28 @@ fn gql_type(text: &str) -> &str {
         "timestamptz" => "TIMESTAMP WITH TIME ZONE",
         "timetz" => "TIME WITH TIME ZONE",
         _ => text,
-    }
+    })
+}
+
+/// How GQL spells `text`, a type of times that says how many digits of a second it keeps. More than
+/// six are six, as in PostgreSQL.
+fn timed(text: &str) -> Option<String> {
+    let (name, rest) = text.split_once('(')?;
+    let (digits, zone) = rest.split_once(')')?;
+    let digits = digits.trim().parse::<u8>().ok()?.min(6);
+    let zone: Vec<_> = zone
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let name = name.trim().to_ascii_lowercase();
+    let (name, zone) = match (name.as_str(), zone.join(" ").as_str()) {
+        ("timestamptz", "") | ("timestamp", "with time zone") => ("TIMESTAMP", "WITH"),
+        ("timestamp", "" | "without time zone") => ("TIMESTAMP", "WITHOUT"),
+        ("timetz", "") | ("time", "with time zone") => ("TIME", "WITH"),
+        ("time", "" | "without time zone") => ("TIME", "WITHOUT"),
+        _ => return None,
+    };
+    Some(format!("{name}({digits}) {zone} TIME ZONE"))
 }
 
 /// A number literal as a GQL value.

@@ -5,7 +5,7 @@ use leaph_gql::ast::{BinaryOp, ValueType};
 use leaph_gql::postgres::{PostgresFunction, PostgresResult};
 use leaph_gql::spelling;
 use leaph_gql::type_check::types::{
-    decimal_vt, is_decimal_vt, is_float_vt, is_integer_vt, is_string_vt,
+    decimal_vt, is_decimal_vt, is_float_vt, is_integer_vt, is_string_vt, of_any_precision,
 };
 
 use super::day::{Dated, clocked, dated, lasting, later};
@@ -35,6 +35,8 @@ pub(super) struct Known {
 impl Known {
     /// That of a value which says that it is `declared`.
     fn of(declared: ValueType) -> Self {
+        // What it is used with, or made into, has as many digits of a second as it has.
+        let declared = of_any_precision(declared);
         Self {
             width: is_integer_vt(&declared).then(|| declared.clone()),
             declared: Some(declared),

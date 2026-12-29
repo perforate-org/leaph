@@ -1146,3 +1146,69 @@ fn several_groupings_have_no_text() {
         "{printed:?}"
     );
 }
+
+#[test]
+fn a_variable_may_be_called_as_a_function_is() {
+    let options = FormatOptions::default();
+    for name in [
+        "label",
+        "labels",
+        "nodes",
+        "edges",
+        "elements",
+        "source",
+        "destination",
+        "true",
+        "false",
+        "unknown",
+        "value",
+        "type",
+        "match",
+    ] {
+        let variable = Expr::new(ExprKind::Variable(name.to_owned()));
+        let tested = Expr::new(ExprKind::IsNull(Box::new(variable)));
+        let printed = leaph_gql::format::format_expr(&tested, &options).unwrap();
+        let read = leaph_gql::parser::parse_expr(&printed).unwrap();
+        let ExprKind::IsNull(read) = &read.kind else {
+            panic!("{printed}");
+        };
+        assert!(
+            matches!(&read.kind, ExprKind::Variable(read) if read == name),
+            "{printed}"
+        );
+    }
+}
+
+#[cfg(feature = "gleaph")]
+#[test]
+fn a_type_of_times_says_how_many_digits_of_a_second_it_keeps() {
+    let options = FormatOptions::default();
+    for text in [
+        "TIMESTAMP(3) WITH TIME ZONE",
+        "TIMESTAMP(0) WITHOUT TIME ZONE",
+        "TIME(6) WITH TIME ZONE",
+        "TIME(9) WITHOUT TIME ZONE",
+        "LOCAL DATETIME(3)",
+        "ZONED DATETIME(3)",
+        "LOCAL TIME(3)",
+        "ZONED TIME(3)",
+        "LOCAL TIMESTAMP(3)",
+        "LIST<TIMESTAMP(3) WITH TIME ZONE>",
+        "TIMESTAMP WITH TIME ZONE",
+    ] {
+        let read = leaph_gql::parser::parse_value_type(text).unwrap();
+        let printed = leaph_gql::format::format_value_type(&read, &options).unwrap();
+        assert_eq!(printed, text);
+    }
+    for (short, whole) in [
+        ("TIMESTAMP(3)", "TIMESTAMP(3) WITHOUT TIME ZONE"),
+        ("TIME(3)", "TIME(3) WITHOUT TIME ZONE"),
+    ] {
+        let read = leaph_gql::parser::parse_value_type(short).unwrap();
+        let printed = leaph_gql::format::format_value_type(&read, &options).unwrap();
+        assert_eq!(printed, whole);
+    }
+    for text in ["TIMESTAMP(10)", "TIMESTAMP()", "TIME(3) WITH", "DATE(3)"] {
+        assert!(leaph_gql::parser::parse_value_type(text).is_err(), "{text}");
+    }
+}

@@ -142,6 +142,7 @@ impl ColumnType {
             },
             Self::Instant => ValueType::ZonedDateTime {
                 keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+                precision: None,
             },
             Self::Interval => ValueType::Duration,
             Self::Bytes => ValueType::Bytes { max_length: None },

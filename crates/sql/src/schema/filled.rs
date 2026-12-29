@@ -108,13 +108,15 @@ pub enum Filling {
 fn declared(inferred: &Type) -> Option<String> {
     match inferred {
         Type::NonNull(inner) => declared(inner),
+        Type::Scalar(ValueType::Null) | Type::Unknown | Type::Never | Type::Union(_) => {
+            Some("text".to_owned())
+        }
         Type::Scalar(value_type) => written(value_type),
         Type::TypedList(entry) => {
             let entry = declared(entry)?;
             // An array of arrays is of the type of what is in these.
             Some([entry.trim_end_matches("[]"), "[]"].concat())
         }
-        Type::Unknown | Type::Never | Type::Union(_) => Some("text".to_owned()),
         Type::Node(_) | Type::Edge(_) | Type::Path(_) | Type::Record(_) => None,
     }
 }
@@ -140,6 +142,25 @@ fn written(value_type: &ValueType) -> Option<String> {
             max_length: Some(most),
             ..
         } => format!("{name}({most})"),
+        ValueType::LocalTime {
+            precision: Some(digits),
+            ..
+        }
+        | ValueType::ZonedTime {
+            precision: Some(digits),
+            ..
+        }
+        | ValueType::LocalDateTime {
+            precision: Some(digits),
+            ..
+        }
+        | ValueType::ZonedDateTime {
+            precision: Some(digits),
+            ..
+        } => {
+            let (kind, zone) = name.split_once(' ').unwrap_or((&name, ""));
+            format!("{kind}({digits}) {zone}")
+        }
         _ => name,
     })
 }

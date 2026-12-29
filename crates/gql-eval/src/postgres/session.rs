@@ -1,14 +1,16 @@
-//! What values are to a session whose clocks are not those of UTC.
+//! What values are to a session whose clocks are not those of UTC, or that has intervals written
+//! in a way of its own.
 //!
 //! A moment is the same everywhere, so only what goes from it to a date, a time of day or a text,
 //! and from one of those to it, depends on the zone. Values stay in UTC between functions.
 
 use std::time::Duration;
 
+use leaph_gql::Value;
 use leaph_gql::ast::{BinaryOp, ValueType};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::{PostgresFunction, TimeField};
-use leaph_gql::{Value, spelling};
+use leaph_gql::spelling::{self, IntervalStyle};
 
 use super::zone::Zone;
 use super::{INVALID, eval_postgres_function, template};
@@ -24,13 +26,25 @@ const HOUR: f64 = 3_600.0;
 /// The nanoseconds of a day of 24 hours.
 const DAY: i64 = 86_400_000_000_000;
 
-/// The zone that the clocks of a session are set to.
+/// The zone that the clocks of a session are set to, and how it has intervals written.
 ///
 /// Its functions are those of the same names without a session, which have the clocks of UTC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionZone {
     zone: Zone,
     name: String,
+    intervals: IntervalStyle,
+}
+
+impl Default for SessionZone {
+    /// The one of a session that sets nothing.
+    fn default() -> Self {
+        Self {
+            zone: Zone::Fixed(0),
+            name: "UTC".to_owned(),
+            intervals: IntervalStyle::default(),
+        }
+    }
 }
 
 impl SessionZone {
@@ -47,7 +61,17 @@ impl SessionZone {
         };
         let zone = Zone::ruled(&name)?;
         let name = zone.iana_name().map_or(name, str::to_owned);
-        Some(Self { zone, name })
+        Some(Self {
+            zone,
+            name,
+            intervals: IntervalStyle::default(),
+        })
+    }
+
+    /// The same, in a session that has its intervals written in the style `intervals`.
+    #[must_use]
+    pub fn writing(self, intervals: IntervalStyle) -> Self {
+        Self { intervals, ..self }
     }
 
     /// Its name, as `SHOW TimeZone` has it. The zone [`named`](Self::named) so is this one.
@@ -56,10 +80,11 @@ impl SessionZone {
         &self.name
     }
 
-    /// Whether its clocks have always been those of UTC, so that a session is as one without.
+    /// Whether its clocks have always been those of UTC and its intervals are written as they are
+    /// at first, so that a session is as one without.
     #[must_use]
-    pub fn is_utc(&self) -> bool {
-        self.zone.is_utc()
+    pub fn is_usual(&self) -> bool {
+        self.zone.is_utc() && self.intervals == IntervalStyle::default()
     }
 
     /// `value` with the moments in it told by the clocks of the session.
@@ -76,6 +101,30 @@ impl SessionZone {
             }
             value => Ok(value),
         })
+    }
+
+    /// `value` with the moments and the intervals in it as the texts that a client reads.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::told`].
+    pub fn written(&self, value: Value) -> Result<Value, ExprEvaluationError> {
+        each(self.told(value)?, &|value| {
+            Ok(match value {
+                Value::ZonedDateTime(..) => {
+                    spelling::write_on_clock(&value).map_or(value, Value::Text)
+                }
+                value => self.styled(value),
+            })
+        })
+    }
+
+    /// `value`, as the text that it is in the style of the session if it is an interval.
+    fn styled(&self, value: Value) -> Value {
+        match value {
+            Value::Duration(months, nanos) => Value::Text(self.intervals.write(months, nanos)),
+            value => value,
+        }
     }
 
     /// `value`, a moment or a date, as the clocks of the session show it.
@@ -137,6 +186,14 @@ impl SessionZone {
             (value, ValueType::ZonedDateTime { .. } | ValueType::DateTime) => {
                 eval_cast_expr(self.moment(value)?, target).map(in_utc)
             }
+            (Value::Text(spelt), ValueType::Duration) => {
+                let spelt = self.intervals.signed(&spelt).into_owned();
+                eval_cast_expr(Value::Text(spelt), target)
+            }
+            (
+                value @ Value::Duration(..),
+                ValueType::String { .. } | ValueType::Varchar { .. } | ValueType::Char { .. },
+            ) => eval_cast_expr(self.styled(value), target),
             (value, target) => eval_cast_expr(self.told(value)?, target),
         }
     }
@@ -185,7 +242,10 @@ impl SessionZone {
         function: JsonFunction,
         arguments: Vec<Value>,
     ) -> Result<Value, ExprEvaluationError> {
-        let told = arguments.into_iter().map(|value| self.told(value));
+        let told = arguments.into_iter().map(|value| {
+            let told = self.told(value)?;
+            each(told, &|value| Ok(self.styled(value)))
+        });
         let told = told.collect::<Result<_, _>>()?;
         if matches!(function, JsonFunction::Value | JsonFunction::Query) {
             return eval_asked(function, told, &|value, target| self.cast(value, target));
@@ -277,16 +337,7 @@ impl SessionZone {
                 | PostgresFunction::ArrayToString,
                 _,
             ) => {
-                let written = arguments.into_iter().map(|value| {
-                    each(self.told(value)?, &|value| {
-                        Ok(match value {
-                            Value::ZonedDateTime(..) => {
-                                spelling::write_on_clock(&value).map_or(value, Value::Text)
-                            }
-                            value => value,
-                        })
-                    })
-                });
+                let written = arguments.into_iter().map(|value| self.written(value));
                 eval_postgres_function(function, &written.collect::<Result<Vec<_>, _>>()?)
             }
             _ => eval_postgres_function(function, &self.alike(arguments)?),
@@ -710,13 +761,75 @@ mod tests {
 
     #[test]
     fn a_zone_that_has_always_been_utc_is() {
-        let is_utc = |name| SessionZone::named(name).map(|zone| zone.is_utc());
+        let is_utc = |name| SessionZone::named(name).map(|zone| zone.is_usual());
         for name in ["UTC", "Etc/UTC", "GMT", "Zulu", "0", "UTC0"] {
             assert_eq!(is_utc(name), Some(true), "{name}");
         }
         for name in ["Europe/London", "Africa/Abidjan", "Asia/Tokyo", "1", "EST"] {
             assert_eq!(is_utc(name), Some(false), "{name}");
         }
+    }
+
+    #[test]
+    fn intervals_are_written_in_the_style_of_the_session() {
+        let session = SessionZone::default().writing(IntervalStyle::Iso8601);
+        assert!(SessionZone::default().is_usual());
+        assert_eq!(SessionZone::default().name(), "UTC");
+        assert!(!session.is_usual());
+        assert_eq!(session.name(), "UTC");
+        let span = Value::Duration(14, DAY);
+        let many = Value::List(vec![span.clone(), Value::Null]);
+        for (value, name, wanted) in [
+            (span.clone(), "STRING", "P1Y2M1D"),
+            (span.clone(), "VARCHAR(3)", "P1Y"),
+        ] {
+            assert_eq!(session.cast(value, &kind(name)), Ok(text(wanted)), "{name}");
+        }
+        let texts = Ok(Value::List(vec![text("P1Y2M1D"), Value::Null]));
+        assert_eq!(session.cast(many.clone(), &kind("LIST<STRING>")), texts);
+        assert_eq!(
+            session.cast(span.clone(), &ValueType::Duration),
+            Ok(span.clone())
+        );
+        assert_eq!(
+            session.cast(Value::Bool(true), &kind("STRING")),
+            Ok(text("true"))
+        );
+        for (function, arguments, wanted) in [
+            (F::Written, vec![span.clone()], "P1Y2M1D"),
+            (F::Concat, vec![text("in "), span.clone()], "in P1Y2M1D"),
+            (F::Format, vec![text("%L"), span.clone()], "'P1Y2M1D'"),
+            (
+                F::Record,
+                vec![span.clone(), Value::Int32(1)],
+                "(P1Y2M1D,1)",
+            ),
+        ] {
+            assert_eq!(session.function(function, arguments), Ok(text(wanted)));
+        }
+        let json = session.json(JsonFunction::ToJson, vec![span.clone()]);
+        assert_eq!(json, Ok(Value::Json(Json::text("P1Y2M1D"))));
+        assert_eq!(session.told(span.clone()), Ok(span.clone()));
+        assert_eq!(session.written(many), texts);
+        let doubled = session.function(F::Greatest, vec![span.clone(), Value::Duration(0, 0)]);
+        assert_eq!(doubled, Ok(span));
+    }
+
+    #[test]
+    fn a_sign_is_read_in_the_style_of_the_session() {
+        let read = |style| {
+            let session = SessionZone::default().writing(style);
+            session.cast(text("-1 2:00"), &ValueType::Duration)
+        };
+        let two = DAY / 12;
+        assert_eq!(
+            read(IntervalStyle::Postgres),
+            Ok(Value::Duration(0, two - DAY))
+        );
+        assert_eq!(
+            read(IntervalStyle::Standard),
+            Ok(Value::Duration(0, -two - DAY))
+        );
     }
 
     #[test]
