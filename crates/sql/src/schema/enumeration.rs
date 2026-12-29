@@ -18,7 +18,7 @@ impl CreateType {
     }
 }
 
-/// `ALTER TYPE name …`.
+/// `ALTER TYPE name …`, or `CREATE CAST` between it and a text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AlterType {
     pub(crate) name: String,
@@ -39,7 +39,7 @@ impl AlterType {
     }
 }
 
-/// What an `ALTER TYPE` makes of an enumerated type.
+/// What an `ALTER TYPE` or a `CREATE CAST` makes of an enumerated type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TypeChange {
@@ -63,6 +63,10 @@ pub enum TypeChange {
     Rename(String),
     /// `SET SCHEMA name`
     Move(String),
+    /// `CREATE CAST (text AS name) WITH INOUT`, or the other way: a label is written as a text,
+    /// and read from one, wherever the other is asked for. A host that does so anyway has only to
+    /// know the type.
+    Cast,
 }
 
 /// Where a new label goes among those that are there.

@@ -73,6 +73,8 @@ impl Parser<'_> {
             Ok(Statement::CreateView(self.create_view()?))
         } else if self.eat("type") {
             Ok(Statement::CreateType(self.create_type()?))
+        } else if self.eat("cast") {
+            Ok(Statement::AlterType(self.create_cast()?))
         } else if self.eat("schema") {
             let existing = self.if_not_exists()?;
             let name = self.catalog_name()?.folded;

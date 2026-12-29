@@ -39,6 +39,10 @@ use crate::temporal::{combined, is_temporal, negated};
 pub enum ExprEvaluationError {
     /// An operand is of a kind the operation does not take, or outside its domain.
     InvalidValue,
+    /// A text that spells no value of the type that it is cast to.
+    Misspelt,
+    /// A text that spells no date, time or duration, where it is cast to one.
+    MisspeltTime,
     /// Division by zero.
     DivisionByZero,
     /// The result does not fit its numeric type.
@@ -63,6 +67,8 @@ impl fmt::Display for ExprEvaluationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::InvalidValue => "invalid operand",
+            Self::Misspelt => "invalid input syntax for its type",
+            Self::MisspeltTime => "invalid input syntax for a date, a time or an interval",
             Self::DivisionByZero => "division by zero",
             Self::NumericOverflow => "numeric overflow",
             Self::NumericPrecisionOverflow => "numeric precision overflow",

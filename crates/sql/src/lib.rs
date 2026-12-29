@@ -310,6 +310,8 @@ pub enum Verb {
     CreateType,
     /// `ALTER TYPE`
     AlterType,
+    /// `CREATE CAST`
+    CreateCast,
     /// `DROP TYPE`
     DropType,
     /// `CREATE SCHEMA`
@@ -353,6 +355,7 @@ impl fmt::Display for Verb {
             Self::DropView => "DROP VIEW",
             Self::CreateType => "CREATE TYPE",
             Self::AlterType => "ALTER TYPE",
+            Self::CreateCast => "CREATE CAST",
             Self::DropType => "DROP TYPE",
             Self::CreateSchema => "CREATE SCHEMA",
             Self::AlterSchema => "ALTER SCHEMA",
@@ -450,7 +453,13 @@ impl Parsed {
             syntax::ast::Statement::CreateView(_) => Verb::CreateView,
             syntax::ast::Statement::DropView(_) => Verb::DropView,
             syntax::ast::Statement::CreateType(_) => Verb::CreateType,
-            syntax::ast::Statement::AlterType(_) => Verb::AlterType,
+            syntax::ast::Statement::AlterType(alter) => match alter.change() {
+                schema::TypeChange::Cast => Verb::CreateCast,
+                schema::TypeChange::Add { .. }
+                | schema::TypeChange::RenameLabel { .. }
+                | schema::TypeChange::Rename(_)
+                | schema::TypeChange::Move(_) => Verb::AlterType,
+            },
             syntax::ast::Statement::DropType(_) => Verb::DropType,
             syntax::ast::Statement::CreateSchema(_) => Verb::CreateSchema,
             syntax::ast::Statement::DropSchema(_) => Verb::DropSchema,
@@ -538,6 +547,7 @@ impl Parsed {
             | Verb::DropView
             | Verb::CreateType
             | Verb::AlterType
+            | Verb::CreateCast
             | Verb::DropType
             | Verb::CreateSchema
             | Verb::AlterSchema

@@ -368,6 +368,40 @@ fn a_type_gets_labels_and_names() {
 }
 
 #[test]
+fn a_cast_between_a_type_and_a_text_is_of_the_type() {
+    for sql in [
+        "CREATE CAST (varchar AS mood) WITH INOUT AS IMPLICIT",
+        "create cast (mood as character varying) with inout as assignment",
+        "CREATE CAST (text AS public.mood) WITH INOUT",
+    ] {
+        let SchemaChange::AlterType(alter) = change(sql) else {
+            panic!("{sql}");
+        };
+        let said = (alter.name(), alter.change());
+        assert_eq!(said, ("mood", &TypeChange::Cast), "{sql}");
+        assert_eq!(parsed(sql).verb(), Verb::CreateCast);
+    }
+    assert_eq!(Verb::CreateCast.to_string(), "CREATE CAST");
+    for sql in [
+        "CREATE CAST (int AS mood) WITH INOUT",
+        "CREATE CAST (mood AS mood) WITH INOUT",
+        "CREATE CAST (text AS int) WITH INOUT",
+        "CREATE CAST (text AS regclass) WITH INOUT",
+        "CREATE CAST (text AS mood) WITHOUT FUNCTION",
+        "CREATE CAST (text AS mood) WITH FUNCTION f(text)",
+        "CREATE CAST (text AS mood) WITH INOUT AS OTHER",
+    ] {
+        assert!(
+            matches!(
+                refused(sql),
+                SqlError::Unsupported { .. } | SqlError::Syntax { .. }
+            ),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
 fn a_type_is_dropped_and_spoken_of() {
     for (sql, names, missing, dependents) in [
         (

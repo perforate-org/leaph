@@ -26,7 +26,8 @@ pub(super) fn read(spelt: &str, declared: &ValueType) -> Option<String> {
         reason = "the caller names the types of dates and times"
     )]
     let read = match declared {
-        ValueType::Date => date?.written(),
+        // The time says nothing of the day, but has to be one.
+        ValueType::Date if time.as_ref().is_none_or(Time::is_of_a_day) => date?.written(),
         ValueType::Time | ValueType::LocalTime { .. } => time?.written(),
         ValueType::ZonedTime { .. } => with_zone(time?.written()),
         ValueType::LocalDateTime { .. } | ValueType::Timestamp => moment(date?, time)?,
@@ -211,6 +212,15 @@ impl Time {
         format!("{hour:0>2}:{minute:0>2}:{whole:0>2}{fraction}")
     }
 
+    /// Whether a day has such a time.
+    fn is_of_a_day(&self) -> bool {
+        let (second, _) = self.second.split_once('.').unwrap_or((&self.second, ""));
+        let parts = [(self.hour.as_str(), 24), (&self.minute, 60), (second, 60)];
+        // One that is not said is 0.
+        let mut parts = parts.iter().filter(|(part, _)| !part.is_empty());
+        self.is_end() || parts.all(|(part, most)| part.parse().is_ok_and(|part: u32| part < *most))
+    }
+
     /// The next minute, if this is the second 60 of one.
     fn past_leap(&self) -> Option<Self> {
         let (hour, minute): (u32, u32) = (self.hour.parse().ok()?, self.minute.parse().ok()?);
@@ -338,6 +348,12 @@ fn once<T>(place: &mut Option<T>, value: T) -> Option<()> {
 }
 
 impl Reading {
+    /// Whether a zone may come next: after a time of day, or a day, whose midnight it is of.
+    fn may_have_zone(&self) -> bool {
+        let is_day = self.date.is_some() || (self.month.is_some() && self.numbers.len() == 2);
+        is_day || self.time.is_some()
+    }
+
     /// Reads `word`, which is in lower case.
     fn word(&mut self, word: &str) -> Option<()> {
         match word {
@@ -348,7 +364,7 @@ impl Reading {
             word if WEEKDAYS.contains(&word) => return Some(()),
             _ => {}
         }
-        if self.time.is_some() && word.starts_with(['+', '-']) {
+        if self.may_have_zone() && word.starts_with(['+', '-']) {
             return once(&mut self.zone, offset(word)?);
         }
         if word.contains(':') {
@@ -358,8 +374,8 @@ impl Reading {
             return once(&mut self.month, month);
         }
         if let Some((_, offset)) = ZONES.iter().find(|(name, _)| *name == word) {
-            let _time = self.time.as_ref()?;
-            return once(&mut self.zone, (*offset).to_owned());
+            let zone = self.may_have_zone().then(|| (*offset).to_owned())?;
+            return once(&mut self.zone, zone);
         }
         if is_digits(word) {
             return self.digits(word);
@@ -370,11 +386,11 @@ impl Reading {
             return once(&mut self.date, Date::of_days(days));
         }
         let end = word.find(['z', '+']);
-        if let Some((time, zone)) = end.and_then(|end| word.split_at_checked(end)) {
-            // `102030z`
-            self.digits(time)?;
-            let _time = self.time.as_ref()?;
-            return once(&mut self.zone, offset(zone)?);
+        if let Some((before, zone)) = end.and_then(|end| word.split_at_checked(end)) {
+            // `102030z`, `2026-01-05+09`
+            self.word(before)?;
+            let zone = self.may_have_zone().then(|| offset(zone))?;
+            return once(&mut self.zone, zone?);
         }
         self.dated(word)
     }
@@ -548,6 +564,18 @@ mod tests {
     fn a_text_is_spelt_as_gql_has_it() {
         for (declared, spelt, whole) in [
             ("DATE", "2026-01-02 03:04:05+09", "2026-01-02"),
+            ("DATE", "2026-01-02 24:00", "2026-01-02"),
+            ("DATE", "2026-01-02 23:59:60", "2026-01-02"),
+            ("DATE", "2026-01-02 +09", "2026-01-02"),
+            ("DATE", "2026-01-02+09", "2026-01-02"),
+            ("DATE", "2026-01-02 est", "2026-01-02"),
+            ("DATE", "2026-01-02Z", "2026-01-02"),
+            (
+                "ZONED DATETIME",
+                "Jan 2 2026 -05",
+                "2026-01-02 00:00:00-05:00",
+            ),
+            ("ZONED DATETIME", "20260102+09", "2026-01-02 00:00:00+09:00"),
             ("DATE", "2026-1-5", "2026-01-05"),
             ("DATE", "0044-3-15 BC", "-0043-03-15"),
             ("DATE", "0001-12-31 BC", "0000-12-31"),
@@ -647,6 +675,14 @@ mod tests {
             "0-Jan-Jan",
             "2026-01-05 2026-01-06",
             "0000-01-05 BC",
+            "2026-01-05 25:00",
+            "2026-01-05 24:30",
+            "2026-01-05 10:60",
+            "2026-01-05 10:20:61",
+            "2026-01-05 +09 +08",
+            "2026-01-05-09",
+            "+09",
+            "est",
         ] {
             assert_eq!(read(spelt, &date), None, "{spelt}");
         }
@@ -696,8 +732,8 @@ mod tests {
             "2026-01-05 10:20 +123",
             "2026-01-05 10:20 +x",
             "2026-01-05 10:20Z Z",
-            "2026-01-05 Z",
-            "20260105Z",
+            "2026-01-05 Z Z",
+            "2026-01-05Z+x",
         ] {
             assert_eq!(read(spelt, &moment), None, "{spelt}");
         }
