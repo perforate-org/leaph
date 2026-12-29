@@ -6,7 +6,6 @@ use leaph_gql::postgres::PostgresFunction;
 
 use super::{Level, Parser, SYSTEM, operated};
 use crate::Setting;
-use crate::catalog::ColumnType;
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast::{Expr, ExprKind, Function, Negation, Operator, Spelling, Type};
 use crate::syntax::lexer::{Kind, Symbol};
@@ -108,7 +107,7 @@ impl Parser<'_> {
         let own = ExprKind::Parameter(Setting::Schemas.parameter().to_owned());
         let own = ExprKind::Cast(
             Box::new(of(own)),
-            Type::Value(ColumnType::Names.value_type()),
+            Type::Value(Setting::Schemas.value_type()),
         );
         let system = of(ExprKind::Array(vec![of(system)]));
         let all = ExprKind::Binary(Box::new(system), Operator::Concat, Box::new(of(own)));

@@ -780,6 +780,7 @@ pub(super) fn type_given(name: &str) -> Option<ValueType> {
             ExprKind::Cast { target, .. } => Some(target),
             _ => None,
         },
+        Called::Scalar(Scalar::Setting(asked)) => Some(asked.value_type()),
         Called::Scalar(Scalar::Locked(act)) => Some(come(act)),
         Called::Scalar(Scalar::Recalled) => Some(ColumnType::Int8.value_type()),
         Called::Scalar(Scalar::Fit) => given(PostgresResult::Float),
@@ -878,6 +879,8 @@ enum Scalar {
     Trimmed(StringFoldKind),
     /// What the session or the clock says.
     Said(fn() -> ExprKind),
+    /// What the host says of the connection.
+    Setting(Setting),
     /// What came of something done with a lock.
     Locked(LockAct),
     /// A number that a sequence gave to the connection.
@@ -921,11 +924,6 @@ impl Called {
             "lower" => Self::Scalar(Scalar::Lower),
             "coalesce" => Self::Scalar(Scalar::Coalesce),
             "nullif" => Self::Scalar(Scalar::NullIf),
-            "version" => Self::Scalar(Scalar::Said(|| setting(Setting::Version))),
-            "current_database" | "current_catalog" => {
-                Self::Scalar(Scalar::Said(|| setting(Setting::Database)))
-            }
-            "current_schema" => Self::Scalar(Scalar::Said(|| setting(Setting::Schema))),
             // The parser gives it all that may be.
             "current_schemas" => Self::Scalar(Scalar::Postgres(PostgresFunction::Without)),
             // What says so is a copy that follows another server.
@@ -1011,6 +1009,9 @@ impl Called {
         if let Some(drawn) = Drawn::named(name) {
             return Some(Self::Drawn(drawn));
         }
+        if let Some(asked) = Setting::named(name) {
+            return Some(Self::Scalar(Scalar::Setting(asked)));
+        }
         if let Some(act) = LockAct::named(name) {
             return Some(Self::Scalar(Scalar::Locked(act)));
         }
@@ -1061,6 +1062,7 @@ impl Scalar {
         match self {
             Self::Coalesce if !values.is_empty() => Some(ExprKind::Coalesce(values)),
             Self::Said(say) => values.is_empty().then(say),
+            Self::Setting(asked) => values.is_empty().then(|| setting(asked)),
             Self::Coalesce => None,
             Self::Fit => {
                 (values.len() == 2).then(|| call(TextMatch::Terms.function_name(), values))
@@ -1325,7 +1327,10 @@ fn said(kind: ExprKind, target: ValueType) -> ExprKind {
 
 /// What the host says of `setting`.
 fn setting(setting: Setting) -> ExprKind {
-    said(ExprKind::Parameter(setting.parameter().to_owned()), text())
+    said(
+        ExprKind::Parameter(setting.parameter().to_owned()),
+        setting.value_type(),
+    )
 }
 
 /// What `act` on a lock comes to: whether it was done, or nothing, which is an empty text.

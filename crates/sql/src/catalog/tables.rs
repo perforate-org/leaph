@@ -1,8 +1,8 @@
 //! The tables and columns themselves, as PostgreSQL 16 has them.
 
 use super::ColumnType::{
-    Bytes, Float4, Float4s, Float8, Function, Instant, Int2, Int2Vector, Int2s, Int4, Int8,
-    Interval, Letter, Name, Names, Object, ObjectVector, Objects, Text, Texts, Truth, Type,
+    Address, Bytes, Float4, Float4s, Float8, Function, Instant, Int2, Int2Vector, Int2s, Int4,
+    Int8, Interval, Letter, Name, Names, Object, ObjectVector, Objects, Text, Texts, Truth, Type,
 };
 use super::Namespace::{Information, System};
 use super::SystemTable;
@@ -993,7 +993,7 @@ pub(super) const TABLES: &[SystemTable] = &[
             ("usesysid", Object),
             ("usename", Name),
             ("application_name", Text),
-            ("client_addr", Text),
+            ("client_addr", Address),
             ("client_hostname", Text),
             ("client_port", Int4),
             ("backend_start", Instant),
@@ -1099,7 +1099,7 @@ pub(super) const TABLES: &[SystemTable] = &[
             ("usesysid", Object),
             ("usename", Name),
             ("application_name", Text),
-            ("client_addr", Text),
+            ("client_addr", Address),
             ("client_hostname", Text),
             ("client_port", Int4),
             ("backend_start", Instant),

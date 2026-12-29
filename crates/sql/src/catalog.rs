@@ -98,6 +98,8 @@ pub enum ColumnType {
     Interval,
     /// `bytea`
     Bytes,
+    /// `inet`
+    Address,
 }
 
 impl ColumnType {
@@ -145,6 +147,7 @@ impl ColumnType {
                 precision: None,
             },
             Self::Interval => ValueType::Duration,
+            Self::Address => ValueType::Inet,
             Self::Bytes => ValueType::Bytes { max_length: None },
         }
     }
