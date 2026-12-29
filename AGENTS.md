@@ -4,7 +4,7 @@ Code, comments, commit messages and pull requests are in English.
 
 ## Scope
 
-These crates define the GQL language for two databases, Gleaph and Oleaph. They stay free of any
+These crates define the GQL language for two databases, Gleaph and Oleaph DB. They stay free of any
 host's storage, runtime or network: no Internet Computer crate (enforced by
 `scripts/check-dependency-direction.sh`), no executor. Host-specific meaning belongs to the host;
 what is shared here is syntax, values, validation, planning and value-level evaluation
