@@ -458,6 +458,7 @@ fn what_paths_must_be_roundtrips() {
         "MATCH ANY 2 TRAIL (a)-[k WHERE k.x = 1]->*(b) RETURN b",
         "MATCH ALL SHORTEST ACYCLIC (a)-[]->*(b) RETURN b",
         "MATCH ANY SHORTEST SIMPLE (a)-[]->*(b) RETURN b",
+        "MATCH ANY SHORTEST (a)((u)-[]->(v) WHERE u.x < v.x)+(b) RETURN u, v",
     ] {
         let block = parser::parse(gql)
             .expect("parse")

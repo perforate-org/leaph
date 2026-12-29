@@ -473,6 +473,8 @@ mod tests {
             var_len: None,
             cost: ShortestPathCost::HopCount,
             path_mode: leaph_gql::ast::PathMode::Walk,
+            near_group_var: None,
+            far_group_var: None,
         }
     }
 

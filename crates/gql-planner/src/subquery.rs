@@ -594,18 +594,21 @@ fn has_all_rows(query: &CompositeQueryExpr) -> bool {
     let linear = &query.left;
     let returns_each = match &linear.result {
         None => true,
-        Some(ResultStatement::Return(returned)) => match &returned.body {
-            ReturnBody::Items {
+        Some(ResultStatement::Return(returned)) => {
+            if let ReturnBody::Items {
                 items,
                 group_by: None,
                 having: None,
                 limit: None,
                 offset: None,
                 ..
-            } => !items.iter().any(|item| has_aggregate(&item.expr)),
-            ReturnBody::Star => true,
-            _ => false,
-        },
+            } = &returned.body
+            {
+                !items.iter().any(|item| has_aggregate(&item.expr))
+            } else {
+                matches!(returned.body, ReturnBody::Star)
+            }
+        }
         Some(ResultStatement::Select(_) | ResultStatement::Finish) => false,
     };
     returns_each
@@ -619,11 +622,11 @@ fn only_item(query: &CompositeQueryExpr) -> Option<&Expr> {
     let Some(ResultStatement::Return(returned)) = &query.left.result else {
         return None;
     };
-    match &returned.body {
-        ReturnBody::Items { items, .. } => match items.as_slice() {
-            [item] => Some(&item.expr),
-            _ => None,
-        },
+    let ReturnBody::Items { items, .. } = &returned.body else {
+        return None;
+    };
+    match items.as_slice() {
+        [item] => Some(&item.expr),
         _ => None,
     }
 }

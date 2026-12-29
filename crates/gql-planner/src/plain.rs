@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use leaph_gql::ast::{
     EdgePattern, Expr, ExprKind, FilterStatement, InlineProcedureCall, InlineProcedureScope,
     LetBinding, LetStatement, LinearQueryStatement, NodePattern, ObjectName, PathFactor, PathMode,
-    PathPattern, PathPatternExpr, PathPatternPrefix, PathPrimary, PathQuantifier, PathTerm,
+    PathPattern, PathPatternExpr, PathPatternPrefix, PathPrimary, PathTerm,
     ProcedureBindingDefinition, ProcedureBindingInitializer, ProcedureBindingKind, ResultStatement,
     ReturnBody, ReturnStatement, SearchPrefix, SelectBody, SelectQuerySpecification, SelectSource,
     SelectStatement, SimpleQueryStatement,
@@ -105,8 +105,12 @@ pub(crate) fn at_most_one(path: &PathPattern) -> Vec<LetBinding> {
     let PathPatternExpr::Term(term) = &path.expr else {
         return Vec::new();
     };
-    let is_questioned =
-        |factor: &&PathFactor| matches!(factor.quantifier, Some(PathQuantifier::Optional));
+    let is_questioned = |factor: &&PathFactor| {
+        matches!(
+            factor.quantifier,
+            Some(leaph_gql::ast::PathQuantifier::Optional)
+        )
+    };
     let names = term
         .factors
         .iter()

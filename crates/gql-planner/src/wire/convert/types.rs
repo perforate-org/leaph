@@ -129,6 +129,8 @@ pub enum PlanOpWire {
         var_len: Option<VarLenSpecWire>,
         cost: ShortestPathCostWire,
         path_mode: PathMode,
+        near_group_var: Option<String>,
+        far_group_var: Option<String>,
     },
     Let {
         bindings: Vec<LetBindingWire>,

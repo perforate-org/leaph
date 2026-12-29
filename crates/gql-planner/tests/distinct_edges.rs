@@ -188,6 +188,26 @@ fn a_search_asks_it_of_what_it_searches() {
 }
 
 #[test]
+fn a_search_goes_over_a_part_that_repeats() {
+    let gql = "MATCH ALL SHORTEST (a:P)((u)-[k:K]->(v) WHERE u.x < v.x)+(b:Q) RETURN u, b";
+    let told = explained(gql);
+    let [search, asked] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    assert!(search.contains("(a -[k:K]{1, } ->b, ALL SHORTEST"), "{search}");
+    assert_eq!(asked, "HopFilter(k: (u)-[k]-(v), u.x < v.x)");
+    let groups = ops(gql).into_iter().find_map(|op| match op {
+        PlanOp::ShortestPath {
+            near_group_var,
+            far_group_var,
+            ..
+        } => Some((near_group_var, far_group_var)),
+        _ => None,
+    });
+    assert_eq!(groups, Some((Some("u".into()), Some("v".into()))));
+}
+
+#[test]
 fn a_part_that_is_not_repeated_is_as_it_is_without_its_parentheses() {
     let plain = "MATCH (a:P)-[e]->(b WHERE b.x = 1)-[f]->(c) WHERE a.x = b.x RETURN c";
     let parted = "MATCH ((a:P)-[e]->(b))((b WHERE b.x = 1)-[f]->(c)) WHERE a.x = b.x RETURN c";

@@ -303,6 +303,8 @@ impl Encoder {
                 var_len,
                 cost,
                 path_mode,
+                near_group_var,
+                far_group_var,
             } => PlanOpWire::ShortestPath {
                 src: src.to_string(),
                 dst: dst.to_string(),
@@ -317,6 +319,8 @@ impl Encoder {
                 var_len: var_len.map(var_len_to_wire),
                 cost: encode_shortest_path_cost(self, cost)?,
                 path_mode: *path_mode,
+                near_group_var: opt_str_opt(near_group_var),
+                far_group_var: opt_str_opt(far_group_var),
             },
             PlanOp::Let { bindings } => PlanOpWire::Let {
                 bindings: bindings

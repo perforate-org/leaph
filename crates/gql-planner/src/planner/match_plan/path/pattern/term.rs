@@ -1,4 +1,5 @@
 use leaph_gql::ast::*;
+use std::collections::BTreeSet;
 
 use super::super::super::super::match_plan::{PlanInputs, PlanOutput, PlanVars};
 use super::super::super::result::flatten_conjunction;
@@ -14,19 +15,69 @@ use crate::join_order;
 use crate::plan::*;
 use crate::planner::PlannerError;
 
-/// Whether `term` is `(a)-[e]->(b)`, its edge quantified or not.
+/// Whether `term` is `(a)-[e]->(b)`, its edge quantified or not, or a repeated part between two
+/// nodes.
 ///
 /// A shortest-path prefix chooses among the paths of a whole pattern. A plan has one search for
 /// each edge, which over several edges would choose the shortest of each part, for every node in
 /// between.
-fn is_one_edge_between_nodes(term: &PathTerm) -> bool {
-    let [from, edge, to] = term.factors.as_slice() else {
+fn is_one_hop_between_nodes(term: &PathTerm) -> bool {
+    let [from, hop, to] = term.factors.as_slice() else {
         return false;
     };
     let is_node = |factor: &PathFactor| {
         matches!(factor.primary, PathPrimary::Node(_)) && factor.quantifier.is_none()
     };
-    is_node(from) && matches!(edge.primary, PathPrimary::Edge(_)) && is_node(to)
+    is_node(from) && !matches!(hop.primary, PathPrimary::Node(_)) && is_node(to)
+}
+
+/// The nodes that a path of a pattern has come to.
+struct Reached<'a> {
+    /// Those on the row before the path.
+    before: [&'a BTreeSet<String>; 2],
+    bound: &'a mut BTreeSet<String>,
+    optional: &'a BTreeSet<String>,
+    on_path: &'a mut BTreeSet<String>,
+    /// Those whose pattern was checked, which had them already.
+    checked: &'a mut BTreeSet<String>,
+}
+
+impl Reached<'_> {
+    /// Has the row bind `var`, the end of a path that a search is for, as `node` says.
+    fn bind_end(
+        &mut self,
+        var: &str,
+        node: &NodePattern,
+        where_conjuncts: &[Expr],
+        inputs: PlanInputs<'_>,
+        output: PlanOutput<'_>,
+    ) {
+        let sets = [&*self.bound, self.optional];
+        let is_known = self.before.iter().chain(&sets).any(|set| set.contains(var));
+        if !is_known {
+            super::super::filters::emit_scan_for_node(
+                var,
+                &extract_simple_label(&node.label),
+                super::super::filters::NodeScanInput {
+                    node,
+                    where_conjuncts,
+                },
+                inputs.stats,
+                inputs.conditional_candidates,
+                output.ops,
+                output.annotations,
+            );
+            self.bound.insert(var.to_owned());
+            self.on_path.insert(var.to_owned());
+        } else if self.checked.insert(var.to_owned()) {
+            super::super::filters::emit_bound_node_pattern_checks(
+                var,
+                node,
+                self.optional.contains(var),
+                output.ops,
+            );
+        }
+    }
 }
 
 pub(super) fn plan_path_term(
@@ -50,9 +101,9 @@ pub(super) fn plan_path_term(
     } = build;
     let PlanOutput { ops, annotations } = output;
     let term = super::lower::normalize_path_term(term)?;
-    if search.is_some() && !is_one_edge_between_nodes(&term) {
+    if search.is_some() && !is_one_hop_between_nodes(&term) {
         return Err(PlannerError::UnsupportedPattern(
-            "a shortest-path prefix on a pattern other than one edge between two nodes is not \
+            "a shortest-path prefix on a pattern of several edges or parts is not \
              implemented"
                 .into(),
         ));
@@ -142,13 +193,10 @@ pub(super) fn plan_path_term(
     let mut prev_node_var: Option<String> = None;
     let mut pending_deferred_first_scan: Option<(String, Option<String>, NodePattern)> = None;
     // Track nodes whose inline filters were fused into ExpandFilter.
-    let mut fused_nodes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut enforced_reuse_nodes: std::collections::BTreeSet<String> =
-        std::collections::BTreeSet::new();
-    let mut seen_path_node_vars: std::collections::BTreeSet<String> =
-        std::collections::BTreeSet::new();
-    let mut path_bound_node_vars: std::collections::BTreeSet<String> =
-        std::collections::BTreeSet::new();
+    let mut fused_nodes: BTreeSet<String> = BTreeSet::new();
+    let mut enforced_reuse_nodes: BTreeSet<String> = BTreeSet::new();
+    let mut seen_path_node_vars: BTreeSet<String> = BTreeSet::new();
+    let mut path_bound_node_vars: BTreeSet<String> = BTreeSet::new();
 
     for (idx, elem) in elements.iter().enumerate() {
         match elem {
@@ -379,35 +427,20 @@ pub(super) fn plan_path_term(
 
                         if let Some(PathSearch { chosen, mode }) = search {
                             if let Some(dst_node) = dst_node.as_ref() {
-                                if !entry_bound_node_vars.contains(&dst_var)
-                                    && !entry_optional_node_vars.contains(&dst_var)
-                                    && !bound_node_vars.contains(&dst_var)
-                                    && !optional_node_vars.contains(&dst_var)
-                                {
-                                    let dst_label = extract_simple_label(&dst_node.label);
-                                    super::super::filters::emit_scan_for_node(
-                                        &dst_var,
-                                        &dst_label,
-                                        super::super::filters::NodeScanInput {
-                                            node: dst_node,
-                                            where_conjuncts: where_conjuncts.as_slice(),
-                                        },
-                                        stats,
-                                        conditional_candidates,
-                                        ops,
-                                        annotations,
-                                    );
-                                    bound_node_vars.insert(dst_var.clone());
-                                    path_bound_node_vars.insert(dst_var.clone());
-                                } else if !enforced_reuse_nodes.contains(&dst_var) {
-                                    super::super::filters::emit_bound_node_pattern_checks(
-                                        &dst_var,
-                                        dst_node,
-                                        optional_node_vars.contains(&dst_var),
-                                        ops,
-                                    );
-                                    enforced_reuse_nodes.insert(dst_var.clone());
+                                Reached {
+                                    before: [&entry_bound_node_vars, &entry_optional_node_vars],
+                                    bound: bound_node_vars,
+                                    optional: optional_node_vars,
+                                    on_path: &mut path_bound_node_vars,
+                                    checked: &mut enforced_reuse_nodes,
                                 }
+                                .bind_end(
+                                    &dst_var,
+                                    dst_node,
+                                    where_conjuncts,
+                                    inputs,
+                                    PlanOutput { ops, annotations },
+                                );
                             }
                             ops.push(PlanOp::ShortestPath {
                                 src: src_str,
@@ -423,6 +456,8 @@ pub(super) fn plan_path_term(
                                 var_len,
                                 cost: shortest_path_cost.clone(),
                                 path_mode: mode,
+                                near_group_var: None,
+                                far_group_var: None,
                             });
                             if !dst_filters.is_empty() {
                                 ops.push(PlanOp::PropertyFilter {
@@ -561,7 +596,47 @@ pub(super) fn plan_path_term(
                 let (path_var_binding, emit_path_binding) =
                     var_len_path_var_fields(path_var, hop_var_len);
 
-                if dst_filters.is_empty() {
+                if let Some(PathSearch { chosen, mode }) = search {
+                    if let Some(dst_node) = dst_node {
+                        Reached {
+                            before: [&entry_bound_node_vars, &entry_optional_node_vars],
+                            bound: bound_node_vars,
+                            optional: optional_node_vars,
+                            on_path: &mut path_bound_node_vars,
+                            checked: &mut enforced_reuse_nodes,
+                        }
+                        .bind_end(
+                            &dst_var,
+                            dst_node,
+                            where_conjuncts,
+                            inputs,
+                            PlanOutput { ops, annotations },
+                        );
+                    }
+                    ops.push(PlanOp::ShortestPath {
+                        src: src_str,
+                        dst: dst_str,
+                        edge: edge_str,
+                        path_var: path_var.map(Into::into),
+                        emit_edge_binding: true,
+                        emit_path_binding: true,
+                        mode: chosen,
+                        direction: hop.edge.direction,
+                        label: label_str,
+                        label_expr,
+                        var_len: Some(hop.var_len),
+                        cost: shortest_path_cost.clone(),
+                        path_mode: mode,
+                        near_group_var: Some(near_group_var),
+                        far_group_var: Some(far_group_var),
+                    });
+                    if !dst_filters.is_empty() {
+                        ops.push(PlanOp::PropertyFilter {
+                            predicates: dst_filters,
+                            stage: 0,
+                        });
+                    }
+                } else if dst_filters.is_empty() {
                     ops.push(PlanOp::Expand {
                         src: src_str,
                         edge: edge_str,

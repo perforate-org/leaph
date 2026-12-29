@@ -857,6 +857,10 @@ pub enum PlanOp {
         cost: ShortestPathCost,
         /// Which paths are searched: `WALK` for any.
         path_mode: PathMode,
+        /// Same semantics as [`PlanOp::Expand::near_group_var`].
+        near_group_var: Option<Str>,
+        /// Same semantics as [`PlanOp::Expand::far_group_var`].
+        far_group_var: Option<Str>,
     },
 
     // ──── GQL-specific (not in gleaph-old) ────
@@ -2703,6 +2707,8 @@ mod property_uses_tests {
                     }),
                 },
                 path_mode: PathMode::Walk,
+                near_group_var: None,
+                far_group_var: None,
             },
         ]);
         let uses = plan.property_uses();

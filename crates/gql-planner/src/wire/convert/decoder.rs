@@ -330,6 +330,8 @@ impl<'a> Decoder<'a> {
                 var_len,
                 cost,
                 path_mode,
+                near_group_var,
+                far_group_var,
             } => PlanOp::ShortestPath {
                 src: rc_str(src),
                 dst: rc_str(dst),
@@ -344,6 +346,8 @@ impl<'a> Decoder<'a> {
                 var_len: var_len.map(var_len_from_wire),
                 cost: decode_shortest_path_cost(self, cost)?,
                 path_mode: *path_mode,
+                near_group_var: opt_rc_str(near_group_var),
+                far_group_var: opt_rc_str(far_group_var),
             },
             PlanOpWire::Let { bindings } => PlanOp::Let {
                 bindings: bindings
