@@ -77,6 +77,11 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
             input_rows,
         ),
 
+        PlanOp::DistinctNodes { edges, .. } => (
+            input_rows * stats::COST_FILTER_PER_ROW * edges.len() as f64,
+            input_rows,
+        ),
+
         PlanOp::IndexScan { .. } => {
             let rows = 10.0;
             (
@@ -130,7 +135,7 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
             )
         }
 
-        PlanOp::PropertyFilter { predicates, .. } => {
+        PlanOp::PropertyFilter { predicates, .. } | PlanOp::HopFilter { predicates, .. } => {
             let selectivity: f64 = predicates
                 .iter()
                 .map(|p| estimate_predicate_selectivity(p, stats))

@@ -1,7 +1,7 @@
-use leaph_gql::ast::{AggregateFunc, CmpOp, FixpointRows, Overriding, Ranking, SetOp};
+use leaph_gql::ast::{AggregateFunc, CmpOp, FixpointRows, Overriding, PathMode, Ranking, SetOp};
 use leaph_gql::types::EdgeDirection;
 
-use crate::plan::KeyOrder;
+use crate::plan::{KeyOrder, PathEnds};
 
 use super::PhysicalPlanWire;
 
@@ -128,6 +128,7 @@ pub enum PlanOpWire {
         label_expr: Option<u32>,
         var_len: Option<VarLenSpecWire>,
         cost: ShortestPathCostWire,
+        path_mode: PathMode,
     },
     Let {
         bindings: Vec<LetBindingWire>,
@@ -261,6 +262,18 @@ pub enum PlanOpWire {
     },
     DistinctEdges {
         edges: Vec<String>,
+    },
+    HopFilter {
+        edge: String,
+        hop: String,
+        near: Option<String>,
+        far: Option<String>,
+        predicates: Vec<u32>,
+    },
+    DistinctNodes {
+        start: String,
+        edges: Vec<String>,
+        ends: PathEnds,
     },
     Materialize {
         columns: Vec<ProjectColumnWire>,

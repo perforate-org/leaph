@@ -5,7 +5,9 @@ use leaph_gql::type_check::NoSchema;
 use leaph_gql_planner::NoStats;
 use leaph_gql_planner::plan::{Delivery, InlineProcedureScope, KeyOrder, PlanOp, SearchFusion};
 use leaph_gql_planner::wire::{PLAN_WIRE_MAGIC, PLAN_WIRE_VERSION, encode_block_plans};
-use leaph_gql_planner::{build_block_plan_with_schema, wire::decode_plan_bundle};
+use leaph_gql_planner::{
+    PhysicalPlan, build_block_plan_with_schema, explain_plan, wire::decode_plan_bundle,
+};
 
 #[test]
 fn index_scan_plan_roundtrips() {
@@ -33,7 +35,7 @@ fn inlist_scan_value_roundtrips() {
     use leaph_gql::ast::CmpOp;
     use leaph_gql_planner::plan::ScanValue;
 
-    let plan = leaph_gql_planner::PhysicalPlan::from_ops(vec![PlanOp::IndexScan {
+    let plan = PhysicalPlan::from_ops(vec![PlanOp::IndexScan {
         variable: "n".into(),
         property: "uid".into(),
         value: ScanValue::InList(vec![
@@ -72,7 +74,7 @@ fn ordered_by_sort_intent_roundtrips() {
     use leaph_gql::ast::CmpOp;
     use leaph_gql_planner::plan::ScanValue;
 
-    let plan = leaph_gql_planner::PhysicalPlan::from_ops(vec![PlanOp::IndexScan {
+    let plan = PhysicalPlan::from_ops(vec![PlanOp::IndexScan {
         variable: "v".into(),
         property: "p".into(),
         value: ScanValue::Literal(leaph_gql::Value::Int64(10)),
@@ -120,7 +122,7 @@ fn expand_ordered_by_intent_roundtrips() {
         let plan = build_block_plan_with_schema(&block, Some(&NoStats), &NoSchema).expect("plan");
         let blob = encode_block_plans(std::slice::from_ref(&plan), false).expect("encode");
         let (_, decoded) = decode_plan_bundle(&blob).expect("decode");
-        let ordered = |plan: &leaph_gql_planner::PhysicalPlan| {
+        let ordered = |plan: &PhysicalPlan| {
             plan.ops().iter().find_map(|op| {
                 if let PlanOp::Expand { ordered_by, .. } | PlanOp::ExpandFilter { ordered_by, .. } =
                     op
@@ -328,7 +330,7 @@ fn property_map_merge_roundtrips() {
             write,
         }],
     };
-    let plan = leaph_gql_planner::PhysicalPlan::from_ops(vec![
+    let plan = PhysicalPlan::from_ops(vec![
         set(PropertyMapWrite::Merge),
         set(PropertyMapWrite::Replace),
     ]);
@@ -437,11 +439,39 @@ fn what_becomes_of_a_number_that_is_given_roundtrips() {
         };
         [vertex, edge]
     });
-    let plan = leaph_gql_planner::PhysicalPlan::from_ops(added.collect());
+    let plan = PhysicalPlan::from_ops(added.collect());
     let blob = encode_block_plans(std::slice::from_ref(&plan), true).expect("encode");
     let (_, decoded) = decode_plan_bundle(&blob).expect("decode");
     assert_eq!(
         format!("{:?}", decoded[0].ops()),
         format!("{:?}", plan.ops())
     );
+}
+
+#[test]
+fn what_paths_must_be_roundtrips() {
+    for gql in [
+        "MATCH (a)-[k:K WHERE k.x = 1]->{1,3}(b) RETURN b",
+        "MATCH (a)((u:Q)-[k:K]->(v) WHERE u.x < v.x)*(b) RETURN b",
+        "MATCH ACYCLIC (a)-[]->(b)-[f]->(c) RETURN c",
+        "MATCH SIMPLE (a)-[]->*(b) RETURN b",
+        "MATCH ANY 2 TRAIL (a)-[k WHERE k.x = 1]->*(b) RETURN b",
+        "MATCH ALL SHORTEST ACYCLIC (a)-[]->*(b) RETURN b",
+        "MATCH ANY SHORTEST SIMPLE (a)-[]->*(b) RETURN b",
+    ] {
+        let block = parser::parse(gql)
+            .expect("parse")
+            .transaction_activity
+            .expect("tx")
+            .body
+            .expect("body");
+        let plan = build_block_plan_with_schema(&block, Some(&NoStats), &NoSchema).expect("plan");
+        let blob = encode_block_plans(std::slice::from_ref(&plan), false).expect("encode");
+        let (_, decoded) = decode_plan_bundle(&blob).expect("decode");
+        let of_ops =
+            |plan: &PhysicalPlan| explain_plan(&PhysicalPlan::from_ops(plan.ops().to_vec()));
+        assert_eq!(of_ops(&decoded[0]), of_ops(&plan), "{gql}");
+        let again = encode_block_plans(&decoded, false).expect("encode");
+        assert_eq!(again, blob, "{gql}");
+    }
 }

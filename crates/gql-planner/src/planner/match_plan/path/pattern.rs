@@ -6,6 +6,7 @@ use super::super::super::refuse_graph;
 use super::super::PlannerError;
 use super::super::result::flatten_conjunction;
 use crate::anchor::{self};
+use crate::flat::opened;
 use crate::plan::*;
 use crate::variable_refs::{graph_pattern_bound_names, path_bound_names};
 
@@ -96,7 +97,8 @@ pub(crate) fn plan_match(
         .collect();
     // `REPEATABLE ELEMENTS` is the match mode this planner declares as its default (ISO/IEC 39075
     // leaves the implicit mode implementation-defined, ID086), so writing it out is a no-op here.
-    // `DIFFERENT EDGES` (4.11.9) and `TRAIL` paths lower to `DistinctEdges` after the paths.
+    // `DIFFERENT EDGES` (4.11.9) and the `TRAIL` paths lower to `DistinctEdges` after the paths, and
+    // the `SIMPLE` and `ACYCLIC` ones to `DistinctNodes`.
 
     // `plan_match` reads only the statistics from the shared inputs; the rest travel to the path builders.
     let stats = inputs.stats;
@@ -105,7 +107,8 @@ pub(crate) fn plan_match(
         optional: optional_node_vars,
     } = vars;
     let PlanOutput { ops, annotations } = output;
-    let (pattern, distinct_scopes) = distinct_edges::prepare(distribute_keep(&match_stmt.pattern))?;
+    let (pattern, distinct_scopes) =
+        distinct::prepare(opened(distribute_keep(&match_stmt.pattern))?)?;
     let pattern = &*pattern;
     let mut where_conjuncts: Vec<Expr> = pattern
         .where_clause
@@ -314,7 +317,7 @@ fn apply_graph_pattern_yield(
     ops.push(PlanOp::KeepBindings { bindings: kept });
 }
 
-mod distinct_edges;
+mod distinct;
 mod late;
 mod lower;
 mod term;

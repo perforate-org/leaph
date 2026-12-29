@@ -346,6 +346,7 @@ pub fn op_mentions_text_score(op: &PlanOp) -> bool {
     match op {
         PlanOp::TextScan { .. } => false,
         PlanOp::PropertyFilter { predicates, .. }
+        | PlanOp::HopFilter { predicates, .. }
         | PlanOp::ExpandFilter {
             dst_filter: predicates,
             ..

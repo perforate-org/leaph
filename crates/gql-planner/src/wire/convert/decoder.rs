@@ -329,6 +329,7 @@ impl<'a> Decoder<'a> {
                 label_expr,
                 var_len,
                 cost,
+                path_mode,
             } => PlanOp::ShortestPath {
                 src: rc_str(src),
                 dst: rc_str(dst),
@@ -342,6 +343,7 @@ impl<'a> Decoder<'a> {
                 label_expr: decode_opt_label_expr(self, *label_expr)?,
                 var_len: var_len.map(var_len_from_wire),
                 cost: decode_shortest_path_cost(self, cost)?,
+                path_mode: *path_mode,
             },
             PlanOpWire::Let { bindings } => PlanOp::Let {
                 bindings: bindings
@@ -485,6 +487,27 @@ impl<'a> Decoder<'a> {
             },
             PlanOpWire::DistinctEdges { edges } => PlanOp::DistinctEdges {
                 edges: vec_rc_str(edges),
+            },
+            PlanOpWire::HopFilter {
+                edge,
+                hop,
+                near,
+                far,
+                predicates,
+            } => PlanOp::HopFilter {
+                edge: edge.as_str().into(),
+                hop: hop.as_str().into(),
+                near: opt_rc_str(near),
+                far: opt_rc_str(far),
+                predicates: predicates
+                    .iter()
+                    .map(|id| self.expr(*id))
+                    .collect::<Result<_, _>>()?,
+            },
+            PlanOpWire::DistinctNodes { start, edges, ends } => PlanOp::DistinctNodes {
+                start: start.as_str().into(),
+                edges: vec_rc_str(edges),
+                ends: *ends,
             },
             PlanOpWire::UseGraph {
                 graph_name,

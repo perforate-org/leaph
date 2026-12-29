@@ -9,9 +9,9 @@
 use std::borrow::Cow;
 
 use leaph_gql::ast::{
-    Expr, ExprKind, FilterStatement, InlineProcedureCall, InlineProcedureScope, LetBinding,
-    LetStatement, LinearQueryStatement, NodePattern, ObjectName, PathFactor, PathMode, PathPattern,
-    PathPatternExpr, PathPatternPrefix, PathPrimary, PathQuantifier, PathTerm,
+    EdgePattern, Expr, ExprKind, FilterStatement, InlineProcedureCall, InlineProcedureScope,
+    LetBinding, LetStatement, LinearQueryStatement, NodePattern, ObjectName, PathFactor, PathMode,
+    PathPattern, PathPatternExpr, PathPatternPrefix, PathPrimary, PathQuantifier, PathTerm,
     ProcedureBindingDefinition, ProcedureBindingInitializer, ProcedureBindingKind, ResultStatement,
     ReturnBody, ReturnStatement, SearchPrefix, SelectBody, SelectQuerySpecification, SelectSource,
     SelectStatement, SimpleQueryStatement,
@@ -22,7 +22,7 @@ use leaph_gql::token::Span;
 pub(crate) fn plain(query: &LinearQueryStatement) -> Cow<'_, LinearQueryStatement> {
     let is_plain = query.prefix_bindings.is_empty()
         && !matches!(query.result, Some(ResultStatement::Select(_)))
-        && !query.parts.iter().any(|part| focused(part).is_some());
+        && !query.parts.iter().any(is_focused);
     if is_plain {
         return Cow::Borrowed(query);
     }
@@ -82,10 +82,10 @@ pub(crate) fn path_of(
     }
     let variable = path.variable.take()?;
     let elements = term.factors.iter_mut().filter_map(|factor| {
-        let name = match &mut factor.primary {
-            PathPrimary::Node(node) => &mut node.variable,
-            PathPrimary::Edge(edge) => &mut edge.variable,
-            PathPrimary::Parenthesized { .. } | PathPrimary::Simplified(_) => return None,
+        let name = if let PathPrimary::Node(node) = &mut factor.primary {
+            &mut node.variable
+        } else {
+            &mut edge_of(factor)?.variable
         };
         let name = name.get_or_insert_with(&mut named).clone();
         Some(Expr::new(ExprKind::Variable(name)))
@@ -98,6 +98,47 @@ pub(crate) fn path_of(
     })
 }
 
+/// Has each name of a part of `path` that may be missing (`?`) stand for that and not for the list
+/// of those that there are, as it does for all that is repeated.
+#[cfg(feature = "cypher")]
+pub(crate) fn at_most_one(path: &PathPattern) -> Vec<LetBinding> {
+    let PathPatternExpr::Term(term) = &path.expr else {
+        return Vec::new();
+    };
+    let is_questioned =
+        |factor: &&PathFactor| matches!(factor.quantifier, Some(PathQuantifier::Optional));
+    let names = term
+        .factors
+        .iter()
+        .filter(is_questioned)
+        .flat_map(|factor| {
+            let alone = PathTerm {
+                span: factor.span,
+                factors: vec![factor.clone()],
+            };
+            crate::variable_refs::path_bound_names(&PathPattern {
+                variable: None,
+                expr: PathPatternExpr::Term(alone),
+                ..path.clone()
+            })
+        });
+    let bindings = names.map(|name| LetBinding {
+        span: path.span,
+        value: Expr::new(ExprKind::ListIndex {
+            list: Box::new(Expr::var(&name)),
+            index: Box::new(Expr::new(ExprKind::Literal(leaph_gql::Value::Int64(0)))),
+        }),
+        variable: name,
+    });
+    bindings.collect()
+}
+
+/// The same; nothing says it.
+#[cfg(not(feature = "cypher"))]
+pub(crate) const fn at_most_one(_path: &PathPattern) -> Vec<LetBinding> {
+    Vec::new()
+}
+
 /// Whether `term` is a repeated edge between two nodes, whose path a plan gives itself.
 fn is_one_hop(term: &PathTerm) -> bool {
     let [_, edge, _] = term.factors.as_slice() else {
@@ -106,17 +147,37 @@ fn is_one_hop(term: &PathTerm) -> bool {
     edge.quantifier.is_some()
 }
 
+/// Whether `factor` is an edge that is not repeated.
+fn is_one_edge(factor: &PathFactor) -> bool {
+    matches!(factor.primary, PathPrimary::Edge(_)) && factor.quantifier.is_none()
+}
+
+/// The edge that `factor` is or repeats.
+fn edge_of(factor: &mut PathFactor) -> Option<&mut EdgePattern> {
+    match &mut factor.primary {
+        PathPrimary::Edge(edge) => Some(edge),
+        PathPrimary::Parenthesized { expr, .. } => match &mut **expr {
+            PathPatternExpr::Term(term) => term.factors.iter_mut().find_map(edge_of),
+            PathPatternExpr::MultisetAlternation(_) | PathPatternExpr::PatternUnion(_) => None,
+        },
+        PathPrimary::Node(_) | PathPrimary::Simplified(_) => None,
+    }
+}
+
 /// Whether a variable can stand for all that `factor` matches.
 fn is_told(factor: &PathFactor) -> bool {
     match (&factor.primary, &factor.quantifier) {
         (PathPrimary::Node(_), quantifier) => quantifier.is_none(),
-        (PathPrimary::Edge(_), quantifier) => !matches!(quantifier, Some(PathQuantifier::Optional)),
+        (PathPrimary::Edge(_), _) => true,
+        (PathPrimary::Parenthesized { expr, .. }, Some(_)) => {
+            matches!(&**expr, PathPatternExpr::Term(term) if matches!(term.factors.as_slice(), [_, one, _] if is_one_edge(one)))
+        }
         (PathPrimary::Parenthesized { .. } | PathPrimary::Simplified(_), _) => false,
     }
 }
 
 /// `()`.
-const fn anywhere() -> PathFactor {
+pub(crate) const fn anywhere() -> PathFactor {
     PathFactor {
         span: Span::DUMMY,
         primary: PathPrimary::Node(NodePattern {
@@ -139,16 +200,17 @@ pub(crate) fn is_current(graph: &ObjectName) -> bool {
     name == "CURRENT_GRAPH" || name == "CURRENT_PROPERTY_GRAPH"
 }
 
-/// What `part` does with the current graph, if it says that it does it with that.
-fn focused(part: &SimpleQueryStatement) -> Option<Option<&SimpleQueryStatement>> {
-    match part {
-        SimpleQueryStatement::Focused { graph, body } if is_current(graph) => Some(body.as_deref()),
-        _ => None,
-    }
+/// Whether `part` says that it is of the current graph.
+fn is_focused(part: &SimpleQueryStatement) -> bool {
+    matches!(part, SimpleQueryStatement::Focused { graph, .. } if is_current(graph))
 }
 
+/// `part` without saying that it is of the current graph.
 fn unfocused(part: SimpleQueryStatement) -> Option<SimpleQueryStatement> {
-    focused(&part).map_or_else(|| Some(part.clone()), Option::<&_>::cloned)
+    match part {
+        SimpleQueryStatement::Focused { graph, body } if is_current(&graph) => body.map(|it| *it),
+        other => Some(other),
+    }
 }
 
 /// Binds what comes before `query` by its first statements, unless the query returns all that is

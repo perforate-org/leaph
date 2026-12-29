@@ -766,7 +766,7 @@ fn expr_contains_property_access(expr: &Expr) -> bool {
 
 fn collect_exprs_from_op_deep<'a>(op: &'a PlanOp, out: &mut Vec<&'a Expr>) {
     match op {
-        PlanOp::PropertyFilter { predicates, .. } => {
+        PlanOp::PropertyFilter { predicates, .. } | PlanOp::HopFilter { predicates, .. } => {
             for p in predicates {
                 out.push(p);
             }

@@ -312,6 +312,7 @@ mod tests {
                     max: Some(4),
                 }),
                 cost: ShortestPathCost::HopCount,
+                path_mode: leaph_gql::ast::PathMode::Walk,
             },
             PlanOp::Project {
                 columns: vec![ProjectColumn {

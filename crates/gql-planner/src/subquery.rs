@@ -9,6 +9,8 @@
 //! a repeated part of a pattern, in an `ORDER BY` of what is returned, or within an expression
 //! that has variables of its own.
 
+use std::borrow::Cow;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::Value;
@@ -25,7 +27,8 @@ use leaph_gql::token::Span;
 
 use crate::expr_alias::{map_immediate_children_expr, substitute_return_aliases_in_expr};
 use crate::expr_children::for_each_immediate_child_expr;
-use crate::plain::{is_current, path_of, plain, unnamed, unrestrict};
+use crate::flat::opened;
+use crate::plain::{at_most_one, is_current, path_of, plain, unnamed, unrestrict};
 use crate::plan::SUBQUERY;
 use crate::planner::flatten_conjunction;
 use crate::pushdown::collect_variables as collect_expr_variables;
@@ -208,12 +211,18 @@ impl Apart {
         if pattern.yield_items.is_some() {
             return vec![SimpleQueryStatement::Match(pattern)];
         }
+        if let Ok(Cow::Owned(flat)) = opened(Cow::Borrowed(&pattern.pattern)) {
+            pattern.pattern = flat;
+        }
         let whole = pattern.clone();
         let Ok(either) = self.alternatives(&mut pattern) else {
             return vec![SimpleQueryStatement::Match(whole)];
         };
         let paths = pattern.pattern.paths.iter_mut();
-        let paths = paths.filter_map(|path| unnamed(path, || self.take()));
+        let paths = paths.flat_map(|path| {
+            let named = unnamed(path, || self.take());
+            named.into_iter().chain(at_most_one(path))
+        });
         let paths: Vec<_> = paths.collect();
         let reads_path = |name: &str| paths.iter().any(|path| path.variable == name);
         let mut asked = Vec::new();
@@ -229,8 +238,8 @@ impl Apart {
         });
         // A row stays without a match where the pattern is optional.
         let is_split = either.len() + usize::from(!pattern.pattern.paths.is_empty()) > 1;
-        if pattern.optional && (is_split || !asked.is_empty()) {
-            return vec![SimpleQueryStatement::Match(whole)];
+        if pattern.optional && (is_split || !asked.is_empty() || !paths.is_empty()) {
+            return vec![self.optional(whole)];
         }
         if !either.is_empty()
             && let Some(condition) = pattern.pattern.where_clause.take()
@@ -250,6 +259,24 @@ impl Apart {
         }
         parts.extend(self.all_of(asked));
         parts
+    }
+
+    /// The rows of `pattern`, or one without any of what it binds, as a call that gives them.
+    fn optional(&mut self, mut pattern: MatchStatement) -> SimpleQueryStatement {
+        pattern.optional = false;
+        let names = graph_pattern_bound_names(&pattern.pattern);
+        let new = names.difference(&self.before).cloned();
+        let mut items: Vec<_> = new
+            .map(|name| item(variable(name.clone()), &name))
+            .collect();
+        if items.is_empty() {
+            items.push(item(number(1), &self.take()));
+        }
+        let parts = self.within(|apart| apart.matched(pattern));
+        SimpleQueryStatement::InlineProcedureCall(InlineProcedureCall {
+            optional: true,
+            ..call(selecting(parts, items))
+        })
     }
 
     /// Takes the paths of `pattern` that match one of several things out of it: a call for each.

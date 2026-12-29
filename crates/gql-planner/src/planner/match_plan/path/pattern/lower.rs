@@ -32,14 +32,11 @@ pub(super) fn plan_path_pattern(
     // Only the build options are read here; the path expression carries the inputs onward.
     let options = inputs.options;
     // Check for shortest-path prefix.
-    let shortest_mode = match path.prefix.as_ref() {
-        Some(PathPatternPrefix::Search(search)) => shortest_mode_of(search)?,
+    let search = match path.prefix.as_ref() {
+        Some(PathPatternPrefix::Search(search)) => search_of(search)?,
         _ => None,
     };
-    if path.variable.is_some()
-        && shortest_mode.is_none()
-        && !path_expression_has_var_len(&path.expr)
-    {
+    if path.variable.is_some() && search.is_none() && !path_expression_has_var_len(&path.expr) {
         return Err(PlannerError::UnsupportedPattern(
             "path variables require a shortest-path prefix or a variable-length quantifier".into(),
         ));
@@ -55,7 +52,7 @@ pub(super) fn plan_path_pattern(
         let ctx = PathPatternExtensionContext {
             prefix: path.prefix.as_ref(),
             extensions: &path.extensions,
-            shortest_mode,
+            shortest_mode: search.map(|search| search.chosen),
             single_edge,
         };
         options.path_extensions.plan_shortest_path_cost(&ctx)?
@@ -68,7 +65,7 @@ pub(super) fn plan_path_pattern(
     for walk in walks {
         plan_path_expr(
             &walk.expr,
-            shortest_mode,
+            search,
             shortest_path_cost.clone(),
             path.variable.as_deref(),
             inputs,
@@ -115,7 +112,7 @@ fn extract_single_edge_path_info(term: &PathTerm) -> Option<SingleEdgePathInfo> 
 
 pub(super) fn plan_path_expr(
     expr: &PathPatternExpr,
-    shortest_mode: Option<ShortestMode>,
+    search: Option<PathSearch>,
     shortest_path_cost: ShortestPathCost,
     path_var: Option<&str>,
     inputs: PlanInputs<'_>,
@@ -135,7 +132,7 @@ pub(super) fn plan_path_expr(
         PathPatternExpr::Term(term) => {
             super::term::plan_path_term(
                 term,
-                shortest_mode,
+                search,
                 shortest_path_cost.clone(),
                 path_var,
                 inputs,
@@ -163,21 +160,40 @@ pub(super) fn plan_path_expr(
     Ok(())
 }
 
-/// Maps a shortest-path search prefix to the plan mode, resolving its path count.
+/// A search among the paths of a pattern.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PathSearch {
+    /// Which of them it chooses.
+    pub(super) chosen: ShortestMode,
+    /// The paths that there are to choose from.
+    pub(super) mode: PathMode,
+}
+
+/// Maps a path search prefix to the search it asks for, resolving its path count. Those that may
+/// choose any paths choose the shortest.
 ///
 /// ISO allows `$param` wherever a path count appears (`nonNegativeIntegerSpecification`); the
 /// executor's mode carries a literal, so a parameterized count is rejected here instead of being
 /// silently replaced by a default.
-fn shortest_mode_of(search: &SearchPrefix) -> Result<Option<ShortestMode>, PlannerError> {
-    Ok(match search {
-        SearchPrefix::AnyShortest { .. } => Some(ShortestMode::AnyShortest),
-        SearchPrefix::AllShortest { .. } => Some(ShortestMode::AllShortest),
-        SearchPrefix::ShortestK { k, .. } => Some(ShortestMode::ShortestK(path_count_literal(k)?)),
-        SearchPrefix::ShortestKGroup { k, .. } => {
-            Some(ShortestMode::ShortestKGroup(path_count_literal(k)?))
+fn search_of(search: &SearchPrefix) -> Result<Option<PathSearch>, PlannerError> {
+    let (chosen, mode) = match search {
+        SearchPrefix::AnyShortest { mode, .. } | SearchPrefix::Any { k: None, mode, .. } => {
+            (ShortestMode::AnyShortest, mode)
         }
-        _ => None,
-    })
+        SearchPrefix::AllShortest { mode, .. } => (ShortestMode::AllShortest, mode),
+        SearchPrefix::ShortestK { k, mode, .. }
+        | SearchPrefix::Any {
+            k: Some(k), mode, ..
+        } => (ShortestMode::ShortestK(path_count_literal(k)?), mode),
+        SearchPrefix::ShortestKGroup { k, mode, .. } => {
+            (ShortestMode::ShortestKGroup(path_count_literal(k)?), mode)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(PathSearch {
+        chosen,
+        mode: mode.unwrap_or(PathMode::Walk),
+    }))
 }
 
 /// Resolves a literal path count; a parameterized count is not lowered yet.
@@ -192,58 +208,29 @@ fn path_count_literal(count: &PathCount) -> Result<u64, PlannerError> {
 
 /// Rejects path prefixes whose semantics this planner does not implement.
 ///
-/// A prefix that parses but is not lowered changes which paths a pattern matches (`WALK` vs
-/// `TRAIL` vs `SIMPLE` vs `ACYCLIC`) or how many paths it returns (`ALL` / `ANY`). Planning the
-/// bare path expression instead would answer a different query, so the prefix fails the build.
+/// A prefix that parses but is not lowered changes which paths a pattern matches or how many it
+/// returns. Planning the bare path expression instead would answer a different query, so the prefix
+/// fails the build. `TRAIL`, `SIMPLE` and `ACYCLIC` are taken off the paths before.
 fn reject_unsupported_path_prefix(prefix: Option<&PathPatternPrefix>) -> Result<(), PlannerError> {
-    const MODE_MESSAGE: &str = "path mode prefixes (WALK/TRAIL/SIMPLE/ACYCLIC) are not implemented";
-    let Some(prefix) = prefix else {
-        return Ok(());
-    };
+    let unsupported = |what: &str| Err(PlannerError::UnsupportedPattern(what.into()));
     match prefix {
         // `WALK` asks for no traversal restriction, which is what the planner already does.
-        PathPatternPrefix::Mode {
+        None
+        | Some(PathPatternPrefix::Mode {
             mode: PathMode::Walk,
-            path_keyword: None,
-        } => Ok(()),
-        // `WALK PATH(S)`/`TRAIL PATH(S)` also declares the path variable (Feature G004), which needs
-        // a path value binding this planner does not build.
-        PathPatternPrefix::Mode {
-            path_keyword: Some(_),
             ..
-        } => Err(PlannerError::UnsupportedPattern(
-            "path variable declarations (`PATH`/`PATHS`) are not implemented".into(),
-        )),
-        PathPatternPrefix::Mode { .. } => {
-            Err(PlannerError::UnsupportedPattern(MODE_MESSAGE.into()))
+        }) => Ok(()),
+        Some(PathPatternPrefix::Mode { .. }) => {
+            unsupported("a path mode (TRAIL, SIMPLE or ACYCLIC) here is not implemented")
         }
-        PathPatternPrefix::Search(search) => {
-            let mode = match search {
-                SearchPrefix::All { mode, .. }
-                | SearchPrefix::Any { mode, .. }
-                | SearchPrefix::AllShortest { mode, .. }
-                | SearchPrefix::AnyShortest { mode, .. }
-                | SearchPrefix::ShortestK { mode, .. }
-                | SearchPrefix::ShortestKGroup { mode, .. } => mode,
-                #[cfg(feature = "cypher")]
-                SearchPrefix::CountPaths { mode, .. } => mode,
-            };
-            if mode.is_some() {
-                return Err(PlannerError::UnsupportedPattern(MODE_MESSAGE.into()));
-            }
-            match search {
-                SearchPrefix::All { .. } | SearchPrefix::Any { .. } => {
-                    Err(PlannerError::UnsupportedPattern(
-                        "non-shortest path search prefixes (ALL / ANY) are not implemented".into(),
-                    ))
-                }
-                #[cfg(feature = "cypher")]
-                SearchPrefix::CountPaths { .. } => Err(PlannerError::UnsupportedPattern(
-                    "COUNT PATHS is not implemented".into(),
-                )),
-                _ => Ok(()),
-            }
+        Some(PathPatternPrefix::Search(SearchPrefix::All { .. })) => {
+            unsupported("the path search prefix ALL is not implemented")
         }
+        #[cfg(feature = "cypher")]
+        Some(PathPatternPrefix::Search(SearchPrefix::CountPaths { .. })) => {
+            unsupported("COUNT PATHS is not implemented")
+        }
+        Some(PathPatternPrefix::Search(_)) => Ok(()),
     }
 }
 
@@ -297,6 +284,8 @@ pub(super) enum PathElement {
     Sub {
         expr: PathPatternExpr,
         quantifier: Option<PathQuantifier>,
+        /// What the part asks each time.
+        condition: Option<Expr>,
     },
 }
 
@@ -307,51 +296,70 @@ pub(super) struct QuantifiedHopSubpath {
     pub edge_var: String,
     pub far_var: String,
     pub var_len: VarLenSpec,
+    /// What it asks of the nodes of each hop.
+    pub asked: Vec<Expr>,
 }
 
-pub(super) fn try_parse_quantified_hop_subpath(
+/// The hop that `expr` repeats as `quantifier` says, the factor at `position` of its path.
+pub(super) fn quantified_hop_subpath(
     expr: &PathPatternExpr,
-    quantifier: &PathQuantifier,
-) -> Result<Option<QuantifiedHopSubpath>, PlannerError> {
-    let Some(var_len) = quantifier_to_var_len(quantifier) else {
-        return Ok(None);
+    quantifier: Option<&PathQuantifier>,
+    position: usize,
+) -> Result<QuantifiedHopSubpath, PlannerError> {
+    let unsupported = |what: &str| PlannerError::UnsupportedPattern(what.into());
+    let var_len = quantifier
+        .and_then(quantifier_to_var_len)
+        .ok_or_else(|| unsupported("such a part of a path is not implemented"))?;
+    let one_hop =
+        || unsupported("a repeated part of a path that is not one edge is not implemented");
+    let PathPatternExpr::Term(term) = expr else {
+        return Err(one_hop());
     };
-    let term = match expr {
-        PathPatternExpr::Term(t) => normalize_path_term(t)?,
-        _ => return Ok(None),
+    let term = normalize_path_term(term)?;
+    let [near, edge, far] = term.factors.as_slice() else {
+        return Err(one_hop());
     };
-    if term.factors.len() != 3 {
-        return Ok(None);
+    let (PathPrimary::Node(near), PathPrimary::Edge(edge), PathPrimary::Node(far)) =
+        (&near.primary, &edge.primary, &far.primary)
+    else {
+        return Err(one_hop());
+    };
+    if term
+        .factors
+        .iter()
+        .any(|factor| factor.quantifier.is_some())
+    {
+        return Err(one_hop());
     }
-    if term.factors.iter().any(|f| f.quantifier.is_some()) {
-        return Ok(None);
-    }
-    let PathPrimary::Node(n_near) = &term.factors[0].primary else {
-        return Ok(None);
+    let named = |name: &Option<String>, part: &str| {
+        let name = name.clone();
+        name.unwrap_or_else(|| format!("__anon_{part}{position}"))
     };
-    let PathPrimary::Edge(edge) = &term.factors[1].primary else {
-        return Ok(None);
-    };
-    let PathPrimary::Node(n_far) = &term.factors[2].primary else {
-        return Ok(None);
-    };
-    let Some(near_var) = n_near.variable.clone() else {
-        return Ok(None);
-    };
-    let Some(far_var) = n_far.variable.clone() else {
-        return Ok(None);
-    };
-    let edge_var = edge
-        .variable
-        .clone()
-        .unwrap_or_else(|| "__anon_qhop_e".to_string());
-    Ok(Some(QuantifiedHopSubpath {
+    let near_var = named(&near.variable, "near");
+    let far_var = named(&far.variable, "far");
+    let mut asked = node_conditions(&near_var, near);
+    asked.extend(node_conditions(&far_var, far));
+    Ok(QuantifiedHopSubpath {
         near_var,
+        edge_var: named(&edge.variable, "e"),
         edge: edge.clone(),
-        edge_var,
         far_var,
         var_len,
-    }))
+        asked,
+    })
+}
+
+/// All that `node` asks of what `var` binds.
+pub(super) fn node_conditions(var: &str, node: &NodePattern) -> Vec<Expr> {
+    let label = node.label.as_ref().map(|label| {
+        Expr::new(ExprKind::IsLabeled {
+            expr: Box::new(Expr::var(var)),
+            label: label.clone(),
+            negated: false,
+        })
+    });
+    let others = super::super::filters::collect_node_inline_predicates(var, node);
+    label.into_iter().chain(others).collect()
 }
 
 fn node_emits_full_vertex_scan(

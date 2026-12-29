@@ -1013,7 +1013,9 @@ fn check_remote_use_graph_pushdown(sub_plan: &[PlanOp]) -> Result<(), String> {
             | PlanOp::Limit { .. }
             // A shard can project its own binding table (ISO 16.3); the op shapes rows only.
             | PlanOp::KeepBindings { .. }
-            | PlanOp::DistinctEdges { .. } => {}
+            | PlanOp::DistinctEdges { .. }
+            | PlanOp::DistinctNodes { .. }
+            | PlanOp::HopFilter { .. } => {}
             other => {
                 return Err(format!(
                     "unsupported remote USE GRAPH op after root: {}",
@@ -1085,6 +1087,8 @@ fn remote_use_graph_op_name(op: &PlanOp) -> &'static str {
         PlanOp::PropertyFilter { .. } => "PROPERTY FILTER",
         PlanOp::KeepBindings { .. } => "KEEP BINDINGS",
         PlanOp::DistinctEdges { .. } => "DISTINCT EDGES",
+        PlanOp::DistinctNodes { .. } => "DISTINCT NODES",
+        PlanOp::HopFilter { .. } => "HOP FILTER",
         PlanOp::Expand { .. } => "EXPAND",
         PlanOp::ExpandFilter { .. } => "EXPAND FILTER",
         PlanOp::ShortestPath { .. } => "SHORTEST PATH",

@@ -5,6 +5,9 @@
 
 use std::fmt::Write;
 
+use leaph_gql::ast::PathMode;
+use leaph_gql::types::LabelExpr;
+
 use crate::plan::*;
 
 #[expect(
@@ -259,6 +262,31 @@ fn format_op(op: &PlanOp) -> String {
         PlanOp::DistinctEdges { edges } => {
             let joined: Vec<&str> = edges.iter().map(AsRef::as_ref).collect();
             format!("DistinctEdges({})", joined.join(", "))
+        }
+        PlanOp::DistinctNodes { start, edges, ends } => {
+            let path = std::iter::once(start).chain(edges).map(AsRef::as_ref);
+            let path = path.collect::<Vec<_>>().join(", ");
+            let ends = match ends {
+                PathEnds::Apart => "",
+                PathEnds::MayMeet => ", ends may meet",
+            };
+            format!("DistinctNodes({path}{ends})")
+        }
+        PlanOp::HopFilter {
+            edge,
+            hop,
+            near,
+            far,
+            predicates,
+        } => {
+            let node = |name: &Option<Str>| name.as_deref().unwrap_or_default().to_owned();
+            let asked: Vec<_> = predicates.iter().map(format_expr).collect();
+            format!(
+                "HopFilter({edge}: ({})-[{hop}]-({}), {})",
+                node(near),
+                node(far),
+                asked.join(" AND ")
+            )
         }
         PlanOp::KeepBindings { bindings } => {
             let joined: Vec<&str> = bindings.iter().map(AsRef::as_ref).collect();
@@ -548,6 +576,7 @@ fn format_op(op: &PlanOp) -> String {
             var_len,
             edge,
             cost,
+            path_mode,
             ..
         } => {
             let arrow = format_direction(direction);
@@ -571,10 +600,16 @@ fn format_op(op: &PlanOp) -> String {
                     }
                 })
                 .unwrap_or_default();
+            let restricted = match path_mode {
+                PathMode::Walk => "",
+                PathMode::Trail => ", TRAIL",
+                PathMode::Simple => ", SIMPLE",
+                PathMode::Acyclic => ", ACYCLIC",
+            };
             let cost_str = match cost {
-                ShortestPathCost::HopCount => String::new(),
+                ShortestPathCost::HopCount => restricted.to_owned(),
                 ShortestPathCost::EdgeCostExpr { edge_var, .. } => {
-                    format!(", cost=edge({edge_var})")
+                    format!("{restricted}, cost=edge({edge_var})")
                 }
             };
             let mode_str = match mode {
@@ -1316,6 +1351,24 @@ fn format_expr(expr: &leaph_gql::ast::Expr) -> String {
             };
             format!("{}{}", op_str, format_expr(expr))
         }
+        ExprKind::IsLabeled {
+            expr,
+            label,
+            negated,
+        } => {
+            let is = if *negated { "IS NOT" } else { "IS" };
+            format!("{} {is} LABELED {}", format_expr(expr), format_label(label))
+        }
         _ => "...".to_string(),
+    }
+}
+
+fn format_label(label: &LabelExpr) -> String {
+    match label {
+        LabelExpr::Name(name) => name.clone(),
+        LabelExpr::And(left, right) => format!("({}&{})", format_label(left), format_label(right)),
+        LabelExpr::Or(left, right) => format!("({}|{})", format_label(left), format_label(right)),
+        LabelExpr::Not(inner) => format!("!{}", format_label(inner)),
+        LabelExpr::Wildcard => "%".to_owned(),
     }
 }

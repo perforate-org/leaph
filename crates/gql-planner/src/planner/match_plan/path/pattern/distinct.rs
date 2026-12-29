@@ -1,39 +1,44 @@
-//! Edge-disjointness: `DIFFERENT EDGES` (ISO/IEC 39075:2024 4.11.9) and the `TRAIL` path mode.
+//! Paths and matches that take or come to nothing twice: `DIFFERENT EDGES` (ISO/IEC 39075:2024
+//! 4.11.9) and the `TRAIL`, `SIMPLE` and `ACYCLIC` path modes.
 //!
 //! A match in `DIFFERENT EDGES` mode never binds one edge twice, and a `TRAIL` path never walks one
 //! edge twice. Both lower to one [`PlanOp::DistinctEdges`] over the edges that could repeat, after
-//! the paths that bind them. Anonymous edges in such a scope get a hidden name (`__anon_de<n>`) so
-//! the operator can read them; edges whose label sets cannot meet are left out, and no operator is
-//! emitted when no two bindings can be the same edge.
+//! the paths that bind them; edges whose label sets cannot meet are left out, and no operator is
+//! emitted when no two bindings can be the same edge. An `ACYCLIC` path comes to no node twice, and
+//! a `SIMPLE` one only where it began: they lower to a [`PlanOp::DistinctNodes`] over their first
+//! node and all their edges. Anonymous parts that an operator reads get a hidden name
+//! (`__anon_de<n>`, `__anon_dn<n>`).
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use leaph_gql::ast::{
-    GraphPattern, MatchMode, PathFactor, PathMode, PathPattern, PathPatternExpr, PathPatternPrefix,
-    PathPrimary, PathQuantifier, PathTerm,
+    EdgePattern, GraphPattern, MatchMode, PathFactor, PathMode, PathPattern, PathPatternExpr,
+    PathPatternPrefix, PathPrimary, PathQuantifier, PathTerm,
 };
 use leaph_gql::types::LabelExpr;
 
 use super::super::super::PlannerError;
-use crate::plan::{PlanOp, Str};
+use crate::plan::{PathEnds, PlanOp, Str};
 
-/// The edge bindings each disjointness scope covers.
+/// The operators that a pattern needs after its paths.
 #[derive(Debug, Default)]
 pub(super) struct DistinctScopes {
-    scopes: Vec<Vec<Str>>,
+    ops: Vec<PlanOp>,
 }
 
 impl DistinctScopes {
     /// The operators the scopes need.
     pub(super) fn ops(&self) -> Vec<PlanOp> {
-        self.scopes
-            .iter()
-            .map(|edges| PlanOp::DistinctEdges {
-                edges: edges.clone(),
-            })
-            .collect()
+        self.ops.clone()
     }
+}
+
+/// What a path must not have twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Once {
+    Edges,
+    Nodes(PathEnds),
 }
 
 /// One edge pattern in a scope, by its position among the pattern's edges.
@@ -50,44 +55,61 @@ struct EdgeSlot {
     repeats: Repeats,
 }
 
+impl EdgeSlot {
+    /// What an operator reads the edge by.
+    fn read_as(&self) -> Str {
+        let name = self.name.clone();
+        let name = name.unwrap_or_else(|| anonymous_name(self.position));
+        Str::from(name.as_str())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Repeats {
     Once,
     Many,
 }
 
-/// Prepares `pattern` for disjointness: takes the `TRAIL` mode off the paths (the operator
-/// implements it), names the anonymous edges the operator reads, and returns the scopes.
+/// Prepares `pattern` for disjointness: takes the path modes that operators implement off the
+/// paths, names the anonymous parts that they read, and returns the operators.
 pub(super) fn prepare(
     pattern: Cow<'_, GraphPattern>,
 ) -> Result<(Cow<'_, GraphPattern>, DistinctScopes), PlannerError> {
     let whole = matches!(pattern.match_mode, Some(MatchMode::DifferentEdges { .. }));
-    let trail = pattern.paths.iter().any(is_trail);
-    if !whole && !trail {
+    if !whole && pattern.paths.iter().all(|path| once(path).is_none()) {
         return Ok((pattern, DistinctScopes::default()));
     }
     let mut pattern = pattern.into_owned();
     let mut position = 0_usize;
-    let mut slot_scopes: Vec<Vec<EdgeSlot>> = Vec::new();
+    let mut edges: Vec<Vec<EdgeSlot>> = Vec::new();
+    let mut nodes: Vec<(Str, Vec<EdgeSlot>, PathEnds)> = Vec::new();
     let mut whole_scope = Vec::new();
     let mut searched = false;
-    for path in &mut pattern.paths {
-        // A shortest-path search never walks one edge twice, so its edges need no check of their
-        // own; checking them against the other paths' is not implemented.
+    for (index, path) in pattern.paths.iter_mut().enumerate() {
+        // Such a search has its own way to leave out paths; checking their edges against the other
+        // paths' is not implemented.
         if matches!(path.prefix, Some(PathPatternPrefix::Search(_))) {
             searched = true;
             continue;
         }
-        let path_trail = is_trail(path);
-        if path_trail {
+        let mode = once(path);
+        if mode.is_some() {
             path.prefix = None;
         }
+        let first = position;
         let mut path_scope = Vec::new();
         visit_expr(&path.expr, &mut position, &mut |slot| path_scope.push(slot))?;
+        if let Some(Once::Nodes(ends)) = mode {
+            let start = name_start(&mut path.expr, index)?;
+            let mut scope = Vec::new();
+            let mut position = first;
+            visit_expr(&path.expr, &mut position, &mut |slot| scope.push(slot))?;
+            nodes.push((start, scope, ends));
+        }
         if whole {
             whole_scope.extend(path_scope);
-        } else if path_trail {
-            slot_scopes.push(path_scope);
+        } else if mode == Some(Once::Edges) {
+            edges.push(path_scope);
         }
     }
     if whole {
@@ -97,35 +119,33 @@ pub(super) fn prepare(
                     .into(),
             ));
         }
-        slot_scopes.push(whole_scope);
+        edges.push(whole_scope);
     }
 
-    // Keep the slots that could repeat an edge, and name the anonymous ones among them.
-    let kept: Vec<Vec<&EdgeSlot>> = slot_scopes.iter().map(|scope| colliding(scope)).collect();
+    // Keep the slots that could repeat an edge, and name the anonymous ones among those read.
+    let kept: Vec<Vec<&EdgeSlot>> = edges.iter().map(|scope| colliding(scope)).collect();
+    let read = nodes.iter().flat_map(|(_, scope, _)| scope);
     let anonymous: BTreeSet<usize> = kept
         .iter()
         .flatten()
+        .copied()
+        .chain(read)
         .filter(|slot| slot.name.is_none())
         .map(|slot| slot.position)
         .collect();
+    let of_edges = kept.iter().filter(|scope| !scope.is_empty());
+    let of_edges = of_edges.map(|scope| PlanOp::DistinctEdges {
+        edges: scope.iter().map(|slot| slot.read_as()).collect(),
+    });
+    let of_nodes = nodes
+        .iter()
+        .map(|(start, scope, ends)| PlanOp::DistinctNodes {
+            start: start.clone(),
+            edges: scope.iter().map(EdgeSlot::read_as).collect(),
+            ends: *ends,
+        });
     let scopes = DistinctScopes {
-        scopes: kept
-            .iter()
-            .filter(|scope| !scope.is_empty())
-            .map(|scope| {
-                scope
-                    .iter()
-                    .map(|slot| {
-                        Str::from(
-                            slot.name
-                                .clone()
-                                .unwrap_or_else(|| anonymous_name(slot.position))
-                                .as_str(),
-                        )
-                    })
-                    .collect()
-            })
-            .collect(),
+        ops: of_edges.chain(of_nodes).collect(),
     };
     if !anonymous.is_empty() {
         let mut position = 0_usize;
@@ -138,19 +158,40 @@ pub(super) fn prepare(
     Ok((Cow::Owned(pattern), scopes))
 }
 
+/// The name of the node that `expr`, the path at `index`, sets out from. It gets one if it has none.
+fn name_start(expr: &mut PathPatternExpr, index: usize) -> Result<Str, PlannerError> {
+    if let [term] = terms_mut(expr)
+        && let Some(PathFactor {
+            primary: PathPrimary::Node(node),
+            ..
+        }) = term.factors.first_mut()
+    {
+        let name = node
+            .variable
+            .get_or_insert_with(|| format!("__anon_dn{index}"));
+        return Ok(Str::from(name.as_str()));
+    }
+    Err(PlannerError::UnsupportedPattern(
+        "SIMPLE or ACYCLIC over alternatives is not implemented".into(),
+    ))
+}
+
 /// The hidden name an anonymous edge gets so the operator can read it.
 fn anonymous_name(position: usize) -> String {
     format!("__anon_de{position}")
 }
 
-fn is_trail(path: &PathPattern) -> bool {
-    matches!(
-        path.prefix,
-        Some(PathPatternPrefix::Mode {
-            mode: PathMode::Trail,
-            path_keyword: None,
-        })
-    )
+/// What the mode of `path` lets it have but once.
+fn once(path: &PathPattern) -> Option<Once> {
+    let Some(PathPatternPrefix::Mode { mode, .. }) = path.prefix else {
+        return None;
+    };
+    match mode {
+        PathMode::Walk => None,
+        PathMode::Trail => Some(Once::Edges),
+        PathMode::Simple => Some(Once::Nodes(PathEnds::MayMeet)),
+        PathMode::Acyclic => Some(Once::Nodes(PathEnds::Apart)),
+    }
 }
 
 fn terms(expr: &PathPatternExpr) -> &[PathTerm] {
@@ -188,32 +229,53 @@ fn visit_expr(
         match &factor.primary {
             PathPrimary::Node(_) => {}
             PathPrimary::Edge(edge) => {
-                found(EdgeSlot {
-                    position: *position,
-                    name: edge.variable.clone(),
-                    labels: edge.label.as_ref().and_then(label_names),
-                    repeats,
-                });
+                found(slot(edge, *position, repeats));
                 *position = position.saturating_add(1);
             }
-            PathPrimary::Parenthesized { expr, .. } if repeats == Repeats::Once => {
-                visit_expr(expr, position, found)?;
-            }
-            PathPrimary::Parenthesized { .. } => {
-                return Err(PlannerError::UnsupportedPattern(
-                    "DIFFERENT EDGES or TRAIL over a quantified parenthesized path is not implemented"
-                        .into(),
-                ));
+            PathPrimary::Parenthesized { expr, .. } => {
+                let edge = only_edge(expr).ok_or_else(|| {
+                    PlannerError::UnsupportedPattern(
+                        "DIFFERENT EDGES or a path mode over a repeated part of a path that is \
+                         not one edge is not implemented"
+                            .into(),
+                    )
+                })?;
+                found(slot(edge, *position, repeats));
+                *position = position.saturating_add(1);
             }
             PathPrimary::Simplified(_) => {
                 return Err(PlannerError::UnsupportedPattern(
-                    "DIFFERENT EDGES or TRAIL over a simplified path pattern is not implemented"
+                    "DIFFERENT EDGES or a path mode over a simplified path pattern is not implemented"
                         .into(),
                 ));
             }
         }
     }
     Ok(())
+}
+
+/// The edge pattern `edge` at `position`.
+fn slot(edge: &EdgePattern, position: usize, repeats: Repeats) -> EdgeSlot {
+    EdgeSlot {
+        position,
+        name: edge.variable.clone(),
+        labels: edge.label.as_ref().and_then(label_names),
+        repeats,
+    }
+}
+
+/// The edge that `expr` is, between two nodes.
+fn only_edge(expr: &PathPatternExpr) -> Option<&EdgePattern> {
+    let PathPatternExpr::Term(term) = expr else {
+        return None;
+    };
+    let [_, between, _] = term.factors.as_slice() else {
+        return None;
+    };
+    match &between.primary {
+        PathPrimary::Edge(edge) if between.quantifier.is_none() => Some(edge),
+        _ => None,
+    }
 }
 
 /// Names the anonymous edge patterns whose positions are in `anonymous`, walking as

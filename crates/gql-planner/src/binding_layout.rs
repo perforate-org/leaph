@@ -310,6 +310,8 @@ fn register_op_bindings(op: &PlanOp, layout: &mut BindingLayout) {
         }
         PlanOp::Filter { .. }
         | PlanOp::DistinctEdges { .. }
+        | PlanOp::DistinctNodes { .. }
+        | PlanOp::HopFilter { .. }
         | PlanOp::Current
         | PlanOp::PropertyFilter { .. }
         | PlanOp::Sort { .. }
@@ -384,6 +386,7 @@ mod tests {
                 label_expr: None,
                 var_len: None,
                 cost: crate::plan::ShortestPathCost::HopCount,
+                path_mode: leaph_gql::ast::PathMode::Walk,
             },
             PlanOp::Project {
                 columns: vec![ProjectColumn {

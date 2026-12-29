@@ -180,6 +180,20 @@ fn update_live_before_op(op: &PlanOp, live: &mut LiveBindings) {
             }
         }
         PlanOp::Filter { condition } => add_expr_vars_to_live(condition, live),
+        // Such a filter is of the edges that this variable binds, which tells an executor whose.
+        PlanOp::HopFilter {
+            edge, predicates, ..
+        } => {
+            live.insert(edge.to_string());
+            for pred in predicates {
+                add_expr_vars_to_live(pred, live);
+            }
+        }
+        PlanOp::DistinctNodes { start, edges, .. } => {
+            for name in std::iter::once(start).chain(edges) {
+                live.insert(name.to_string());
+            }
+        }
         // Edge-disjointness compares the edges these variables bind, so they stay bound.
         PlanOp::DistinctEdges { edges } => {
             for edge in edges {
@@ -458,6 +472,7 @@ mod tests {
             label_expr: None,
             var_len: None,
             cost: ShortestPathCost::HopCount,
+            path_mode: leaph_gql::ast::PathMode::Walk,
         }
     }
 

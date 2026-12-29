@@ -118,8 +118,6 @@ fn what_cannot_be_said_by_a_call_stays() {
         // Which rows of a group would it read?
         "MATCH (n) RETURN n.a, COUNT(*) AS c, EXISTS { MATCH (x) WHERE x.a = n.a } AS e \
          GROUP BY n.a",
-        // A row without a match is left.
-        "OPTIONAL MATCH (n) WHERE EXISTS { (n)-[]->() } RETURN n",
         // The path is chosen of those of which it holds.
         "MATCH ANY SHORTEST (n WHERE EXISTS { (n)-[]->() })-[]->*(m) RETURN n",
         "MATCH (n) RETURN VALUE { RETURN 1 AS a, 2 AS b } AS e",
@@ -249,20 +247,42 @@ fn a_path_is_made_of_what_it_goes_through() {
         ),
         (
             "OPTIONAL MATCH p = (a)-[e]->{1,3}(b)-[f]->(c), (d) RETURN p",
-            "OPTIONAL MATCH (a)-[e]->{1,3}(b)-[f]->(c), (d) LET p = PATH [a, e, b, f, c] RETURN p",
+            "OPTIONAL CALL { MATCH (a)-[e]->{1,3}(b)-[f]->(c), (d) LET p = PATH [a, e, b, f, c] \
+             RETURN a AS a, b AS b, c AS c, d AS d, e AS e, f AS f, p AS p } RETURN p",
         ),
-        // A plan gives these itself, or nothing does yet.
+        // What may be missing is one, and not a list of one.
+        (
+            "MATCH p = (a)-[e]->?(b)-[]->(c) RETURN e",
+            "MATCH (a)-[e]->?(b)-[__value_0]->(c) LET p = PATH [a, e, b, __value_0, c], e = e[0] \
+             RETURN e",
+        ),
+        (
+            "MATCH (a)((u)-[e]->(v WHERE v.x = 1))?(b) WHERE v.x = b.x RETURN e",
+            "MATCH (a)((u)-[e]->(v WHERE v.x = 1))?(b) LET e = e[0], u = u[0], v = v[0] \
+             FILTER v.x = b.x RETURN e",
+        ),
+        (
+            "MATCH p = (a)((u)-[]->(v)){1,2}(b)-[]->(c) RETURN p",
+            "MATCH (a)((u)-[__value_0]->(v)){1,2}(b)-[__value_1]->(c) \
+             LET p = PATH [a, __value_0, b, __value_1, c] RETURN p",
+        ),
+        (
+            "MATCH p = (a)(()-[e]->(c) WHERE b.x = c.x)-[f]->(d) RETURN p",
+            "MATCH (a)-[e]->(c)-[f]->(d) WHERE b.x = c.x LET p = PATH [a, e, c, f, d] RETURN p",
+        ),
+        // A plan gives these itself.
         (
             "MATCH p = (a)-[e]->{1,3}(b) RETURN p",
             "MATCH p = (a)-[e]->{1,3}(b) RETURN p",
         ),
         (
-            "MATCH p = (a)-[e]->?(b)-[]->(c) RETURN p",
-            "MATCH p = (a)-[e]->?(b)-[]->(c) RETURN p",
+            "MATCH p = ANY SHORTEST (a)-[e]->*(b) RETURN p",
+            "MATCH p = ANY SHORTEST (a)-[e]->*(b) RETURN p",
         ),
         (
             "OPTIONAL MATCH p = (a)-[e]->(b) WHERE PATH_LENGTH(p) = 1 RETURN p",
-            "OPTIONAL MATCH p = (a)-[e]->(b) WHERE PATH_LENGTH(p) = 1 RETURN p",
+            "OPTIONAL CALL { MATCH (a)-[e]->(b) LET p = PATH [a, e, b] FILTER PATH_LENGTH(p) = 1 \
+             RETURN a AS a, b AS b, e AS e, p AS p } RETURN p",
         ),
     ] {
         assert_eq!(said(text), meant);
@@ -291,7 +311,9 @@ fn one_of_several_patterns_is_a_union() {
         ),
         (
             "OPTIONAL MATCH (a) |+| (b), (c) RETURN 1",
-            "OPTIONAL MATCH (a) |+| (b), (c) RETURN 1",
+            "OPTIONAL CALL { MATCH (c) CALL { MATCH (a) RETURN a AS a, NULL AS b, PATH [a] AS \
+             __value_1 UNION ALL MATCH (b) RETURN NULL AS a, b AS b, PATH [b] AS __value_1 } \
+             RETURN a AS a, b AS b, c AS c } RETURN 1",
         ),
         (
             "MATCH DIFFERENT EDGES (a) | (b) RETURN 1",

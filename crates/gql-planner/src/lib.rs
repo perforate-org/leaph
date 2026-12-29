@@ -75,6 +75,7 @@ pub mod text_scan;
 #[cfg(feature = "plan-wire")]
 pub mod wire;
 
+mod flat;
 mod plain;
 mod subquery;
 mod variable_refs;
