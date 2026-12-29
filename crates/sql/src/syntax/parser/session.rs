@@ -2,7 +2,7 @@
 
 use super::{Kind, Parser, Symbol};
 use crate::error::{Construct, SqlError};
-use crate::session::{Access, Passed, Session};
+use crate::session::{Access, Passed, Session, Tending};
 
 impl Parser<'_> {
     /// The statement about a session that comes next, if one does.
@@ -33,6 +33,8 @@ impl Parser<'_> {
             "execute" => Self::execute,
             "explain" => Self::explain,
             "lock" => Self::lock_tables,
+            "analyze" | "analyse" => |parser: &mut Self| parser.tend(Tending::Analyze),
+            "vacuum" => |parser: &mut Self| parser.tend(Tending::Vacuum),
             "do" => Self::block_of_steps,
             "create" if self.is_word(1, "extension") => Self::extend,
             "alter" if self.is_of_owner() => Self::own,
@@ -147,6 +149,10 @@ impl Parser<'_> {
             self.expect("as")?;
             self.expect("transaction")?;
             return self.access().map(Session::Transactions);
+        }
+        let is_setting = self.is_word(1, "to") || matches!(self.kind(1), Kind::Symbol(Symbol::Eq));
+        if self.is_word(0, "constraints") && !is_setting {
+            return self.constraints();
         }
         self.eat_any(&["session", "local"]);
         let name = if self.eat("names") {

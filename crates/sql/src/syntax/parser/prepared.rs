@@ -207,10 +207,15 @@ impl Parser<'_> {
         Ok(Session::Execute { name, values })
     }
 
+    /// The name of a table, as what fails where it is not there.
+    pub(super) fn class_there(&mut self) -> Result<String, SqlError> {
+        self.there(Named::Class)
+    }
+
     /// `[TABLE] name, … IN ACCESS SHARE MODE [NOWAIT]` after `LOCK`.
     pub(super) fn lock_tables(&mut self) -> Result<Session, SqlError> {
         self.eat("table");
-        let tables = self.list(|parser| parser.there(Named::Class))?;
+        let tables = self.list(Self::class_there)?;
         let refused = self.unsupported(Construct::Clause);
         let is_shared = ["in", "access", "share", "mode"]
             .into_iter()
