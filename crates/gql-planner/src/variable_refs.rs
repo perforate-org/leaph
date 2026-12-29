@@ -149,6 +149,24 @@ fn path_expr_bound_names(expr: &PathPatternExpr, names: &mut BTreeSet<String>) {
     }
 }
 
+/// The names in `pattern` of what is repeated: each stands for a list, and an aggregate of one is of
+/// that list and not of the rows.
+pub(crate) fn group_names(pattern: &GraphPattern) -> BTreeSet<String> {
+    let terms = pattern.paths.iter().flat_map(|path| path_terms(&path.expr));
+    let mut names = BTreeSet::new();
+    for factor in terms.flat_map(|term| &term.factors) {
+        match (&factor.quantifier, &factor.primary) {
+            (None | Some(PathQuantifier::Optional), _) => {}
+            (Some(_), PathPrimary::Edge(edge)) => names.extend(edge.variable.clone()),
+            (Some(_), PathPrimary::Parenthesized { expr, .. }) => {
+                path_expr_bound_names(expr, &mut names);
+            }
+            (Some(_), PathPrimary::Node(_) | PathPrimary::Simplified(_)) => {}
+        }
+    }
+    names
+}
+
 fn path_terms(expr: &PathPatternExpr) -> &[PathTerm] {
     match expr {
         PathPatternExpr::Term(term) => std::slice::from_ref(term),
