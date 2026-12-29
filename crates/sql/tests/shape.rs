@@ -222,6 +222,23 @@ fn a_parameter_is_likely_what_it_is_reckoned_with_or_cast_to() {
     takes("SELECT 1.5 * $1 AS a", "1 numeric; a numeric");
     takes("SELECT 1e40 * $1 AS a", "1 float8; a float8");
     takes("SELECT age / $1 AS a FROM person", "1 int8; a int8");
+    takes(
+        "SELECT p.name FROM person p LEFT JOIN (SELECT dst, count(*) AS n FROM knows GROUP BY dst) k \
+         ON k.dst = p.id ORDER BY COALESCE(k.n, $1) DESC",
+        "1 int8; name text",
+    );
+    takes(
+        "SELECT name FROM person ORDER BY age + $1",
+        "1 int8; name text",
+    );
+    takes(
+        "SELECT max(name) AS m FROM person GROUP BY COALESCE(age, $1)",
+        "1 int8; m text",
+    );
+    takes(
+        "SELECT name FROM person GROUP BY name, age HAVING age + $1 > 0 ORDER BY age + $2",
+        "1 int8, 2 int8; name text",
+    );
 }
 
 #[test]
@@ -560,4 +577,20 @@ fn a_type_that_the_client_says_decides_what_is_meant() {
     }
     // One that is not in the text is not told of.
     takes_told(&Told(int()), "SELECT 1 AS x", "; x int4");
+}
+/// A time of day is of one type however SQL spells it, so that any two of them compare.
+#[test]
+fn a_time_of_day_is_without_a_zone() {
+    let spelt = ["time", "TIME WITHOUT TIME ZONE", "time(3)"];
+    for target in spelt {
+        let sql = format!("SELECT CAST('01:02' AS {target}) AS a WHERE now()::{target} > $1");
+        let shape = Parsed::of(&sql).unwrap().shape(&Friends).unwrap();
+        let types = shape.columns.iter().map(|column| &column.value_type);
+        for ty in types.chain(shape.parameters.values()) {
+            assert!(
+                matches!(ty, Type::Scalar(ValueType::LocalTime { .. })),
+                "{sql}: {ty:?}"
+            );
+        }
+    }
 }

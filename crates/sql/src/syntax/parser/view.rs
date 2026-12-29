@@ -137,6 +137,8 @@ impl Parser<'_> {
             outside.drawn = outside.drawn.saturating_add(parser.drawn);
             outside.mentions.tables.append(&mut parser.mentions.tables);
             outside.mentions.types.append(&mut parser.mentions.types);
+            let fields = &mut outside.mentions.fields;
+            fields.append(&mut parser.mentions.fields);
             Ok(query)
         })?;
         let known = self.known.get(&name.folded);

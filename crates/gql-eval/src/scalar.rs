@@ -39,6 +39,10 @@ use crate::temporal::{combined, is_temporal, negated};
 pub enum ExprEvaluationError {
     /// An operand is of a kind the operation does not take, or outside its domain.
     InvalidValue,
+    /// A text that spells no value of the type that it is cast to.
+    Misspelt,
+    /// A text that spells no date, time or duration, where it is cast to one.
+    MisspeltTime,
     /// Division by zero.
     DivisionByZero,
     /// The result does not fit its numeric type.
@@ -63,6 +67,8 @@ impl fmt::Display for ExprEvaluationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::InvalidValue => "invalid operand",
+            Self::Misspelt => "invalid input syntax for its type",
+            Self::MisspeltTime => "invalid input syntax for a date, a time or an interval",
             Self::DivisionByZero => "division by zero",
             Self::NumericOverflow => "numeric overflow",
             Self::NumericPrecisionOverflow => "numeric precision overflow",
@@ -223,9 +229,9 @@ pub fn compare_property_values(left: &Value, right: &Value) -> Option<Ordering> 
 /// pattern scalar — a trailing escape is a literal escape character); `ILike`
 /// folds both operands with `str::to_lowercase` and runs the same matcher. The escape
 /// character is `\` when `escape` is `None` (no `ESCAPE` clause); an explicit
-/// `ESCAPE` clause replaces it — `\` then becomes an ordinary scalar. A
-/// `NULL` escape yields `Null` (SQL 3VL); a non-`Text` or non-single-scalar
-/// escape fails closed. For `ILike` the escape scalar is folded together with
+/// `ESCAPE` clause replaces it — `\` then becomes an ordinary scalar — and an
+/// empty one leaves no escape character at all. A `NULL` escape yields `Null`
+/// (SQL 3VL); a non-`Text` or multi-scalar escape fails closed. For `ILike` the escape scalar is folded together with
 /// both operands, so a cased escape matches its folded form.
 ///
 /// # Errors
@@ -256,7 +262,7 @@ pub fn eval_string_predicate_expr(
         StringPredicateKind::ILike => {
             // The escape scalar folds with both operands; a fold that no
             // longer resolves to one scalar (e.g. `İ` folds to two) fails
-            // closed instead of silently reverting to the default escape.
+            // closed instead of silently going without an escape.
             let folded_escape = match escape {
                 None => None,
                 Some(e) => {
@@ -275,35 +281,33 @@ pub fn eval_string_predicate_expr(
     Ok(Value::Bool(matched))
 }
 
-/// Resolve the `ESCAPE` clause value to its single escape scalar: `None` (no
-/// clause) selects the default backslash. A `NULL` never reaches here (it
-/// returns UNKNOWN above); non-`Text` or empty/multi-scalar values fail
-/// closed — including `$param` escapes the static check could not verify.
+/// Resolve the `ESCAPE` clause value to its escape scalar: a backslash where
+/// there is no clause, and none where it is empty. A `NULL` never reaches here
+/// (it returns UNKNOWN above); non-`Text` or multi-scalar values fail closed —
+/// including `$param` escapes the static check could not verify.
 #[cfg(feature = "cypher")]
 fn resolve_like_escape(escape: Option<Value>) -> Result<Option<char>, ExprEvaluationError> {
     let Some(value) = escape else {
-        return Ok(None);
+        return Ok(Some('\\'));
     };
     let Value::Text(literal) = &value else {
         return Err(ExprEvaluationError::IncomparableValues);
     };
     let mut chars = literal.chars();
     match (chars.next(), chars.next()) {
-        (Some(single), None) => Ok(Some(single)),
+        (single, None) => Ok(single),
         _ => Err(ExprEvaluationError::IncomparableValues),
     }
 }
 
 /// SQL LIKE match over Unicode scalars, case-sensitive. `%` matches any
 /// (possibly empty) scalar run, `_` matches exactly one scalar, and the
-/// escape character escapes the next pattern scalar. `None` selects the
-/// default backslash escape; an explicit `Some` replaces it (a backslash is
-/// then ordinary). A trailing escape is a literal escape character. No regex
+/// escape character, if there is one, escapes the next pattern scalar (a
+/// backslash is ordinary where it is another). A trailing escape is a literal escape character. No regex
 /// engine, no new dependency: the classic two-pointer scan with `%`
 /// backtracking.
 #[cfg(feature = "cypher")]
 fn sql_like_match(text: &str, pattern: &str, escape: Option<char>) -> bool {
-    let esc = escape.unwrap_or('\\');
     let text: Vec<char> = text.chars().collect();
     let pattern: Vec<char> = pattern.chars().collect();
     let (mut text, mut pattern) = (text.as_slice(), pattern.as_slice());
@@ -311,7 +315,9 @@ fn sql_like_match(text: &str, pattern: &str, escape: Option<char>) -> bool {
     let mut retry: Option<(&[char], &[char])> = None;
     while let [scalar, text_rest @ ..] = text {
         let advanced = match pattern {
-            [first, literal, rest @ ..] if *first == esc => (literal == scalar).then_some(rest),
+            [first, literal, rest @ ..] if Some(*first) == escape => {
+                (literal == scalar).then_some(rest)
+            }
             ['%', rest @ ..] => {
                 pattern = rest;
                 retry = Some((rest, text));
@@ -1703,6 +1709,8 @@ mod tests {
             ("100%", "100\\%", Some("#"), false), // kill: replacement, not addition
             ("a#", "a#", Some("#"), true),     // trailing escape is literal
             ("", "%", Some("#"), true),
+            ("a\\b", "a\\_", Some(""), true), // an empty one leaves none
+            ("a_", "a\\_", Some(""), false),
         ] {
             assert_eq!(
                 eval_string_predicate_expr(text(t), K::Like, text(p), e.map(text))
@@ -1718,12 +1726,8 @@ mod tests {
     fn like_escape_clause_fail_closed() {
         use leaph_gql::ast::StringPredicateKind as K;
         let text = |s: &str| Value::Text(s.into());
-        // Empty, multi-scalar, and non-Text escapes never match — they error.
-        for escape in [
-            Some(Value::Text(String::new())),
-            Some(Value::Text("##".into())),
-            Some(Value::Int64(1)),
-        ] {
+        // Multi-scalar and non-Text escapes never match — they error.
+        for escape in [Some(Value::Text("##".into())), Some(Value::Int64(1))] {
             assert_eq!(
                 eval_string_predicate_expr(text("100%"), K::Like, text("100%"), escape),
                 Err(ExprEvaluationError::IncomparableValues),

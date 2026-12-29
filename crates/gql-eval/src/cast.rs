@@ -50,6 +50,9 @@ pub fn eval_cast_expr(value: Value, target: &ValueType) -> Result<Value, ExprEva
             let all = all.collect::<Result<_, _>>().map(Value::List)?;
             store(all, target).map_err(refused)
         }
+        (Value::Text(spelt), ValueType::Json) => {
+            store(Value::Text(spelt), target).map_err(|why| misspelt(why, target))
+        }
         (value, ValueType::Json) => store(value, target).map_err(refused),
         (value, target) if value.is_numeric() && !is_open(target) => convert_number(value, target),
         (Value::Text(spelt), target) => of_text(spelt, target),
@@ -66,7 +69,7 @@ pub fn eval_cast_expr(value: Value, target: &ValueType) -> Result<Value, ExprEva
 /// `2026-01-02 03:04`, `1 day` or `{1,2}`.
 fn of_text(spelt: String, target: &ValueType) -> Result<Value, ExprEvaluationError> {
     let read = spelling::read(&spelt, target);
-    let own = store(Value::Text(spelt), target).map_err(refused);
+    let own = store(Value::Text(spelt), target);
     match (own, read) {
         (Ok(value), _) => Ok(value),
         // The entries of an array are texts yet.
@@ -74,8 +77,8 @@ fn of_text(spelt: String, target: &ValueType) -> Result<Value, ExprEvaluationErr
             let target = spelling::as_deep(target, &entries);
             eval_cast_expr(entries, &target)
         }
-        (Err(_), Some(read)) => store(read, target).map_err(refused),
-        (Err(refused), None) => Err(refused),
+        (Err(_), Some(read)) => store(read, target).map_err(|why| misspelt(why, target)),
+        (Err(why), None) => Err(misspelt(why, target)),
     }
 }
 
@@ -127,6 +130,26 @@ fn refused(why: NotStored) -> ExprEvaluationError {
         NotStored::Null | NotStored::Mistyped | NotStored::TooLong => {
             ExprEvaluationError::InvalidValue
         }
+    }
+}
+
+/// Why a text is no `target`, when that is `why` it was not stored as one.
+fn misspelt(why: NotStored, target: &ValueType) -> ExprEvaluationError {
+    match (refused(why), target) {
+        (
+            ExprEvaluationError::InvalidValue,
+            ValueType::Date
+            | ValueType::Time
+            | ValueType::LocalTime { .. }
+            | ValueType::ZonedTime { .. }
+            | ValueType::LocalDateTime { .. }
+            | ValueType::Timestamp
+            | ValueType::DateTime
+            | ValueType::ZonedDateTime { .. }
+            | ValueType::Duration,
+        ) => ExprEvaluationError::MisspeltTime,
+        (ExprEvaluationError::InvalidValue, _) => ExprEvaluationError::Misspelt,
+        (refused, _) => refused,
     }
 }
 
@@ -213,9 +236,17 @@ mod tests {
         ] {
             assert_eq!(cast(text(spelt), target), Ok(value), "{spelt}");
         }
-        for (spelt, target) in [("soon", "DURATION"), ("{a}", "LIST<INT64>"), ("a", "DATE")] {
-            let refused = Err(ExprEvaluationError::InvalidValue);
-            assert_eq!(cast(text(spelt), target), refused, "{spelt}");
+        let time = ExprEvaluationError::MisspeltTime;
+        for (spelt, target, why) in [
+            ("soon", "DURATION", time),
+            ("{a}", "LIST<INT64>", ExprEvaluationError::Misspelt),
+            ("{", "JSON", ExprEvaluationError::Misspelt),
+            ("a", "DATE", time),
+            ("2026-01-02 25:00", "DATE", time),
+            ("2026-01-02 25:00", "LOCAL DATETIME", time),
+            ("25:00", "LOCAL TIME", time),
+        ] {
+            assert_eq!(cast(text(spelt), target), Err(why), "{spelt}");
         }
     }
 
@@ -228,7 +259,7 @@ mod tests {
         assert_eq!(cast(text("1.5"), "FLOAT64"), Ok(Value::Float64(1.5)));
         assert_eq!(
             cast(text("five"), "INT32"),
-            Err(ExprEvaluationError::InvalidValue)
+            Err(ExprEvaluationError::Misspelt)
         );
         assert_eq!(
             cast(text("300"), "UINT8"),
@@ -276,8 +307,11 @@ mod tests {
         assert_eq!(store(uuid.clone(), &short), Err(NotStored::TooLong));
         assert_eq!(cast(uuid.clone(), "UUID NOT NULL"), Ok(uuid.clone()));
         assert_eq!(cast(uuid, "STRING"), Ok(shown));
-        for other in [text("a0eebc99"), Value::Bytes(vec![0; 16])] {
-            assert_eq!(cast(other, "UUID"), Err(ExprEvaluationError::InvalidValue));
+        for (other, why) in [
+            (text("a0eebc99"), ExprEvaluationError::Misspelt),
+            (Value::Bytes(vec![0; 16]), ExprEvaluationError::InvalidValue),
+        ] {
+            assert_eq!(cast(other, "UUID"), Err(why));
         }
     }
 
@@ -316,9 +350,12 @@ mod tests {
         assert_eq!(cast(Value::Int64(1), "JSON"), Ok(json("1")));
         let list = Value::List(vec![text("a"), Value::Null]);
         assert_eq!(cast(list, "JSON"), Ok(json("[\"a\", null]")));
-        for refused in [text("{"), text(""), Value::Bytes(vec![1])] {
-            let given = cast(refused.clone(), "JSON");
-            assert_eq!(given, Err(ExprEvaluationError::InvalidValue), "{refused}");
+        for (refused, why) in [
+            (text("{"), ExprEvaluationError::Misspelt),
+            (text(""), ExprEvaluationError::Misspelt),
+            (Value::Bytes(vec![1]), ExprEvaluationError::InvalidValue),
+        ] {
+            assert_eq!(cast(refused.clone(), "JSON"), Err(why), "{refused}");
         }
     }
 
@@ -394,7 +431,7 @@ mod tests {
         );
         assert_eq!(
             cast(spelt, "LIST<DATE>"),
-            Err(ExprEvaluationError::InvalidValue)
+            Err(ExprEvaluationError::MisspeltTime)
         );
     }
 

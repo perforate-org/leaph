@@ -525,7 +525,7 @@ fn a_time_is_so_long_after_midnight_beside_a_day() {
              date_trunc('hour', time '1:02') AS c, time '1:02'::interval AS d, \
              interval '1 day' + time '1:02' AS e, interval '1 day'::time AS f"
         ),
-        "a: Duration, b: Duration, c: Duration, d: Duration, e: Time, f: LocalTime"
+        "a: Duration, b: Duration, c: Duration, d: Duration, e: LocalTime, f: LocalTime"
     );
 }
 

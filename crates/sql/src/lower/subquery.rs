@@ -374,6 +374,7 @@ impl<'a> Subqueries<'a> {
             body,
             headings,
             rows,
+            fields: _,
         } = query_in(query, self.nest(outer, n), called(n))?;
         let is_whole = query.group_by.is_none() && rows == Kind::Groups;
         if is_whole || is_limited || is_of_no_table(query) {

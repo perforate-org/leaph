@@ -239,6 +239,11 @@ pub(super) enum Fields<'a> {
 }
 
 impl Fields<'_> {
+    /// Whether they are the columns of a table.
+    pub(super) const fn is_read(&self) -> bool {
+        matches!(self, Self::Read { .. })
+    }
+
     /// Each of them.
     pub(super) fn all(&self) -> &[sql::Expr] {
         match self {

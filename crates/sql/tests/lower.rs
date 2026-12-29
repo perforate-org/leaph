@@ -1070,6 +1070,17 @@ fn a_declared_id_is_a_column_and_the_element_id_is_read_beside_it() {
         "UPDATE person SET id = 9 WHERE id = 7",
         "MATCH (person:person) WHERE person.id = 7 SET person.id = 9",
     );
+    // PostgreSQL's place of a row is another name of it, for the rows that a query finds.
+    let plan = |sql: &str| explain_plan(&leaph_sql::plan(sql, &Ids, None).unwrap());
+    assert_eq!(
+        plan("DELETE FROM person WHERE CTID IN (SELECT p.ctid FROM person p LIMIT 1)"),
+        plan("DELETE FROM person WHERE _id IN (SELECT p._id FROM person p LIMIT 1)")
+    );
+    let err = leaph_sql::plan("UPDATE person SET ctid = 1", &Ids, None).unwrap_err();
+    assert!(
+        matches!(&err, SqlError::ImplicitColumnWrite { column, .. } if column == "ctid"),
+        "{err}"
+    );
     // `_id` still names a vertex that is there already, and nothing changes it.
     same_plan_with_ids(
         "INSERT INTO person (_id, id) VALUES ($v, 7)",

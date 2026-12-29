@@ -193,10 +193,13 @@ impl Scope<'_> {
             sql::ExprKind::Paren(inner) => self.shown(inner),
             sql::ExprKind::Cast(_, sql::Type::Object(registry)) => Shown::Object(*registry),
             sql::ExprKind::Row(_) | sql::ExprKind::Tuple(_) => Shown::Row,
-            sql::ExprKind::Column { table, column } => match self.owner(table.as_ref(), column) {
-                Ok(owner) if owner.may_have(column) => owner.shown(column),
-                Ok(_) | Err(_) if self.is_row(sql) => Shown::Row,
-                Ok(_) | Err(_) => Shown::Plain,
+            sql::ExprKind::Column { table, column } => match self.part(table.as_ref(), column) {
+                Some((owner, field)) => owner.shown(&field),
+                None => match self.owner(table.as_ref(), column) {
+                    Ok(owner) if owner.may_have(column) => owner.shown(column),
+                    Ok(_) | Err(_) if self.is_row(sql) => Shown::Row,
+                    Ok(_) | Err(_) => Shown::Plain,
+                },
             },
             sql::ExprKind::Case {
                 whens, otherwise, ..

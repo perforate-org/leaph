@@ -15,6 +15,8 @@ mod explaining;
 mod filling;
 mod grant;
 mod grouping;
+mod keywords;
+mod listed;
 mod merge;
 mod numbering;
 mod prepared;
@@ -37,6 +39,7 @@ use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction};
 use leaph_gql::{GqlError, Value};
 
 use self::enumeration::Spelt;
+use self::listed::is_expanding;
 use self::query::{Common, Size};
 use super::ast::{
     Argument, Change, Duplicates, Expr, ExprKind, Function, LetterCase, Name, Negation, Operator,
@@ -332,6 +335,8 @@ struct Parser<'s> {
     recursions: usize,
     /// How many functions have been read whose values nobody can tell before.
     drawn: usize,
+    /// The calls of the select list that is read which give rows of several columns, if one is.
+    listed: Option<Vec<listed::Listed>>,
 }
 
 /// What a name is of that says nothing of its schema.
@@ -380,6 +385,7 @@ impl<'s> Parser<'s> {
             named: Vec::new(),
             recursions: 0,
             drawn: 0,
+            listed: None,
             into: None,
         })
     }
@@ -1078,17 +1084,13 @@ impl Parser<'_> {
                 cast(primary, target)
             } else if self.eat_symbol(Symbol::OpenArray) {
                 self.at_place(primary)?
-            } else if let Some(table) = row_in_parentheses(&primary)
-                && self.is_symbol(Symbol::Dot)
-            {
+            } else if matches!(primary.kind, ExprKind::Paren(_)) && self.is_symbol(Symbol::Dot) {
                 if matches!(self.kind(1), Kind::Symbol(Symbol::Star)) {
                     // It is several values, which only a list of them has a place for.
                     return Ok(primary);
                 }
                 self.bump();
-                let column = self.catalog_name()?;
-                let table = Some(table);
-                ExprKind::Column { table, column }
+                self.field_of(primary)?
             } else if self.eat("collate") {
                 self.collation()?;
                 continue;
@@ -1712,7 +1714,7 @@ impl Parser<'_> {
             let column = self.catalog_name()?;
             if self.is_symbol(Symbol::Open) {
                 // Where PostgreSQL has the functions of its own.
-                return if first.folded == SYSTEM {
+                return if first.folded == SYSTEM || is_expanding(&first.folded, &column.folded) {
                     self.call(column.folded, at)
                 } else {
                     Err(SqlError::unsupported(Construct::Function, at))
@@ -1743,6 +1745,9 @@ impl Parser<'_> {
     fn call(&mut self, name: String, at: Location) -> Result<Expr, SqlError> {
         if let Some(asked) = self.asked(&name, at)? {
             return Ok(asked);
+        }
+        if let Some(listed) = self.listed(&name, at)? {
+            return Ok(listed);
         }
         let function = self.function(name, at)?;
         let kind = if self.eat("over") {
@@ -2083,6 +2088,22 @@ fn row_in_parentheses(expr: &Expr) -> Option<Qualifier> {
             table,
         });
     }
+    if let ExprKind::Row(table) = &inner.kind {
+        return Some(table.clone());
+    }
+    if let ExprKind::Column {
+        table: Some(Qualifier {
+            schema: None,
+            table,
+        }),
+        column,
+    } = &inner.kind
+    {
+        return Some(Qualifier {
+            schema: Some(table.clone()),
+            table: column.folded.clone(),
+        });
+    }
     row_in_parentheses(inner)
 }
 
@@ -2127,6 +2148,8 @@ fn gql_type(text: &str) -> Cow<'_, str> {
         "oid" => "UINT32",
         "bytea" => "BYTES",
         "jsonb" => "JSON",
+        // GQL's bare `TIME` is of another type than the times without a zone are.
+        "time" => "TIME WITHOUT TIME ZONE",
         "timestamptz" => "TIMESTAMP WITH TIME ZONE",
         "timetz" => "TIME WITH TIME ZONE",
         _ => text,

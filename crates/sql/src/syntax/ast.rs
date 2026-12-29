@@ -634,6 +634,8 @@ pub(crate) enum Reach {
     Alone,
     /// Those before it: `LATERAL`, and any function.
     Lateral,
+    /// The same. It is called in the select list, so that no name but its own reads it.
+    Listed,
 }
 
 /// One `ORDER BY` key.

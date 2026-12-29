@@ -12,7 +12,8 @@
 //! read and never written, and no table declares a column of these names. A table may declare a
 //! column called `id`, which is then a property like any other, in GQL too, where
 //! `ELEMENT_ID(v)` reads what `_id` does. In a declared vertex table that does not, and in an
-//! edge table, `id` is another name of `_id`. A vertex label with no declared columns reads `id`
+//! edge table, `id` is another name of `_id`. So is `ctid`, PostgreSQL's place of a row, unless a
+//! table declares a column of that name. A vertex label with no declared columns reads `id`
 //! as a property. The columns `src` and `dst` of an edge table read what a new edge names its
 //! endpoints by: the primary key of the one label the endpoint may have, whatever it is called,
 //! and the element id where there is none or there are several labels.
@@ -309,6 +310,8 @@ pub enum Verb {
     CreateType,
     /// `ALTER TYPE`
     AlterType,
+    /// `CREATE CAST`
+    CreateCast,
     /// `DROP TYPE`
     DropType,
     /// `CREATE SCHEMA`
@@ -352,6 +355,7 @@ impl fmt::Display for Verb {
             Self::DropView => "DROP VIEW",
             Self::CreateType => "CREATE TYPE",
             Self::AlterType => "ALTER TYPE",
+            Self::CreateCast => "CREATE CAST",
             Self::DropType => "DROP TYPE",
             Self::CreateSchema => "CREATE SCHEMA",
             Self::AlterSchema => "ALTER SCHEMA",
@@ -449,7 +453,13 @@ impl Parsed {
             syntax::ast::Statement::CreateView(_) => Verb::CreateView,
             syntax::ast::Statement::DropView(_) => Verb::DropView,
             syntax::ast::Statement::CreateType(_) => Verb::CreateType,
-            syntax::ast::Statement::AlterType(_) => Verb::AlterType,
+            syntax::ast::Statement::AlterType(alter) => match alter.change() {
+                schema::TypeChange::Cast => Verb::CreateCast,
+                schema::TypeChange::Add { .. }
+                | schema::TypeChange::RenameLabel { .. }
+                | schema::TypeChange::Rename(_)
+                | schema::TypeChange::Move(_) => Verb::AlterType,
+            },
             syntax::ast::Statement::DropType(_) => Verb::DropType,
             syntax::ast::Statement::CreateSchema(_) => Verb::CreateSchema,
             syntax::ast::Statement::DropSchema(_) => Verb::DropSchema,
@@ -537,6 +547,7 @@ impl Parsed {
             | Verb::DropView
             | Verb::CreateType
             | Verb::AlterType
+            | Verb::CreateCast
             | Verb::DropType
             | Verb::CreateSchema
             | Verb::AlterSchema
@@ -588,7 +599,12 @@ impl Parsed {
         if let Some(lowered) = lower::beside_data(&self.whole.statement, schema)? {
             return Ok(lowered);
         }
-        let stated = lower::statement(&self.whole, schema, (self.rows, self.source.clone()))?;
+        let stated = lower::statement(
+            &self.whole,
+            schema,
+            (self.rows, self.source.clone()),
+            &self.mentions.fields,
+        )?;
         Ok(stated.lowered)
     }
 
@@ -601,7 +617,12 @@ impl Parsed {
         if matches!(self.effect(), Effect::Defines | Effect::Grants) {
             return Ok(Shape::default());
         }
-        let stated = lower::statement(&self.whole, schema, (self.rows, self.source.clone()))?;
+        let stated = lower::statement(
+            &self.whole,
+            schema,
+            (self.rows, self.source.clone()),
+            &self.mentions.fields,
+        )?;
         let Lowered::Gql {
             statement,
             columns,

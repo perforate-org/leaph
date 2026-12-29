@@ -20,6 +20,7 @@ mod known;
 mod label;
 mod merge;
 mod part;
+mod parted;
 mod recursive;
 pub(crate) mod returning;
 mod row;
@@ -33,6 +34,9 @@ pub(crate) mod type_name;
 #[cfg(feature = "cypher")]
 mod upsert;
 mod window;
+
+use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use self::row::{Fields, sort_item};
 use leaph_gql::Value;
@@ -53,6 +57,7 @@ use self::expr::Scope;
 use self::from::From;
 use self::function::text;
 use self::grouping::{Told, add_settled};
+use self::parted::Field;
 use self::recursive::Around;
 use self::returning::Rows;
 use self::shown::{Look, Shown};
@@ -84,16 +89,21 @@ fn told(headings: Vec<Heading>) -> (Vec<String>, Vec<Look>) {
 /// known to ask `source`, if it is.
 ///
 /// One that reads tables of the graph and asks the system is given the rows of the tables of the
-/// latter. That is found out by reading both, and it is lowered again then.
+/// latter. That is found out by reading both, and it is lowered again then. It reads these `fields`
+/// of values that are rows.
 pub(crate) fn statement(
     whole: &sql::Whole,
     schema: &dyn PropertySchema,
     (rows, source): (Rows, Option<Source>),
+    fields: &BTreeSet<String>,
 ) -> Result<Stated, SqlError> {
-    match stated(whole, schema, (rows, source)) {
-        Err(SqlError::MixedSources) => {
-            stated(whole, schema, (rows, Some(Source::Both(Vec::new()))))
-        }
+    match stated(whole, schema, (rows, source), fields) {
+        Err(SqlError::MixedSources) => stated(
+            whole,
+            schema,
+            (rows, Some(Source::Both(Vec::new()))),
+            fields,
+        ),
         stated => stated,
     }
 }
@@ -103,8 +113,9 @@ fn stated(
     whole: &sql::Whole,
     schema: &dyn PropertySchema,
     (rows, source): (Rows, Option<Source>),
+    fields: &BTreeSet<String>,
 ) -> Result<Stated, SqlError> {
-    let tally = Tally::of(source);
+    let tally = Tally::of(source, fields);
     let mut before = Vec::with_capacity(whole.asides.len());
     let mut asides = Vec::with_capacity(whole.asides.len());
     let nest = Nest {
@@ -276,6 +287,8 @@ struct Queried {
     body: CompositeQueryExpr,
     /// What SQL calls each column.
     headings: Vec<Heading>,
+    /// The fields of those that are rows, each with what it is bound to.
+    fields: Vec<(String, Field)>,
     /// What its rows are.
     rows: Kind,
 }
@@ -291,6 +304,8 @@ enum Called {
     Document(String),
     /// This and the number of each.
     Numbered(String),
+    /// The same, and so are the fields of a column that is a row, if they are among these.
+    Parted(String, Rc<BTreeSet<String>>),
 }
 
 /// `query` where `nest` says, its columns `called` so.
@@ -314,7 +329,7 @@ fn is_whole(query: &sql::Query, nest: Nest<'_>) -> bool {
 
 /// The same, by what is known of it so far.
 fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried, SqlError> {
-    if query.items.is_empty() && !matches!(called, Called::Numbered(_)) {
+    if query.items.is_empty() && !matches!(called, Called::Numbered(_) | Called::Parted(..)) {
         return Err(SqlError::unsupported(Construct::Clause, query.at));
     }
     let from = From::lower(query, nest)?;
@@ -322,6 +337,14 @@ fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried
     let asked = Asked::of(query, scope, nest);
     let mut windows = Windows::of(query, scope, nest.tally)?;
     let computed = scope.windowed(&windows);
+    let called = if let Called::Parted(prefix, _) = &called
+        && asked.kind == Kind::Groups
+    {
+        // Only what they are grouped by is still there.
+        Called::Numbered(prefix.clone())
+    } else {
+        called
+    };
     let mut selected = Selected::lower(&query.items, &called, |index| {
         // What the rows are grouped by is asked before they are.
         if is_grouped_by(query, index) {
@@ -361,7 +384,10 @@ fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried
     let rows = asked.kind;
     let is_grouped = rows == Kind::Groups;
     let has_windows = !windows.is_empty();
-    if asked.has_rows() && (is_grouped || has_windows) {
+    let calls = from.tables.iter().filter(|table| table.is_listed()).count();
+    // The rows of a call in the select list come after groups and windows.
+    let most = usize::from(!is_grouped && !has_windows);
+    if calls.saturating_add(usize::from(asked.has_rows())) > most {
         return Err(SqlError::unsupported(Construct::Function, query.at));
     }
     let keys = query
@@ -404,6 +430,7 @@ fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried
     Ok(Queried {
         body,
         headings: selected.names,
+        fields: selected.fields,
         rows,
     })
 }
@@ -770,6 +797,8 @@ pub(crate) struct Selected {
     items: Vec<ReturnItem>,
     /// What SQL calls each, which may be what it calls another.
     names: Vec<Heading>,
+    /// The fields of those that are rows, each with what it is returned as after them.
+    fields: Vec<(String, Field)>,
 }
 
 impl Selected {
@@ -781,8 +810,19 @@ impl Selected {
         scope_of: impl Fn(usize) -> Scope<'s>,
     ) -> Result<Self, SqlError> {
         let mut lowered = Vec::new();
-        let mut names = Vec::new();
-        let mut push = |read: Expr, name: String, look: Look| {
+        let mut names: Vec<Heading> = Vec::new();
+        let mut fields = Vec::new();
+        let mut part = |of: usize, scope: Scope<'s>, item: (Option<&sql::Expr>, &Expr)| {
+            if let Called::Parted(prefix, wanted) = called {
+                let parts = scope.parted(of, item, wanted)?;
+                let parts = parts.into_iter().zip(fields.len()..);
+                let parts = parts.map(|(part, n)| (format!("{prefix}f{n}"), part));
+                let parts: Vec<_> = parts.collect();
+                fields.extend(parts);
+            }
+            Ok::<_, SqlError>(())
+        };
+        let mut push = |names: &mut Vec<Heading>, read: Expr, name: String, look: Look| {
             lowered.push(return_item(read, name.clone()));
             names.push(Heading { name, look });
         };
@@ -796,7 +836,7 @@ impl Selected {
                         shown: Shown::Plain,
                         value_type: Some(ValueType::Json),
                     };
-                    push(scope.documented(expr)?, column_name(expr), look);
+                    push(&mut names, scope.documented(expr)?, column_name(expr), look);
                 }
                 sql::SelectItem::Expr { expr, alias } => {
                     let (lowered_expr, name) = if let sql::ExprKind::Column { table, column } =
@@ -808,7 +848,8 @@ impl Selected {
                         (scope.expr(expr)?, column_name(expr))
                     };
                     let name = alias.clone().unwrap_or(name);
-                    push(lowered_expr, name, scope.look(expr));
+                    part(names.len(), scope, (Some(expr), &lowered_expr))?;
+                    push(&mut names, lowered_expr, name, scope.look(expr));
                 }
                 sql::SelectItem::Star => {
                     if scope.tables().is_empty() {
@@ -817,12 +858,21 @@ impl Selected {
                         });
                     }
                     for column in scope.all_columns()? {
-                        push(column.read, column.name, column.look);
+                        part(names.len(), scope, (None, &column.read))?;
+                        push(&mut names, column.read, column.name, column.look);
                     }
                 }
                 sql::SelectItem::TableStar(qualifier) => {
-                    for column in scope.table(qualifier)?.all_columns()? {
-                        push(column.read, column.name, column.look);
+                    let columns = match scope.table(qualifier) {
+                        Ok(table) => table.all_columns()?,
+                        Err(error) => match scope.parts(qualifier) {
+                            parts if parts.is_empty() => return Err(error),
+                            parts => parts,
+                        },
+                    };
+                    for column in columns {
+                        part(names.len(), scope, (None, &column.read))?;
+                        push(&mut names, column.read, column.name, column.look);
                     }
                 }
             }
@@ -843,6 +893,7 @@ impl Selected {
         Ok(Self {
             items: lowered,
             names,
+            fields,
         })
     }
 
@@ -878,7 +929,7 @@ impl Selected {
                 }
                 self.name_single(&name, at)?;
             }
-            Called::Numbered(prefix) => self.number(&prefix),
+            Called::Numbered(prefix) | Called::Parted(prefix, _) => self.number(&prefix),
         }
         Ok(())
     }
@@ -893,6 +944,9 @@ impl Selected {
             self.items
                 .push(return_item(Expr::int(1), format!("{prefix}none")));
         }
+        let fields = self.fields.iter();
+        let fields = fields.map(|(name, field)| return_item(field.read(), name.clone()));
+        self.items.extend(fields);
     }
 
     /// Names the one returned item `name`, as a scalar subquery returns its value.
@@ -997,6 +1051,7 @@ impl Selected {
         usize::try_from(position)
             .ok()
             .and_then(|position| position.checked_sub(1))
+            .filter(|index| *index < self.names.len())
             .and_then(|index| self.items.get(index))
             .ok_or_else(|| SqlError::Position(position.to_string()))
     }

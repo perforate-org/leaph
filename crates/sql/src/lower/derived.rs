@@ -12,6 +12,7 @@ use leaph_gql::token::Span;
 use super::expr::Scope;
 use super::function::{call, named_columns};
 use super::known::common_type;
+use super::parted::Field;
 use super::recursive::Around;
 use super::shown::Look;
 use super::subquery::Subqueries;
@@ -48,15 +49,20 @@ pub(super) fn table(
     let nest = Nest {
         outer: match reach {
             sql::Reach::Alone => nest.outer,
-            sql::Reach::Lateral => Some(&beside),
+            sql::Reach::Lateral | sql::Reach::Listed => Some(&beside),
         },
         naming: Naming::Fresh(n),
         ..nest
     };
     let mut name = table.alias.clone();
     let mut hidden = Vec::new();
+    let mut fields = Vec::new();
     let (bound, mut reads) = match rows {
-        sql::DerivedRows::Query(query) => of_query(query, &[], nest, n)?,
+        sql::DerivedRows::Query(query) => {
+            let (bound, columns, read) = of_one(query, nest, n)?;
+            fields = read;
+            (bound, columns)
+        }
         sql::DerivedRows::Combined(first, rest) => of_query(first, rest, nest, n)?,
         sql::DerivedRows::Recursive(recursive) => recursive::rows(recursive, nest, n)?,
         sql::DerivedRows::Newest(itself) => nest.around.newest(itself, n)?,
@@ -96,12 +102,18 @@ pub(super) fn table(
             column.name.clone_from(&name.folded);
         }
     }
+    let fields = fields.into_iter();
+    hidden.extend(fields.filter_map(|(name, field)| field.bound(name, &reads)));
     let name = name.unwrap_or_else(|| format!("__d{n}"));
     let is_value = matches!(
         (rows, reads.as_slice()),
         (sql::DerivedRows::Functions(..), [_])
     );
-    let row = if is_value { Row::Itself } else { Row::Whole };
+    let row = match reach {
+        sql::Reach::Listed => Row::Listed,
+        sql::Reach::Alone | sql::Reach::Lateral if is_value => Row::Itself,
+        sql::Reach::Alone | sql::Reach::Lateral => Row::Whole,
+    };
     Ok(Table::derived(name, (bound, reads), row, n).hiding(hidden))
 }
 
@@ -139,6 +151,39 @@ pub(super) fn of_insert(query: &sql::Query, nest: Nest<'_>) -> Result<Bound, Sql
     let n = nest.tally.take();
     let naming = Naming::Fresh(n);
     of_query(query, &[], Nest { naming, ..nest }, n)
+}
+
+/// The call that binds the rows of `query`, number `n` of the subqueries, its columns, and the fields
+/// that are read of those of them that are rows.
+fn of_one(
+    query: &sql::Query,
+    nest: Nest<'_>,
+    n: usize,
+) -> Result<(SimpleQueryStatement, Vec<Column>, Vec<(String, Field)>), SqlError> {
+    let prefix = format!("__d{n}_");
+    let called = match nest.tally.fields() {
+        Some(fields) => Called::Parted(prefix.clone(), fields),
+        None => Called::Numbered(prefix.clone()),
+    };
+    let Queried {
+        body,
+        headings,
+        fields,
+        ..
+    } = query_in(query, nest, called)?;
+    let columns = bound_to(&prefix, headings);
+    Ok((super::call(body, Presence::Required), columns, fields))
+}
+
+/// The columns that `headings` are of, which are bound to `prefix` and the number of each.
+fn bound_to(prefix: &str, headings: Vec<Heading>) -> Vec<Column> {
+    let columns = headings.into_iter().enumerate();
+    let columns = columns.map(|(index, Heading { name, look })| Column {
+        name,
+        read: variable(format!("{prefix}{index}")),
+        look,
+    });
+    columns.collect()
 }
 
 /// The call that binds the rows of `first` and of each query that is put to it, number `n` of the
@@ -200,13 +245,8 @@ fn of_query(
     if !looks.is_empty() {
         alike(&mut all, &mut headings, &looks);
     }
-    let columns = headings.into_iter().enumerate();
-    let columns = columns.map(|(index, Heading { name, look })| Column {
-        name,
-        read: variable(format!("{prefix}{index}")),
-        look,
-    });
-    Ok((super::call(all, Presence::Required), columns.collect()))
+    let columns = bound_to(&prefix, headings);
+    Ok((super::call(all, Presence::Required), columns))
 }
 
 /// Has each column of the queries of `all` be of one type: that which those of them that say one

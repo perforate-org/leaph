@@ -244,7 +244,7 @@ impl<'q> Reader<'_, 'q> {
                 if let sql::DerivedRows::Newest(itself) = rows {
                     self.from.itself = Some(itself);
                 }
-                if matches!(reach, sql::Reach::Lateral) {
+                if matches!(reach, sql::Reach::Lateral | sql::Reach::Listed) {
                     bound = Bound::Beside;
                 }
                 read

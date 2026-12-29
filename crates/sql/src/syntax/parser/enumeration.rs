@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use leaph_gql::ast::{Enumeration, Keyword, ValueType};
 
-use super::{Kind, Parser, Symbol};
+use super::{Kind, Parser, Symbol, Type};
 use crate::catalog::Namespace;
 use crate::error::{Construct, SqlError};
 use crate::schema::{AlterType, CreateType, LabelPlace, TypeChange};
@@ -80,6 +80,38 @@ impl Parser<'_> {
             return Err(self.unsupported(Construct::Clause));
         };
         Ok(AlterType { name, change })
+    }
+
+    /// `(source AS target) WITH INOUT [AS ASSIGNMENT | AS IMPLICIT]`, after `CREATE CAST`, between
+    /// an enumerated type and a text.
+    pub(super) fn create_cast(&mut self) -> Result<AlterType, SqlError> {
+        let refused = self.unsupported(Construct::Statement);
+        self.expect_symbol(Symbol::Open, "(")?;
+        let source = self.postfix_type()?;
+        self.expect("as")?;
+        let target = self.postfix_type()?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        let ends = [source, target].map(|end| match end {
+            Type::Value(end) => Some(end),
+            Type::Object(_) | Type::Objects(_) => None,
+        });
+        let ([Some(ValueType::Enumerated(of)), Some(text)]
+        | [Some(text), Some(ValueType::Enumerated(of))]) = ends
+        else {
+            return Err(refused);
+        };
+        let is_text = matches!(text, ValueType::String { .. } | ValueType::Varchar { .. });
+        self.expect("with")?;
+        if !is_text || !self.eat("inout") {
+            return Err(refused);
+        }
+        if self.eat("as") && !self.eat("assignment") {
+            self.expect("implicit")?;
+        }
+        Ok(AlterType {
+            name: of.name().to_owned(),
+            change: TypeChange::Cast,
+        })
     }
 
     /// A label of a type: a text in quotes.

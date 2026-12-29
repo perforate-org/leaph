@@ -490,6 +490,7 @@ impl ConstraintSet {
             SimpleQueryStatement::Focused {
                 body: Some(body), ..
             } => self.collect_from_simple_query(env, body),
+            SimpleQueryStatement::OrderBy(by) => self.collect_from_order(env, Some(by)),
             SimpleQueryStatement::Limit(limit) => self.collect_from_count(env, &limit.count),
             SimpleQueryStatement::Offset(offset) => self.collect_from_count(env, &offset.count),
             SimpleQueryStatement::Insert(insert) => self.collect_from_insert(env, insert),
@@ -615,48 +616,76 @@ impl ConstraintSet {
             ResultStatement::Return(ret) => {
                 if let ReturnBody::Items {
                     items,
+                    group_by,
                     having,
+                    order_by,
                     limit,
                     offset,
-                    ..
                 } = &ret.body
                 {
-                    for item in items {
-                        self.collect_from_expr_constraints(env, &item.expr);
-                    }
-                    if let Some(h) = having {
-                        self.collect_from_condition(env, h);
-                    }
-                    let limit = limit.as_ref().map(|limit| &limit.count);
-                    let offset = offset.as_ref().map(|offset| &offset.count);
-                    for count in limit.into_iter().chain(offset) {
-                        self.collect_from_count(env, count);
-                    }
+                    self.collect_from_each_expr(env, items.iter().map(|item| &item.expr));
+                    self.collect_from_groups(env, group_by.as_ref(), having.as_ref());
+                    self.collect_from_order(env, order_by.as_ref());
+                    self.collect_from_counts(env, limit.as_ref(), offset.as_ref());
                 }
             }
             ResultStatement::Select(sel) => {
                 if let SelectBody::Items {
                     items,
+                    group_by,
                     having,
+                    order_by,
                     limit,
                     offset,
-                    ..
                 } = &sel.body
                 {
-                    for item in items {
-                        self.collect_from_expr_constraints(env, &item.expr);
-                    }
-                    if let Some(h) = having {
-                        self.collect_from_condition(env, h);
-                    }
-                    let limit = limit.as_ref().map(|limit| &limit.count);
-                    let offset = offset.as_ref().map(|offset| &offset.count);
-                    for count in limit.into_iter().chain(offset) {
-                        self.collect_from_count(env, count);
-                    }
+                    self.collect_from_each_expr(env, items.iter().map(|item| &item.expr));
+                    self.collect_from_groups(env, group_by.as_ref(), having.as_ref());
+                    self.collect_from_order(env, order_by.as_ref());
+                    self.collect_from_counts(env, limit.as_ref(), offset.as_ref());
                 }
             }
             ResultStatement::Finish => {}
+        }
+    }
+
+    fn collect_from_each_expr<'e>(
+        &mut self,
+        env: &TypeEnv<'_>,
+        all: impl IntoIterator<Item = &'e Expr>,
+    ) {
+        for expr in all {
+            self.collect_from_expr_constraints(env, expr);
+        }
+    }
+
+    fn collect_from_groups(
+        &mut self,
+        env: &TypeEnv<'_>,
+        by: Option<&GroupByClause>,
+        having: Option<&Expr>,
+    ) {
+        self.collect_from_each_expr(env, by.into_iter().flat_map(|by| &by.items));
+        if let Some(having) = having {
+            self.collect_from_condition(env, having);
+        }
+    }
+
+    fn collect_from_order(&mut self, env: &TypeEnv<'_>, by: Option<&OrderByClause>) {
+        let items = by.into_iter().flat_map(|by| &by.items);
+        self.collect_from_each_expr(env, items.map(|item| &item.expr));
+    }
+
+    fn collect_from_counts(
+        &mut self,
+        env: &TypeEnv<'_>,
+        limit: Option<&LimitClause>,
+        offset: Option<&OffsetClause>,
+    ) {
+        let limit = limit.map(|limit| &limit.count);
+        let offset = offset.map(|offset| &offset.count);
+        for count in limit.into_iter().chain(offset) {
+            self.collect_from_count(env, count);
         }
     }
 
