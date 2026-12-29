@@ -1941,6 +1941,28 @@ fn what_is_drawn_takes_nothing_and_is_no_group() {
 }
 
 #[test]
+fn a_table_may_call_its_columns_otherwise() {
+    for (from, rows) in [
+        ("person AS p(a, b)", "(SELECT * FROM person p) AS p(a, b)"),
+        (
+            "public.person p(a, b)",
+            "(SELECT * FROM person p) AS p(a, b)",
+        ),
+        (
+            "person p(a, b) TABLESAMPLE system (10)",
+            "(SELECT * FROM person p WHERE random() * 100 < 10) AS p(a, b)",
+        ),
+    ] {
+        let [named, spelt] = [from, rows].map(|from| {
+            let sql = format!("SELECT p.a, b FROM {from} WHERE a IS NOT NULL");
+            format!("{:?}", leaph_sql::to_gql(&sql, &People).unwrap())
+        });
+        assert_eq!(named, spelt, "{from}");
+    }
+    unsupported("SELECT 1 FROM public.person (a)", Construct::TableFactor);
+}
+
+#[test]
 fn a_sample_is_of_rows_that_are_drawn() {
     for (from, name) in [
         ("person TABLESAMPLE BERNOULLI (10)", "person"),

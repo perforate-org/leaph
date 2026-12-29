@@ -894,7 +894,7 @@ impl Parser<'_> {
         Ok(self.eat("join").then_some(JoinKind::Inner))
     }
 
-    /// A table: `[schema.]label [[AS] alias]`, `GRAPH_TABLE ( … ) [[AS] alias]`,
+    /// A table: `[schema.]label [[AS] alias [(column, …)]]`, `GRAPH_TABLE ( … ) [[AS] alias]`,
     /// `[LATERAL] ( query ) [[AS] alias [(column, …)]]`, `( table JOIN table … )` or
     /// `[LATERAL] function(…) [WITH ORDINALITY] [[AS] alias [(column, …)]]`.
     pub(super) fn table_ref(&mut self) -> Result<TableRef, SqlError> {
@@ -1009,21 +1009,35 @@ impl Parser<'_> {
             }
             return Ok(table);
         }
-        let alias = self.alias()?.or(called);
-        if self.is_symbol(Symbol::Open) {
+        let said = self.alias()?;
+        if said.is_none() && self.is_symbol(Symbol::Open) {
             return Err(SqlError::unsupported(Construct::TableFactor, at));
         }
+        let columns = self.column_names()?;
+        let alias = said.or(called);
         let known = self.known.get(&label.folded).filter(|_| is_own).cloned();
         let source = TableSource::Named {
             graph,
             label,
             known,
         };
-        let table = TableRef { at, source, alias };
+        let mut table = TableRef { at, source, alias };
         if self.eat("tablesample") {
-            return self.sampled(table, own.written);
+            table = self.sampled(table, own.written)?;
         }
-        Ok(table)
+        if columns.is_empty() {
+            return Ok(table);
+        }
+        let alias = table.alias.clone();
+        Ok(TableRef {
+            at,
+            source: TableSource::Derived {
+                rows: DerivedRows::Query(Arc::from(every_row_of(table, at))),
+                reach: Reach::Alone,
+                columns,
+            },
+            alias,
+        })
     }
 
     /// `[schema.]label`.
