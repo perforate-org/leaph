@@ -2394,14 +2394,17 @@ fn a_parameter_beside_numbers_of_several_types_is_a_number() {
     use leaph_gql::ast::ValueType;
     use leaph_gql::type_check::{Type, guess_parameter_types_with_schema};
     let program = parser::parse(
-        "MATCH (p) RETURN COALESCE(CAST(1 AS INT32), CAST(0 AS INT64)) + $added AS a, \
+        "MATCH (p) WHERE COALESCE(CAST(1 AS INT32), CAST(0 AS INT64)) < $compared \
+         AND COALESCE(CAST(1 AS INT32), CAST(0 AS INT64)) IN [1, $listed] \
+         AND $sought IN [COALESCE(CAST(1 AS INT32), CAST(0 AS INT64))] \
+         RETURN COALESCE(CAST(1 AS INT32), CAST(0 AS INT64)) + $added AS a, \
          COALESCE($first, COALESCE(CAST(1 AS INT32), CAST(0 AS INT64))) AS b, \
          COALESCE(CAST(1 AS INT32), 'a') + $odd AS c",
     )
     .expect("parse");
     let types =
         guess_parameter_types_with_schema(&program, &NoSchema, std::collections::BTreeMap::new());
-    for name in ["added", "first"] {
+    for name in ["compared", "listed", "sought", "added", "first"] {
         let ty = types.get(name);
         assert!(
             matches!(ty, Some(Type::Scalar(ValueType::Int64 { .. }))),

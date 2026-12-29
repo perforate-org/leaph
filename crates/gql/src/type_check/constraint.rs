@@ -143,7 +143,7 @@ impl ConstraintSet {
     /// other, which is a number or a time.
     fn record_operands(&mut self, env: &TypeEnv<'_>, left: &Expr, op: BinaryOp, right: &Expr) {
         for (one, other) in [(left, right), (right, left)] {
-            if let Some(ty) = operand_beside(&settled(infer_expr(env, other)), op) {
+            if let Some(ty) = operand_beside(unwrap_nonnull(&settled(infer_expr(env, other))), op) {
                 self.record_likely_type(one, ty);
             }
         }
@@ -161,7 +161,7 @@ impl ConstraintSet {
             return;
         };
         for expr in all {
-            self.record_likely_type(expr, any_scale(ty.clone()));
+            self.record_likely_type(expr, any_scale(unwrap_nonnull(&ty).clone()));
         }
     }
 
@@ -349,7 +349,7 @@ impl ConstraintSet {
             let Some(name) = parameter_name(one) else {
                 continue;
             };
-            let ty = infer_expr(env, other);
+            let ty = settled(infer_expr(env, other));
             if !(is_unknown(&ty) || is_null(&ty) || is_never(&ty)) {
                 self.merge_parameter_type(name, any_scale(ty));
             }
@@ -384,7 +384,7 @@ impl ConstraintSet {
         if let Type::TypedList(each) = strip_nonnull(infer_expr(env, list)) {
             self.record_likely_type(other, any_scale(strip_nonnull(*each)));
         }
-        let ty = infer_expr(env, other);
+        let ty = settled(infer_expr(env, other));
         let element = unwrap_nonnull(&ty);
         if let Some(name) = parameter_name(list)
             && !(is_unknown(element) || is_null(element) || is_never(element))
@@ -835,7 +835,7 @@ impl ConstraintSet {
                     self.collect_from_expr_constraints(env, one);
                 }
                 if let Some(name) = parameter_name(expr) {
-                    let types = list.iter().map(|one| infer_expr(env, one));
+                    let types = list.iter().map(|one| settled(infer_expr(env, one)));
                     if let Some(ty) = widest(types) {
                         self.merge_parameter_type(name, any_scale(ty));
                     }
@@ -1074,11 +1074,11 @@ fn widest(types: impl IntoIterator<Item = Type>) -> Option<Type> {
 
 /// `ty`, or of numbers of several types, as a `COALESCE` has them, the one that they all are.
 fn settled(ty: Type) -> Type {
-    match strip_nonnull(ty) {
+    match unwrap_nonnull(&ty) {
         Type::Union(types) if types.iter().all(|ty| is_numeric(unwrap_nonnull(ty))) => {
-            widest(types.iter().cloned()).unwrap_or(Type::Union(types))
+            widest(types.iter().cloned()).unwrap_or(ty)
         }
-        ty => ty,
+        _ => ty,
     }
 }
 
