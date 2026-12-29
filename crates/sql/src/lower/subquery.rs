@@ -23,8 +23,8 @@ use std::cell::{Cell, RefCell};
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    AggregateFunc, CallProcedureStatement, CmpOp, CompositeQueryExpr, Expr, ExprKind, LimitClause,
-    ObjectName, ReturnItem, SimpleQueryStatement, WhenClause, YieldItem,
+    AggregateFunc, CmpOp, CompositeQueryExpr, Expr, ExprKind, LimitClause, ReturnItem,
+    SimpleQueryStatement, WhenClause,
 };
 use leaph_gql::postgres::{Drawn, PostgresFunction};
 use leaph_gql::token::Span;
@@ -32,6 +32,7 @@ use leaph_gql::type_check::PropertySchema;
 
 use super::aside::Held;
 use super::expr::{Scope, compare};
+use super::fresh;
 use super::from::{Extra, From};
 use super::function::{call, gives_rows, is_aggregate};
 use super::recursive::Around;
@@ -188,18 +189,7 @@ impl<'a> Subqueries<'a> {
     pub(super) fn draw(&self, drawn: Drawn, args: Vec<Expr>) -> ExprKind {
         let value = format!("__q{}", self.take());
         let reads = args.iter().any(|arg| super::window::reads(arg, &|_| true));
-        let draw = CallProcedureStatement {
-            span: Span::DUMMY,
-            optional: false,
-            name: ObjectName::simple(drawn.name()),
-            args,
-            yield_items: Some(vec![YieldItem {
-                span: Span::DUMMY,
-                name: Drawn::VALUE.to_owned(),
-                alias: Some(value.clone()),
-            }]),
-        };
-        let draw = SimpleQueryStatement::CallProcedure(draw);
+        let draw = fresh::draw(drawn, args, value.clone());
         // What it reads may be of a call before.
         let place = if reads { &self.calls } else { &self.draws };
         place.borrow_mut().push(draw);
