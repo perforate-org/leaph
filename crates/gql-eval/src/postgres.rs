@@ -32,6 +32,7 @@ use pattern::Case;
 use zone::Zone;
 
 pub use session::SessionZone;
+pub(crate) use session::each;
 
 /// An operand of a kind that the function does not take.
 const INVALID: ExprEvaluationError = ExprEvaluationError::InvalidValue;

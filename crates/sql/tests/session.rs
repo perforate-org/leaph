@@ -3,8 +3,8 @@
 use leaph_gql::ast::ValueType;
 use leaph_gql::type_check::{PropertySchema, Type};
 use leaph_sql::{
-    Access, Construct, Effect, Heeded, Held, Hold, LockAct, Motion, Owned, Parsed, Passed, Session,
-    SetOf, SetTo, SqlError, Tending, Term, Turn, split,
+    Access, Construct, Effect, Heeded, Held, Hold, LockAct, Motion, Next, Owned, Parsed, Passed,
+    Session, SetOf, SetTo, SqlError, Tending, Term, Turn, split,
 };
 
 /// Declares nothing.
@@ -47,10 +47,14 @@ fn a_transaction_begins_and_ends() {
         "COMMIT WORK",
         "END TRANSACTION AND NO CHAIN",
     ] {
-        assert_eq!(read(sql), Session::Commit, "{sql}");
+        assert_eq!(read(sql), Session::Commit(Next::Nothing), "{sql}");
     }
+    for sql in ["COMMIT AND CHAIN", "END WORK AND CHAIN"] {
+        assert_eq!(read(sql), Session::Commit(Next::Alike), "{sql}");
+    }
+    assert_eq!(read("ABORT AND CHAIN"), Session::Rollback(Next::Alike));
     for sql in ["ROLLBACK", "ABORT", "ROLLBACK TRANSACTION"] {
-        assert_eq!(read(sql), Session::Rollback, "{sql}");
+        assert_eq!(read(sql), Session::Rollback(Next::Nothing), "{sql}");
     }
 }
 
@@ -143,6 +147,8 @@ fn what_goes_on_otherwise_is_refused() {
         "BEGIN ISOLATION LEVEL READ ONLY",
         "BEGIN READ",
         "BEGIN NOT",
+        "COMMIT AND NO",
+        "ROLLBACK TO a AND CHAIN",
         "SHOW TRANSACTION ISOLATION",
         "SET TIME 'UTC'",
         "DISCARD x",
@@ -150,11 +156,7 @@ fn what_goes_on_otherwise_is_refused() {
         let error = refused(sql);
         assert!(matches!(error, SqlError::Syntax { .. }), "{sql}: {error}");
     }
-    for sql in [
-        "COMMIT AND CHAIN",
-        "ROLLBACK PREPARED 'a'",
-        "COMMIT PREPARED 'a'",
-    ] {
+    for sql in ["ROLLBACK PREPARED 'a'", "COMMIT PREPARED 'a'"] {
         let error = refused(sql);
         assert!(
             matches!(error, SqlError::Unsupported { .. }),

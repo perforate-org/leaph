@@ -1301,6 +1301,8 @@ pub enum CatalogFunction {
     RuleDefinition,
     /// `pg_get_statisticsobjdef_columns(statistics)`
     StatisticsColumns,
+    /// `pg_get_partkeydef(table)`
+    PartitionKey,
     /// `pg_get_serial_sequence(table, column)`
     SerialSequence,
     /// `pg_get_function_result(function)`
@@ -1366,6 +1368,7 @@ const CATALOG: &[(CatalogFunction, &[&str])] = &[
         CatalogFunction::StatisticsColumns,
         &["pg_get_statisticsobjdef_columns"],
     ),
+    (CatalogFunction::PartitionKey, &["pg_get_partkeydef"]),
     (CatalogFunction::SerialSequence, &["pg_get_serial_sequence"]),
     (CatalogFunction::FunctionResult, &["pg_get_function_result"]),
     (
@@ -1707,6 +1710,7 @@ impl CatalogFunction {
             | Self::TriggerDefinition
             | Self::RuleDefinition
             | Self::StatisticsColumns
+            | Self::PartitionKey
             | Self::SerialSequence
             | Self::FunctionResult
             | Self::FunctionArguments

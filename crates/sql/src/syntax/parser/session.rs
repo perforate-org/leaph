@@ -2,7 +2,7 @@
 
 use super::{Kind, Parser, Symbol};
 use crate::error::{Construct, SqlError};
-use crate::session::{Access, Passed, Session, Tending};
+use crate::session::{Access, Next, Passed, Session, Tending};
 
 impl Parser<'_> {
     /// The statement about a session that comes next, if one does.
@@ -76,8 +76,7 @@ impl Parser<'_> {
             return Err(self.unsupported(Construct::Statement));
         }
         self.eat_any(&["transaction", "work"]);
-        self.no_chain()?;
-        Ok(Session::Commit)
+        self.next().map(Session::Commit)
     }
 
     fn rollback(&mut self) -> Result<Session, SqlError> {
@@ -89,8 +88,7 @@ impl Parser<'_> {
             self.eat("savepoint");
             return self.name().map(Session::RollbackTo);
         }
-        self.no_chain()?;
-        Ok(Session::Rollback)
+        self.next().map(Session::Rollback)
     }
 
     fn release(&mut self) -> Result<Session, SqlError> {
@@ -98,16 +96,18 @@ impl Parser<'_> {
         self.name().map(Session::Release)
     }
 
-    /// `AND NO CHAIN` or nothing.
-    fn no_chain(&mut self) -> Result<(), SqlError> {
-        if self.eat("and") {
-            if !self.is_word(0, "no") {
-                return Err(self.unsupported(Construct::Clause));
-            }
-            self.bump();
-            self.expect("chain")?;
+    /// `AND [NO] CHAIN` or nothing.
+    fn next(&mut self) -> Result<Next, SqlError> {
+        if !self.eat("and") {
+            return Ok(Next::Nothing);
         }
-        Ok(())
+        let next = if self.eat("no") {
+            Next::Nothing
+        } else {
+            Next::Alike
+        };
+        self.expect("chain")?;
+        Ok(next)
     }
 
     /// `mode, …`, the modes of a transaction: the last that says what it may do.

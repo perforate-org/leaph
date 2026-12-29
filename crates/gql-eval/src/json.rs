@@ -11,11 +11,13 @@ mod path;
 
 use leaph_gql::Value;
 use leaph_gql::json::JsonFunction;
+use leaph_gql::spelling::IntervalStyle;
 use leaph_gql::value::json::{Absent, Beside, Json, JsonRef, Node};
 
 pub(crate) use self::asked::eval_asked;
 use self::path::{Faults, Path, Walk};
 use crate::cast::eval_cast_expr;
+use crate::postgres::each;
 use crate::scalar::ExprEvaluationError;
 
 /// An operand of a kind that the function does not take.
@@ -24,7 +26,8 @@ const INVALID: ExprEvaluationError = ExprEvaluationError::InvalidValue;
 /// What `function` makes of `arguments`.
 ///
 /// Where a document is wanted, a text is one that spells it, and any other value is what
-/// [`Json::of`] makes of it. A null makes everything a NULL but what a document is built of.
+/// [`Json::of`] makes of it, but for an interval, which is as PostgreSQL writes it. A null makes
+/// everything a NULL but what a document is built of.
 ///
 /// # Errors
 ///
@@ -34,6 +37,10 @@ pub fn eval_json_function(
     function: JsonFunction,
     arguments: Vec<Value>,
 ) -> Result<Value, ExprEvaluationError> {
+    let arguments = arguments
+        .into_iter()
+        .map(|value| each(value, &|value| Ok(spelt(value))));
+    let arguments = arguments.collect::<Result<Vec<_>, _>>()?;
     match function {
         JsonFunction::BuildObject => return built(&arguments),
         JsonFunction::BuildArray => return array(&arguments),
@@ -197,6 +204,14 @@ fn of_document(
         | JsonFunction::Value
         | JsonFunction::Query => return Err(INVALID),
     })
+}
+
+/// `value`, as its text if it is an interval.
+fn spelt(value: Value) -> Value {
+    match value {
+        Value::Duration(months, nanos) => Value::Text(IntervalStyle::Postgres.write(months, nanos)),
+        value => value,
+    }
 }
 
 /// What `function` makes of what a path finds in `whole`. `others` are the path, the object of the
@@ -747,6 +762,9 @@ mod tests {
         assert_eq!(pairs(vec![pair(Value::Null, Value::Null)]), "invalid");
         assert_eq!(pairs(vec![text("a")]), "invalid");
         assert_eq!(shown(F::ToJson, &[Value::Null]), "NULL");
+        let span = Value::Record(vec![("a".to_owned(), Value::Duration(-1, 1_000_000_000))]);
+        let spelt = r#"[{"a": "-1 mons +00:00:01"}]"#;
+        assert_eq!(shown(F::ToJson, &[Value::List(vec![span])]), spelt);
         assert_eq!(shown(F::ToJson, &[Value::Float64(f64::NAN)]), "invalid");
         let fields = [text("a"), Value::Null, Value::Int32(1), Value::Bool(true)];
         assert_eq!(shown(F::BuildObject, &fields), r#"{"1": true, "a": null}"#);

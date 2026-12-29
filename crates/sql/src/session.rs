@@ -13,6 +13,19 @@ pub use self::block::{Block, Handler, Level, Step};
 use crate::SqlError;
 use crate::syntax;
 
+/// What follows a transaction that ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "there is one more or there is none"
+)]
+pub enum Next {
+    /// Nothing, as `AND NO CHAIN` says too.
+    Nothing,
+    /// Another transaction that may do the same, for `AND CHAIN`.
+    Alike,
+}
+
 /// A statement about a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -24,9 +37,9 @@ pub enum Session {
     /// `SET SESSION CHARACTERISTICS AS TRANSACTION`, of those that follow.
     Transactions(Access),
     /// `COMMIT` or `END`.
-    Commit,
+    Commit(Next),
     /// `ROLLBACK` or `ABORT`.
-    Rollback,
+    Rollback(Next),
     /// `SAVEPOINT name`.
     Savepoint(String),
     /// `ROLLBACK TO [SAVEPOINT] name`.

@@ -143,8 +143,7 @@ impl ConstraintSet {
     /// other, which is a number or a time.
     fn record_operands(&mut self, env: &TypeEnv<'_>, left: &Expr, op: BinaryOp, right: &Expr) {
         for (one, other) in [(left, right), (right, left)] {
-            let ty = infer_expr(env, other);
-            if let Some(ty) = operand_beside(unwrap_nonnull(&ty), op) {
+            if let Some(ty) = operand_beside(&settled(infer_expr(env, other)), op) {
                 self.record_likely_type(one, ty);
             }
         }
@@ -157,12 +156,12 @@ impl ConstraintSet {
         if all.iter().all(|expr| parameter_name(expr).is_none()) {
             return;
         }
-        let mut types = all.iter().map(|expr| infer_expr(env, expr));
+        let mut types = all.iter().map(|expr| settled(infer_expr(env, expr)));
         let Some(ty) = types.find(is_told) else {
             return;
         };
         for expr in all {
-            self.record_likely_type(expr, any_scale(unwrap_nonnull(&ty).clone()));
+            self.record_likely_type(expr, any_scale(ty.clone()));
         }
     }
 
@@ -1071,6 +1070,16 @@ fn widest(types: impl IntoIterator<Item = Type>) -> Option<Type> {
         }
         _ => widest,
     })
+}
+
+/// `ty`, or of numbers of several types, as a `COALESCE` has them, the one that they all are.
+fn settled(ty: Type) -> Type {
+    match strip_nonnull(ty) {
+        Type::Union(types) if types.iter().all(|ty| is_numeric(unwrap_nonnull(ty))) => {
+            widest(types.iter().cloned()).unwrap_or(Type::Union(types))
+        }
+        ty => ty,
+    }
 }
 
 /// The type of what `op` reckons with beside one of the type `other`: the same, but a span of time

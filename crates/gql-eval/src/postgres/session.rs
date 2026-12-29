@@ -359,7 +359,7 @@ fn ahead_by(hours: f64) -> Option<String> {
 }
 
 /// `value` with `make` done to it, or to each that is in it if it is a list or a record.
-fn each<F>(value: Value, make: &F) -> Result<Value, ExprEvaluationError>
+pub(crate) fn each<F>(value: Value, make: &F) -> Result<Value, ExprEvaluationError>
 where
     F: Fn(Value) -> Result<Value, ExprEvaluationError>,
 {
