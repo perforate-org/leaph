@@ -842,6 +842,16 @@ fn an_identity_may_say_of_its_sequence_what_it_does_anyway() {
 }
 
 #[test]
+fn a_table_may_have_no_columns_yet() {
+    assert!(created("CREATE TABLE t ()").columns().is_empty());
+    assert!(created("CREATE UNLOGGED TABLE t ()").columns().is_empty());
+    for sql in ["CREATE TABLE t (a INT,)", "CREATE EDGE TABLE f ()"] {
+        let refused = leaph_sql::lower(sql, &NoSchema);
+        assert!(matches!(refused, Err(SqlError::Syntax { .. })), "{sql}");
+    }
+}
+
+#[test]
 fn a_table_states_what_its_rows_keep_to() {
     let note = created(
         r#"CREATE TABLE "public"."note" (

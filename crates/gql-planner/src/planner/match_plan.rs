@@ -962,8 +962,9 @@ mod merge;
 mod path;
 mod result;
 
+pub(crate) use result::flatten_conjunction;
+pub(super) use result::grouping_keys;
 pub(crate) use result::plan_result_statement;
-pub(super) use result::{flatten_conjunction, grouping_keys};
 
 #[cfg(test)]
 mod tests {

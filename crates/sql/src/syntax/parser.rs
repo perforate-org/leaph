@@ -1943,8 +1943,10 @@ fn value_type(text: &str) -> Result<ValueType, GqlError> {
             max_length: None,
         });
     }
-    // GQL has no spelling for one of months and seconds both.
-    if text.eq_ignore_ascii_case("interval") {
+    // GQL has no spelling for one of months and seconds both. Six digits of a second are all that
+    // PostgreSQL has.
+    let is_whole = |text: &str| text.trim_end().eq_ignore_ascii_case("interval");
+    if is_whole(text) || text.strip_suffix("(6)").is_some_and(is_whole) {
         return Ok(ValueType::Duration);
     }
     leaph_gql::parser::parse_value_type(&gql_type(text))

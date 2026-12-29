@@ -108,10 +108,9 @@ again. An edge is always new, so its variable may not be bound.
 
 ## Not supported
 
-- **Plan-rejected:** path modes `SIMPLE`/`ACYCLIC`, `TRAIL` on a shortest-path search or written
-  `TRAIL PATH`, and path variables declared with a mode; `DIFFERENT EDGES` over quantified
-  parenthesized paths or mixed with a shortest-path search; `ALL`/`ANY` non-shortest path
-  searches; a path count given as a parameter (`SHORTEST $k`); ambient `SET`/`REMOVE`/`DELETE`; `CREATE`/`DROP SCHEMA`.
+- **Plan-rejected:** a repeated part of a path that is more than one edge (`((a)-[]->(b)-[]->(c)){1,3}`); a
+  variable, a path mode or alternatives for a part of a path; a path search over more than one edge;
+  `DIFFERENT EDGES` mixed with a path search; the path search `ALL`; a path count given as a parameter (`SHORTEST $k`); ambient `SET`/`REMOVE`/`DELETE`; `CREATE`/`DROP SCHEMA`.
 - **Catalog-rejected:** `CREATE GRAPH TYPE ... LIKE <graph>` and `AS COPY OF` sources
   ([ADR 0013](https://github.com/perforate-org/gleaph/blob/main/design/adr/0013-gql-graph-type-catalog-on-router.md)).
 - **Exec-rejected:** the predicates `IS TYPED`, `IS NORMALIZED`, `IS DIRECTED`, `ALL_DIFFERENT`,

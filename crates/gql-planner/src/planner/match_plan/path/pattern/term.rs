@@ -1,35 +1,88 @@
 use leaph_gql::ast::*;
+use std::collections::BTreeSet;
 
 use super::super::super::super::match_plan::{PlanInputs, PlanOutput, PlanVars};
-use super::super::filters::{EdgeFilterFusion, quantifier_to_var_len};
+use super::super::super::result::flatten_conjunction;
+use super::super::filters::{EdgeFilterFusion, HopNames, emit_hop_filter, quantifier_to_var_len};
 use super::PathBuild;
 use super::lower::{
-    PathElement, first_hop_supports_leading_edge_index, hop_aux_binding_for_edge_if_referenced,
-    plan_edge_expand_labels, try_parse_quantified_hop_subpath, var_len_path_var_fields,
+    PathElement, PathSearch, first_hop_supports_leading_edge_index,
+    hop_aux_binding_for_edge_if_referenced, node_conditions, plan_edge_expand_labels,
+    quantified_hop_subpath, var_len_path_var_fields,
 };
 use crate::anchor::extract_simple_label;
 use crate::join_order;
 use crate::plan::*;
 use crate::planner::PlannerError;
 
-/// Whether `term` is `(a)-[e]->(b)`, its edge quantified or not.
+/// Whether `term` is `(a)-[e]->(b)`, its edge quantified or not, or a repeated part between two
+/// nodes.
 ///
 /// A shortest-path prefix chooses among the paths of a whole pattern. A plan has one search for
 /// each edge, which over several edges would choose the shortest of each part, for every node in
 /// between.
-fn is_one_edge_between_nodes(term: &PathTerm) -> bool {
-    let [from, edge, to] = term.factors.as_slice() else {
+fn is_one_hop_between_nodes(term: &PathTerm) -> bool {
+    let [from, hop, to] = term.factors.as_slice() else {
         return false;
     };
     let is_node = |factor: &PathFactor| {
         matches!(factor.primary, PathPrimary::Node(_)) && factor.quantifier.is_none()
     };
-    is_node(from) && matches!(edge.primary, PathPrimary::Edge(_)) && is_node(to)
+    is_node(from) && !matches!(hop.primary, PathPrimary::Node(_)) && is_node(to)
+}
+
+/// The nodes that a path of a pattern has come to.
+struct Reached<'a> {
+    /// Those on the row before the path.
+    before: [&'a BTreeSet<String>; 2],
+    bound: &'a mut BTreeSet<String>,
+    optional: &'a BTreeSet<String>,
+    on_path: &'a mut BTreeSet<String>,
+    /// Those whose pattern was checked, which had them already.
+    checked: &'a mut BTreeSet<String>,
+}
+
+impl Reached<'_> {
+    /// Has the row bind `var`, the end of a path that a search is for, as `node` says.
+    fn bind_end(
+        &mut self,
+        var: &str,
+        node: &NodePattern,
+        where_conjuncts: &[Expr],
+        inputs: PlanInputs<'_>,
+        output: PlanOutput<'_>,
+    ) {
+        let sets = [&*self.bound, self.optional];
+        let is_known = self.before.iter().chain(&sets).any(|set| set.contains(var));
+        if !is_known {
+            super::super::filters::emit_scan_for_node(
+                var,
+                &extract_simple_label(&node.label),
+                super::super::filters::NodeScanInput {
+                    node,
+                    where_conjuncts,
+                },
+                inputs.stats,
+                inputs.conditional_candidates,
+                output.ops,
+                output.annotations,
+            );
+            self.bound.insert(var.to_owned());
+            self.on_path.insert(var.to_owned());
+        } else if self.checked.insert(var.to_owned()) {
+            super::super::filters::emit_bound_node_pattern_checks(
+                var,
+                node,
+                self.optional.contains(var),
+                output.ops,
+            );
+        }
+    }
 }
 
 pub(super) fn plan_path_term(
     term: &PathTerm,
-    shortest_mode: Option<ShortestMode>,
+    search: Option<PathSearch>,
     shortest_path_cost: ShortestPathCost,
     path_var: Option<&str>,
     inputs: PlanInputs<'_>,
@@ -48,9 +101,9 @@ pub(super) fn plan_path_term(
     } = build;
     let PlanOutput { ops, annotations } = output;
     let term = super::lower::normalize_path_term(term)?;
-    if shortest_mode.is_some() && !is_one_edge_between_nodes(&term) {
+    if search.is_some() && !is_one_hop_between_nodes(&term) {
         return Err(PlannerError::UnsupportedPattern(
-            "a shortest-path prefix on a pattern other than one edge between two nodes is not \
+            "a shortest-path prefix on a pattern of several edges or parts is not \
              implemented"
                 .into(),
         ));
@@ -108,9 +161,12 @@ pub(super) fn plan_path_term(
                     quantifier: factor.quantifier.clone(),
                 }
             }
-            PathPrimary::Parenthesized { expr, .. } => PathElement::Sub {
+            PathPrimary::Parenthesized {
+                expr, where_clause, ..
+            } => PathElement::Sub {
                 expr: expr.as_ref().clone(),
                 quantifier: factor.quantifier.clone(),
+                condition: where_clause.as_deref().cloned(),
             },
             PathPrimary::Simplified(_) => {
                 unreachable!("normalize_path_term should remove simplified primaries")
@@ -128,7 +184,7 @@ pub(super) fn plan_path_term(
         stats,
         conditional_candidates,
         annotations,
-        shortest_mode,
+        search.map(|search| search.chosen),
     );
 
     let entry_bound_node_vars = bound_node_vars.clone();
@@ -137,13 +193,10 @@ pub(super) fn plan_path_term(
     let mut prev_node_var: Option<String> = None;
     let mut pending_deferred_first_scan: Option<(String, Option<String>, NodePattern)> = None;
     // Track nodes whose inline filters were fused into ExpandFilter.
-    let mut fused_nodes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut enforced_reuse_nodes: std::collections::BTreeSet<String> =
-        std::collections::BTreeSet::new();
-    let mut seen_path_node_vars: std::collections::BTreeSet<String> =
-        std::collections::BTreeSet::new();
-    let mut path_bound_node_vars: std::collections::BTreeSet<String> =
-        std::collections::BTreeSet::new();
+    let mut fused_nodes: BTreeSet<String> = BTreeSet::new();
+    let mut enforced_reuse_nodes: BTreeSet<String> = BTreeSet::new();
+    let mut seen_path_node_vars: BTreeSet<String> = BTreeSet::new();
+    let mut path_bound_node_vars: BTreeSet<String> = BTreeSet::new();
 
     for (idx, elem) in elements.iter().enumerate() {
         match elem {
@@ -242,7 +295,7 @@ pub(super) fn plan_path_term(
                     let dst_str: Str = dst_var.as_str().into();
 
                     let try_leading = idx == 1
-                        && shortest_mode.is_none()
+                        && search.is_none()
                         && pending_deferred_first_scan
                             .as_ref()
                             .is_some_and(|p| p.0 == *src_var);
@@ -353,7 +406,7 @@ pub(super) fn plan_path_term(
                             path_bound_node_vars.insert(v);
                         }
 
-                        let edge_fusion = if shortest_mode.is_some() {
+                        let edge_fusion = if search.is_some() {
                             EdgeFilterFusion::default()
                         } else {
                             super::super::filters::plan_edge_filter_fusion(
@@ -364,43 +417,30 @@ pub(super) fn plan_path_term(
                                 where_conjuncts,
                             )
                         };
+                        // What is asked of the edge is asked of each of them.
+                        let is_searched = search.is_some() || var_len.is_some();
                         let indexed_edge_equality = edge_fusion.indexed_equality.clone();
                         let edge_inline_property_predicate =
                             edge_fusion.edge_inline_property_predicate.clone();
                         let edge_inline_vector_predicate =
                             edge_fusion.edge_inline_vector_predicate.clone();
 
-                        if let Some(mode) = shortest_mode {
+                        if let Some(PathSearch { chosen, mode }) = search {
                             if let Some(dst_node) = dst_node.as_ref() {
-                                if !entry_bound_node_vars.contains(&dst_var)
-                                    && !entry_optional_node_vars.contains(&dst_var)
-                                    && !bound_node_vars.contains(&dst_var)
-                                    && !optional_node_vars.contains(&dst_var)
-                                {
-                                    let dst_label = extract_simple_label(&dst_node.label);
-                                    super::super::filters::emit_scan_for_node(
-                                        &dst_var,
-                                        &dst_label,
-                                        super::super::filters::NodeScanInput {
-                                            node: dst_node,
-                                            where_conjuncts: where_conjuncts.as_slice(),
-                                        },
-                                        stats,
-                                        conditional_candidates,
-                                        ops,
-                                        annotations,
-                                    );
-                                    bound_node_vars.insert(dst_var.clone());
-                                    path_bound_node_vars.insert(dst_var.clone());
-                                } else if !enforced_reuse_nodes.contains(&dst_var) {
-                                    super::super::filters::emit_bound_node_pattern_checks(
-                                        &dst_var,
-                                        dst_node,
-                                        optional_node_vars.contains(&dst_var),
-                                        ops,
-                                    );
-                                    enforced_reuse_nodes.insert(dst_var.clone());
+                                Reached {
+                                    before: [&entry_bound_node_vars, &entry_optional_node_vars],
+                                    bound: bound_node_vars,
+                                    optional: optional_node_vars,
+                                    on_path: &mut path_bound_node_vars,
+                                    checked: &mut enforced_reuse_nodes,
                                 }
+                                .bind_end(
+                                    &dst_var,
+                                    dst_node,
+                                    where_conjuncts,
+                                    inputs,
+                                    PlanOutput { ops, annotations },
+                                );
                             }
                             ops.push(PlanOp::ShortestPath {
                                 src: src_str,
@@ -409,12 +449,15 @@ pub(super) fn plan_path_term(
                                 path_var: path_var.map(Into::into),
                                 emit_edge_binding: true,
                                 emit_path_binding: true,
-                                mode,
+                                mode: chosen,
                                 direction: edge.direction,
                                 label: label_str.clone(),
                                 label_expr,
                                 var_len,
                                 cost: shortest_path_cost.clone(),
+                                path_mode: mode,
+                                near_group_var: None,
+                                far_group_var: None,
                             });
                             if !dst_filters.is_empty() {
                                 ops.push(PlanOp::PropertyFilter {
@@ -484,143 +527,179 @@ pub(super) fn plan_path_term(
                             path_bound_node_vars.insert(dst_var.clone());
                         }
 
-                        super::super::filters::emit_edge_inline_filters(
-                            edge_var,
-                            edge,
-                            &edge_fusion,
-                            ops,
-                        );
+                        if is_searched {
+                            let hops = HopNames {
+                                edge: edge_var,
+                                near: None,
+                                far: None,
+                            };
+                            let others = Vec::new();
+                            emit_hop_filter(hops, edge, &edge_fusion, others, ops);
+                        } else {
+                            super::super::filters::emit_edge_inline_filters(
+                                edge_var,
+                                edge,
+                                &edge_fusion,
+                                ops,
+                            );
+                        }
                     }
                 }
                 prev_node_var = None;
             }
-            PathElement::Sub { expr, quantifier } => {
-                if let Some(quantifier) = quantifier
-                    && let Some(hop) = try_parse_quantified_hop_subpath(expr, quantifier)?
-                {
-                    let Some(src_var) = prev_node_var.clone() else {
-                        return Err(PlannerError::UnsupportedPattern(
-                            "quantified subpath requires a preceding node".into(),
-                        ));
-                    };
-                    let (dst_var, dst_node) = elements[idx + 1..]
-                        .iter()
-                        .find_map(|e| match e {
-                            PathElement::Node { var, node } => Some((var.clone(), Some(node))),
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| (format!("__anon_dst_{idx}"), None));
+            PathElement::Sub {
+                expr,
+                quantifier,
+                condition,
+            } => {
+                let hop = quantified_hop_subpath(expr, quantifier.as_ref(), idx)?;
+                let Some(src_var) = prev_node_var.clone() else {
+                    return Err(PlannerError::UnsupportedPattern(
+                        "quantified subpath requires a preceding node".into(),
+                    ));
+                };
+                let (dst_var, dst_node) = elements[idx + 1..]
+                    .iter()
+                    .find_map(|e| match e {
+                        PathElement::Node { var, node } => Some((var.clone(), Some(node))),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| (format!("__anon_dst_{idx}"), None));
 
-                    let (label_str, label_expr) = plan_edge_expand_labels(&hop.edge);
-                    let dst_filters = dst_node
-                        .map(|n| super::super::filters::collect_node_inline_predicates(&dst_var, n))
-                        .unwrap_or_default();
+                let (label_str, label_expr) = plan_edge_expand_labels(&hop.edge);
+                let dst_filters = dst_node
+                    .map(|n| node_conditions(&dst_var, n))
+                    .unwrap_or_default();
 
-                    let src_str: Str = src_var.as_str().into();
-                    let edge_str: Str = hop.edge_var.as_str().into();
-                    let dst_str: Str = dst_var.as_str().into();
-                    let near_group_var: Str = hop.near_var.as_str().into();
-                    let far_group_var: Str = hop.far_var.as_str().into();
+                let src_str: Str = src_var.as_str().into();
+                let edge_str: Str = hop.edge_var.as_str().into();
+                let dst_str: Str = dst_var.as_str().into();
+                let near_group_var: Str = hop.near_var.as_str().into();
+                let far_group_var: Str = hop.far_var.as_str().into();
 
-                    let edge_fusion = if shortest_mode.is_some() {
-                        EdgeFilterFusion::default()
-                    } else {
-                        super::super::filters::plan_edge_filter_fusion(
-                            &hop.edge_var,
-                            &hop.edge,
-                            stats,
-                            label_str.is_some() || label_expr.is_some(),
-                            where_conjuncts,
-                        )
-                    };
-                    let indexed_edge_equality = edge_fusion.indexed_equality.clone();
-                    let edge_inline_property_predicate =
-                        edge_fusion.edge_inline_property_predicate.clone();
-                    let edge_inline_vector_predicate =
-                        edge_fusion.edge_inline_vector_predicate.clone();
-                    let hop_var_len = Some(&hop.var_len);
-                    let (path_var_binding, emit_path_binding) =
-                        var_len_path_var_fields(path_var, hop_var_len);
-
-                    if dst_filters.is_empty() {
-                        ops.push(PlanOp::Expand {
-                            src: src_str,
-                            edge: edge_str,
-                            dst: dst_str.clone(),
-                            direction: hop.edge.direction,
-                            label: label_str,
-                            label_expr,
-                            var_len: Some(hop.var_len),
-                            indexed_edge_equality,
-                            edge_inline_property_predicate,
-                            edge_inline_vector_predicate,
-                            edge_property_projection: None,
-                            dst_property_projection: None,
-                            hop_aux_binding: hop_aux_binding_for_edge_if_referenced(
-                                &hop.edge_var,
-                                referenced_vars,
-                            ),
-                            emit_edge_binding: true,
-                            near_group_var: Some(near_group_var),
-                            far_group_var: Some(far_group_var),
-                            path_var: path_var_binding,
-                            emit_path_binding,
-                            ordered_by: None,
-                        });
-                    } else {
-                        ops.push(PlanOp::ExpandFilter {
-                            ordered_by: None,
-                            src: src_str,
-                            edge: edge_str,
-                            dst: dst_str.clone(),
-                            direction: hop.edge.direction,
-                            label: label_str,
-                            label_expr,
-                            var_len: Some(hop.var_len),
-                            indexed_edge_equality,
-                            edge_inline_property_predicate,
-                            edge_inline_vector_predicate,
-                            dst_filter: dst_filters,
-                            edge_property_projection: None,
-                            dst_property_projection: None,
-                            hop_aux_binding: hop_aux_binding_for_edge_if_referenced(
-                                &hop.edge_var,
-                                referenced_vars,
-                            ),
-                            emit_edge_binding: true,
-                            near_group_var: Some(near_group_var),
-                            far_group_var: Some(far_group_var),
-                            path_var: path_var_binding.clone(),
-                            emit_path_binding,
-                        });
-                        fused_nodes.insert(dst_var.clone());
-                    }
-                    bound_node_vars.insert(dst_var.clone());
-                    path_bound_node_vars.insert(dst_var.clone());
-                    super::super::filters::emit_edge_inline_filters(
+                let edge_fusion = if search.is_some() {
+                    EdgeFilterFusion::default()
+                } else {
+                    super::super::filters::plan_edge_filter_fusion(
                         &hop.edge_var,
                         &hop.edge,
-                        &edge_fusion,
-                        ops,
-                    );
-                    prev_node_var = Some(dst_var);
-                    continue;
-                }
-                super::lower::plan_path_expr(
-                    expr,
-                    shortest_mode,
-                    shortest_path_cost.clone(),
-                    path_var,
-                    inputs,
-                    PathBuild {
+                        stats,
+                        label_str.is_some() || label_expr.is_some(),
                         where_conjuncts,
-                        vars: PlanVars {
+                    )
+                };
+                let indexed_edge_equality = edge_fusion.indexed_equality.clone();
+                let edge_inline_property_predicate =
+                    edge_fusion.edge_inline_property_predicate.clone();
+                let edge_inline_vector_predicate = edge_fusion.edge_inline_vector_predicate.clone();
+                let hop_var_len = Some(&hop.var_len);
+                let (path_var_binding, emit_path_binding) =
+                    var_len_path_var_fields(path_var, hop_var_len);
+
+                if let Some(PathSearch { chosen, mode }) = search {
+                    if let Some(dst_node) = dst_node {
+                        Reached {
+                            before: [&entry_bound_node_vars, &entry_optional_node_vars],
                             bound: bound_node_vars,
                             optional: optional_node_vars,
-                        },
-                        output: PlanOutput { ops, annotations },
-                    },
-                )?;
+                            on_path: &mut path_bound_node_vars,
+                            checked: &mut enforced_reuse_nodes,
+                        }
+                        .bind_end(
+                            &dst_var,
+                            dst_node,
+                            where_conjuncts,
+                            inputs,
+                            PlanOutput { ops, annotations },
+                        );
+                    }
+                    ops.push(PlanOp::ShortestPath {
+                        src: src_str,
+                        dst: dst_str,
+                        edge: edge_str,
+                        path_var: path_var.map(Into::into),
+                        emit_edge_binding: true,
+                        emit_path_binding: true,
+                        mode: chosen,
+                        direction: hop.edge.direction,
+                        label: label_str,
+                        label_expr,
+                        var_len: Some(hop.var_len),
+                        cost: shortest_path_cost.clone(),
+                        path_mode: mode,
+                        near_group_var: Some(near_group_var),
+                        far_group_var: Some(far_group_var),
+                    });
+                    if !dst_filters.is_empty() {
+                        ops.push(PlanOp::PropertyFilter {
+                            predicates: dst_filters,
+                            stage: 0,
+                        });
+                    }
+                } else if dst_filters.is_empty() {
+                    ops.push(PlanOp::Expand {
+                        src: src_str,
+                        edge: edge_str,
+                        dst: dst_str.clone(),
+                        direction: hop.edge.direction,
+                        label: label_str,
+                        label_expr,
+                        var_len: Some(hop.var_len),
+                        indexed_edge_equality,
+                        edge_inline_property_predicate,
+                        edge_inline_vector_predicate,
+                        edge_property_projection: None,
+                        dst_property_projection: None,
+                        hop_aux_binding: hop_aux_binding_for_edge_if_referenced(
+                            &hop.edge_var,
+                            referenced_vars,
+                        ),
+                        emit_edge_binding: true,
+                        near_group_var: Some(near_group_var),
+                        far_group_var: Some(far_group_var),
+                        path_var: path_var_binding,
+                        emit_path_binding,
+                        ordered_by: None,
+                    });
+                } else {
+                    ops.push(PlanOp::ExpandFilter {
+                        ordered_by: None,
+                        src: src_str,
+                        edge: edge_str,
+                        dst: dst_str.clone(),
+                        direction: hop.edge.direction,
+                        label: label_str,
+                        label_expr,
+                        var_len: Some(hop.var_len),
+                        indexed_edge_equality,
+                        edge_inline_property_predicate,
+                        edge_inline_vector_predicate,
+                        dst_filter: dst_filters,
+                        edge_property_projection: None,
+                        dst_property_projection: None,
+                        hop_aux_binding: hop_aux_binding_for_edge_if_referenced(
+                            &hop.edge_var,
+                            referenced_vars,
+                        ),
+                        emit_edge_binding: true,
+                        near_group_var: Some(near_group_var),
+                        far_group_var: Some(far_group_var),
+                        path_var: path_var_binding.clone(),
+                        emit_path_binding,
+                    });
+                    fused_nodes.insert(dst_var.clone());
+                }
+                bound_node_vars.insert(dst_var.clone());
+                path_bound_node_vars.insert(dst_var.clone());
+                let mut others = hop.asked;
+                others.extend(condition.iter().flat_map(flatten_conjunction));
+                let hops = HopNames {
+                    edge: &hop.edge_var,
+                    near: Some(&hop.near_var),
+                    far: Some(&hop.far_var),
+                };
+                emit_hop_filter(hops, &hop.edge, &edge_fusion, others, ops);
+                prev_node_var = Some(dst_var);
             }
         }
     }

@@ -19,7 +19,9 @@ use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use leaph_gql::ast::{AggregateFunc, Expr, ExprKind, LetBinding, OrderByClause, PropertyMapWrite};
+use leaph_gql::ast::{
+    AggregateFunc, Expr, ExprKind, LetBinding, OrderByClause, PathMode, PropertyMapWrite,
+};
 pub use leaph_gql::ast::{CmpOp, FixpointRows, GroupingSet, Overriding, Ranking, WindowStatement};
 pub use leaph_gql::type_check::DmlDiagnostic as PlannerDiagnostic;
 pub use leaph_gql::type_check::TypeDiagnostic;
@@ -853,6 +855,12 @@ pub enum PlanOp {
         var_len: Option<VarLenSpec>,
         /// Cost each path is measured by: hop count or a summed per-edge expression.
         cost: ShortestPathCost,
+        /// Which paths are searched: `WALK` for any.
+        path_mode: PathMode,
+        /// Same semantics as [`PlanOp::Expand::near_group_var`].
+        near_group_var: Option<Str>,
+        /// Same semantics as [`PlanOp::Expand::far_group_var`].
+        far_group_var: Option<Str>,
     },
 
     // ──── GQL-specific (not in gleaph-old) ────
@@ -1152,6 +1160,41 @@ pub enum PlanOp {
         edges: Vec<Str>,
     },
 
+    /// Asks something of every hop of the repeated edge, or of the shortest-path search, before it
+    /// that binds `edge`: drops the rows in whose path there is a hop that it is not true of.
+    ///
+    /// A search chooses only among the paths that are left, so an executor asks this of each hop as
+    /// it searches. It may do so for a repeated edge too: no path that goes on from a hop that is
+    /// dropped is a match. The predicates read the names below as the parts of the hop at hand,
+    /// whatever else the row binds by them, and all others from the row that the path sets out
+    /// from. A search without bounds has one hop.
+    HopFilter {
+        /// What the paths of this filter bind their edges to.
+        edge: Str,
+        /// The name of the hop's edge.
+        hop: Str,
+        /// The name of the node that the hop sets out from, if a predicate can read it.
+        near: Option<Str>,
+        /// The name of the node that the hop comes to, if a predicate can read it.
+        far: Option<Str>,
+        /// What every hop meets.
+        predicates: Vec<Expr>,
+    },
+
+    /// Drops each row in which a path comes to one node twice (ISO/IEC 39075:2024 4.11.6, the
+    /// `ACYCLIC` and `SIMPLE` path modes).
+    ///
+    /// The path is the one that sets out from the node `start` and takes `edges` in order, each of
+    /// them one edge or the group that a repeated one took.
+    DistinctNodes {
+        /// The first node of the path.
+        start: Str,
+        /// The edge and edge-group bindings of the path, in pattern order.
+        edges: Vec<Str>,
+        /// Whether the path may come back to where it began.
+        ends: PathEnds,
+    },
+
     // ──── Pipeline boundaries ────
     /// Materialize: pipeline boundary between NEXT-chained statement blocks.
     /// Collects the current result set and re-exposes specified columns.
@@ -1357,7 +1400,10 @@ fn collect_label_uses_in_label_expr(expr: &LabelExpr, uses: &mut PlanLabelUses) 
 fn collect_label_uses_in_ops(ops: &[PlanOp], uses: &mut PlanLabelUses) {
     for op in ops {
         match op {
-            PlanOp::KeepBindings { .. } | PlanOp::DistinctEdges { .. } | PlanOp::Current => {}
+            PlanOp::KeepBindings { .. }
+            | PlanOp::DistinctEdges { .. }
+            | PlanOp::DistinctNodes { .. }
+            | PlanOp::Current => {}
             PlanOp::NodeScan { label, .. } => {
                 if let Some(label) = label {
                     uses.add_node(label, LabelUseIntent::ReadExisting);
@@ -1469,7 +1515,8 @@ fn collect_label_uses_in_ops(ops: &[PlanOp], uses: &mut PlanLabelUses) {
             // A label test in a row expression (`WHERE n:L`, or the `IsLabeled` filter the
             // planner keeps beside a property-index anchor) reads that label's id from the
             // Router-resolved table like a scan does.
-            PlanOp::PropertyFilter { .. }
+            PlanOp::HopFilter { .. }
+            | PlanOp::PropertyFilter { .. }
             | PlanOp::Let { .. }
             | PlanOp::For { .. }
             | PlanOp::Filter { .. }
@@ -1702,6 +1749,9 @@ fn collect_property_uses_in_ops(ops: &[PlanOp], uses: &mut PropertyUseCollector)
 fn for_each_row_expr(op: &PlanOp, mut visit: impl FnMut(&Expr)) {
     match op {
         PlanOp::PropertyFilter {
+            predicates: exprs, ..
+        }
+        | PlanOp::HopFilter {
             predicates: exprs, ..
         }
         | PlanOp::SemiApply {
@@ -2114,6 +2164,19 @@ pub struct VarLenSpec {
     pub min: u64,
     /// Maximum number of hops; `None` for no upper bound.
     pub max: Option<u64>,
+}
+
+/// Whether the two ends of a path that comes to no node twice may be the same one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "plan-wire",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum PathEnds {
+    /// They are not, as in `ACYCLIC`.
+    Apart,
+    /// They may be, as in `SIMPLE`.
+    MayMeet,
 }
 
 /// Cost model for shortest-path search.
@@ -2559,9 +2622,12 @@ pub enum AnchorSource {
 }
 
 /// What the names that the planner makes up begin with: of what a pattern leaves anonymous, of
-/// the edges and midpoints of a simplified path pattern, and of what an `INSERT` leaves
-/// anonymous.
-const MADE_UP: [&str; 3] = ["__anon_", "__simpl_", "__insert_"];
+/// the edges and midpoints of a simplified path pattern, of what an `INSERT` leaves anonymous, and
+/// of what a query within an expression comes to.
+const MADE_UP: [&str; 4] = ["__anon_", "__simpl_", "__insert_", SUBQUERY];
+
+/// What the names of what queries within expressions come to begin with.
+pub(crate) const SUBQUERY: &str = "__value_";
 
 /// Whether the planner made up the variable `name`, for something the query gives none: no
 /// expression of the query reads it, and `RETURN *` does not return it.
@@ -2640,6 +2706,9 @@ mod property_uses_tests {
                         property: "distance".into(),
                     }),
                 },
+                path_mode: PathMode::Walk,
+                near_group_var: None,
+                far_group_var: None,
             },
         ]);
         let uses = plan.property_uses();

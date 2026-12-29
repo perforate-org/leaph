@@ -206,8 +206,13 @@ fn register_binding_kinds(op: &PlanOp, kinds: &mut HashMap<String, OutputBinding
             path_var,
             emit_edge_binding,
             emit_path_binding,
+            near_group_var,
+            far_group_var,
             ..
         } => {
+            for group in near_group_var.iter().chain(far_group_var) {
+                kinds.insert(group.to_string(), OutputBindingKind::Vertex);
+            }
             if *emit_edge_binding {
                 kinds.insert(edge.to_string(), OutputBindingKind::Edge);
             }
@@ -312,6 +317,9 @@ mod tests {
                     max: Some(4),
                 }),
                 cost: ShortestPathCost::HopCount,
+                path_mode: leaph_gql::ast::PathMode::Walk,
+                near_group_var: None,
+                far_group_var: None,
             },
             PlanOp::Project {
                 columns: vec![ProjectColumn {

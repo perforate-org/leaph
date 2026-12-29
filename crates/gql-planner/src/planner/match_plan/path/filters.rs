@@ -645,6 +645,41 @@ fn edge_where_after_fusing_prop(
     }
 }
 
+/// Has every hop of the search or the repeated edge that binds `hops.edge` meet what `edge` asks,
+/// but for what `fusion` took of it, and `others`.
+pub(super) fn emit_hop_filter(
+    hops: HopNames<'_>,
+    edge: &EdgePattern,
+    fusion: &EdgeFilterFusion,
+    others: Vec<Expr>,
+    ops: &mut Vec<PlanOp>,
+) {
+    let mut asked = Vec::new();
+    emit_edge_inline_filters(hops.edge, edge, fusion, &mut asked);
+    let of_edge = asked.into_iter().flat_map(|op| match op {
+        PlanOp::PropertyFilter { predicates, .. } => predicates,
+        _ => Vec::new(),
+    });
+    let predicates: Vec<_> = of_edge.chain(others).collect();
+    if !predicates.is_empty() {
+        ops.push(PlanOp::HopFilter {
+            edge: hops.edge.into(),
+            hop: hops.edge.into(),
+            near: hops.near.map(Into::into),
+            far: hops.far.map(Into::into),
+            predicates,
+        });
+    }
+}
+
+/// The names of the parts of a hop.
+#[derive(Clone, Copy)]
+pub(super) struct HopNames<'a> {
+    pub(super) edge: &'a str,
+    pub(super) near: Option<&'a str>,
+    pub(super) far: Option<&'a str>,
+}
+
 pub(super) fn emit_edge_inline_filters(
     edge_var: &str,
     edge: &EdgePattern,

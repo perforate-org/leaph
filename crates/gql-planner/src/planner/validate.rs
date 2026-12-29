@@ -37,14 +37,17 @@ fn first_unfused_gleaph_vector_expr_in_op(op: &PlanOp) -> Option<String> {
         | PlanOp::DeleteVertex { .. }
         | PlanOp::DetachDeleteVertex { .. }
         | PlanOp::DeleteEdge { .. } => None,
-        PlanOp::PropertyFilter { predicates, .. } => {
+        PlanOp::PropertyFilter { predicates, .. } | PlanOp::HopFilter { predicates, .. } => {
             first_unfused_gleaph_vector_expr_in_exprs(predicates)
         }
         PlanOp::ExpandFilter { dst_filter, .. } => {
             first_unfused_gleaph_vector_expr_in_exprs(dst_filter)
         }
         PlanOp::Expand { .. } => None,
-        PlanOp::KeepBindings { .. } | PlanOp::DistinctEdges { .. } | PlanOp::Current => None,
+        PlanOp::KeepBindings { .. }
+        | PlanOp::DistinctEdges { .. }
+        | PlanOp::DistinctNodes { .. }
+        | PlanOp::Current => None,
         PlanOp::ShortestPath { cost, .. } => match cost {
             ShortestPathCost::HopCount => None,
             ShortestPathCost::EdgeCostExpr { expr, .. } => {

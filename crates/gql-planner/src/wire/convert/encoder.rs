@@ -302,6 +302,9 @@ impl Encoder {
                 label_expr,
                 var_len,
                 cost,
+                path_mode,
+                near_group_var,
+                far_group_var,
             } => PlanOpWire::ShortestPath {
                 src: src.to_string(),
                 dst: dst.to_string(),
@@ -315,6 +318,9 @@ impl Encoder {
                 label_expr: opt_label_expr_id(self, label_expr.as_ref())?,
                 var_len: var_len.map(var_len_to_wire),
                 cost: encode_shortest_path_cost(self, cost)?,
+                path_mode: *path_mode,
+                near_group_var: opt_str_opt(near_group_var),
+                far_group_var: opt_str_opt(far_group_var),
             },
             PlanOp::Let { bindings } => PlanOpWire::Let {
                 bindings: bindings
@@ -465,6 +471,24 @@ impl Encoder {
             },
             PlanOp::DistinctEdges { edges } => PlanOpWire::DistinctEdges {
                 edges: vec_str(edges),
+            },
+            PlanOp::HopFilter {
+                edge,
+                hop,
+                near,
+                far,
+                predicates,
+            } => PlanOpWire::HopFilter {
+                edge: edge.to_string(),
+                hop: hop.to_string(),
+                near: opt_str_opt(near),
+                far: opt_str_opt(far),
+                predicates: self.intern_exprs(predicates)?,
+            },
+            PlanOp::DistinctNodes { start, edges, ends } => PlanOpWire::DistinctNodes {
+                start: start.to_string(),
+                edges: vec_str(edges),
+                ends: *ends,
             },
             PlanOp::UseGraph {
                 graph_name,

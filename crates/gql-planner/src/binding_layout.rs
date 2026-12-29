@@ -166,10 +166,15 @@ fn register_op_bindings(op: &PlanOp, layout: &mut BindingLayout) {
             path_var,
             emit_edge_binding,
             emit_path_binding,
+            near_group_var,
+            far_group_var,
             ..
         } => {
             layout.insert_name(src.clone());
             layout.insert_name(dst.clone());
+            for group in near_group_var.iter().chain(far_group_var) {
+                layout.insert_name(group.clone());
+            }
             if *emit_edge_binding {
                 layout.insert_name(edge.clone());
             }
@@ -310,6 +315,8 @@ fn register_op_bindings(op: &PlanOp, layout: &mut BindingLayout) {
         }
         PlanOp::Filter { .. }
         | PlanOp::DistinctEdges { .. }
+        | PlanOp::DistinctNodes { .. }
+        | PlanOp::HopFilter { .. }
         | PlanOp::Current
         | PlanOp::PropertyFilter { .. }
         | PlanOp::Sort { .. }
@@ -384,6 +391,9 @@ mod tests {
                 label_expr: None,
                 var_len: None,
                 cost: crate::plan::ShortestPathCost::HopCount,
+                path_mode: leaph_gql::ast::PathMode::Walk,
+                near_group_var: None,
+                far_group_var: None,
             },
             PlanOp::Project {
                 columns: vec![ProjectColumn {

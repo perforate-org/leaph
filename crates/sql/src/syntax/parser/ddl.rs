@@ -349,7 +349,9 @@ impl Parser<'_> {
         let mut columns = Vec::new();
         let mut constraints = Vec::new();
         let mut likes = Vec::new();
-        loop {
+        // PostgreSQL makes a table of no columns; one for edges says what it joins.
+        let mut has_more = edge || !self.is_symbol(Symbol::Close);
+        while has_more {
             if edge && self.is_word(0, "from") {
                 self.bump();
                 let from = self.own_name()?;
@@ -362,9 +364,7 @@ impl Parser<'_> {
             } else {
                 columns.push(self.column_def(&mut constraints)?);
             }
-            if !self.eat_symbol(Symbol::Comma) {
-                break;
-            }
+            has_more = self.eat_symbol(Symbol::Comma);
         }
         self.expect_symbol(Symbol::Close, ")")?;
         let on_delete = if self.is_word(0, "on") && !self.at_commit() {

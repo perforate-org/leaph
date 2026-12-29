@@ -75,6 +75,9 @@ pub mod text_scan;
 #[cfg(feature = "plan-wire")]
 pub mod wire;
 
+mod flat;
+mod plain;
+mod subquery;
 mod variable_refs;
 
 // Re-export key types and functions.
@@ -107,4 +110,5 @@ pub use planner::{
 };
 pub use pushdown::collect_variables as collect_expr_variables;
 pub use stats::{GraphStats, NoStats, TableStats};
+pub use subquery::restated;
 pub use variable_refs::linear_query_referenced_variables;

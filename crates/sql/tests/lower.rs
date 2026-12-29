@@ -1695,6 +1695,7 @@ fn a_cast_of_what_has_no_name_is_named_after_its_type() {
         ("'2026-01-02'::timestamp", "timestamp"),
         ("'2026-01-02'::timestamptz", "timestamptz"),
         ("'1 day'::interval", "interval"),
+        ("'1 day'::interval (6)", "interval"),
         ("'{}'::jsonb", "jsonb"),
         ("name::text", "name"),
         ("lower(name)::text", "lower"),

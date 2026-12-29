@@ -135,14 +135,15 @@ pub(crate) fn add_produced_vars(op: &PlanOp, current: &mut RapidHashSet<String>)
             dst,
             edge,
             path_var,
+            near_group_var,
+            far_group_var,
             ..
         } => {
             current.insert(src.to_string());
             current.insert(dst.to_string());
             current.insert(edge.to_string());
-            if let Some(pv) = path_var {
-                current.insert(pv.to_string());
-            }
+            let others = path_var.iter().chain(near_group_var).chain(far_group_var);
+            current.extend(others.map(ToString::to_string));
         }
         PlanOp::Let { bindings } => {
             for b in bindings {

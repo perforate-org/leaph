@@ -591,7 +591,7 @@ fn try_extract_aggregate(expr: &Expr) -> Option<AggregateSpec> {
 }
 
 /// Flatten AND chains into individual predicates.
-pub(in crate::planner) fn flatten_conjunction(expr: &Expr) -> Vec<Expr> {
+pub(crate) fn flatten_conjunction(expr: &Expr) -> Vec<Expr> {
     match &expr.kind {
         ExprKind::And(left, right) => {
             let mut result = flatten_conjunction(left);
