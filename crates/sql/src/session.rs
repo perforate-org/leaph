@@ -73,6 +73,21 @@ pub enum Session {
         /// A query that fails where one of them is not there.
         tables: String,
     },
+    /// `SET CONSTRAINTS name, … DEFERRED`, or of all of them without one, in the transaction that
+    /// is open.
+    Constraints {
+        /// Each with its schema, where it is said.
+        named: Option<Vec<(Option<String>, String)>>,
+        /// When they are checked from here on. Those that waited are at once, where that is each.
+        checked: Heeded,
+    },
+    /// `ANALYZE` or `VACUUM`, which looks after what is stored and changes no row.
+    Tend {
+        /// Which of them.
+        kind: Tending,
+        /// A query that fails where one of the tables is not there; none where none is named.
+        tables: Option<String>,
+    },
     /// `ALTER kind name OWNER TO role`.
     Own {
         /// What it is.
@@ -126,6 +141,26 @@ pub enum Session {
     Listen(String),
     /// `UNLISTEN name`, or all of them without one.
     Unlisten(Option<String>),
+}
+
+/// When a constraint that may wait is checked in a transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no other")]
+pub enum Heeded {
+    /// At the end of each statement: `IMMEDIATE`.
+    Each,
+    /// At the end of the transaction: `DEFERRED`.
+    Commit,
+}
+
+/// A statement that looks after what is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Tending {
+    /// `ANALYZE`, which counts what a planner goes by.
+    Analyze,
+    /// `VACUUM`, which lets go of what no one reads any more. No transaction may be open.
+    Vacuum,
 }
 
 /// What `EXPLAIN` tells of a statement.

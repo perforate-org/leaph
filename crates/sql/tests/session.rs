@@ -3,8 +3,8 @@
 use leaph_gql::ast::ValueType;
 use leaph_gql::type_check::{PropertySchema, Type};
 use leaph_sql::{
-    Access, Construct, Effect, Held, Hold, LockAct, Motion, Owned, Parsed, Passed, Session, SetOf,
-    SetTo, SqlError, Term, Turn, split,
+    Access, Construct, Effect, Heeded, Held, Hold, LockAct, Motion, Owned, Parsed, Passed, Session,
+    SetOf, SetTo, SqlError, Tending, Term, Turn, split,
 };
 
 /// Declares nothing.
@@ -752,5 +752,71 @@ fn a_cursor_is_declared_and_goes_both_ways() {
         "MOVE 1.5 FROM c",
     ] {
         assert!(Session::of(wrong).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn a_transaction_says_when_constraints_are_checked() {
+    let named = |schema: Option<&str>, name: &str| (schema.map(str::to_owned), name.to_owned());
+    for (sql, named, checked) in [
+        ("SET CONSTRAINTS ALL DEFERRED", None, Heeded::Commit),
+        ("set constraints all immediate", None, Heeded::Each),
+        (
+            "SET CONSTRAINTS a, s.\"B\" DEFERRED",
+            Some(vec![named(None, "a"), named(Some("s"), "B")]),
+            Heeded::Commit,
+        ),
+    ] {
+        assert_eq!(read(sql), Session::Constraints { named, checked }, "{sql}");
+    }
+    for sql in [
+        "SET CONSTRAINTS DEFERRED",
+        "SET CONSTRAINTS ALL",
+        "SET CONSTRAINTS a. DEFERRED",
+        "SET CONSTRAINTS ALL DEFERRED now",
+    ] {
+        let _error = Session::of(sql).unwrap_err();
+    }
+    for sql in ["SET constraints = 1", "SET constraints TO 1"] {
+        assert!(matches!(read(sql), Session::Set { name, .. } if name == "constraints"));
+    }
+}
+
+#[test]
+fn what_is_stored_is_looked_after() {
+    let of = "SELECT 'a'::regclass, 's.b'::regclass";
+    for (sql, kind, tables) in [
+        ("ANALYZE", Tending::Analyze, None),
+        ("ANALYSE VERBOSE a (x, y), s.b", Tending::Analyze, Some(of)),
+        (
+            "ANALYZE (VERBOSE, SKIP_LOCKED false, BUFFER_USAGE_LIMIT '1 MB') a, s.b;",
+            Tending::Analyze,
+            Some(of),
+        ),
+        ("VACUUM", Tending::Vacuum, None),
+        (
+            "VACUUM FULL FREEZE VERBOSE ANALYZE a, s.b",
+            Tending::Vacuum,
+            Some(of),
+        ),
+        (
+            "VACUUM (FULL, INDEX_CLEANUP auto, PARALLEL 2) a, s.b (z)",
+            Tending::Vacuum,
+            Some(of),
+        ),
+    ] {
+        let tables = tables.map(str::to_owned);
+        assert_eq!(read(sql), Session::Tend { kind, tables }, "{sql}");
+    }
+    for sql in [
+        "ANALYZE FULL a",
+        "VACUUM a b",
+        "VACUUM ()",
+        "VACUUM (FULL",
+        "VACUUM (quickly) a",
+        "VACUUM (PARALLEL -) a",
+        "ANALYZE a ()",
+    ] {
+        let _error = Session::of(sql).unwrap_err();
     }
 }
