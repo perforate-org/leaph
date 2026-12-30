@@ -272,9 +272,9 @@ impl ColumnChange {
     /// What a graph type says from then on of the column, if that is another thing.
     fn property(&self) -> Option<PropertyChange> {
         Some(match self {
-            Self::Type(value_type) | Self::Domain { value_type, .. } => {
-                PropertyChange::SetType(value_type.clone())
-            }
+            Self::Type(value_type)
+            | Self::Domain { value_type, .. }
+            | Self::Work { value_type, .. } => PropertyChange::SetType(value_type.clone()),
             Self::Nullability(Nullability::NotNull) => PropertyChange::SetNotNull,
             Self::Nullability(Nullability::Nullable) => PropertyChange::DropNotNull,
             Self::Default(default) => stated(default.as_ref())

@@ -542,6 +542,9 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         "CREATE TABLE p (a int4 REFERENCES q (a) MATCH FULL)",
         "CREATE TABLE p (a int4 REFERENCES q (a) ON DELETE SET NULL (a))",
         "ALTER TABLE p ADD COLUMN a int4 PRIMARY KEY",
+        "ALTER TABLE p ALTER COLUMN a TYPE int4 USING sum(a)",
+        "ALTER TABLE p ALTER COLUMN a TYPE int4 USING a + $1",
+        "ALTER TABLE p ALTER COLUMN a TYPE int4 USING generate_series(1, a)",
     ] {
         assert_eq!(refused(sql), Construct::Constraint, "{sql}");
     }
@@ -557,11 +560,6 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         "CREATE TABLE pg_catalog.p (a int4)",
         "ALTER TABLE p ALTER COLUMN a SET CYCLE",
         "ALTER TABLE p ALTER COLUMN a TYPE serial",
-        "ALTER TABLE p ALTER COLUMN a TYPE int4 USING a::int8",
-        "ALTER TABLE p ALTER COLUMN a TYPE int4 USING b::int4",
-        "ALTER TABLE p ALTER COLUMN a TYPE int4 USING q.a::int4",
-        "ALTER TABLE p ALTER COLUMN a TYPE int4 USING a + 1",
-        "ALTER TABLE p ALTER COLUMN a TYPE int4 USING 1::int4",
         "CREATE INDEX i ON p USING gist (a)",
         "CREATE UNIQUE INDEX i ON p USING gin (a)",
         "CREATE INDEX i ON p USING gin (a DESC)",
@@ -1354,4 +1352,62 @@ fn a_key_may_say_what_its_index_keeps_beside_it() {
     ] {
         assert!(leaph_sql::lower(sql, &NoSchema).is_err(), "{sql}");
     }
+}
+
+#[test]
+fn the_values_of_a_column_are_worked_out_of_its_row() {
+    let schema = schema_of(&[created("CREATE TABLE p (a int4, b text, c int8)")]);
+    for (sql, columns, wanted) in [
+        ("a + 1", &["a"][..], "a + 1"),
+        ("B::int4", &["b"], "CAST(b AS INT32)"),
+        ("length(b) * c", &["b", "c"], "CHAR_LENGTH(b) * c"),
+        ("p.a::int4", &["a"], "CAST(a AS INT32)"),
+        ("a::int8", &["a"], "CAST(a AS INT64)"),
+        ("7", &[], "7"),
+    ] {
+        let alter = format!("ALTER TABLE p ALTER COLUMN a TYPE int4 USING {sql}, ADD d int4");
+        let alter = altered(&alter, &schema);
+        let [TableChange::AlterColumn(change), TableChange::AddColumn(_)] = alter.changes() else {
+            panic!("{sql}: {alter:?}");
+        };
+        let ColumnChange::Work {
+            value_type: ValueType::Int32 { .. },
+            domain: None,
+            by,
+        } = change.said()
+        else {
+            panic!("{sql}: {change:?}");
+        };
+        assert_eq!(by.columns(), columns, "{sql}");
+        assert_eq!(by.written(), sql);
+        let value = format_expr(by.value(), &FormatOptions::default());
+        assert_eq!(value.as_deref(), Ok(wanted), "{sql}");
+    }
+    // Each is to read what the row had before all of them.
+    for sql in [
+        "a TYPE int4 USING c, ALTER c TYPE int4 USING a",
+        "a TYPE int8, ALTER c TYPE int4 USING a + 1",
+    ] {
+        let both = format!("ALTER TABLE p ALTER {sql}");
+        let refused = leaph_sql::lower(&both, &schema).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                SqlError::Unsupported {
+                    construct: Construct::Clause,
+                    ..
+                }
+            ),
+            "{sql}"
+        );
+    }
+    // What the type alone says is no more than that.
+    let alone = altered("ALTER TABLE p ALTER a TYPE int8 USING (a::int8)", &schema);
+    let [TableChange::AlterColumn(change)] = alone.changes() else {
+        panic!("{alone:?}");
+    };
+    assert!(matches!(
+        change.said(),
+        ColumnChange::Type(ValueType::Int64 { .. })
+    ));
 }

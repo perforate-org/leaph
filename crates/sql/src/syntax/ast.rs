@@ -445,6 +445,8 @@ pub(crate) enum AlterAction {
 pub(crate) enum ColumnAction {
     /// `[SET DATA] TYPE type`, and the domain that it is of, if it is of one.
     Type(ValueType, Option<String>),
+    /// `[SET DATA] TYPE type USING value`, of a value that is not the column cast to the type.
+    Work(ValueType, Option<String>, FormulaDef),
     /// `{SET | DROP} NOT NULL`
     Nullability(crate::schema::Nullability),
     /// `SET DEFAULT …`, or `DROP DEFAULT` with `None`
