@@ -1383,6 +1383,24 @@ fn the_values_of_a_column_are_worked_out_of_its_row() {
         let value = format_expr(by.value(), &FormatOptions::default());
         assert_eq!(value.as_deref(), Ok(wanted), "{sql}");
     }
+    // Each is to read what the row had before all of them.
+    for sql in [
+        "a TYPE int4 USING c, ALTER c TYPE int4 USING a",
+        "a TYPE int8, ALTER c TYPE int4 USING a + 1",
+    ] {
+        let both = format!("ALTER TABLE p ALTER {sql}");
+        let refused = leaph_sql::lower(&both, &schema).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                SqlError::Unsupported {
+                    construct: Construct::Clause,
+                    ..
+                }
+            ),
+            "{sql}"
+        );
+    }
     // What the type alone says is no more than that.
     let alone = altered("ALTER TABLE p ALTER a TYPE int8 USING (a::int8)", &schema);
     let [TableChange::AlterColumn(change)] = alone.changes() else {

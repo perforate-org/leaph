@@ -10,9 +10,10 @@ use leaph_gql::format::{FormatOptions, format_program};
 use leaph_gql::parser::parse;
 use leaph_gql::type_check::PropertySchema;
 use leaph_sql::schema::{
-    Commented, Dependents, LabelPlace, OnExisting, OnMissing, SchemaChange, TypeChange,
+    ColumnChange, Commented, Dependents, LabelPlace, OnExisting, OnMissing, SchemaChange,
+    TableChange, TypeChange,
 };
-use leaph_sql::{Construct, Effect, Lowered, Parsed, SqlError, Verb, View, Views};
+use leaph_sql::{Effect, Lowered, Parsed, SqlError, Verb, View, Views};
 
 /// `mood`, whose labels are not in the order of their letters.
 fn mood() -> Enumeration {
@@ -441,6 +442,20 @@ fn a_type_is_dropped_and_spoken_of() {
     }
 }
 
+/// Whether `sql` works out what a column has of what its rows have.
+fn is_worked(sql: &str) -> bool {
+    let SchemaChange::AlterTable(alter) = change(sql) else {
+        panic!("{sql}");
+    };
+    let mut changes = alter.changes().iter();
+    changes.any(|change| {
+        let TableChange::AlterColumn(alter) = change else {
+            return false;
+        };
+        matches!(alter.said(), ColumnChange::Work { .. })
+    })
+}
+
 #[test]
 fn a_column_comes_to_labels_by_way_of_text() {
     let alter = |rest: &str| format!("ALTER TABLE person ALTER COLUMN m TYPE {rest}");
@@ -450,10 +465,12 @@ fn a_column_comes_to_labels_by_way_of_text() {
         "public.mood USING m::text::public.mood",
         "mood[] USING (m::text::mood[])",
     ] {
-        let SchemaChange::AlterTable(alter) = change(&alter(rest)) else {
+        let sql = &alter(rest);
+        let SchemaChange::AlterTable(alter) = change(sql) else {
             panic!("{rest}");
         };
         assert_eq!(alter.changes().len(), 1, "{rest}");
+        assert!(!is_worked(sql), "{rest}");
     }
     for rest in [
         "mood USING m::int4::mood",
@@ -464,17 +481,8 @@ fn a_column_comes_to_labels_by_way_of_text() {
         "mood[] USING m::text::mood",
         "int4 USING m::text::int4",
     ] {
-        let refused = refused(&alter(rest));
-        assert!(
-            matches!(
-                refused,
-                SqlError::Unsupported {
-                    construct: Construct::Clause,
-                    ..
-                }
-            ),
-            "{rest}: {refused:?}"
-        );
+        let is_worked = is_worked(&alter(rest));
+        assert!(is_worked, "{rest}");
     }
 }
 

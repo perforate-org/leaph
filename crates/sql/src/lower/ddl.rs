@@ -74,6 +74,7 @@ pub(crate) fn create_table(
     let own = Own {
         table: &name,
         columns: definitions.map(defined).collect(),
+        retyped: Vec::new(),
         schema,
     };
     let mut columns: Vec<Column> = Vec::with_capacity(create.columns.len());
@@ -147,6 +148,8 @@ pub(super) struct Own<'a> {
     table: &'a str,
     /// Its columns and their types, as far as the statement and the schema tell.
     columns: Vec<(String, ValueType)>,
+    /// Those that the statement has be of another type.
+    retyped: Vec<String>,
     /// Where the other tables are.
     schema: &'a dyn PropertySchema,
 }
@@ -157,6 +160,7 @@ impl<'a> Own<'a> {
         Self {
             table,
             columns: declared_columns(table, schema).collect(),
+            retyped: Vec::new(),
             schema,
         }
     }
@@ -170,6 +174,7 @@ impl<'a> Own<'a> {
         Self {
             table: name,
             columns: vec![(VALUE.to_owned(), value_type.clone())],
+            retyped: Vec::new(),
             schema,
         }
     }
@@ -372,10 +377,21 @@ fn table_change(
             }
             TableChange::AdoptIndex(adopt.clone())
         }
-        sql::AlterAction::AlterColumn(name, action) => TableChange::AlterColumn(AlterColumn {
-            column: own.named(name)?,
-            said: column_change(action, own.type_of(name), own)?,
-        }),
+        sql::AlterAction::AlterColumn(name, action) => {
+            let column = own.named(name)?;
+            let said = column_change(action, own.type_of(name), own)?;
+            if let ColumnChange::Work { by, .. } = &said
+                && let sql::ColumnAction::Work(.., stated) = action
+                && by.columns().iter().any(|read| own.retyped.contains(read))
+            {
+                // It is to read what the row had before all of the changes.
+                return Err(SqlError::unsupported(Construct::Clause, stated.value.at));
+            }
+            if let sql::ColumnAction::Type(..) | sql::ColumnAction::Work(..) = action {
+                own.retyped.push(column.clone());
+            }
+            TableChange::AlterColumn(AlterColumn { column, said })
+        }
     }))
 }
 
