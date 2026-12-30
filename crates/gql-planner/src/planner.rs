@@ -1092,6 +1092,7 @@ fn remote_use_graph_op_name(op: &PlanOp) -> &'static str {
         PlanOp::Expand { .. } => "EXPAND",
         PlanOp::ExpandFilter { .. } => "EXPAND FILTER",
         PlanOp::ShortestPath { .. } => "SHORTEST PATH",
+        PlanOp::SearchPaths { .. } => "SEARCH PATHS",
         PlanOp::Let { .. } => "LET",
         PlanOp::For { .. } => "FOR",
         PlanOp::Filter { .. } => "FILTER",

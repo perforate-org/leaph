@@ -1,6 +1,6 @@
 use rapidhash::{RapidHashMap, RapidHashSet};
 
-use crate::plan::{PlanAnnotations, PlanOp};
+use crate::plan::{PlanAnnotations, PlanOp, SearchedPart};
 
 use super::vars::collect_variables_ref;
 
@@ -144,6 +144,18 @@ pub(crate) fn add_produced_vars(op: &PlanOp, current: &mut RapidHashSet<String>)
             current.insert(edge.to_string());
             let others = path_var.iter().chain(near_group_var).chain(far_group_var);
             current.extend(others.map(ToString::to_string));
+        }
+        PlanOp::SearchPaths {
+            src,
+            dst,
+            parts,
+            path_var,
+            ..
+        } => {
+            let names = parts.iter().flat_map(SearchedPart::names);
+            let names = names.map(|name| &name.name);
+            let names = names.chain([src, dst]).chain(path_var);
+            current.extend(names.map(ToString::to_string));
         }
         PlanOp::Let { bindings } => {
             for b in bindings {

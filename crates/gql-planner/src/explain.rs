@@ -5,7 +5,7 @@
 
 use std::fmt::Write;
 
-use leaph_gql::ast::PathMode;
+use leaph_gql::ast::{Expr, PathMode};
 use leaph_gql::types::LabelExpr;
 
 use crate::plan::*;
@@ -588,24 +588,8 @@ fn format_op(op: &PlanOp) -> String {
                 .as_ref()
                 .map(|e| format!(" labelExpr={e:?}"))
                 .unwrap_or_default();
-            let bounds = var_len
-                .as_ref()
-                .map(|v| {
-                    if v.max == Some(v.min) {
-                        format!("{{{}}}", v.min)
-                    } else if let Some(m) = v.max {
-                        format!("{{{}, {}}}", v.min, m)
-                    } else {
-                        format!("{{{}, }}", v.min)
-                    }
-                })
-                .unwrap_or_default();
-            let restricted = match path_mode {
-                PathMode::Walk => "",
-                PathMode::Trail => ", TRAIL",
-                PathMode::Simple => ", SIMPLE",
-                PathMode::Acyclic => ", ACYCLIC",
-            };
+            let bounds = var_len.as_ref().map(format_bounds).unwrap_or_default();
+            let restricted = format_path_mode(*path_mode);
             let cost_str = match cost {
                 ShortestPathCost::HopCount => restricted.to_owned(),
                 ShortestPathCost::EdgeCostExpr { edge_var, .. } => {
@@ -631,6 +615,26 @@ fn format_op(op: &PlanOp) -> String {
             format!(
                 "ShortestPath({} {}[{}{}{}]{} {}{}, {}{cost_str})",
                 src, arrow.0, edge, label_str, label_expr_str, bounds, arrow.1, dst, mode_str
+            )
+        }
+
+        PlanOp::SearchPaths {
+            src,
+            parts,
+            mode,
+            path_mode,
+            ..
+        } => {
+            let parts: String = parts.iter().map(format_searched_part).collect();
+            let chosen = match mode {
+                ShortestMode::AnyShortest => "ANY SHORTEST".to_owned(),
+                ShortestMode::AllShortest => "ALL SHORTEST".to_owned(),
+                ShortestMode::ShortestK(k) => format!("SHORTEST {k}"),
+                ShortestMode::ShortestKGroup(k) => format!("SHORTEST {k} GROUP"),
+            };
+            format!(
+                "SearchPaths(({src}){parts}, {chosen}{})",
+                format_path_mode(*path_mode)
             )
         }
 
@@ -678,7 +682,7 @@ fn format_op(op: &PlanOp) -> String {
                     index_name.join("."),
                     format_expr(query),
                     text.as_ref().map(|text| {
-                        let weight = |label: &str, weight: Option<&leaph_gql::ast::Expr>| {
+                        let weight = |label: &str, weight: Option<&Expr>| {
                             weight
                                 .map(|w| format!(", {label}={}", format_expr(w)))
                                 .unwrap_or_default()
@@ -810,7 +814,7 @@ fn format_op(op: &PlanOp) -> String {
         PlanOp::Window { window, first } => {
             let items = window.items.iter();
             let items: Vec<_> = items.map(|item| item.variable.as_str()).collect();
-            let list = |exprs: Vec<&leaph_gql::ast::Expr>| {
+            let list = |exprs: Vec<&Expr>| {
                 let exprs: Vec<_> = exprs.into_iter().map(format_expr).collect();
                 exprs.join(", ")
             };
@@ -1256,6 +1260,51 @@ fn format_anchor_source(source: &AnchorSource) -> String {
     }
 }
 
+/// How often an edge is repeated.
+fn format_bounds(bounds: &VarLenSpec) -> String {
+    match bounds.max {
+        Some(max) if max == bounds.min => format!("{{{max}}}"),
+        Some(max) => format!("{{{}, {max}}}", bounds.min),
+        None => format!("{{{}, }}", bounds.min),
+    }
+}
+
+/// The paths that a search chooses among, if not any.
+const fn format_path_mode(mode: PathMode) -> &'static str {
+    match mode {
+        PathMode::Walk => "",
+        PathMode::Trail => ", TRAIL",
+        PathMode::Simple => ", SIMPLE",
+        PathMode::Acyclic => ", ACYCLIC",
+    }
+}
+
+/// A part of a searched pattern, and the node after it.
+fn format_searched_part(part: &SearchedPart) -> String {
+    let (before, after) = format_direction(&part.direction);
+    let label = part.label.as_deref().map(|label| format!(":{label}"));
+    let labels = part.label_expr.as_ref();
+    let labels = labels.map(|labels| format!(" labelExpr={labels:?}"));
+    let asked = |filter: &[Expr]| {
+        let asked: Vec<_> = filter.iter().map(format_expr).collect();
+        if asked.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", asked.join(" AND "))
+        }
+    };
+    format!(
+        "{before}[{}{}{}{}]{after}{}({}{})",
+        part.edge.name,
+        label.unwrap_or_default(),
+        labels.unwrap_or_default(),
+        asked(&part.hop_filter),
+        part.var_len.as_ref().map(format_bounds).unwrap_or_default(),
+        part.node.name,
+        asked(&part.node_filter),
+    )
+}
+
 fn format_direction(dir: &leaph_gql::types::EdgeDirection) -> (&str, &str) {
     use leaph_gql::types::EdgeDirection;
     match dir {
@@ -1296,7 +1345,7 @@ fn format_row_key(key: &RowKey) -> String {
 }
 
 /// Format a GQL expression for human-readable output.
-fn format_expr(expr: &leaph_gql::ast::Expr) -> String {
+fn format_expr(expr: &Expr) -> String {
     use leaph_gql::ast::ExprKind;
     match &expr.kind {
         ExprKind::Variable(v) => v.clone(),

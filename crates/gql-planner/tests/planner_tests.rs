@@ -9345,13 +9345,6 @@ struct PlanRejectCase {
 
 const PLAN_REJECTIONS: &[PlanRejectCase] = &[
     PlanRejectCase {
-        id: "s16.6-shortest-of-several-edges",
-        input: "MATCH ANY SHORTEST (a)-[e]->*(b)-[f]->*(c) RETURN a",
-        entry: Entry::Query,
-        variant: Variant::Pattern,
-        fragment: "of several edges or parts",
-    },
-    PlanRejectCase {
         id: "s16.6-shortest-k-parameter",
         input: "MATCH SHORTEST $k (a)-[e]->{1,2}(b) RETURN a",
         entry: Entry::Query,
@@ -9401,11 +9394,11 @@ const PLAN_REJECTIONS: &[PlanRejectCase] = &[
         fragment: "two variables for one node",
     },
     PlanRejectCase {
-        id: "s16.6-condition-within-a-search",
-        input: "MATCH ANY SHORTEST ((a)-[e]->*(b) WHERE a.x = b.x) RETURN a",
+        id: "s16.6-condition-on-the-edges-of-a-search",
+        input: "MATCH ANY SHORTEST ((a)-[e]->*(b) WHERE e IS NOT NULL) RETURN a",
         entry: Entry::Query,
         variant: Variant::Pattern,
-        fragment: "a condition within a path that is searched for",
+        fragment: "a condition within a searched path that reads its edges",
     },
     PlanRejectCase {
         id: "s13.3-set-ambient",

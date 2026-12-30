@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use leaph_gql::ast::ExprKind;
 
-use crate::plan::{PlanOp, ProjectColumn, Str};
+use crate::plan::{NameUse, PlanOp, ProjectColumn, Str};
 
 /// How a result column should be hydrated from a runtime plan binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,6 +215,24 @@ fn register_binding_kinds(op: &PlanOp, kinds: &mut HashMap<String, OutputBinding
             }
             if *emit_edge_binding {
                 kinds.insert(edge.to_string(), OutputBindingKind::Edge);
+            }
+            if *emit_path_binding && let Some(path_var) = path_var {
+                kinds.insert(path_var.to_string(), OutputBindingKind::Path);
+            }
+        }
+        PlanOp::SearchPaths {
+            parts,
+            path_var,
+            emit_path_binding,
+            ..
+        } => {
+            for part in parts {
+                let nodes = part.near_group_var.iter().chain(&part.far_group_var);
+                let nodes = nodes.chain([&part.node]);
+                let nodes = nodes.map(|node| (node, OutputBindingKind::Vertex));
+                let bound = nodes.chain([(&part.edge, OutputBindingKind::Edge)]);
+                let read = bound.filter(|(name, _)| name.used == NameUse::Read);
+                kinds.extend(read.map(|(name, kind)| (name.name.to_string(), kind)));
             }
             if *emit_path_binding && let Some(path_var) = path_var {
                 kinds.insert(path_var.to_string(), OutputBindingKind::Path);

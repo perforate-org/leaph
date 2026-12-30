@@ -6,7 +6,9 @@ use std::sync::Arc;
 use leaph_gql::ast::{Expr, ExprKind, LetBinding};
 
 use crate::expr_children::for_each_immediate_child_expr;
-use crate::plan::{AggregateSpec, PhysicalPlan, PlanOp, RemovePlanItem, SetPlanItem, Str};
+use crate::plan::{
+    AggregateSpec, PhysicalPlan, PlanOp, RemovePlanItem, SearchedPart, SetPlanItem, Str,
+};
 
 /// Walks the plan tree and fills projection fields on scan/expand/bind operators when safe.
 pub fn apply_node_property_projections(ops: &mut [PlanOp]) {
@@ -206,7 +208,7 @@ fn collect_text_barrier_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTreeSe
 }
 
 /// Collect variables used as the source or destination of a later traversal
-/// (`Expand`, `ExpandFilter`, or `ShortestPath`), or as the target of a later write
+/// (`Expand`, `ExpandFilter`, `ShortestPath` or `SearchPaths`), or as the target of a later write
 /// (`SET`, `REMOVE`, `DELETE`, or an endpoint of an inserted edge). Those bindings must
 /// remain full element bindings so the executor can resolve them against the local CSR
 /// or the stored element a write changes; a projected record has neither.
@@ -221,7 +223,9 @@ fn collect_traversal_source_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTr
                 PlanOp::Expand { src, .. } | PlanOp::ExpandFilter { src, .. } => {
                     out.insert(src.to_string());
                 }
-                PlanOp::ShortestPath { src, dst, .. } | PlanOp::InsertEdge { src, dst, .. } => {
+                PlanOp::ShortestPath { src, dst, .. }
+                | PlanOp::SearchPaths { src, dst, .. }
+                | PlanOp::InsertEdge { src, dst, .. } => {
                     out.insert(src.to_string());
                     out.insert(dst.to_string());
                 }
@@ -770,6 +774,9 @@ fn collect_exprs_from_op_deep<'a>(op: &'a PlanOp, out: &mut Vec<&'a Expr>) {
             for p in predicates {
                 out.push(p);
             }
+        }
+        PlanOp::SearchPaths { parts, .. } => {
+            out.extend(parts.iter().flat_map(SearchedPart::asked));
         }
         PlanOp::ExpandFilter { dst_filter, .. } => {
             for p in dst_filter {

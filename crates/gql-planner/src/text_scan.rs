@@ -389,6 +389,10 @@ pub fn op_mentions_text_score(op: &PlanOp) -> bool {
             count.as_ref().is_some_and(expr_mentions_text_score)
                 || offset.as_ref().is_some_and(expr_mentions_text_score)
         }
+        PlanOp::SearchPaths { parts, .. } => {
+            let mut asked = parts.iter().flat_map(crate::plan::SearchedPart::asked);
+            asked.any(expr_mentions_text_score)
+        }
         PlanOp::ShortestPath { cost, .. } => match cost {
             crate::plan::ShortestPathCost::HopCount => false,
             crate::plan::ShortestPathCost::EdgeCostExpr { expr, .. } => {

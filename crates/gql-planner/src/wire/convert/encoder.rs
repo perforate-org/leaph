@@ -5,6 +5,7 @@ use crate::plan::{
     AggregateSpec, InlineProcedureScope, KeyPart, MergeBy, OnConflict, PlanOp, ProjectColumn,
     PropertyAssignment, SetPlanItem, ShortestPathCost, WcojEdge,
 };
+use crate::plan::{SearchedName, SearchedPart};
 
 use super::helpers::{
     encode_conditional_candidate, encode_edge_inline_property_predicate,
@@ -321,6 +322,26 @@ impl Encoder {
                 path_mode: *path_mode,
                 near_group_var: opt_str_opt(near_group_var),
                 far_group_var: opt_str_opt(far_group_var),
+            },
+            PlanOp::SearchPaths {
+                src,
+                dst,
+                parts,
+                path_var,
+                emit_path_binding,
+                mode,
+                path_mode,
+            } => PlanOpWire::SearchPaths {
+                src: src.to_string(),
+                dst: dst.to_string(),
+                parts: parts
+                    .iter()
+                    .map(|part| encode_searched_part(self, part))
+                    .collect::<Result<_, _>>()?,
+                path_var: opt_str_opt(path_var),
+                emit_path_binding: *emit_path_binding,
+                mode: shortest_mode_to_wire(*mode),
+                path_mode: *path_mode,
             },
             PlanOp::Let { bindings } => PlanOpWire::Let {
                 bindings: bindings
@@ -791,6 +812,25 @@ fn encode_inline_procedure_scope(scope: &InlineProcedureScope) -> InlineProcedur
         InlineProcedureScope::ImplicitAll => InlineProcedureScopeWire::ImplicitAll,
         InlineProcedureScope::Explicit(vars) => InlineProcedureScopeWire::Explicit(vec_str(vars)),
     }
+}
+
+fn encode_searched_part(
+    ctx: &mut Encoder,
+    part: &SearchedPart,
+) -> Result<SearchedPartWire, String> {
+    let name = |name: &SearchedName| (name.name.to_string(), name.used);
+    Ok(SearchedPartWire {
+        edge: name(&part.edge),
+        direction: part.direction,
+        label: opt_edge_label_str(&part.label),
+        label_expr: opt_label_expr_id(ctx, part.label_expr.as_ref())?,
+        var_len: part.var_len.map(var_len_to_wire),
+        near_group_var: part.near_group_var.as_ref().map(name),
+        far_group_var: part.far_group_var.as_ref().map(name),
+        hop_filter: ctx.intern_exprs(&part.hop_filter)?,
+        node: name(&part.node),
+        node_filter: ctx.intern_exprs(&part.node_filter)?,
+    })
 }
 
 pub(super) fn encode_shortest_path_cost(
