@@ -93,7 +93,7 @@ impl Parser<'_> {
         self.expect_symbol(Symbol::Close, ")")?;
         let ends = [source, target].map(|end| match end {
             Type::Value(end) => Some(end),
-            Type::Object(_) | Type::Objects(_) => None,
+            Type::Domain(_) | Type::Object(_) | Type::Objects(_) => None,
         });
         let ([Some(ValueType::Enumerated(of)), Some(text)]
         | [Some(text), Some(ValueType::Enumerated(of))]) = ends
@@ -124,12 +124,12 @@ impl Parser<'_> {
     }
 
     /// The type that `text` is the name of, if it is `[schema.]name [[]]…` and no more: one that the
-    /// host declares, or an array of it. `first` is the token that it begins with.
+    /// host declares, or an array of an enumerated one. `first` is the token that it begins with.
     pub(super) fn declared_type(
         &mut self,
         (text, first): (&str, usize),
         spelt: Spelt,
-    ) -> Result<Option<ValueType>, SqlError> {
+    ) -> Result<Option<Type>, SqlError> {
         let mut parser = Parser::new(text, self.views)?;
         let Ok((schema, name)) = parser.graph_and_label() else {
             return Ok(None);
@@ -155,16 +155,25 @@ impl Parser<'_> {
         if !matches!(parser.kind(0), Kind::End) {
             return Ok(None);
         }
+        let refused = self.unsupported(Construct::Type);
         let Some(of) = self.views.enumeration(&name) else {
-            return Err(SqlError::NoType(name));
+            let Some(domain) = self.views.domain(&name) else {
+                return Err(SqlError::NoType(name));
+            };
+            if dimensions > 0 {
+                return Err(refused);
+            }
+            let _new = self.mentions.types.insert(name);
+            return self.ruled(domain).map(Some);
         };
         let _new = self.mentions.types.insert(name);
         let one = ValueType::Enumerated(Box::new(of));
         // An array of arrays is of what is in these, as it is in PostgreSQL.
-        Ok(Some((0..dimensions).fold(one, |of, _| ValueType::List {
+        let of = (0..dimensions).fold(one, |of, _| ValueType::List {
             keyword: Keyword::new("LIST"),
             element_type: Box::new(of),
             max_length: None,
-        })))
+        });
+        Ok(Some(Type::Value(of)))
     }
 }

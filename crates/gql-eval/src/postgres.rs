@@ -8,6 +8,7 @@
 mod array;
 mod bytes;
 mod digest;
+mod domain;
 mod hash;
 mod label;
 mod math;
@@ -197,6 +198,10 @@ fn of_null(
         }
         (PostgresFunction::Split, [Value::Text(text), Value::Text(between), Value::Null]) => {
             Ok(text::split(text, Some(between), None))
+        }
+        (PostgresFunction::Present, [value, _]) => domain::present(value),
+        (PostgresFunction::Keeping, [value, _, _, Value::List(kept)]) => {
+            domain::keeping(value, kept)
         }
         (PostgresFunction::Zipped, arrays) => zipped(arrays),
         (PostgresFunction::Appended, [array, entry]) => {

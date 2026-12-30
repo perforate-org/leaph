@@ -13,6 +13,7 @@ use super::expr::Scope;
 use super::function::gives_rows;
 use super::subquery::is_aggregated;
 use super::table::{Table as Read, one_of};
+use crate::domain::VALUE;
 use crate::error::{Construct, Location, SqlError};
 use crate::literal;
 use crate::schema::{
@@ -150,6 +151,19 @@ impl<'a> Own<'a> {
         Self {
             table,
             columns: declared_columns(table, schema).collect(),
+            schema,
+        }
+    }
+
+    /// The values of the domain `name`, which are of `value_type`, as if they were rows.
+    pub(super) fn of_domain(
+        name: &'a str,
+        value_type: &ValueType,
+        schema: &'a dyn PropertySchema,
+    ) -> Self {
+        Self {
+            table: name,
+            columns: vec![(VALUE.to_owned(), value_type.clone())],
             schema,
         }
     }
@@ -367,7 +381,11 @@ fn column_change(
     own: &Own<'_>,
 ) -> Result<ColumnChange, SqlError> {
     Ok(match action {
-        sql::ColumnAction::Type(value_type) => ColumnChange::Type(value_type.clone()),
+        sql::ColumnAction::Type(value_type, None) => ColumnChange::Type(value_type.clone()),
+        sql::ColumnAction::Type(value_type, Some(name)) => ColumnChange::Domain {
+            name: name.clone(),
+            value_type: value_type.clone(),
+        },
         sql::ColumnAction::Nullability(nullability) => ColumnChange::Nullability(*nullability),
         sql::ColumnAction::Default(stated) => {
             let stated = stated.as_ref();
@@ -448,6 +466,7 @@ fn column(definition: &sql::ColumnDef, own: &Own<'_>) -> Result<Column, SqlError
     Ok(Column {
         name: definition.name.folded.clone(),
         value_type: definition.value_type.clone(),
+        domain: definition.domain.clone(),
         nullability: definition.nullability,
         default: default.transpose()?,
         sequence: match stated {
@@ -460,7 +479,7 @@ fn column(definition: &sql::ColumnDef, own: &Own<'_>) -> Result<Column, SqlError
 
 /// The default that `stated` is of a column of `own`, whose type is `value_type` as far as is
 /// known.
-fn default(
+pub(super) fn default(
     stated: &sql::DefaultDef,
     value_type: Option<&ValueType>,
     own: &Own<'_>,
@@ -551,6 +570,7 @@ pub(crate) fn comment(
         sql::Commented::View(name) => Commented::View(name.folded.clone()),
         sql::Commented::MaterializedView(name) => Commented::MaterializedView(name.folded.clone()),
         sql::Commented::Type(name) => Commented::Type(name.folded.clone()),
+        sql::Commented::Domain(name) => Commented::Domain(name.folded.clone()),
         sql::Commented::Schema(name) => Commented::Schema(name.clone()),
     };
     let text = comment.text.clone().filter(|text| !text.is_empty());
@@ -564,9 +584,11 @@ pub(crate) fn rename(
 ) -> Result<SchemaChange, SqlError> {
     let name = match rename.of {
         Relation::Table | Relation::MaterializedView => label(&rename.name, schema)?,
-        Relation::Index | Relation::Sequence | Relation::View | Relation::Schema => {
-            rename.name.folded.clone()
-        }
+        Relation::Index
+        | Relation::Sequence
+        | Relation::View
+        | Relation::Domain
+        | Relation::Schema => rename.name.folded.clone(),
     };
     let part = match &rename.part {
         sql::RenamedPart::Whole => Part::Whole,

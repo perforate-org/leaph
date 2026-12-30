@@ -281,6 +281,7 @@ impl Parser<'_> {
             ("sequence", Owned::Sequence),
             ("index", Owned::Index),
             ("type", Owned::Type),
+            ("domain", Owned::Type),
             ("schema", Owned::Schema),
             ("database", Owned::Database),
         ];

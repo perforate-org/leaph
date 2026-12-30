@@ -59,6 +59,10 @@ pub enum ExprEvaluationError {
     MoreThanOne,
     /// A row that one `MERGE` would change twice.
     Repeated,
+    /// A value that breaks a rule of the domain that it is to be of.
+    OutsideDomain,
+    /// NULL, where a domain has none.
+    NullInDomain,
     /// Nothing is known of a time zone by that name.
     UnknownTimeZone,
 }
@@ -77,6 +81,8 @@ impl fmt::Display for ExprEvaluationError {
             Self::UnsupportedNumericConversion => "unsupported numeric conversion",
             Self::MoreThanOne => "more than one row returned by a subquery used as an expression",
             Self::Repeated => "MERGE command cannot affect row a second time",
+            Self::OutsideDomain => "value violates a check constraint of its domain",
+            Self::NullInDomain => "domain does not allow null values",
             Self::UnknownTimeZone => "time zone not recognized",
         })
     }

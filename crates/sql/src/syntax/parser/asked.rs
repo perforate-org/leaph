@@ -38,7 +38,7 @@ impl Target {
     const fn shape(&self) -> Option<Shape> {
         match &self.given {
             Type::Value(ValueType::Json | ValueType::List { .. }) => Some(Shape::PLAIN),
-            Type::Value(_) | Type::Object(_) | Type::Objects(_) => None,
+            Type::Value(_) | Type::Domain(_) | Type::Object(_) | Type::Objects(_) => None,
         }
     }
 }

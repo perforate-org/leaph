@@ -52,6 +52,8 @@ pub enum Commented {
     MaterializedView(String),
     /// `TYPE name`
     Type(String),
+    /// `DOMAIN name`
+    Domain(String),
     /// `SCHEMA name`
     Schema(String),
 }

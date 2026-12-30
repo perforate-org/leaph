@@ -1247,7 +1247,7 @@ impl Parser<'_> {
             let at = parser.at();
             match parser.postfix_type()? {
                 Type::Value(value_type) => Ok((name, value_type)),
-                Type::Object(_) | Type::Objects(_) => {
+                Type::Domain(_) | Type::Object(_) | Type::Objects(_) => {
                     Err(SqlError::unsupported(Construct::TableFactor, at))
                 }
             }

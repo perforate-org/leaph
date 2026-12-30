@@ -24,7 +24,7 @@ impl Parser<'_> {
             || self.is_word(after, "set") && self.is_word(after + 1, "schema")
     }
 
-    /// `[IF EXISTS] [ONLY] name [*] RENAME …`, after `ALTER {TABLE | INDEX | SEQUENCE | [MATERIALIZED] VIEW}`.
+    /// `[IF EXISTS] [ONLY] name [*] RENAME …`, after `ALTER {TABLE | INDEX | SEQUENCE | [MATERIALIZED] VIEW | DOMAIN}`.
     pub(super) fn renaming(&mut self, of: Relation) -> Result<Rename, SqlError> {
         let missing = self.if_exists();
         if of == Relation::Table {
@@ -56,10 +56,10 @@ impl Parser<'_> {
         );
         let part = if self.is_word(0, "to") {
             RenamedPart::Whole
+        } else if matches!(of, Relation::Table | Relation::Domain) && self.eat("constraint") {
+            RenamedPart::Constraint(self.catalog_name()?)
         } else if !has_columns {
             return Err(refused);
-        } else if of == Relation::Table && self.eat("constraint") {
-            RenamedPart::Constraint(self.catalog_name()?)
         } else {
             self.eat("column");
             RenamedPart::Column(self.catalog_name()?)

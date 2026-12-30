@@ -318,6 +318,7 @@ impl Scope<'_> {
                 };
                 Ok(literal::cast(value, self.as_deep(inner, target)).kind)
             }
+            sql::Type::Domain(of) => self.of_domain(inner, of, at),
             sql::Type::Object(registry) => {
                 let is_object = self.type_of(inner) == Some(ColumnType::Object.value_type());
                 let value = self.expr(inner)?;
@@ -434,6 +435,7 @@ impl Scope<'_> {
     pub(super) fn cast_type(target: &sql::Type) -> ValueType {
         match target {
             sql::Type::Value(target) => target.clone(),
+            sql::Type::Domain(of) => of.domain().value_type().clone(),
             sql::Type::Object(_) => ColumnType::Object.value_type(),
             sql::Type::Objects(_) => ColumnType::Objects.value_type(),
         }

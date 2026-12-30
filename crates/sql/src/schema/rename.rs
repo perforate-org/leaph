@@ -64,6 +64,8 @@ pub enum Relation {
     View,
     /// `MATERIALIZED VIEW`
     MaterializedView,
+    /// `DOMAIN`, which is none but is renamed as one.
+    Domain,
     /// `SCHEMA`, which is none but is renamed as one.
     Schema,
 }
