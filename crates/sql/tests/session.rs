@@ -795,6 +795,7 @@ fn a_transaction_says_when_constraints_are_checked() {
 #[test]
 fn what_is_stored_is_looked_after() {
     let of = "SELECT 'a'::regclass, 's.b'::regclass";
+    let one = "SELECT 'a'::regclass";
     for (sql, kind, tables) in [
         ("ANALYZE", Tending::Analyze, None),
         ("ANALYSE VERBOSE a (x, y), s.b", Tending::Analyze, Some(of)),
@@ -814,6 +815,14 @@ fn what_is_stored_is_looked_after() {
             Tending::Vacuum,
             Some(of),
         ),
+        ("REINDEX DATABASE", Tending::Reindex, None),
+        ("REINDEX SCHEMA CONCURRENTLY s;", Tending::Reindex, None),
+        (
+            "REINDEX (VERBOSE, CONCURRENTLY off) TABLE a",
+            Tending::Reindex,
+            Some(one),
+        ),
+        ("REINDEX INDEX CONCURRENTLY a", Tending::Reindex, Some(one)),
     ] {
         let tables = tables.map(str::to_owned);
         assert_eq!(read(sql), Session::Tend { kind, tables }, "{sql}");
@@ -826,6 +835,10 @@ fn what_is_stored_is_looked_after() {
         "VACUUM (quickly) a",
         "VACUUM (PARALLEL -) a",
         "ANALYZE a ()",
+        "REINDEX a",
+        "REINDEX TABLE",
+        "REINDEX (quickly) TABLE a",
+        "REINDEX TABLE a, b",
     ] {
         let _error = Session::of(sql).unwrap_err();
     }

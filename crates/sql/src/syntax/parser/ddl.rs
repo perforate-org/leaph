@@ -13,9 +13,9 @@ use super::{Level, Names, Parser};
 use crate::catalog::{Namespace, OWN_SCHEMA};
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{
-    Action, Checked, Contents, CreateSchema, Dependents, Direction, DropConstraint, Generated,
-    Giving, Method, Mode, Nullability, Nulls, OnDelete, OnExisting, OnMissing, Options, Relation,
-    Storage, Uniqueness,
+    Action, Binding, Checked, Contents, CreateSchema, Dependents, Direction, DropConstraint,
+    Generated, Giving, Method, Mode, Nullability, Nulls, OnDelete, OnExisting, OnMissing, Options,
+    Relation, Storage, Uniqueness,
 };
 use crate::views::{Naming, Place, Placed};
 
@@ -434,6 +434,7 @@ impl Parser<'_> {
         } else {
             TableShape::Vertex
         };
+        self.storage()?;
         self.on_commit()?;
         if !likes.is_empty() {
             let table = (name.folded, written, existing);
@@ -527,6 +528,9 @@ impl Parser<'_> {
         } else {
             RuleDef::References(self.references(columns)?)
         };
+        if self.is_word(0, "not") && self.is_word(1, "valid") {
+            return Err(self.unsupported(Construct::Constraint));
+        }
         self.checked(at, name, rule)
     }
 
@@ -588,18 +592,26 @@ impl Parser<'_> {
         Ok(nulls)
     }
 
-    /// `rule` with when it is checked, `[[NOT] DEFERRABLE] [INITIALLY {DEFERRED | IMMEDIATE}]`.
+    /// `rule` with when it is checked, `[[NOT] DEFERRABLE] [INITIALLY {DEFERRED | IMMEDIATE}]`,
+    /// and `[NOT VALID]`.
     fn checked(
         &mut self,
         at: Location,
         name: Option<String>,
         rule: RuleDef,
     ) -> Result<ConstraintDef, SqlError> {
-        let mut checked = Checked::Each;
+        let (mut checked, mut binds) = (Checked::Each, Binding::All);
         loop {
             if self.is_word(0, "not") && self.is_word(1, "deferrable") {
                 self.bump();
                 self.bump();
+            } else if self.is_word(0, "not") && self.is_word(1, "valid") {
+                if matches!(rule, RuleDef::Primary(_) | RuleDef::Unique(..)) {
+                    return Err(self.unsupported(Construct::Constraint));
+                }
+                self.bump();
+                self.bump();
+                binds = Binding::Written;
             } else if self.eat("deferrable") {
                 if checked == Checked::Each {
                     checked = Checked::EachUnlessDeferred;
@@ -619,6 +631,7 @@ impl Parser<'_> {
                     name,
                     rule,
                     checked,
+                    binds,
                 });
             }
         }
@@ -860,6 +873,10 @@ impl Parser<'_> {
     /// One action of an `ALTER TABLE`.
     fn alter_action(&mut self) -> Result<AlterAction, SqlError> {
         if self.eat("add") {
+            if let Some(key) = self.at_adoption() {
+                let at = self.at();
+                return Ok(AlterAction::AdoptIndex(at, self.adoption(key)?));
+            }
             if self.at_constraint() {
                 return Ok(AlterAction::AddConstraint(self.constraint()?));
             }
@@ -885,9 +902,17 @@ impl Parser<'_> {
             let missing = self.if_exists();
             let name = self.catalog_name()?;
             Ok(AlterAction::DropColumn(name, missing, self.dependents()))
+        } else if self.eat("validate") {
+            self.expect("constraint")?;
+            Ok(AlterAction::ValidateConstraint(self.name()?))
+        } else if self.stored()? {
+            Ok(AlterAction::Stored)
         } else if self.eat("alter") {
             self.eat("column");
             let name = self.catalog_name()?;
+            if self.column_stored()? {
+                return Ok(AlterAction::Stored);
+            }
             let action = self.column_action(&name)?;
             Ok(AlterAction::AlterColumn(name, action))
         } else {
@@ -1030,6 +1055,7 @@ impl Parser<'_> {
         if let Uniqueness::Unique(said) = &mut uniqueness {
             *said = nulls;
         }
+        self.storage()?;
         let condition = match method {
             Method::Ordered | Method::Contents if self.eat("where") => {
                 Some(self.written(Self::expr)?)

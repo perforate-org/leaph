@@ -46,6 +46,10 @@ pub enum TableChange {
     AddConstraint(Constraint),
     /// `DROP CONSTRAINT`.
     DropConstraint(DropConstraint),
+    /// `VALIDATE CONSTRAINT name`: have it bind every row, once each was found to keep to it.
+    ValidateConstraint(String),
+    /// `ADD [CONSTRAINT name] {PRIMARY KEY | UNIQUE} USING INDEX index`.
+    AdoptIndex(AdoptIndex),
     /// `ALTER COLUMN`: declare something else of a column.
     AlterColumn(AlterColumn),
 }
@@ -103,6 +107,45 @@ impl DropColumn {
     #[must_use]
     pub const fn dependents(&self) -> Dependents {
         self.dependents
+    }
+}
+
+/// `ADD [CONSTRAINT name] {PRIMARY KEY | UNIQUE} USING INDEX index`: a key of the columns of a
+/// unique index that is there, which is called as the key from then on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdoptIndex {
+    pub(crate) name: Option<String>,
+    pub(crate) index: String,
+    pub(crate) key: Adopted,
+}
+
+/// The key that an index comes to be of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Adopted {
+    /// `PRIMARY KEY`
+    Primary,
+    /// `UNIQUE`
+    Unique,
+}
+
+impl AdoptIndex {
+    /// The name of the key, unless it goes by that of the index.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// The name of the index.
+    #[must_use]
+    pub fn index(&self) -> &str {
+        &self.index
+    }
+
+    /// The key that it is to be of.
+    #[must_use]
+    pub const fn key(&self) -> Adopted {
+        self.key
     }
 }
 

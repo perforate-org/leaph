@@ -8,6 +8,7 @@ pub struct Constraint {
     pub(crate) name: Option<String>,
     pub(crate) rule: Rule,
     pub(crate) checked: Checked,
+    pub(crate) binds: Binding,
 }
 
 impl Constraint {
@@ -27,6 +28,12 @@ impl Constraint {
     #[must_use]
     pub const fn checked(&self) -> Checked {
         self.checked
+    }
+
+    /// Which rows have to.
+    #[must_use]
+    pub const fn binds(&self) -> Binding {
+        self.binds
     }
 }
 
@@ -116,4 +123,15 @@ pub enum Checked {
     EachUnlessDeferred,
     /// At the end of the transaction (`DEFERRABLE INITIALLY DEFERRED`).
     Commit,
+}
+
+/// Which rows a constraint binds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Binding {
+    /// Every one: those that the table has are looked at when it is declared.
+    #[default]
+    All,
+    /// Those written from then on, until `VALIDATE CONSTRAINT` looks at the others (`NOT VALID`).
+    Written,
 }

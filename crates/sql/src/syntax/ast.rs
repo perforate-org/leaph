@@ -293,6 +293,8 @@ pub(crate) struct ConstraintDef {
     pub(crate) rule: RuleDef,
     /// When they have to.
     pub(crate) checked: crate::schema::Checked,
+    /// Which rows have to.
+    pub(crate) binds: crate::schema::Binding,
 }
 
 impl ConstraintDef {
@@ -424,8 +426,14 @@ pub(crate) enum AlterAction {
     AddConstraint(ConstraintDef),
     /// `DROP CONSTRAINT …`
     DropConstraint(crate::schema::DropConstraint),
+    /// `VALIDATE CONSTRAINT name`
+    ValidateConstraint(String),
+    /// `ADD [CONSTRAINT name] {PRIMARY KEY | UNIQUE} USING INDEX index`
+    AdoptIndex(Location, crate::schema::AdoptIndex),
     /// `ALTER [COLUMN] name …`
     AlterColumn(Name, ColumnAction),
+    /// What says how the rows are stored, or what is known of them, which changes no answer.
+    Stored,
 }
 
 /// What an `ALTER COLUMN` declares.

@@ -17,11 +17,11 @@ use crate::domain::VALUE;
 use crate::error::{Construct, Location, SqlError};
 use crate::literal;
 use crate::schema::{
-    AddColumn, AlterColumn, AlterSequence, AlterTable, Column, ColumnChange, ColumnDefault,
-    Comment, Commented, Connection, Constraint, CreateIndex, CreateSequence, DropColumn, Dropped,
-    EdgeShape, Formula, Generated, Giving, IndexColumn, IndexKey, Nullability, Options, Owner,
-    Part, Preset, Reference, Relation, Rename, Rule, SchemaChange, SequenceChange, Shape, Steps,
-    Table, TableChange, Truncate,
+    AddColumn, Adopted, AlterColumn, AlterSequence, AlterTable, Binding, Column, ColumnChange,
+    ColumnDefault, Comment, Commented, Connection, Constraint, CreateIndex, CreateSequence,
+    DropColumn, Dropped, EdgeShape, Formula, Generated, Giving, IndexColumn, IndexKey, Nullability,
+    Options, Owner, Part, Preset, Reference, Relation, Rename, Rule, SchemaChange, SequenceChange,
+    Shape, Steps, Table, TableChange, Truncate,
 };
 use crate::syntax::ast as sql;
 
@@ -97,8 +97,14 @@ pub(crate) fn create_table(
         })
     };
     let constraints = create.constraints.iter();
+    // It has no rows that would be left out.
     let constraints: Vec<_> = constraints
-        .map(|stated| constraint(stated, &named, &own))
+        .map(|stated| {
+            constraint(stated, &named, &own).map(|constraint| Constraint {
+                binds: Binding::All,
+                ..constraint
+            })
+        })
         .collect::<Result<_, _>>()?;
     let mut keys = create.constraints.iter();
     let mut keys = keys.by_ref().filter(|stated| stated.is_key());
@@ -273,6 +279,7 @@ fn constraint(
         name: stated.name.clone(),
         rule,
         checked: stated.checked,
+        binds: stated.binds,
     })
 }
 
@@ -307,7 +314,7 @@ pub(crate) fn alter_table(
     let table = label(&alter.name, schema)?;
     let mut own = Own::of(&table, schema);
     let changes = alter.actions.iter();
-    let changes = changes.map(|action| table_change(action, &mut own));
+    let changes = changes.filter_map(|action| table_change(action, &mut own).transpose());
     Ok(SchemaChange::AlterTable(AlterTable {
         changes: changes.collect::<Result<_, _>>()?,
         missing: alter.missing,
@@ -316,10 +323,14 @@ pub(crate) fn alter_table(
 }
 
 /// The change that `action` makes to the table `own`, which has the columns that the actions
-/// before it add.
-fn table_change(action: &sql::AlterAction, own: &mut Own<'_>) -> Result<TableChange, SqlError> {
+/// before it add; `None` when there is nothing to change.
+fn table_change(
+    action: &sql::AlterAction,
+    own: &mut Own<'_>,
+) -> Result<Option<TableChange>, SqlError> {
     let is_edge = is_edge(own.table, own.schema);
-    Ok(match action {
+    Ok(Some(match action {
+        sql::AlterAction::Stored => return Ok(None),
         sql::AlterAction::AddColumn(definition, constraints, existing) => {
             declarable(&definition.name, implicit(own.table, own.schema))?;
             if let Some(key) = constraints.iter().find(|stated| stated.is_key()) {
@@ -353,11 +364,18 @@ fn table_change(action: &sql::AlterAction, own: &mut Own<'_>) -> Result<TableCha
             TableChange::AddConstraint(constraint(stated, &|name| own.named(name), own)?)
         }
         sql::AlterAction::DropConstraint(drop) => TableChange::DropConstraint(drop.clone()),
+        sql::AlterAction::ValidateConstraint(name) => TableChange::ValidateConstraint(name.clone()),
+        sql::AlterAction::AdoptIndex(at, adopt) => {
+            if is_edge && adopt.key == Adopted::Primary {
+                return Err(SqlError::unsupported(Construct::EdgeKey, *at));
+            }
+            TableChange::AdoptIndex(adopt.clone())
+        }
         sql::AlterAction::AlterColumn(name, action) => TableChange::AlterColumn(AlterColumn {
             column: own.named(name)?,
             said: column_change(action, own.type_of(name), own)?,
         }),
-    })
+    }))
 }
 
 /// Whether `table` is a label of edges.

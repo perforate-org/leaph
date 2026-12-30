@@ -555,7 +555,6 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
     );
     for sql in [
         "CREATE TABLE pg_catalog.p (a int4)",
-        "ALTER TABLE p ALTER COLUMN a SET STATISTICS 5",
         "ALTER TABLE p ALTER COLUMN a SET START WITH 5",
         "ALTER TABLE p ALTER COLUMN a TYPE serial",
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING a::int8",
@@ -568,7 +567,6 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         "CREATE INDEX i ON p USING gin (a DESC)",
         "CREATE INDEX i ON p USING gin (a gin_trgm_ops)",
         "CREATE INDEX i ON p USING gin (a) INCLUDE (b)",
-        "CREATE INDEX i ON p USING gin (a) WITH (fastupdate = off)",
         "CREATE INDEX i ON p (a jsonb_path_ops)",
         "CREATE UNIQUE INDEX i ON p USING bm25 (a)",
         "CREATE INDEX i ON p USING bm25 (a, b)",
@@ -987,7 +985,9 @@ fn an_alter_table_says_what_changes_in_order() {
             };
             format!("{} {said}", alter.column())
         }
-        other => panic!("{other:?}"),
+        other @ (TableChange::ValidateConstraint(_) | TableChange::AdoptIndex(_) | _) => {
+            panic!("{other:?}")
+        }
     });
     assert_eq!(
         shown.collect::<Vec<_>>(),
