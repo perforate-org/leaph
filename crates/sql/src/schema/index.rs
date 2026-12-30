@@ -80,6 +80,21 @@ pub enum Method {
     Ordered,
     /// By the words in its one column (`bm25`).
     Words,
+    /// By what is in the arrays and documents of its columns (`gin`): by any entry or value there,
+    /// or by several at once.
+    Contents,
+}
+
+/// What of a document an index of [`Method::Contents`] has. Of an array it has the entries, whichever
+/// this is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Contents {
+    /// Its values, and its keys by themselves, by which `?` finds it (`jsonb_ops`, the default).
+    #[default]
+    Keyed,
+    /// Its values alone, each where it is (`jsonb_path_ops`).
+    Valued,
 }
 
 /// What an index is in the order of.
@@ -98,6 +113,7 @@ pub struct IndexColumn {
     pub(crate) key: IndexKey,
     pub(crate) direction: Direction,
     pub(crate) nulls: Option<NullOrder>,
+    pub(crate) contents: Contents,
 }
 
 impl IndexColumn {
@@ -117,6 +133,12 @@ impl IndexColumn {
     #[must_use]
     pub const fn nulls(&self) -> Option<NullOrder> {
         self.nulls
+    }
+
+    /// What of each document an index of [`Method::Contents`] has.
+    #[must_use]
+    pub const fn contents(&self) -> Contents {
+        self.contents
     }
 }
 

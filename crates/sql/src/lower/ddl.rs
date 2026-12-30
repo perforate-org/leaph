@@ -413,14 +413,15 @@ pub(crate) fn create_index(
     let own = Own::of(&table, schema);
     let formula = |stated: &sql::FormulaDef| own.formula(stated, stated.value.at);
     let mut columns: Vec<IndexColumn> = Vec::with_capacity(create.columns.len());
-    for (key, direction, nulls) in &create.columns {
+    for column in &create.columns {
         columns.push(IndexColumn {
-            key: match key {
+            key: match &column.key {
                 sql::IndexKeyDef::Column(name) => IndexKey::Column(own.named(name)?),
                 sql::IndexKeyDef::Computed(stated) => IndexKey::Computed(formula(stated)?),
             },
-            direction: *direction,
-            nulls: *nulls,
+            direction: column.direction,
+            nulls: column.nulls,
+            contents: column.contents,
         });
     }
     let included = create.included.iter();

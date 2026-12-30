@@ -44,7 +44,7 @@ pub use self::dropped::{Dependents, Dropped, OnMissing};
 pub use self::enumeration::{AlterType, CreateType, LabelPlace, TypeChange};
 pub use self::filled::{FillTable, Filling};
 pub use self::formula::Formula;
-pub use self::index::{CreateIndex, Direction, IndexColumn, IndexKey, Method};
+pub use self::index::{Contents, CreateIndex, Direction, IndexColumn, IndexKey, Method};
 pub use self::like::{Included, Like, LikeTable};
 pub use self::namespace::CreateSchema;
 pub use self::rename::{Part, Relation, Rename, recalled};

@@ -408,6 +408,31 @@ pub(crate) enum IndexKeyDef {
     Computed(FormulaDef),
 }
 
+/// `key [operator class] [ASC | DESC] [NULLS {FIRST | LAST}]`.
+#[derive(Debug)]
+pub(crate) struct IndexColumnDef {
+    /// What the index has of each row.
+    pub(crate) key: IndexKeyDef,
+    /// The way its values go.
+    pub(crate) direction: crate::schema::Direction,
+    /// Where its nulls are, if it says.
+    pub(crate) nulls: Option<NullOrder>,
+    /// What of a document it is, in an index of these.
+    pub(crate) contents: crate::schema::Contents,
+}
+
+impl From<IndexKeyDef> for IndexColumnDef {
+    /// `key`, with nothing said besides.
+    fn from(key: IndexKeyDef) -> Self {
+        Self {
+            key,
+            direction: crate::schema::Direction::default(),
+            nulls: None,
+            contents: crate::schema::Contents::default(),
+        }
+    }
+}
+
 /// `CREATE [UNIQUE] INDEX [IF NOT EXISTS] [name] ON table [USING method] (key, …)
 /// [INCLUDE (column, …)] [WHERE condition]`.
 #[derive(Debug)]
@@ -418,8 +443,8 @@ pub(crate) struct CreateIndex {
     pub(crate) table: Name,
     /// How it finds rows.
     pub(crate) method: crate::schema::Method,
-    /// The columns, each with the way its values go and where its nulls are.
-    pub(crate) columns: Vec<(IndexKeyDef, crate::schema::Direction, Option<NullOrder>)>,
+    /// The columns.
+    pub(crate) columns: Vec<IndexColumnDef>,
     /// The columns it keeps beside those.
     pub(crate) included: Vec<Name>,
     /// `WHERE`.
