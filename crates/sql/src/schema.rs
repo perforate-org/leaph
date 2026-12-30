@@ -50,8 +50,8 @@ pub use self::index::{Contents, CreateIndex, Direction, IndexColumn, IndexKey, M
 pub use self::like::{Included, Like, LikeTable};
 pub use self::namespace::CreateSchema;
 pub use self::rename::{Part, Relation, Rename, recalled};
-pub(crate) use self::sequence::Options;
-pub use self::sequence::{AlterSequence, CreateSequence, Owner, SequenceChange, Steps};
+pub use self::sequence::{AlterSequence, CreateSequence, Owner, Recount, SequenceChange, Steps};
+pub(crate) use self::sequence::{Anew, End, Options};
 pub use self::truncate::{Numbering, Truncate};
 pub use self::view::{CreateView, OnView, RefreshView};
 use crate::SqlError;
@@ -282,7 +282,9 @@ impl ColumnChange {
                     PropertyChange::SetDefault(value)
                 }),
             Self::Identity(..) => PropertyChange::DropDefault,
-            Self::NoIdentity(_) | Self::Giving(_) | Self::Restart(_) => return None,
+            Self::NoIdentity(_) | Self::Giving(_) | Self::Restart(_) | Self::Count(_) => {
+                return None;
+            }
         })
     }
 }

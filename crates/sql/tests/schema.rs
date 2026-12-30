@@ -555,7 +555,7 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
     );
     for sql in [
         "CREATE TABLE pg_catalog.p (a int4)",
-        "ALTER TABLE p ALTER COLUMN a SET START WITH 5",
+        "ALTER TABLE p ALTER COLUMN a SET CYCLE",
         "ALTER TABLE p ALTER COLUMN a TYPE serial",
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING a::int8",
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING b::int4",
@@ -1325,4 +1325,33 @@ fn nulls_may_be_alike_to_what_is_unique() {
     }
     let wrong = leaph_sql::lower("CREATE TABLE t (a int UNIQUE NULLS NOT)", &NoSchema);
     assert!(wrong.is_err());
+}
+
+#[test]
+fn a_key_may_say_what_its_index_keeps_beside_it() {
+    let table = created(
+        "CREATE TABLE t (a int, b int, \"C\" int, d int UNIQUE, PRIMARY KEY (a) INCLUDE (b),
+           CONSTRAINT one UNIQUE (b) INCLUDE (\"C\", A) DEFERRABLE)",
+    );
+    let included: Vec<_> = table
+        .constraints()
+        .iter()
+        .map(Constraint::included)
+        .collect();
+    assert_eq!(
+        included,
+        [
+            Vec::<String>::new(),
+            vec!["b".to_owned()],
+            vec!["C".to_owned(), "a".to_owned()]
+        ]
+    );
+    for sql in [
+        "CREATE TABLE t (a int, UNIQUE (a) INCLUDE ())",
+        "CREATE TABLE t (a int, UNIQUE (a) INCLUDE (b))",
+        "CREATE TABLE t (a int, CHECK (a > 1) INCLUDE (a))",
+        "CREATE TABLE t (a int, b int, UNIQUE (a) INCLUDE (b, B))",
+    ] {
+        assert!(leaph_sql::lower(sql, &NoSchema).is_err(), "{sql}");
+    }
 }

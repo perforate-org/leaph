@@ -3,7 +3,8 @@
 use leaph_gql::ast::ValueType;
 
 use super::{
-    Column, ColumnDefault, Constraint, Dependents, Nullability, OnExisting, OnMissing, Steps,
+    Column, ColumnDefault, Constraint, Dependents, Nullability, OnExisting, OnMissing, Recount,
+    Steps,
 };
 
 /// `ALTER TABLE table change, change, …`.
@@ -224,6 +225,8 @@ pub enum ColumnChange {
     Giving(Giving),
     /// `RESTART`: the next number of its sequence is this, or the first again.
     Restart(Option<i64>),
+    /// `SET` and what is said of how its sequence counts, with `RESTART` if that is said as well.
+    Count(Recount),
 }
 
 /// Whether a row may say what an identity column is to have.

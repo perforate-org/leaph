@@ -1842,6 +1842,34 @@ fn what_nobody_can_tell_before_is_drawn_for_each_row() {
 }
 
 #[test]
+fn a_whole_number_is_drawn_between_two() {
+    same(
+        "SELECT random(1, 6) AS die FROM person",
+        "MATCH (person:person) CALL random() YIELD value AS __q0 \
+         RETURN CAST(CAST(numeric_nearest(floor(__q0 * 6)) AS INT64) + 1 AS INT32) AS die",
+    );
+    same(
+        "SELECT random(0, 2147483648) AS far, random(5, 5) AS sure",
+        "CALL random() YIELD value AS __q0 CALL random() YIELD value AS __q1 \
+         RETURN CAST(CAST(numeric_nearest(floor(__q0 * 2147483649)) AS INT64) + 0 AS INT64) AS far, \
+           CAST(CAST(numeric_nearest(floor(__q1 * 1)) AS INT64) + 5 AS INT32) AS sure",
+    );
+    let _below = does("SELECT random(-6, -1)");
+    let _widest = does("SELECT random(1, 9007199254740992)");
+    for said in [
+        "0, 9007199254740992",
+        "-9223372036854775808, 9223372036854775807",
+        "6, 1",
+        "1.5, 2.5",
+        "1, name",
+        "1",
+        "1, 2, 3",
+    ] {
+        refused(&format!("SELECT random({said}) FROM person"));
+    }
+}
+
+#[test]
 fn a_sequence_is_asked_once_for_each_row() {
     same(
         "SELECT nextval('s') AS a, pg_catalog.nextval('public.\"S\"'::regclass) AS b",

@@ -13,9 +13,9 @@ use super::{Level, Names, Parser};
 use crate::catalog::{Namespace, OWN_SCHEMA};
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{
-    Action, Binding, Checked, Contents, CreateSchema, Dependents, Direction, DropConstraint,
+    Action, Anew, Binding, Checked, Contents, CreateSchema, Dependents, Direction, DropConstraint,
     Generated, Giving, Method, Mode, Nullability, Nulls, OnDelete, OnExisting, OnMissing, Options,
-    Relation, Storage, Uniqueness,
+    Recount, Relation, Storage, Uniqueness,
 };
 use crate::views::{Naming, Place, Placed};
 
@@ -601,12 +601,18 @@ impl Parser<'_> {
         rule: RuleDef,
     ) -> Result<ConstraintDef, SqlError> {
         let (mut checked, mut binds) = (Checked::Each, Binding::All);
+        let is_key = matches!(rule, RuleDef::Primary(_) | RuleDef::Unique(..));
+        let included = if is_key && self.eat("include") {
+            self.included_columns()?
+        } else {
+            Vec::new()
+        };
         loop {
             if self.is_word(0, "not") && self.is_word(1, "deferrable") {
                 self.bump();
                 self.bump();
             } else if self.is_word(0, "not") && self.is_word(1, "valid") {
-                if matches!(rule, RuleDef::Primary(_) | RuleDef::Unique(..)) {
+                if is_key {
                     return Err(self.unsupported(Construct::Constraint));
                 }
                 self.bump();
@@ -630,6 +636,7 @@ impl Parser<'_> {
                     at,
                     name,
                     rule,
+                    included,
                     checked,
                     binds,
                 });
@@ -930,7 +937,8 @@ impl Parser<'_> {
             return Ok(ColumnAction::Identity(giving, options, called));
         }
         if self.eat("restart") {
-            return Ok(ColumnAction::Restart(self.restart()?));
+            let next = self.restart()?;
+            return self.column_count(Some(next));
         }
         if self.eat("drop") {
             if self.eat("default") {
@@ -957,7 +965,7 @@ impl Parser<'_> {
                 return Ok(ColumnAction::Nullability(Nullability::NotNull));
             }
             if !self.eat("data") {
-                return Err(refused);
+                return self.column_count(None);
             }
         }
         if !self.eat("type") {
@@ -972,6 +980,38 @@ impl Parser<'_> {
             self.cast_alone(column, &typed)?;
         }
         Ok(ColumnAction::Type(typed.value_type, typed.domain))
+    }
+
+    /// How the sequence of an identity counts from now on: `{SET option | RESTART …} …`, after a
+    /// `SET`, or where that `restart` was said before.
+    fn column_count(&mut self, restart: Option<Anew>) -> Result<ColumnAction, SqlError> {
+        let mut count = Recount {
+            restart,
+            ..Recount::default()
+        };
+        if restart.is_none() {
+            self.counted(&mut count)?;
+        }
+        loop {
+            if self.eat("restart") {
+                count.restart = Some(self.restart()?);
+            } else if self.eat("set") {
+                self.counted(&mut count)?;
+            } else {
+                break;
+            }
+        }
+        Ok(match count.restart {
+            Some(next) if count.options == Options::default() => ColumnAction::Restart(next.said()),
+            Some(_) | None => ColumnAction::Count(count),
+        })
+    }
+
+    /// One option of how a sequence counts, noted in `count`.
+    fn counted(&mut self, count: &mut Recount) -> Result<(), SqlError> {
+        let refused = self.unsupported(Construct::Clause);
+        let is_one = self.sequence_option(&mut count.options)?;
+        is_one.then_some(()).ok_or(refused)
     }
 
     /// The value after `USING`, which is `column` cast to the type `typed`, as it would be anyway. To

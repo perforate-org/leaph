@@ -1781,6 +1781,9 @@ impl Parser<'_> {
         if let Some(listed) = self.listed(&name, at)? {
             return Ok(listed);
         }
+        if name == "random" && !matches!(self.kind(1), Kind::Symbol(Symbol::Close)) {
+            return self.random_between(at);
+        }
         let function = self.function(name, at)?;
         let kind = if self.eat("over") {
             let window = self.window()?;
