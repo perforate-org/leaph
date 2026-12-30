@@ -5,17 +5,17 @@ use leaph_gql::ast::{NullOrder, ValueType};
 
 use super::super::ast::{
     AlterAction, AlterTable, ColumnAction, ColumnDef, Comment, Commented, ConstraintDef,
-    CreateIndex, CreateTable, DefaultDef, Dropped, Expr, ExprKind, FormulaDef, IndexKeyDef, Name,
-    Numbered, ReferenceDef, RuleDef, Statement, TableShape, Type,
+    CreateIndex, CreateTable, DefaultDef, Dropped, Expr, ExprKind, FormulaDef, IndexColumnDef,
+    IndexKeyDef, Name, Numbered, ReferenceDef, RuleDef, Statement, TableShape, Type,
 };
 use super::super::lexer::{Kind, Symbol};
 use super::{Level, Names, Parser};
 use crate::catalog::{Namespace, OWN_SCHEMA};
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{
-    Action, Checked, CreateSchema, Dependents, Direction, DropConstraint, Generated, Giving,
-    Method, Mode, Nullability, Nulls, OnDelete, OnExisting, OnMissing, Options, Relation, Storage,
-    Uniqueness,
+    Action, Checked, Contents, CreateSchema, Dependents, Direction, DropConstraint, Generated,
+    Giving, Method, Mode, Nullability, Nulls, OnDelete, OnExisting, OnMissing, Options, Relation,
+    Storage, Uniqueness,
 };
 use crate::views::{Naming, Place, Placed};
 
@@ -53,6 +53,9 @@ const METHODS: &[&str] = &["btree", "hash"];
 
 /// The way of keeping one that finds rows by words, as PostgreSQL's extensions call it.
 const BY_WORDS: &str = "bm25";
+
+/// The way of keeping one that finds rows by what is in their arrays and documents.
+const BY_CONTENTS: &str = "gin";
 
 /// The operator classes that go by the bytes of a text, as every index here does.
 const BY_BYTES: &[&str] = &[
@@ -958,7 +961,7 @@ impl Parser<'_> {
         let _alone = self.eat("only");
         let table = self.own_name()?;
         let method = self.index_method()?;
-        if method == Method::Words && uniqueness != Uniqueness::Shared {
+        if method != Method::Ordered && uniqueness != Uniqueness::Shared {
             return Err(self.unsupported(Construct::Clause));
         }
         self.expect_symbol(Symbol::Open, "(")?;
@@ -966,11 +969,12 @@ impl Parser<'_> {
             Method::Ordered => self.list(Self::index_column)?,
             Method::Words => {
                 let column = IndexKeyDef::Column(self.words_column()?);
-                vec![(column, Direction::Ascending, None)]
+                vec![column.into()]
             }
+            Method::Contents => self.list(Self::contents_column)?,
         };
         self.expect_symbol(Symbol::Close, ")")?;
-        let included = if self.eat("include") {
+        let included = if method != Method::Contents && self.eat("include") {
             self.included_columns()?
         } else {
             Vec::new()
@@ -980,8 +984,10 @@ impl Parser<'_> {
             *said = nulls;
         }
         let condition = match method {
-            Method::Ordered if self.eat("where") => Some(self.written(Self::expr)?),
-            Method::Ordered | Method::Words => None,
+            Method::Ordered | Method::Contents if self.eat("where") => {
+                Some(self.written(Self::expr)?)
+            }
+            Method::Ordered | Method::Contents | Method::Words => None,
         };
         if self.is_any(&["include", "tablespace", "where", "with"]) {
             return Err(self.unsupported(Construct::Clause));
@@ -1005,6 +1011,9 @@ impl Parser<'_> {
         }
         if self.eat(BY_WORDS) {
             return Ok(Method::Words);
+        }
+        if self.eat(BY_CONTENTS) {
+            return Ok(Method::Contents);
         }
         if !self.is_any(METHODS) {
             return Err(self.unsupported(Construct::Clause));
@@ -1058,7 +1067,7 @@ impl Parser<'_> {
     }
 
     /// `key [ASC | DESC] [NULLS {FIRST | LAST}]`.
-    fn index_column(&mut self) -> Result<(IndexKeyDef, Direction, Option<NullOrder>), SqlError> {
+    fn index_column(&mut self) -> Result<IndexColumnDef, SqlError> {
         let key = self.index_key()?;
         let direction = if self.eat("desc") {
             Direction::Descending
@@ -1077,7 +1086,29 @@ impl Parser<'_> {
         if !self.is_symbol(Symbol::Comma) && !self.is_symbol(Symbol::Close) {
             return Err(self.unsupported(Construct::Clause));
         }
-        Ok((key, direction, nulls))
+        Ok(IndexColumnDef {
+            direction,
+            nulls,
+            ..key.into()
+        })
+    }
+
+    /// `key [array_ops | jsonb_ops | jsonb_path_ops]`: what is in it has no order.
+    fn contents_column(&mut self) -> Result<IndexColumnDef, SqlError> {
+        let key = self.index_key()?;
+        let contents = if self.eat("jsonb_path_ops") {
+            Contents::Valued
+        } else {
+            let _said = self.eat("jsonb_ops") || self.eat("array_ops");
+            Contents::Keyed
+        };
+        if !self.is_symbol(Symbol::Comma) && !self.is_symbol(Symbol::Close) {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        Ok(IndexColumnDef {
+            contents,
+            ..key.into()
+        })
     }
 }
 

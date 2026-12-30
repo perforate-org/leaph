@@ -11,7 +11,7 @@ use leaph_gql::format::{FormatOptions, format_expr};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::{GraphTypePropertySchema, NoSchema, PropertySchema};
 use leaph_sql::schema::{
-    AlterTable, Column, ColumnChange, ColumnDefault, Constraint, CreateIndex, Dependents,
+    AlterTable, Column, ColumnChange, ColumnDefault, Constraint, Contents, CreateIndex, Dependents,
     Direction, Formula, Generated, IndexKey, Method, Mode, Nullability, Nulls, OnDelete,
     OnExisting, OnMissing, Rule, SchemaChange, Shape, Steps, Storage, Table, TableChange,
     Uniqueness,
@@ -563,7 +563,13 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING q.a::int4",
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING a + 1",
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING 1::int4",
-        "CREATE INDEX i ON p USING gin (a)",
+        "CREATE INDEX i ON p USING gist (a)",
+        "CREATE UNIQUE INDEX i ON p USING gin (a)",
+        "CREATE INDEX i ON p USING gin (a DESC)",
+        "CREATE INDEX i ON p USING gin (a gin_trgm_ops)",
+        "CREATE INDEX i ON p USING gin (a) INCLUDE (b)",
+        "CREATE INDEX i ON p USING gin (a) WITH (fastupdate = off)",
+        "CREATE INDEX i ON p (a jsonb_path_ops)",
         "CREATE UNIQUE INDEX i ON p USING bm25 (a)",
         "CREATE INDEX i ON p USING bm25 (a, b)",
         "CREATE INDEX i ON p USING bm25 (a DESC)",
@@ -1017,6 +1023,46 @@ fn an_index_finds_rows_by_order_or_by_words() {
         let columns = index.columns().iter();
         let columns: Vec<_> = columns.map(|column| column.key().clone()).collect();
         assert_eq!(columns, [IndexKey::Column("a".to_owned())], "{sql}");
+    }
+}
+
+#[test]
+fn an_index_finds_rows_by_what_is_in_their_columns() {
+    let schema = schema_of(&[created("CREATE TABLE p (a jsonb, b text[], c int4)")]);
+    let of = |sql: &str| {
+        let index = indexed(sql, &schema);
+        assert_eq!(index.method(), Method::Contents, "{sql}");
+        assert_eq!(index.uniqueness(), Uniqueness::Shared, "{sql}");
+        let columns = index.columns().iter();
+        let columns = columns.map(|column| {
+            let name = if let IndexKey::Column(name) = column.key() {
+                Some(name.clone())
+            } else {
+                None
+            };
+            (name, column.contents())
+        });
+        (columns.collect::<Vec<_>>(), index.condition().is_some())
+    };
+    let named = |name: &str, contents| (Some(name.to_owned()), contents);
+    for (sql, columns, is_partial) in [
+        (
+            "CREATE INDEX i ON p USING gin (a)",
+            vec![named("a", Contents::Keyed)],
+            false,
+        ),
+        (
+            "CREATE INDEX ON p USING GIN (a jsonb_path_ops, b array_ops) WHERE c > 1",
+            vec![named("a", Contents::Valued), named("b", Contents::Keyed)],
+            true,
+        ),
+        (
+            "CREATE INDEX ON p USING gin ((a -> 'tags') jsonb_ops)",
+            vec![(None, Contents::Keyed)],
+            false,
+        ),
+    ] {
+        assert_eq!(of(sql), (columns, is_partial), "{sql}");
     }
 }
 
