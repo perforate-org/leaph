@@ -36,11 +36,11 @@ use leaph_gql::token::Span;
 use leaph_gql::types::EdgeDirection;
 
 pub use self::alter::{
-    AddColumn, AlterColumn, AlterTable, ColumnChange, DropColumn, DropConstraint, Giving,
-    TableChange,
+    AddColumn, AdoptIndex, Adopted, AlterColumn, AlterTable, ColumnChange, DropColumn,
+    DropConstraint, Giving, TableChange,
 };
 pub use self::comment::{Comment, Commented};
-pub use self::constraint::{Action, Checked, Constraint, Reference, Rule};
+pub use self::constraint::{Action, Binding, Checked, Constraint, Reference, Rule};
 pub use self::domain::{AlterDomain, CreateDomain, DomainChange, DomainCheck};
 pub use self::dropped::{Dependents, Dropped, OnMissing};
 pub use self::enumeration::{AlterType, CreateType, LabelPlace, TypeChange};
@@ -260,7 +260,10 @@ fn altered(
                 }
             }));
         }
-        TableChange::AddConstraint(_) | TableChange::DropConstraint(_) => {}
+        TableChange::AddConstraint(_)
+        | TableChange::DropConstraint(_)
+        | TableChange::ValidateConstraint(_)
+        | TableChange::AdoptIndex(_) => {}
     }
     Ok(())
 }

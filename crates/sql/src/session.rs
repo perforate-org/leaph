@@ -191,6 +191,8 @@ pub enum Tending {
     Analyze,
     /// `VACUUM`, which lets go of what no one reads any more. No transaction may be open.
     Vacuum,
+    /// `REINDEX`, which makes what an index has again.
+    Reindex,
 }
 
 /// What `EXPLAIN` tells of a statement.

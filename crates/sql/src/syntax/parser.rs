@@ -26,6 +26,7 @@ mod query;
 mod renaming;
 mod session;
 mod spoken;
+mod storing;
 mod tending;
 mod view;
 mod window;

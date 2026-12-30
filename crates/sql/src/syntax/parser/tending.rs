@@ -23,6 +23,9 @@ const OPTIONS: &[&str] = &[
     "verbose",
 ];
 
+/// What an option may be told that is so or not.
+const SWITCHES: &[&str] = &["false", "off", "on", "true"];
+
 /// The options of `VACUUM` that may stand without parentheses, in their order.
 const PLAIN: &[&str] = &["full", "freeze", "verbose", "analyze", "analyse"];
 
@@ -58,7 +61,7 @@ impl Parser<'_> {
             self.expect_symbol(Symbol::Close, ")")?;
         } else {
             let plain = match kind {
-                Tending::Analyze => &["verbose"],
+                Tending::Analyze | Tending::Reindex => &["verbose"],
                 Tending::Vacuum => PLAIN,
             };
             for option in plain {
@@ -79,6 +82,35 @@ impl Parser<'_> {
             Some(format!("SELECT {}", tables.join(", ")))
         };
         Ok(Session::Tend { kind, tables })
+    }
+
+    /// `[(option, …)] {TABLE | INDEX} [CONCURRENTLY] name` or
+    /// `{SCHEMA | DATABASE | SYSTEM} [CONCURRENTLY] [name]` after `REINDEX`.
+    pub(super) fn reindex(&mut self) -> Result<Session, SqlError> {
+        if self.eat_symbol(Symbol::Open) {
+            let _options = self.list(|parser| {
+                parser.expect_any(&["concurrently", "verbose"], "an option")?;
+                let _said = parser.is_any(SWITCHES).then(|| parser.bump());
+                Ok(())
+            })?;
+            self.expect_symbol(Symbol::Close, ")")?;
+        }
+        let is_one = self.is_any(&["index", "table"]);
+        let kinds = &["database", "index", "schema", "system", "table"];
+        self.expect_any(kinds, "TABLE, INDEX, SCHEMA or DATABASE")?;
+        let _online = self.eat("concurrently");
+        let tables = if is_one {
+            Some(format!("SELECT {}", self.class_there()?))
+        } else {
+            if !matches!(self.kind(0), Kind::End | Kind::Symbol(Symbol::Semicolon)) {
+                let _name = self.name()?;
+            }
+            None
+        };
+        Ok(Session::Tend {
+            kind: Tending::Reindex,
+            tables,
+        })
     }
 
     /// `option [value]`. They say how the work is done, which changes no answer.
