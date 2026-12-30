@@ -386,3 +386,16 @@ fn the_table_is_known_by_its_name() {
     assert_eq!(table("COPY s.t TO STDOUT").as_deref(), Some("t"));
     assert_eq!(table("COPY (TABLE t) TO STDOUT"), None);
 }
+
+#[test]
+fn a_host_says_which_columns_are_all_of_a_table() {
+    let of = |sql: &str| {
+        let copy = CopyStatement::of(sql).unwrap().unwrap();
+        copy.of_columns(vec!["a".to_owned(), "B".to_owned()])
+            .query()
+    };
+    assert_eq!(of("COPY s.t TO STDOUT"), "SELECT \"a\", \"B\" FROM s.t");
+    assert_eq!(of("COPY t FROM STDIN"), "SELECT \"a\", \"B\" FROM t");
+    assert_eq!(of("COPY t (c) TO STDOUT"), "SELECT \"c\" FROM t");
+    assert_eq!(of("COPY (TABLE t) TO STDOUT"), "TABLE t");
+}
