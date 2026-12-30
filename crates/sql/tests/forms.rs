@@ -506,6 +506,8 @@ fn a_type_is_called_to_cast_to_it() {
             &format!("SELECT {cast} FROM person"),
         );
     }
+    // This one has more to say than its value, and is no type that is called.
+    alike("SELECT json('[1]' FORMAT JSON)", "SELECT json('[1]')");
     let two = refused("SELECT text(1, 2)");
     assert!(matches!(two, SqlError::Syntax { .. }), "{two}");
 }

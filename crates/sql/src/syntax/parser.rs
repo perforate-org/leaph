@@ -1760,12 +1760,12 @@ impl Parser<'_> {
 
     /// The call of `name`, whose `(` comes next.
     fn call(&mut self, name: String, at: Location) -> Result<Expr, SqlError> {
+        if let Some(asked) = self.asked(&name, at)? {
+            return Ok(asked);
+        }
         if KEPT.contains(&name.as_str()) {
             let kind = self.converted(&name, at)?;
             return Ok(Expr { kind, at });
-        }
-        if let Some(asked) = self.asked(&name, at)? {
-            return Ok(asked);
         }
         if let Some(listed) = self.listed(&name, at)? {
             return Ok(listed);
