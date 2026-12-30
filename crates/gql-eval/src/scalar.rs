@@ -28,6 +28,7 @@ use std::cmp::Ordering;
 use std::fmt;
 
 use crate::json::eval_json_function;
+use crate::postgres::NotSearched;
 use crate::temporal::{combined, is_temporal, negated};
 
 /// Why an operator, function or cast has no value for its operands.
@@ -65,11 +66,14 @@ pub enum ExprEvaluationError {
     NullInDomain,
     /// Nothing is known of a time zone by that name.
     UnknownTimeZone,
+    /// A text is not searched as it is to be.
+    Search(NotSearched),
 }
 
 impl fmt::Display for ExprEvaluationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Search(why) => return why.fmt(f),
             Self::InvalidValue => "invalid operand",
             Self::Misspelt => "invalid input syntax for its type",
             Self::MisspeltTime => "invalid input syntax for a date, a time or an interval",

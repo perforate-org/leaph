@@ -26,6 +26,7 @@ mod parted;
 mod recursive;
 pub(crate) mod returning;
 mod row;
+mod search;
 mod shown;
 mod subquery;
 mod system;
@@ -1242,6 +1243,8 @@ fn value_type_name(target: &ValueType) -> &str {
         ValueType::Uuid => "uuid",
         ValueType::Inet => "inet",
         ValueType::Cidr => "cidr",
+        ValueType::TsVector => "tsvector",
+        ValueType::TsQuery => "tsquery",
         ValueType::Enumerated(of) => of.name(),
         _ => "text",
     }

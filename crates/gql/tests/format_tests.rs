@@ -167,12 +167,14 @@ fn a_document_is_formatted_as_the_cast_that_makes_it() {
 }
 
 #[test]
-fn a_uuid_and_an_address_are_formatted_as_the_casts_that_make_them() {
+fn what_is_no_literal_is_formatted_as_the_cast_that_makes_it() {
     let uuid = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
     for source in [
         format!("RETURN CAST('{uuid}' AS UUID NOT NULL)"),
         "RETURN CAST('10.1.2.3/8' AS INET)".to_owned(),
         "RETURN CAST('10.0.0.0/8' AS CIDR)".to_owned(),
+        "RETURN CAST('a:1' AS TSVECTOR)".to_owned(),
+        "RETURN CAST('a' AS TSQUERY)".to_owned(),
     ] {
         let formatted = format_query(&source, &FormatOptions::default()).unwrap();
         let words: Vec<_> = formatted.split_whitespace().collect();

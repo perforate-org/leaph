@@ -16,6 +16,7 @@ mod network;
 mod number;
 mod ordered;
 mod pattern;
+mod search;
 mod session;
 mod template;
 mod text;
@@ -33,6 +34,7 @@ use number::Cut;
 use pattern::Case;
 use zone::Zone;
 
+pub use search::NotSearched;
 pub use session::SessionZone;
 pub(crate) use session::each;
 
@@ -181,6 +183,7 @@ const FAMILIES: &[Family] = &[
     ordered::made,
     label::made,
     network::made,
+    search::made,
 ];
 
 /// What `function`, which takes a NULL for more than that nothing is known, makes of `arguments`.

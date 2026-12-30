@@ -669,3 +669,120 @@ fn an_address_has_operators_of_its_own() {
                  i: Inet, j: Int32, k: Inet, l: Inet";
     assert_eq!(shape, types);
 }
+
+/// What is written, and the call that it is, of `VECTOR`, `QUERY` and the language of the session,
+/// `OWN`.
+const SEARCHED: &[(&str, &str)] = &[
+    // Whichever is first.
+    ("VECTOR @@ QUERY", "ts_match_vq(VECTOR, QUERY)"),
+    ("QUERY @@ VECTOR", "ts_match_vq(VECTOR, QUERY)"),
+    ("QUERY @@@ VECTOR", "ts_match_vq(VECTOR, QUERY)"),
+    ("VECTOR @@ 'c'", "ts_match_vq(VECTOR, 'c'::tsquery)"),
+    ("'c' @@ VECTOR", "ts_match_vq(VECTOR, 'c'::tsquery)"),
+    // A text is read first.
+    (
+        "'cats' @@ QUERY",
+        "ts_match_vq(to_tsvector(OWN, 'cats'), QUERY)",
+    ),
+    (
+        "'cats' @@ 'cat'",
+        "ts_match_vq(to_tsvector(OWN, 'cats'), plainto_tsquery(OWN, 'cat'))",
+    ),
+    (
+        "'cats'::text @@ 'cat'::text",
+        "ts_match_vq(to_tsvector(OWN, 'cats'::text), \
+                 plainto_tsquery(OWN, 'cat'::text))",
+    ),
+    (
+        "'{\"a\": 1}'::jsonb @@ '$.a == 1'",
+        "jsonb_path_match_opr('{\"a\": 1}'::jsonb, '$.a == 1')",
+    ),
+    ("VECTOR || VECTOR", "tsvector_concat(VECTOR, VECTOR)"),
+    (
+        "VECTOR || 'c:2'",
+        "tsvector_concat(VECTOR, 'c:2'::tsvector)",
+    ),
+    (
+        "'c:2' || VECTOR",
+        "tsvector_concat('c:2'::tsvector, VECTOR)",
+    ),
+    ("QUERY || 'c'", "tsquery_or(QUERY, 'c'::tsquery)"),
+    ("QUERY && 'c'", "tsquery_and(QUERY, 'c'::tsquery)"),
+    ("!! QUERY", "tsquery_not(QUERY)"),
+    ("QUERY <-> 'c'", "tsquery_phrase(QUERY, 'c'::tsquery)"),
+    ("QUERY @> 'c'", "tsq_mcontains(QUERY, 'c'::tsquery)"),
+    ("'c' <@ QUERY", "tsq_mcontained('c'::tsquery, QUERY)"),
+    ("length(VECTOR)", "tsvector_length(VECTOR)"),
+    ("length('a')", "char_length('a')"),
+    // What is left out, and what tells whether it is.
+    ("to_tsvector('cats')", "to_tsvector(OWN, 'cats')"),
+    (
+        "websearch_to_tsquery('a')",
+        "websearch_to_tsquery(OWN, 'a')",
+    ),
+    (
+        "jsonb_to_tsvector('{}', '\"all\"')",
+        "jsonb_to_tsvector(OWN, '{}'::jsonb, '\"all\"'::jsonb)",
+    ),
+    (
+        "ts_headline('cats', QUERY)",
+        "ts_headline(OWN, 'cats', QUERY)",
+    ),
+    (
+        "ts_headline('cats', QUERY, 'MaxWords=5')",
+        "ts_headline(OWN, 'cats', QUERY, 'MaxWords=5')",
+    ),
+    (
+        "ts_headline('simple', 'cats', 'cat')",
+        "ts_headline('simple', 'cats', 'cat'::tsquery)",
+    ),
+    (
+        "ts_headline('{}'::jsonb, QUERY)",
+        "ts_headline_jsonb(OWN, '{}'::jsonb, QUERY)",
+    ),
+    (
+        "ts_rank('{1,1,1,1}', VECTOR, QUERY)",
+        "ts_rank('{1,1,1,1}'::float4[], VECTOR, QUERY)",
+    ),
+    (
+        "ts_rank(ARRAY[1, 1, 1, 1], 'a', QUERY, 2)",
+        "ts_rank(ARRAY[1, 1, 1, 1]::float4[], 'a'::tsvector, QUERY, 2)",
+    ),
+    (
+        "ts_rank_cd(VECTOR, 'a', 2)",
+        "ts_rank_cd(VECTOR, 'a'::tsquery, 2)",
+    ),
+    ("'english'::regconfig", "'english'::text"),
+];
+
+#[test]
+fn a_text_is_searched_by_operators_and_by_the_language_of_the_session() {
+    let (vector, query) = ("'a:1 b'::tsvector", "'a & b'::tsquery");
+    let own = "get_current_ts_config()";
+    let of = |text: &str| {
+        let text = text.replace("VECTOR", vector).replace("QUERY", query);
+        text.replace("OWN", own)
+    };
+    for (written, called) in SEARCHED {
+        same(&of(written), &of(called));
+    }
+    let shape = columns(&format!(
+        "SELECT to_tsvector('a') AS a, to_tsquery('a') AS b, {vector} @@ 'a' AS c, \
+         {vector} || 'a' AS d, {vector} || 'a'::text AS e, 'a' && {query} AS f, \
+         ts_rank({vector}, 'a') AS g, ts_headline('a', {query}) AS h, \
+         tsvector_to_array({vector}) AS i, length({vector}) AS j, tsquery 'a' AS k, \
+         ts_headline('{{}}'::json, {query}) AS l, get_current_ts_config() AS m"
+    ));
+    let types = "a: TsVector, b: TsQuery, c: Bool, d: TsVector, e: String, f: TsQuery, \
+                 g: Float32, h: String, i: TypedList(String, j: Int32, k: TsQuery, l: Json, m: String";
+    assert_eq!(shape, types);
+    for refused in [
+        "to_tsvector('english', 'a', 'b')",
+        "ts_headline('a')",
+        "ts_lexize('simple')",
+        "strip()",
+    ] {
+        let sql = format!("SELECT {refused}");
+        assert!(leaph_sql::to_gql(&sql, &NoSchema).is_err(), "{refused}");
+    }
+}

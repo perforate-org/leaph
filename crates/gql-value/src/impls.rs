@@ -5,6 +5,7 @@ use super::{DenyExtensionBinaryDecode, ExtensionBinaryDecode, Value, ValueBinary
 use crate::json::Json;
 use crate::moment::Moment;
 use crate::network::Network;
+use crate::search::{TsQuery, TsVector};
 #[cfg(feature = "decimal")]
 use crate::types::Decimal;
 #[cfg(feature = "i256")]
@@ -51,6 +52,8 @@ impl Clone for Value {
             Self::Inet(v) => Self::Inet(*v),
             Self::Cidr(v) => Self::Cidr(*v),
             Self::Json(v) => Self::Json(v.clone()),
+            Self::TsVector(v) => Self::TsVector(v.clone()),
+            Self::TsQuery(v) => Self::TsQuery(v.clone()),
             Self::Date(v) => Self::Date(*v),
             Self::Time(v) => Self::Time(*v),
             Self::LocalTime(v) => Self::LocalTime(*v),
@@ -104,6 +107,8 @@ impl fmt::Debug for Value {
             Self::Inet(v) => write!(f, "Inet({v})"),
             Self::Cidr(v) => write!(f, "Cidr({v})"),
             Self::Json(v) => write!(f, "{v:?}"),
+            Self::TsVector(v) => write!(f, "{v:?}"),
+            Self::TsQuery(v) => write!(f, "{v:?}"),
             Self::Date(v) => write!(f, "Date({v})"),
             Self::Time(v) => write!(f, "Time({v})"),
             Self::LocalTime(v) => write!(f, "LocalTime({v})"),
@@ -156,6 +161,8 @@ impl PartialEq for Value {
             (Self::Uuid(a), Self::Uuid(b)) => a == b,
             (Self::Inet(a), Self::Inet(b)) | (Self::Cidr(a), Self::Cidr(b)) => a == b,
             (Self::Json(a), Self::Json(b)) => a == b,
+            (Self::TsVector(a), Self::TsVector(b)) => a == b,
+            (Self::TsQuery(a), Self::TsQuery(b)) => a == b,
             (Self::Date(a), Self::Date(b)) => a == b,
             (Self::Time(a), Self::Time(b)) => a == b,
             (Self::LocalTime(a), Self::LocalTime(b)) => a == b,
@@ -212,6 +219,8 @@ impl fmt::Display for Value {
             Self::Inet(v) => write!(f, "{v}"),
             Self::Cidr(v) => write!(f, "{}", v.block()),
             Self::Json(v) => write!(f, "{v}"),
+            Self::TsVector(v) => write!(f, "{v}"),
+            Self::TsQuery(v) => write!(f, "{v}"),
             Self::Date(v) => write!(f, "{}", crate::temporal::format_date(*v)),
             Self::Time(v) | Self::LocalTime(v) => {
                 write!(f, "{}", crate::temporal::format_time(*v))
@@ -764,6 +773,14 @@ impl Value {
                 out.push(39);
                 write_len_prefixed_bytes(out, v.as_bytes());
             }
+            Self::TsVector(v) => {
+                out.push(42);
+                write_len_prefixed_bytes(out, v.as_bytes());
+            }
+            Self::TsQuery(v) => {
+                out.push(43);
+                write_len_prefixed_bytes(out, &v.to_bytes());
+            }
             Self::Date(v) => {
                 out.push(20);
                 out.extend_from_slice(&v.to_le_bytes());
@@ -907,6 +924,12 @@ impl Value {
             39 => Json::from_bytes(cursor.read_len_prefixed_bytes()?)
                 .map(Self::Json)
                 .map_err(|_| ValueBinaryError::InvalidJson),
+            42 => TsVector::from_bytes(cursor.read_len_prefixed_bytes()?)
+                .map(Self::TsVector)
+                .ok_or(ValueBinaryError::InvalidSearch),
+            43 => TsQuery::from_bytes(cursor.read_len_prefixed_bytes()?)
+                .map(Self::TsQuery)
+                .ok_or(ValueBinaryError::InvalidSearch),
             20 => Ok(Self::Date(i32::from_le_bytes(cursor.read_array()?))),
             21 => Ok(Self::Time(u64::from_le_bytes(cursor.read_array()?))),
             22 => Ok(Self::LocalTime(u64::from_le_bytes(cursor.read_array()?))),
@@ -2401,6 +2424,29 @@ mod tests {
         assert_eq!(uuid.clone(), uuid);
         assert_ne!(uuid, Value::Uuid(Uuid::from_bytes([0; 16])));
         assert_eq!(uuid.to_string(), "30313233-3435-3637-3839-616263646566");
+    }
+
+    #[test]
+    fn what_a_search_is_of_is_kept_whole() {
+        let vector: TsVector = "'fox':3A,7 'jump'".parse().unwrap();
+        let query: TsQuery = "fox:*a <2> !( jump | cat )".parse().unwrap();
+        let shown = ["'fox':3A,7 'jump'", "'fox':*A <2> !( 'jump' | 'cat' )"];
+        let empty = (TsVector::default(), TsQuery::default());
+        for (value, shown) in [
+            (Value::TsVector(vector), shown[0]),
+            (Value::TsQuery(query), shown[1]),
+            (Value::TsVector(empty.0), ""),
+            (Value::TsQuery(empty.1), ""),
+        ] {
+            let kept = value.to_binary_bytes().unwrap();
+            assert_eq!(Value::from_binary_bytes(&kept).unwrap(), value);
+            assert_eq!(value.clone(), value);
+            assert_eq!(value.to_string(), shown);
+        }
+        for tag in [42, 43] {
+            let broken = Value::from_binary_bytes(&[tag, 2, 0, 0, 0, 255, 255]);
+            assert_eq!(broken, Err(ValueBinaryError::InvalidSearch));
+        }
     }
 
     #[test]

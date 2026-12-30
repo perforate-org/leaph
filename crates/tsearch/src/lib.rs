@@ -16,6 +16,7 @@ mod matching;
 mod query;
 mod rank;
 mod scan;
+mod sent;
 #[cfg(feature = "languages")]
 mod text;
 mod vector;

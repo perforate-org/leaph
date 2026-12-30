@@ -238,7 +238,7 @@ impl Scope<'_> {
     }
 
     /// The same of `left op right`.
-    fn known_by(self, left: &sql::Expr, op: sql::Operator, right: &sql::Expr) -> Known {
+    pub(super) fn known_by(self, left: &sql::Expr, op: sql::Operator, right: &sql::Expr) -> Known {
         match op {
             sql::Operator::Arithmetic(op) => self.known_chained(left, op, right),
             sql::Operator::Modulo => {
@@ -336,6 +336,9 @@ impl Scope<'_> {
         }
         if let Some(own) = self.of_addresses(function) {
             return Known::said(given(own.result()));
+        }
+        if let Some(own) = self.of_search(function) {
+            return Known::said(own.result());
         }
         match name {
             "min" | "max" | "any_value" | "abs" => first(),

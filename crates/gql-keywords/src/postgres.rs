@@ -367,6 +367,62 @@ pub enum PostgresFunction {
     AddressOr,
     /// `~ inet`
     AddressInverted,
+    /// `to_tsvector(configuration, text or document)`: what a text is found by.
+    VectorOfText,
+    /// `jsonb_to_tsvector(configuration, document, parts)`: the same of some parts of a document.
+    VectorOfJson,
+    /// `array_to_tsvector(text[])`
+    VectorOfWords,
+    /// `to_tsquery(configuration, text)`
+    QueryRead,
+    /// `plainto_tsquery(configuration, text)`: what has every word of a text.
+    QueryOfWords,
+    /// `phraseto_tsquery(configuration, text)`: the same, one after the other.
+    QueryOfPhrase,
+    /// `websearch_to_tsquery(configuration, text)`: what somebody types in a search box.
+    QueryOfWeb,
+    /// `ts_headline(configuration, text, tsquery [, options])`: the part that shows what was found.
+    Headline,
+    /// The same of each string of a document.
+    JsonHeadline,
+    /// `ts_lexize(dictionary, text)`: what one word is found by.
+    Lexized,
+    /// `tsvector @@ tsquery`: whether it matches.
+    VectorQueried,
+    /// `ts_rank([weights,] tsvector, tsquery [, integer])`: how often it matches.
+    VectorRanked,
+    /// `ts_rank_cd([weights,] tsvector, tsquery [, integer])`: how closely it does.
+    VectorRankedByCovers,
+    /// `length(tsvector)`: how many words it has.
+    VectorLength,
+    /// `strip(tsvector)`: its words, without where they stood.
+    VectorStripped,
+    /// `setweight(tsvector, letter [, text[]])`
+    VectorWeighted,
+    /// `ts_delete(tsvector, text or text[])`
+    VectorWithout,
+    /// `ts_filter(tsvector, letters)`: what of it has one of these weights.
+    VectorFiltered,
+    /// `tsvector || tsvector`: one text after the other.
+    VectorsJoined,
+    /// `tsvector_to_array(tsvector)`
+    VectorWords,
+    /// `tsquery && tsquery`
+    QueryBoth,
+    /// `tsquery || tsquery`
+    QueryEither,
+    /// `!! tsquery`
+    QueryNegated,
+    /// `tsquery <-> tsquery`, or so many words after it.
+    QueryThen,
+    /// `tsquery @> tsquery`: whether one names every word of the other.
+    QueryHas,
+    /// `tsquery <@ tsquery`
+    QueryWithin,
+    /// `numnode(tsquery)`: how many words and operators it has.
+    QueryNodes,
+    /// `querytree(tsquery)`: the part of it that an index finds.
+    QueryNeeded,
 }
 
 /// As many arguments as there are.
@@ -1343,6 +1399,174 @@ const FUNCTIONS: &[(
         1..=1,
         PostgresResult::Inet,
     ),
+    (
+        PostgresFunction::VectorOfText,
+        "to_tsvector",
+        2..=2,
+        PostgresResult::TsVector,
+    ),
+    (
+        PostgresFunction::VectorOfJson,
+        "jsonb_to_tsvector",
+        3..=3,
+        PostgresResult::TsVector,
+    ),
+    (
+        PostgresFunction::VectorOfWords,
+        "array_to_tsvector",
+        1..=1,
+        PostgresResult::TsVector,
+    ),
+    (
+        PostgresFunction::QueryRead,
+        "to_tsquery",
+        2..=2,
+        PostgresResult::TsQuery,
+    ),
+    (
+        PostgresFunction::QueryOfWords,
+        "plainto_tsquery",
+        2..=2,
+        PostgresResult::TsQuery,
+    ),
+    (
+        PostgresFunction::QueryOfPhrase,
+        "phraseto_tsquery",
+        2..=2,
+        PostgresResult::TsQuery,
+    ),
+    (
+        PostgresFunction::QueryOfWeb,
+        "websearch_to_tsquery",
+        2..=2,
+        PostgresResult::TsQuery,
+    ),
+    (
+        PostgresFunction::Headline,
+        "ts_headline",
+        3..=4,
+        PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::JsonHeadline,
+        "ts_headline_jsonb",
+        3..=4,
+        PostgresResult::Document,
+    ),
+    (
+        PostgresFunction::Lexized,
+        "ts_lexize",
+        2..=2,
+        PostgresResult::Texts,
+    ),
+    (
+        PostgresFunction::VectorQueried,
+        "ts_match_vq",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::VectorRanked,
+        "ts_rank",
+        2..=4,
+        PostgresResult::Real,
+    ),
+    (
+        PostgresFunction::VectorRankedByCovers,
+        "ts_rank_cd",
+        2..=4,
+        PostgresResult::Real,
+    ),
+    (
+        PostgresFunction::VectorLength,
+        "tsvector_length",
+        1..=1,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::VectorStripped,
+        "strip",
+        1..=1,
+        PostgresResult::TsVector,
+    ),
+    (
+        PostgresFunction::VectorWeighted,
+        "setweight",
+        2..=3,
+        PostgresResult::TsVector,
+    ),
+    (
+        PostgresFunction::VectorWithout,
+        "ts_delete",
+        2..=2,
+        PostgresResult::TsVector,
+    ),
+    (
+        PostgresFunction::VectorFiltered,
+        "ts_filter",
+        2..=2,
+        PostgresResult::TsVector,
+    ),
+    (
+        PostgresFunction::VectorsJoined,
+        "tsvector_concat",
+        2..=2,
+        PostgresResult::TsVector,
+    ),
+    (
+        PostgresFunction::VectorWords,
+        "tsvector_to_array",
+        1..=1,
+        PostgresResult::Texts,
+    ),
+    (
+        PostgresFunction::QueryBoth,
+        "tsquery_and",
+        2..=2,
+        PostgresResult::TsQuery,
+    ),
+    (
+        PostgresFunction::QueryEither,
+        "tsquery_or",
+        2..=2,
+        PostgresResult::TsQuery,
+    ),
+    (
+        PostgresFunction::QueryNegated,
+        "tsquery_not",
+        1..=1,
+        PostgresResult::TsQuery,
+    ),
+    (
+        PostgresFunction::QueryThen,
+        "tsquery_phrase",
+        2..=3,
+        PostgresResult::TsQuery,
+    ),
+    (
+        PostgresFunction::QueryHas,
+        "tsq_mcontains",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::QueryWithin,
+        "tsq_mcontained",
+        2..=2,
+        PostgresResult::Truth,
+    ),
+    (
+        PostgresFunction::QueryNodes,
+        "numnode",
+        1..=1,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::QueryNeeded,
+        "querytree",
+        1..=1,
+        PostgresResult::Text,
+    ),
 ];
 
 /// The names that a statement in SQL has for those that are called by another.
@@ -1388,6 +1612,7 @@ const IN_SQL: &[(&str, PostgresFunction)] = &[
     ("hostmask", PostgresFunction::HostMask),
     ("broadcast", PostgresFunction::Broadcast),
     ("set_masklen", PostgresFunction::AddressWithin),
+    ("json_to_tsvector", PostgresFunction::VectorOfJson),
 ];
 
 /// A function whose value nobody can tell before: each row has one of its own, and it is no
@@ -1728,6 +1953,16 @@ pub enum PostgresResult {
     Inet,
     /// A network of the Internet.
     Cidr,
+    /// What of a text is searched.
+    TsVector,
+    /// What is searched for.
+    TsQuery,
+    /// A JSON document.
+    Document,
+    /// A float of 32 bits.
+    Real,
+    /// Floats of 32 bits.
+    Reals,
     /// What its arguments say and no type tells.
     Any,
 }
@@ -1773,6 +2008,9 @@ impl PostgresFunction {
     pub const fn argument(self, place: usize, count: usize) -> Option<PostgresResult> {
         if let Some(address) = self.of_address(place) {
             return Some(address);
+        }
+        if let Some(searched) = self.of_search(place, count) {
+            return Some(searched);
         }
         Some(match (self, place, count) {
             (
@@ -1903,6 +2141,69 @@ impl PostgresFunction {
             ) => PostgresResult::Inet,
             _ => return None,
         })
+    }
+
+    /// The same of a function of the full-text search.
+    const fn of_search(self, place: usize, count: usize) -> Option<PostgresResult> {
+        Some(match (self, place, count) {
+            (Self::VectorOfJson, 1 | 2, _) | (Self::JsonHeadline, 1, _) => PostgresResult::Document,
+            (Self::VectorRanked | Self::VectorRankedByCovers, 0, 4) => PostgresResult::Reals,
+            (Self::VectorRanked | Self::VectorRankedByCovers, 1, 4)
+            | (
+                Self::VectorQueried
+                | Self::VectorRanked
+                | Self::VectorRankedByCovers
+                | Self::VectorLength
+                | Self::VectorStripped
+                | Self::VectorWeighted
+                | Self::VectorWithout
+                | Self::VectorFiltered
+                | Self::VectorsJoined
+                | Self::VectorWords,
+                0,
+                _,
+            )
+            | (Self::VectorsJoined, 1, _) => PostgresResult::TsVector,
+            (Self::VectorRanked | Self::VectorRankedByCovers, 2, 4)
+            | (Self::VectorQueried | Self::VectorRanked | Self::VectorRankedByCovers, 1, _)
+            | (Self::Headline | Self::JsonHeadline, 2, _)
+            | (Self::QueryThen, 0 | 1, _)
+            | (
+                Self::QueryBoth
+                | Self::QueryEither
+                | Self::QueryNegated
+                | Self::QueryHas
+                | Self::QueryWithin
+                | Self::QueryNodes
+                | Self::QueryNeeded,
+                _,
+                _,
+            ) => PostgresResult::TsQuery,
+            (Self::VectorRanked | Self::VectorRankedByCovers | Self::QueryThen, _, _) => {
+                PostgresResult::Count
+            }
+            (Self::VectorOfWords, _, _)
+            | (Self::VectorFiltered, 1, _)
+            | (Self::VectorWeighted, 2, _) => PostgresResult::Texts,
+            _ => return None,
+        })
+    }
+
+    /// Whether its first argument names a language, by whose rules it reads the others.
+    #[must_use]
+    pub const fn has_language(self) -> bool {
+        matches!(
+            self,
+            Self::VectorOfText
+                | Self::VectorOfJson
+                | Self::QueryRead
+                | Self::QueryOfWords
+                | Self::QueryOfPhrase
+                | Self::QueryOfWeb
+                | Self::Headline
+                | Self::JsonHeadline
+                | Self::Lexized
+        )
     }
 
     /// Whether it may have so many arguments.

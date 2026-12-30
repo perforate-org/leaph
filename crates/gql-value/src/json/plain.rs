@@ -5,7 +5,7 @@ use crate::Value;
 
 impl Json {
     /// `value` as a document: a list is an array, a record an object, a number the same number,
-    /// and a date, a time, a duration, a UUID or an address the string that shows it.
+    /// and a date, a time, a duration, a UUID, an address, or what a search is of the string that shows it.
     ///
     /// `None` for what JSON has no words for: a number that is not finite, bytes, a path, or
     /// lists too deep in each other.

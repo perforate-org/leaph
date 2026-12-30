@@ -633,6 +633,7 @@ dependencies = [
  "leaph-decimal",
  "leaph-gql",
  "leaph-gql-planner",
+ "leaph-tsearch",
  "regex-lite",
  "sha2",
 ]
@@ -672,6 +673,7 @@ dependencies = [
  "half",
  "jiff",
  "leaph-decimal",
+ "leaph-tsearch",
  "num-bigint",
  "num-traits",
  "proptest",

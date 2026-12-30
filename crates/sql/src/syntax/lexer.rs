@@ -132,6 +132,7 @@ const INFIX: &[(&str, &str)] = &[
     ("&", "int8and"),
     ("|", "int8or"),
     ("#", "int8xor"),
+    ("<->", "tsquery_phrase"),
     ("<<=", "network_subeq"),
     ("<<", "int8shl"),
     (">>=", "network_supeq"),
@@ -140,7 +141,12 @@ const INFIX: &[(&str, &str)] = &[
 ];
 
 /// The operators before a number and the functions that they are.
-const PREFIX: &[(&str, &str)] = &[("|/", "sqrt"), ("||/", "cbrt"), ("@", "abs")];
+const PREFIX: &[(&str, &str)] = &[
+    ("|/", "sqrt"),
+    ("||/", "cbrt"),
+    ("@", "abs"),
+    ("!!", "tsquery_not"),
+];
 
 /// How the operator that `function` is is written.
 pub(crate) fn operator(function: JsonFunction) -> &'static str {
@@ -544,6 +550,8 @@ impl Lexer<'_> {
     /// The symbol that begins with `c`.
     fn symbol(&mut self, c: char) -> Kind {
         if let Some(function) = self.among(c, JSON) {
+            // `@@@` is what `@@` once was.
+            let _is_old = function == JsonFunction::PathSays && self.eat('@');
             return Kind::Symbol(Symbol::Json(function));
         }
         if let Some(name) = self.among(c, PREFIX) {

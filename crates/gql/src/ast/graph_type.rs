@@ -246,6 +246,10 @@ pub enum ValueType {
     Cidr,
     /// JSON, a document, which ISO GQL does not have
     Json,
+    /// TSVECTOR, what of a text is searched, which ISO GQL does not have
+    TsVector,
+    /// TSQUERY, what is searched for in one, which ISO GQL does not have
+    TsQuery,
 
     // — Exact numeric types (signed binary) —
     /// INT8 / INTEGER8 / TINYINT / SIGNED INTEGER8 / ...

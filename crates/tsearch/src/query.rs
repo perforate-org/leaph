@@ -18,7 +18,7 @@ use std::sync::Arc;
 use crate::vector::Weight;
 
 /// How many operators may be in one another.
-const DEEPEST: u32 = 100;
+pub(crate) const DEEPEST: u32 = 100;
 
 /// A query has too many operators in one another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -33,6 +33,16 @@ pub struct Weights(u8);
 impl Weights {
     /// None of them.
     pub const NONE: Self = Self(0);
+
+    /// A bit for each, that of [`Weight::D`] the lowest.
+    pub(crate) const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// Those of `bits`, unless there are others.
+    pub(crate) fn of_bits(bits: u8) -> Option<Self> {
+        (bits < 1 << 4).then_some(Self(bits))
+    }
 
     /// These and `weight`.
     #[must_use]
@@ -82,6 +92,14 @@ pub struct Term {
 }
 
 impl Term {
+    pub(crate) fn new(word: &str, weights: Weights, reach: Reach) -> Self {
+        Self {
+            word: word.into(),
+            weights,
+            reach,
+        }
+    }
+
     /// The word, or its beginning.
     #[must_use]
     pub fn word(&self) -> &str {
@@ -206,7 +224,7 @@ impl Node {
     }
 
     /// `self & next`.
-    fn and(self, next: Self) -> Self {
+    pub(crate) fn and(self, next: Self) -> Self {
         let mut nodes = if let Self::All(nodes) = self {
             nodes
         } else {
@@ -221,7 +239,7 @@ impl Node {
     }
 
     /// `self | next`.
-    fn or(self, next: Self) -> Self {
+    pub(crate) fn or(self, next: Self) -> Self {
         let mut nodes = if let Self::Any(nodes) = self {
             nodes
         } else {
@@ -236,7 +254,7 @@ impl Node {
     }
 
     /// `self <distance> next`.
-    fn then(self, distance: u16, next: Self) -> Self {
+    pub(crate) fn then(self, distance: u16, next: Self) -> Self {
         let (first, mut rest) = if let Self::Phrase(first, rest) = self {
             (first, rest)
         } else {
@@ -260,7 +278,7 @@ fn all_needed<'a>(nodes: impl Iterator<Item = &'a Node>) -> Option<Needed<'a>> {
 }
 
 impl TsQuery {
-    fn of(node: Node) -> Result<Self, TooDeep> {
+    pub(crate) fn of(node: Node) -> Result<Self, TooDeep> {
         if node.depth() > DEEPEST {
             return Err(TooDeep);
         }

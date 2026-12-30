@@ -1,6 +1,7 @@
 use super::ExtensionValue;
 use crate::json::Json;
 use crate::network::Network;
+use crate::search::{TsQuery, TsVector};
 #[cfg(feature = "decimal")]
 use crate::types::Decimal;
 #[cfg(feature = "i256")]
@@ -100,6 +101,10 @@ pub enum Value {
     Cidr(Network),
     /// JSON document.
     Json(Json),
+    /// What of a text is searched, by the full-text search of `PostgreSQL`.
+    TsVector(#[cfg_attr(feature = "rkyv", rkyv(with = crate::rkyv_support::SearchBytes))] TsVector),
+    /// What is searched for by it.
+    TsQuery(#[cfg_attr(feature = "rkyv", rkyv(with = crate::rkyv_support::SearchBytes))] TsQuery),
 
     // temporalInstantType
     /// Days since 1970-01-01.

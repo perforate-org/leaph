@@ -82,6 +82,19 @@ pub fn is_storable(declared: &ValueType) -> bool {
     }
 }
 
+/// `value` as what of a text is searched, or what it is searched for, as `declared` says.
+fn searched(value: Value, declared: &ValueType) -> Result<Value, NotStored> {
+    let of_vector = matches!(declared, ValueType::TsVector);
+    let read = match &value {
+        Value::Text(text) if of_vector => text.parse().map(Value::TsVector),
+        Value::Text(text) => text.parse().map(Value::TsQuery),
+        Value::TsVector(_) if of_vector => return Ok(value),
+        Value::TsQuery(_) if !of_vector => return Ok(value),
+        _ => return Err(NotStored::Mistyped),
+    };
+    read.map_err(|_| NotStored::Mistyped)
+}
+
 /// `value` as it is kept where `declared` is the type.
 ///
 /// Numbers go from one numeric type to another when they come out the same, but for the rounding
@@ -125,6 +138,7 @@ pub fn store(value: Value, declared: &ValueType) -> Result<Value, NotStored> {
         ValueType::Uuid => uuid(value),
         ValueType::Inet => inet(value),
         ValueType::Cidr => cidr(value),
+        ValueType::TsVector | ValueType::TsQuery => searched(value, declared),
         ValueType::Json => match value {
             Value::Json(_) => Ok(value),
             Value::Text(text) => text
@@ -322,6 +336,8 @@ fn text(value: Value, least: Option<u64>, most: Option<u64>) -> Result<Value, No
     let text = match value {
         Value::Text(text) => text,
         Value::Uuid(uuid) => uuid.to_string(),
+        Value::TsVector(vector) => vector.to_string(),
+        Value::TsQuery(query) => query.to_string(),
         Value::Inet(address) | Value::Cidr(address) => address.block().to_string(),
         _ => return Err(NotStored::Mistyped),
     };

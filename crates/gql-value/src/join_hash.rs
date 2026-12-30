@@ -179,6 +179,17 @@ pub fn hash_value_for_join<H: Hasher>(value: &Value, hasher: &mut H) {
             hasher.write_u8(56);
             hasher.write(&v.to_bytes());
         }
+        Value::TsVector(v) => {
+            hasher.write_u8(57);
+            hasher.write_u64(v.as_bytes().len() as u64);
+            hasher.write(v.as_bytes());
+        }
+        Value::TsQuery(v) => {
+            let bytes = v.to_bytes();
+            hasher.write_u8(58);
+            hasher.write_u64(bytes.len() as u64);
+            hasher.write(&bytes);
+        }
         Value::Json(v) => {
             hasher.write_u8(55);
             hasher.write_u64(v.as_bytes().len() as u64);

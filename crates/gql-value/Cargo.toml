@@ -15,6 +15,7 @@ f256 = { workspace = true, optional = true }
 half = { workspace = true, optional = true }
 jiff.workspace = true
 leaph-decimal = { workspace = true, optional = true }
+leaph-tsearch.workspace = true
 num-bigint.workspace = true
 num-traits.workspace = true
 thiserror.workspace = true
