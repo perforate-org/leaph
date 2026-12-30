@@ -2,7 +2,9 @@
 
 use leaph_gql::ast::{Enumeration, Keyword, ValueType};
 use leaph_gql::type_check::PropertySchema;
-use leaph_sql::schema::{Commented, Dependents, OnMissing, OnView, SchemaChange};
+use leaph_sql::schema::{
+    Commented, Dependents, Filling, OnExisting, OnMissing, OnView, Part, Relation, SchemaChange,
+};
 use leaph_sql::{Effect, Lowered, Parsed, SqlError, Verb, View, Views};
 
 /// `users(id, name)`
@@ -169,7 +171,6 @@ fn no_view_is_of_what_one_connection_has() {
     }
     for sql in [
         "CREATE TEMP VIEW v AS SELECT 1",
-        "CREATE MATERIALIZED VIEW v AS SELECT 1",
         "CREATE VIEW v WITH (security_barrier) AS SELECT 1",
         "CREATE VIEW v WITH (security_invoker = false) AS SELECT 1",
         "CREATE VIEW v AS DELETE FROM users",
@@ -293,4 +294,108 @@ fn a_statement_says_which_tables_and_columns_it_may_read() {
     }
     let seen = Parsed::with_views("SELECT 1 FROM first", &VIEWS).unwrap();
     assert_eq!(seen.mentions().tables().collect::<Vec<_>>(), ["users"]);
+}
+
+#[test]
+fn the_rows_of_a_view_may_be_kept() {
+    for (sql, columns, rows, existing) in [
+        (
+            "CREATE MATERIALIZED VIEW big AS SELECT id FROM users",
+            &[][..],
+            Filling::Queried,
+            OnExisting::Refuse,
+        ),
+        (
+            "CREATE MATERIALIZED VIEW IF NOT EXISTS public.big (n) AS SELECT id FROM users \
+             WITH NO DATA",
+            &["n"],
+            Filling::Nothing,
+            OnExisting::Keep,
+        ),
+    ] {
+        let verb = Parsed::of(sql).unwrap().verb();
+        assert_eq!(verb, Verb::CreateMaterializedView(rows), "{sql}");
+        let SchemaChange::FillTable(fill) = change(sql) else {
+            panic!("{sql}");
+        };
+        assert_eq!((fill.name(), fill.rows()), ("big", rows), "{sql}");
+        assert_eq!(fill.existing(), existing, "{sql}");
+        let view = fill.view().unwrap();
+        assert_eq!(
+            (view.name(), view.columns()),
+            ("big", columns_of(columns).as_slice())
+        );
+        assert_eq!(view.query(), "SELECT id FROM users", "{sql}");
+    }
+    let filled = change("CREATE TABLE big AS SELECT id FROM users");
+    assert!(matches!(filled, SchemaChange::FillTable(fill) if fill.view().is_none()));
+    // What it keeps would be of whoever made it.
+    for refused in [
+        "CREATE MATERIALIZED VIEW v AS SELECT id FROM users WHERE id = $1",
+        "CREATE MATERIALIZED VIEW v AS SELECT nextval('s')",
+        "REFRESH MATERIALIZED VIEW CONCURRENTLY v WITH NO DATA",
+    ] {
+        let refused = Parsed::of(refused);
+        assert!(
+            matches!(refused, Err(SqlError::Unsupported { .. })),
+            "{refused:?}"
+        );
+    }
+}
+
+fn columns_of(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+#[test]
+fn a_view_whose_rows_are_kept_is_changed_as_a_whole() {
+    for (sql, name, rows) in [
+        ("REFRESH MATERIALIZED VIEW big", "big", Filling::Queried),
+        (
+            "REFRESH MATERIALIZED VIEW CONCURRENTLY public.\"Big\" WITH DATA",
+            "Big",
+            Filling::Queried,
+        ),
+        (
+            "REFRESH MATERIALIZED VIEW big WITH NO DATA",
+            "big",
+            Filling::Nothing,
+        ),
+    ] {
+        let SchemaChange::RefreshView(refresh) = change(sql) else {
+            panic!("{sql}");
+        };
+        assert_eq!((refresh.name(), refresh.rows()), (name, rows), "{sql}");
+        assert!(sql.contains(refresh.written()), "{sql}");
+    }
+    let drop = change("DROP MATERIALIZED VIEW IF EXISTS a, b");
+    let SchemaChange::DropMaterializedView(drop) = drop else {
+        panic!("{drop:?}");
+    };
+    assert_eq!(drop.names(), ["a", "b"]);
+    let renamed = change("ALTER MATERIALIZED VIEW users RENAME COLUMN name TO called");
+    let SchemaChange::Rename(rename) = renamed else {
+        panic!("{renamed:?}");
+    };
+    assert_eq!(rename.relation(), Relation::MaterializedView);
+    assert_eq!(rename.part(), &Part::Column("name".to_owned()));
+    let comment = change("COMMENT ON MATERIALIZED VIEW big IS 'x'");
+    let SchemaChange::Comment(comment) = comment else {
+        panic!("{comment:?}");
+    };
+    assert_eq!(comment.on(), &Commented::MaterializedView("big".to_owned()));
+    for (sql, said) in [
+        ("REFRESH MATERIALIZED VIEW a", "REFRESH MATERIALIZED VIEW"),
+        ("DROP MATERIALIZED VIEW a", "DROP MATERIALIZED VIEW"),
+        (
+            "ALTER MATERIALIZED VIEW a RENAME TO b",
+            "ALTER MATERIALIZED VIEW",
+        ),
+        (
+            "CREATE MATERIALIZED VIEW a AS SELECT 1",
+            "CREATE MATERIALIZED VIEW",
+        ),
+    ] {
+        assert_eq!(Parsed::of(sql).unwrap().verb().to_string(), said);
+    }
 }

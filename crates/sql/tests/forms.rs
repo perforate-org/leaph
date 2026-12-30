@@ -492,6 +492,25 @@ fn a_document_of_rows_has_their_columns() {
 }
 
 #[test]
+fn a_type_is_called_to_cast_to_it() {
+    for (called, cast) in [
+        ("text(age)", "age::text"),
+        ("int4('5')", "'5'::int4"),
+        ("pg_catalog.float8(age + 1)", "(age + 1)::float8"),
+        ("date(now())", "now()::date"),
+        ("\"interval\"('1 day')", "interval '1 day'"),
+        ("\"timestamp\"('2020-01-02')", "timestamp '2020-01-02'"),
+    ] {
+        alike(
+            &format!("SELECT {called} FROM person"),
+            &format!("SELECT {cast} FROM person"),
+        );
+    }
+    let two = refused("SELECT text(1, 2)");
+    assert!(matches!(two, SqlError::Syntax { .. }), "{two}");
+}
+
+#[test]
 fn a_cast_to_an_integer_gives_the_nearest() {
     for (cast, value) in [
         ("1.5::int", "CAST(numeric_nearest(1.5M) AS INT32)"),

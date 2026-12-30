@@ -3,12 +3,13 @@
 use leaph_gql::ast::ValueType;
 use leaph_gql::type_check::types::Type;
 
-use super::OnExisting;
+use super::{CreateView, OnExisting};
 use crate::error::{Construct, Location, SqlError};
 use crate::lower::type_name::type_name;
 use crate::{Column, copying};
 
-/// `CREATE TABLE name [(column, …)] AS query [WITH [NO] DATA]`, or `SELECT … INTO name …`.
+/// `CREATE TABLE name [(column, …)] AS query [WITH [NO] DATA]`, or `SELECT … INTO name …`, or
+/// `CREATE MATERIALIZED VIEW` as the first.
 ///
 /// Its columns are those of the query, so a host has the [`Shape`](crate::Shape) of
 /// [`Self::query`] first, by what is declared then. [`Self::declaring`] and [`Self::filling`] are
@@ -22,6 +23,8 @@ pub struct FillTable {
     pub(crate) columns: Vec<String>,
     pub(crate) query: String,
     pub(crate) rows: Filling,
+    /// The view that it is, if it is one.
+    pub(crate) view: Option<CreateView>,
     pub(crate) at: Location,
 }
 
@@ -43,6 +46,19 @@ impl FillTable {
     #[must_use]
     pub fn query(&self) -> &str {
         &self.query
+    }
+
+    /// The rows that it begins with.
+    #[must_use]
+    pub const fn rows(&self) -> Filling {
+        self.rows
+    }
+
+    /// The view whose rows the table keeps, if it is one: `CREATE MATERIALIZED VIEW`. The host is
+    /// to refuse every change of them but a [`RefreshView`](super::RefreshView).
+    #[must_use]
+    pub const fn view(&self) -> Option<&CreateView> {
+        self.view.as_ref()
     }
 
     /// The `CREATE TABLE` of a table with the `columns` of the query.

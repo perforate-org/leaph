@@ -52,17 +52,7 @@ impl Parser<'_> {
         let _query = self.query()?;
         self.is_of_data(at)?;
         let query = self.written_since(first).unwrap_or_default().to_owned();
-        let rows = if self.eat("with") {
-            let is_empty = self.eat("no");
-            self.expect("data")?;
-            if is_empty {
-                Filling::Nothing
-            } else {
-                Filling::Queried
-            }
-        } else {
-            Filling::Queried
-        };
+        let rows = self.filling()?;
         Ok(Statement::FillTable(FillTable {
             name,
             written,
@@ -70,8 +60,23 @@ impl Parser<'_> {
             columns: columns.into_iter().map(|column| column.folded).collect(),
             query,
             rows,
+            view: None,
             at,
         }))
+    }
+
+    /// `[WITH [NO] DATA]`
+    pub(super) fn filling(&mut self) -> Result<Filling, SqlError> {
+        if !self.eat("with") {
+            return Ok(Filling::Queried);
+        }
+        let is_empty = self.eat("no");
+        self.expect("data")?;
+        Ok(if is_empty {
+            Filling::Nothing
+        } else {
+            Filling::Queried
+        })
     }
 
     /// `LIKE table [INCLUDING …] [EXCLUDING …]`, and the tokens that it is of.
@@ -206,6 +211,7 @@ impl Parser<'_> {
             columns: Vec::new(),
             query: format!("{before} {after}"),
             rows: Filling::Queried,
+            view: None,
             at: into.at,
         };
         Ok(Whole {

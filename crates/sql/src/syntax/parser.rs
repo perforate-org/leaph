@@ -716,6 +716,8 @@ impl Parser<'_> {
             self.drops()
         } else if self.eat("comment") {
             Ok(Statement::Comment(self.comment()?))
+        } else if self.eat("refresh") {
+            Ok(Statement::RefreshView(self.refresh_view()?))
         } else if self.eat("truncate") {
             Ok(Statement::Truncate(self.truncate()?))
         } else if self.is_word(0, "grant") {
@@ -1758,6 +1760,10 @@ impl Parser<'_> {
 
     /// The call of `name`, whose `(` comes next.
     fn call(&mut self, name: String, at: Location) -> Result<Expr, SqlError> {
+        if KEPT.contains(&name.as_str()) {
+            let kind = self.converted(&name, at)?;
+            return Ok(Expr { kind, at });
+        }
         if let Some(asked) = self.asked(&name, at)? {
             return Ok(asked);
         }
@@ -1772,6 +1778,15 @@ impl Parser<'_> {
             ExprKind::Function(function)
         };
         Ok(Expr { kind, at })
+    }
+
+    /// `(value)` after the name of the type `name`, as PostgreSQL also writes `value::name`.
+    fn converted(&mut self, name: &str, at: Location) -> Result<ExprKind, SqlError> {
+        self.expect_symbol(Symbol::Open, "(")?;
+        let value = self.expr()?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        let target = value_type(name).map_err(|source| SqlError::Type { at, source })?;
+        Ok(cast(value, Type::Value(target)))
     }
 
     /// What `act` comes to, by the parameter that says so. The names of its lock come next.

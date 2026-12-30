@@ -548,6 +548,7 @@ pub(crate) fn comment(
         sql::Commented::Index(name) => Commented::Index(name.folded.clone()),
         sql::Commented::Sequence(name) => Commented::Sequence(name.folded.clone()),
         sql::Commented::View(name) => Commented::View(name.folded.clone()),
+        sql::Commented::MaterializedView(name) => Commented::MaterializedView(name.folded.clone()),
         sql::Commented::Type(name) => Commented::Type(name.folded.clone()),
         sql::Commented::Schema(name) => Commented::Schema(name.clone()),
     };
@@ -561,7 +562,7 @@ pub(crate) fn rename(
     schema: &dyn PropertySchema,
 ) -> Result<SchemaChange, SqlError> {
     let name = match rename.of {
-        Relation::Table => label(&rename.name, schema)?,
+        Relation::Table | Relation::MaterializedView => label(&rename.name, schema)?,
         Relation::Index | Relation::Sequence | Relation::View | Relation::Schema => {
             rename.name.folded.clone()
         }

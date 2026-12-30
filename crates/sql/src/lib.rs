@@ -292,6 +292,14 @@ pub enum Verb {
     /// `CREATE TABLE … AS` or `SELECT … INTO`, whose table begins with these rows. PostgreSQL says
     /// `SELECT` and how many there are, unless they are to be none.
     CreateTableAs(schema::Filling),
+    /// `CREATE MATERIALIZED VIEW`, of which PostgreSQL says the same.
+    CreateMaterializedView(schema::Filling),
+    /// `REFRESH MATERIALIZED VIEW`
+    RefreshMaterializedView,
+    /// `ALTER MATERIALIZED VIEW`
+    AlterMaterializedView,
+    /// `DROP MATERIALIZED VIEW`
+    DropMaterializedView,
     /// `ALTER TABLE`
     AlterTable,
     /// `DROP TABLE`
@@ -348,6 +356,10 @@ impl fmt::Display for Verb {
             Self::Merge => "MERGE",
             Self::CreateTable => "CREATE TABLE",
             Self::CreateTableAs(_) => "CREATE TABLE AS",
+            Self::CreateMaterializedView(_) => "CREATE MATERIALIZED VIEW",
+            Self::RefreshMaterializedView => "REFRESH MATERIALIZED VIEW",
+            Self::AlterMaterializedView => "ALTER MATERIALIZED VIEW",
+            Self::DropMaterializedView => "DROP MATERIALIZED VIEW",
             Self::AlterTable => "ALTER TABLE",
             Self::DropTable => "DROP TABLE",
             Self::CreateIndex => "CREATE INDEX",
@@ -453,7 +465,12 @@ impl Parsed {
             syntax::ast::Statement::CreateTable(_) | syntax::ast::Statement::LikeTable(_) => {
                 Verb::CreateTable
             }
+            syntax::ast::Statement::FillTable(fill) if fill.view.is_some() => {
+                Verb::CreateMaterializedView(fill.rows)
+            }
             syntax::ast::Statement::FillTable(fill) => Verb::CreateTableAs(fill.rows),
+            syntax::ast::Statement::RefreshView(_) => Verb::RefreshMaterializedView,
+            syntax::ast::Statement::DropMaterializedView(_) => Verb::DropMaterializedView,
             syntax::ast::Statement::AlterTable(_) => Verb::AlterTable,
             syntax::ast::Statement::DropTable(_) => Verb::DropTable,
             syntax::ast::Statement::CreateIndex(_) => Verb::CreateIndex,
@@ -480,6 +497,7 @@ impl Parsed {
                 schema::Relation::Index => Verb::AlterIndex,
                 schema::Relation::Sequence => Verb::AlterSequence,
                 schema::Relation::View => Verb::AlterView,
+                schema::Relation::MaterializedView => Verb::AlterMaterializedView,
                 schema::Relation::Schema => Verb::AlterSchema,
             },
             syntax::ast::Statement::Truncate(_) => Verb::Truncate,
@@ -547,6 +565,10 @@ impl Parsed {
             }
             Verb::CreateTable
             | Verb::CreateTableAs(_)
+            | Verb::CreateMaterializedView(_)
+            | Verb::RefreshMaterializedView
+            | Verb::AlterMaterializedView
+            | Verb::DropMaterializedView
             | Verb::AlterTable
             | Verb::DropTable
             | Verb::CreateIndex
@@ -589,6 +611,8 @@ impl Parsed {
             | syntax::ast::Statement::DropSequence(_)
             | syntax::ast::Statement::CreateView(_)
             | syntax::ast::Statement::DropView(_)
+            | syntax::ast::Statement::RefreshView(_)
+            | syntax::ast::Statement::DropMaterializedView(_)
             | syntax::ast::Statement::CreateType(_)
             | syntax::ast::Statement::AlterType(_)
             | syntax::ast::Statement::DropType(_)
