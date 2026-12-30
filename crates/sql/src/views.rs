@@ -8,6 +8,7 @@ use leaph_gql::ast::{Enumeration, ValueType};
 use leaph_gql::postgres::quoted_name;
 
 use crate::catalog::OWN_SCHEMA;
+use crate::domain::Domain;
 
 /// The views and the enumerated types of a host, and what else it knows before a statement is read.
 pub trait Views {
@@ -17,6 +18,14 @@ pub trait Views {
 
     /// The enumerated type that a name reads as `name`, in the same way.
     fn enumeration(&self, name: &str) -> Option<Enumeration>;
+
+    /// The domain that a name reads as `name`, in the same way. A name is of one or of an
+    /// enumerated type, and not of both.
+    ///
+    /// By default there is none.
+    fn domain(&self, _name: &str) -> Option<Domain> {
+        None
+    }
 
     /// Where that is which a statement calls `name`, of the `schema` if it says one. What this
     /// says it is called is what [`Self::view`], [`Self::enumeration`] and everything else of the
@@ -158,7 +167,7 @@ impl Views for NoViews {
 pub struct Mentions {
     /// The tables of the host that it reads or changes.
     pub(crate) tables: BTreeSet<String>,
-    /// The enumerated types of the host that it names.
+    /// The enumerated types and the domains of the host that it names.
     pub(crate) types: BTreeSet<String>,
     /// Where the name of one of either begins that does not say which schema it is of, and that.
     pub(crate) bare: BTreeMap<usize, String>,
@@ -177,7 +186,7 @@ impl Mentions {
         self.tables.iter().map(String::as_str)
     }
 
-    /// The names of the enumerated types of the host that it is read by.
+    /// The names of the enumerated types and the domains of the host that it is read by.
     pub fn types(&self) -> impl Iterator<Item = &str> {
         self.types.iter().map(String::as_str)
     }

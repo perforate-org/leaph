@@ -64,6 +64,14 @@ const BY_BYTES: &[&str] = &[
     "varchar_pattern_ops",
 ];
 
+/// The type that a column is said to be of.
+struct Typed {
+    /// A type of GQL's.
+    value_type: ValueType,
+    /// The domain that is of it, if it is one that is said.
+    domain: Option<String>,
+}
+
 impl Parser<'_> {
     /// `CREATE …`.
     pub(super) fn create(&mut self) -> Result<Statement, SqlError> {
@@ -80,6 +88,8 @@ impl Parser<'_> {
             Ok(Statement::CreateView(self.create_view()?))
         } else if self.eat("type") {
             Ok(Statement::CreateType(self.create_type()?))
+        } else if self.eat("domain") {
+            Ok(Statement::CreateDomain(Box::new(self.create_domain()?)))
         } else if self.eat("cast") {
             Ok(Statement::AlterType(self.create_cast()?))
         } else if self.eat("schema") {
@@ -108,6 +118,8 @@ impl Parser<'_> {
             self.dropped().map(Statement::DropMaterializedView)
         } else if self.eat("type") {
             self.dropped().map(Statement::DropType)
+        } else if self.eat("domain") {
+            self.dropped().map(Statement::DropDomain)
         } else if self.eat("schema") {
             let missing = self.if_exists();
             Ok(Statement::DropSchema(Dropped {
@@ -144,6 +156,7 @@ impl Parser<'_> {
             ("sequence", Relation::Sequence),
             ("view", Relation::View),
             ("materialized", Relation::MaterializedView),
+            ("domain", Relation::Domain),
             ("schema", Relation::Schema),
         ]
         .into_iter();
@@ -159,6 +172,10 @@ impl Parser<'_> {
         match of {
             Relation::Table => Ok(Statement::AlterTable(self.alter_table()?)),
             Relation::Sequence => Ok(Statement::AlterSequence(self.alter_sequence()?)),
+            Relation::Domain => self
+                .alter_domain()
+                .map(Box::new)
+                .map(Statement::AlterDomain),
             Relation::Index | Relation::View | Relation::MaterializedView | Relation::Schema => {
                 Err(refused)
             }
@@ -248,7 +265,7 @@ impl Parser<'_> {
         Ok((table, self.catalog_name()?))
     }
 
-    /// `ON {TABLE | INDEX | SEQUENCE | [MATERIALIZED] VIEW | TYPE | SCHEMA} name IS …`,
+    /// `ON {TABLE | INDEX | SEQUENCE | [MATERIALIZED] VIEW | TYPE | DOMAIN | SCHEMA} name IS …`,
     /// `ON COLUMN table.column IS …` or `ON CONSTRAINT name ON table IS …`, after `COMMENT`.
     pub(super) fn comment(&mut self) -> Result<Comment, SqlError> {
         self.expect("on")?;
@@ -274,6 +291,8 @@ impl Parser<'_> {
             Commented::MaterializedView(self.own_name()?)
         } else if self.eat("type") {
             Commented::Type(self.own_name()?)
+        } else if self.eat("domain") {
+            Commented::Domain(self.own_name()?)
         } else if self.eat("schema") {
             Commented::Schema(self.catalog_name()?.folded)
         } else {
@@ -434,10 +453,11 @@ impl Parser<'_> {
     /// `GENERATED … AS IDENTITY`, `STORAGE INLINE`, or a constraint, which goes to `constraints`.
     fn column_def(&mut self, constraints: &mut Vec<ConstraintDef>) -> Result<ColumnDef, SqlError> {
         let name = self.catalog_name()?;
-        let (value_type, generated) = self.column_type()?;
+        let (Typed { value_type, domain }, generated) = self.column_type()?;
         let mut column = ColumnDef {
             name,
             value_type,
+            domain,
             nullability: match generated {
                 Some(_) => Nullability::NotNull,
                 None => Nullability::Nullable,
@@ -484,7 +504,7 @@ impl Parser<'_> {
     }
 
     /// `CONSTRAINT name` or nothing.
-    fn constraint_name(&mut self) -> Result<Option<String>, SqlError> {
+    pub(super) fn constraint_name(&mut self) -> Result<Option<String>, SqlError> {
         let is_named = self.eat("constraint");
         is_named.then(|| self.name()).transpose()
     }
@@ -536,7 +556,7 @@ impl Parser<'_> {
     }
 
     /// `(condition)` after `CHECK`.
-    fn formula(&mut self) -> Result<FormulaDef, SqlError> {
+    pub(super) fn formula(&mut self) -> Result<FormulaDef, SqlError> {
         self.expect_symbol(Symbol::Open, "(")?;
         let formula = self.written(Self::expr)?;
         self.expect_symbol(Symbol::Close, ")")?;
@@ -737,7 +757,7 @@ impl Parser<'_> {
     }
 
     /// The value after `DEFAULT`: a new UUID or number, which the host generates, or an expression.
-    fn default_value(&mut self) -> Result<DefaultDef, SqlError> {
+    pub(super) fn default_value(&mut self) -> Result<DefaultDef, SqlError> {
         if let Some(generated) = self.default_uuid()? {
             return Ok(DefaultDef::Generated(generated));
         }
@@ -755,7 +775,7 @@ impl Parser<'_> {
 
     /// A column's type: every token up to its first constraint or the `,` or `)` after it; a
     /// `serial` type is the integer type of its width, generated from a sequence.
-    fn column_type(&mut self) -> Result<(ValueType, Option<Numbered>), SqlError> {
+    fn column_type(&mut self) -> Result<(Typed, Option<Numbered>), SqlError> {
         let at = self.at();
         self.type_schema();
         let serial = match self.kind(0) {
@@ -777,9 +797,31 @@ impl Parser<'_> {
             self.bump();
             let value_type = leaph_gql::parser::parse_value_type(integer)
                 .map_err(|source| SqlError::Type { at, source })?;
-            return Ok((value_type, Some(Numbered::Serial)));
+            let typed = Typed {
+                value_type,
+                domain: None,
+            };
+            return Ok((typed, Some(Numbered::Serial)));
         }
         let first = self.next;
+        self.past_type();
+        let refused = self.unsupported(Construct::Type);
+        let typed = match self.stated(first)? {
+            Type::Value(value_type) => Typed {
+                value_type,
+                domain: None,
+            },
+            Type::Domain(of) => Typed {
+                value_type: of.domain().value_type().clone(),
+                domain: Some(of.domain().name().to_owned()),
+            },
+            Type::Object(_) | Type::Objects(_) => return Err(refused),
+        };
+        Ok((typed, None))
+    }
+
+    /// Goes past a type, up to what may be said of a column after it.
+    pub(super) fn past_type(&mut self) {
         let mut depth = 0_usize;
         loop {
             match self.kind(0) {
@@ -800,7 +842,6 @@ impl Parser<'_> {
             }
             self.bump();
         }
-        Ok((self.value_type(first)?, None))
     }
 
     /// `[ONLY] name action, …`, after `ALTER TABLE`.
@@ -898,20 +939,21 @@ impl Parser<'_> {
             return Err(refused);
         }
         let at = self.at();
-        let (value_type, generated) = self.column_type()?;
+        let (typed, generated) = self.column_type()?;
         if generated.is_some() {
             return Err(SqlError::unsupported(Construct::Clause, at));
         }
         if self.eat("using") {
-            self.cast_alone(column, &value_type)?;
+            self.cast_alone(column, &typed)?;
         }
-        Ok(ColumnAction::Type(value_type))
+        Ok(ColumnAction::Type(typed.value_type, typed.domain))
     }
 
-    /// The value after `USING`, which is `column` cast to `value_type`, as it would be anyway. To
+    /// The value after `USING`, which is `column` cast to the type `typed`, as it would be anyway. To
     /// labels it may be cast by way of text, as from those of another type it has to be.
-    fn cast_alone(&mut self, column: &Name, value_type: &ValueType) -> Result<(), SqlError> {
+    fn cast_alone(&mut self, column: &Name, typed: &Typed) -> Result<(), SqlError> {
         let refused = self.unsupported(Construct::Clause);
+        let Typed { value_type, domain } = typed;
         let value = self.expr()?;
         let ExprKind::Cast(value, cast) = &value.bare().kind else {
             return Err(refused);
@@ -935,7 +977,12 @@ impl Parser<'_> {
         else {
             return Err(refused);
         };
-        let is_so = read.folded == column.folded && *cast == Type::Value(value_type.clone());
+        let is_same = match cast {
+            Type::Value(cast) => domain.is_none() && cast == value_type,
+            Type::Domain(of) => domain.as_deref() == Some(of.domain().name()),
+            Type::Object(_) | Type::Objects(_) => false,
+        };
+        let is_so = read.folded == column.folded && is_same;
         is_so.then_some(()).ok_or(refused)
     }
 

@@ -310,7 +310,7 @@ fn unsupported_constructs_are_refused() {
             Construct::Window,
         ),
         ("SELECT soundex(name) FROM person", Construct::Function),
-        ("CREATE DOMAIN d AS int", Construct::Statement),
+        ("CREATE ROLE r", Construct::Statement),
     ];
     for (sql, construct) in cases {
         let err = leaph_sql::plan(sql, &People, None).unwrap_err();

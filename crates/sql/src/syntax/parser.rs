@@ -11,6 +11,7 @@ mod block;
 mod change;
 mod copying;
 mod ddl;
+mod domain;
 mod enumeration;
 mod explaining;
 mod filling;
@@ -1535,7 +1536,7 @@ impl Parser<'_> {
             }
             self.bump();
         }
-        self.value_type(first).map(Type::Value)
+        self.stated(first)
     }
 
     /// The schema that PostgreSQL has its own types in, if it is said of the type that comes next.
@@ -1631,11 +1632,11 @@ impl Parser<'_> {
             }
             self.expect_symbol(Symbol::CloseArray, "]")?;
         }
-        self.value_type(first).map(Type::Value)
+        self.stated(first)
     }
 
-    /// The value type written in the tokens from index `first` up to the next token.
-    fn value_type(&mut self, first: usize) -> Result<ValueType, SqlError> {
+    /// The type written in the tokens from index `first` up to the next token.
+    fn stated(&mut self, first: usize) -> Result<Type, SqlError> {
         let at = self
             .tokens
             .get(first)
@@ -1651,11 +1652,20 @@ impl Parser<'_> {
             return Ok(declared);
         }
         match value_type(&text) {
-            Ok(found) => Ok(found),
+            Ok(found) => Ok(Type::Value(found)),
             Err(source) => self
                 .declared_type((&text, first), Spelt::Either)?
                 .ok_or(SqlError::Type { at, source }),
         }
+    }
+
+    /// The same, which is to be no domain.
+    fn value_type(&mut self, first: usize) -> Result<ValueType, SqlError> {
+        let refused = self.unsupported(Construct::Type);
+        if let Type::Value(value_type) = self.stated(first)? {
+            return Ok(value_type);
+        }
+        Err(refused)
     }
 
     /// Notes that the token of index `first` is a name of the host that says nothing of its
@@ -2158,6 +2168,17 @@ fn cast(inner: Expr, target: Type) -> ExprKind {
         }
         let at = inner.at;
         return ExprKind::Cast(Box::new(Expr { kind, at }), target);
+    }
+    if let ExprKind::Literal(_) = &inner.kind
+        && let Type::Domain(of) = &target
+    {
+        // It is taken for what the type below reads in it, which it is cast to later.
+        let at = inner.at;
+        let read = cast(inner, Type::Value(of.domain().value_type().clone()));
+        if let ExprKind::Cast(value, _) = read {
+            return ExprKind::Cast(value, target);
+        }
+        return ExprKind::Cast(Box::new(Expr { kind: read, at }), target);
     }
     ExprKind::Cast(Box::new(inner), target)
 }

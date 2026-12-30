@@ -586,11 +586,11 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         assert_eq!(refused(sql), Construct::Expression, "{sql}");
     }
     for sql in [
-        "CREATE DOMAIN d AS int",
+        "CREATE ROLE r",
         "ALTER INDEX i ATTACH PARTITION j",
         "ALTER VIEW v ALTER COLUMN a SET DEFAULT 1",
         "ALTER ROLE r RENAME TO q",
-        "DROP DOMAIN d",
+        "DROP ROLE r",
     ] {
         assert_eq!(refused(sql), Construct::Statement, "{sql}");
     }

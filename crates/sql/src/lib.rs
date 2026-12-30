@@ -94,7 +94,7 @@
 //! `MERGE` joins its source with the table once, says of each row which `WHEN` it is of, and is
 //! then one of the three for each; it fails where a row of the table is met twice.
 //! `CREATE TABLE`, `CREATE EDGE TABLE`, `ALTER TABLE … ADD | DROP COLUMN`, `DROP TABLE`, the
-//! like for indexes, sequences, views and the types of `CREATE TYPE … AS ENUM`, and `COMMENT ON`
+//! like for indexes, sequences, views and the types of `CREATE TYPE … AS ENUM` and `CREATE DOMAIN`, and `COMMENT ON`
 //! those lower to a [`schema::SchemaChange`] for the host to apply (see [`lower`]), and `GRANT`
 //! and `REVOKE` of `SELECT`, `INSERT`, `UPDATE` and `DELETE` on tables, or on those of their rows that a
 //! `WHERE` tells, to a [`granting::Granting`].
@@ -123,6 +123,7 @@
 mod aims;
 pub mod catalog;
 mod copying;
+mod domain;
 mod error;
 pub mod granting;
 mod label;
@@ -140,6 +141,7 @@ pub use aims::{Aims, Fed, OnCommit};
 pub use copying::{
     CopyColumns, CopyHeader, CopyLayout, CopyMarks, CopyQuotes, CopyStatement, CopyWay,
 };
+pub use domain::Domain;
 pub use error::{Construct, Location, Misrecursion, Missteps, Miswindow, SqlError};
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use lower::type_name::type_name;
@@ -326,6 +328,12 @@ pub enum Verb {
     CreateCast,
     /// `DROP TYPE`
     DropType,
+    /// `CREATE DOMAIN`
+    CreateDomain,
+    /// `ALTER DOMAIN`
+    AlterDomain,
+    /// `DROP DOMAIN`
+    DropDomain,
     /// `CREATE SCHEMA`
     CreateSchema,
     /// `ALTER SCHEMA`
@@ -373,6 +381,9 @@ impl fmt::Display for Verb {
             Self::AlterType => "ALTER TYPE",
             Self::CreateCast => "CREATE CAST",
             Self::DropType => "DROP TYPE",
+            Self::CreateDomain => "CREATE DOMAIN",
+            Self::AlterDomain => "ALTER DOMAIN",
+            Self::DropDomain => "DROP DOMAIN",
             Self::CreateSchema => "CREATE SCHEMA",
             Self::AlterSchema => "ALTER SCHEMA",
             Self::DropSchema => "DROP SCHEMA",
@@ -489,6 +500,9 @@ impl Parsed {
                 | schema::TypeChange::Move(_) => Verb::AlterType,
             },
             syntax::ast::Statement::DropType(_) => Verb::DropType,
+            syntax::ast::Statement::CreateDomain(_) => Verb::CreateDomain,
+            syntax::ast::Statement::AlterDomain(_) => Verb::AlterDomain,
+            syntax::ast::Statement::DropDomain(_) => Verb::DropDomain,
             syntax::ast::Statement::CreateSchema(_) => Verb::CreateSchema,
             syntax::ast::Statement::DropSchema(_) => Verb::DropSchema,
             syntax::ast::Statement::Comment(_) => Verb::Comment,
@@ -498,6 +512,7 @@ impl Parsed {
                 schema::Relation::Sequence => Verb::AlterSequence,
                 schema::Relation::View => Verb::AlterView,
                 schema::Relation::MaterializedView => Verb::AlterMaterializedView,
+                schema::Relation::Domain => Verb::AlterDomain,
                 schema::Relation::Schema => Verb::AlterSchema,
             },
             syntax::ast::Statement::Truncate(_) => Verb::Truncate,
@@ -582,6 +597,9 @@ impl Parsed {
             | Verb::AlterType
             | Verb::CreateCast
             | Verb::DropType
+            | Verb::CreateDomain
+            | Verb::AlterDomain
+            | Verb::DropDomain
             | Verb::CreateSchema
             | Verb::AlterSchema
             | Verb::DropSchema
@@ -616,6 +634,9 @@ impl Parsed {
             | syntax::ast::Statement::CreateType(_)
             | syntax::ast::Statement::AlterType(_)
             | syntax::ast::Statement::DropType(_)
+            | syntax::ast::Statement::CreateDomain(_)
+            | syntax::ast::Statement::AlterDomain(_)
+            | syntax::ast::Statement::DropDomain(_)
             | syntax::ast::Statement::CreateSchema(_)
             | syntax::ast::Statement::DropSchema(_)
             | syntax::ast::Statement::Comment(_)

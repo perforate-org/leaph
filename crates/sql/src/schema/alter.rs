@@ -161,6 +161,13 @@ impl AlterColumn {
 pub enum ColumnChange {
     /// `TYPE`: its values are of this type, and those there are cast to it.
     Type(ValueType),
+    /// `TYPE` of a domain: they are of the type below it as well, and keep to its rules.
+    Domain {
+        /// The domain.
+        name: String,
+        /// The type below it.
+        value_type: ValueType,
+    },
     /// `SET NOT NULL` or `DROP NOT NULL`.
     Nullability(Nullability),
     /// `SET DEFAULT`, or `DROP DEFAULT` with `None`.

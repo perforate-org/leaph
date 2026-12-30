@@ -14,6 +14,7 @@ use leaph_gql::ast::{
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::Drawn;
 
+use crate::domain::Ruled;
 use crate::error::{Location, Misrecursion, SqlError};
 
 /// `[WITH …] statement`
@@ -79,6 +80,12 @@ pub(crate) enum Statement {
     DropMaterializedView(Dropped),
     /// `CREATE TYPE …`
     CreateType(crate::schema::CreateType),
+    /// `CREATE DOMAIN …`
+    CreateDomain(Box<CreateDomain>),
+    /// `ALTER DOMAIN …`
+    AlterDomain(Box<AlterDomain>),
+    /// `DROP DOMAIN …`
+    DropDomain(Dropped),
     /// `CREATE SCHEMA`
     CreateSchema(crate::schema::CreateSchema),
     /// `DROP SCHEMA`
@@ -169,6 +176,8 @@ pub(crate) enum Commented {
     MaterializedView(Name),
     /// `TYPE name`
     Type(Name),
+    /// `DOMAIN name`
+    Domain(Name),
     /// `SCHEMA name`
     Schema(String),
 }
@@ -211,12 +220,66 @@ pub(crate) struct ColumnDef {
     pub(crate) name: Name,
     /// The type, in GQL's terms.
     pub(crate) value_type: ValueType,
+    /// The domain that it is of, if it is of one.
+    pub(crate) domain: Option<String>,
     /// `NOT NULL` or not.
     pub(crate) nullability: crate::schema::Nullability,
     /// `DEFAULT`, or the value a `serial` type gives.
     pub(crate) default: Option<DefaultDef>,
     /// `STORAGE INLINE` or the default.
     pub(crate) storage: crate::schema::Storage,
+}
+
+/// `CREATE DOMAIN name AS type …`.
+#[derive(Debug)]
+pub(crate) struct CreateDomain {
+    /// The name.
+    pub(crate) name: String,
+    /// The type below it, which is no domain.
+    pub(crate) value_type: ValueType,
+    /// The domain that it is of, if it is of one.
+    pub(crate) over: Option<String>,
+    /// `NOT NULL` or not.
+    pub(crate) nullability: crate::schema::Nullability,
+    /// `DEFAULT`
+    pub(crate) default: Option<DefaultDef>,
+    /// The rules.
+    pub(crate) checks: Vec<DomainCheck>,
+}
+
+/// `[CONSTRAINT name] CHECK (…)` of a domain.
+#[derive(Debug)]
+pub(crate) struct DomainCheck {
+    /// Where it is.
+    pub(crate) at: Location,
+    /// The name, when given.
+    pub(crate) name: Option<String>,
+    /// What has to hold.
+    pub(crate) holds: FormulaDef,
+}
+
+/// `ALTER DOMAIN name …`.
+#[derive(Debug)]
+pub(crate) struct AlterDomain {
+    /// The name.
+    pub(crate) name: String,
+    /// The type below it.
+    pub(crate) value_type: ValueType,
+    /// What becomes of it.
+    pub(crate) action: DomainAction,
+}
+
+/// What an `ALTER DOMAIN` does.
+#[derive(Debug)]
+pub(crate) enum DomainAction {
+    /// `SET DEFAULT …`, or `DROP DEFAULT` with `None`
+    Default(Option<DefaultDef>),
+    /// `{SET | DROP} NOT NULL`
+    Nullability(crate::schema::Nullability),
+    /// `ADD [CONSTRAINT name] CHECK (…)`
+    AddCheck(DomainCheck),
+    /// `DROP CONSTRAINT …`
+    DropConstraint(crate::schema::DropConstraint),
 }
 
 /// `[CONSTRAINT name] rule [DEFERRABLE …]`.
@@ -368,8 +431,8 @@ pub(crate) enum AlterAction {
 /// What an `ALTER COLUMN` declares.
 #[derive(Debug)]
 pub(crate) enum ColumnAction {
-    /// `[SET DATA] TYPE type`
-    Type(ValueType),
+    /// `[SET DATA] TYPE type`, and the domain that it is of, if it is of one.
+    Type(ValueType, Option<String>),
     /// `{SET | DROP} NOT NULL`
     Nullability(crate::schema::Nullability),
     /// `SET DEFAULT …`, or `DROP DEFAULT` with `None`
@@ -1002,6 +1065,8 @@ pub(crate) struct Qualifier {
 pub(crate) enum Type {
     /// A value of GQL's.
     Value(ValueType),
+    /// A value of a domain.
+    Domain(Box<Ruled>),
     /// An object of the system tables, which a text names and whose `oid` it is.
     Object(Registry),
     /// An array of those.

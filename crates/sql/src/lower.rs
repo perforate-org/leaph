@@ -10,6 +10,7 @@ mod ddl;
 mod derived;
 mod distinct;
 mod dml;
+mod domain;
 mod expr;
 mod fresh;
 mod from;
@@ -172,6 +173,9 @@ fn stated(
         | sql::Statement::CreateType(_)
         | sql::Statement::AlterType(_)
         | sql::Statement::DropType(_)
+        | sql::Statement::CreateDomain(_)
+        | sql::Statement::AlterDomain(_)
+        | sql::Statement::DropDomain(_)
         | sql::Statement::CreateSchema(_)
         | sql::Statement::DropSchema(_)
         | sql::Statement::Comment(_)
@@ -229,6 +233,13 @@ fn schema_change(
         sql::Statement::CreateType(create) => Ok(Some(SchemaChange::CreateType(create.clone()))),
         sql::Statement::AlterType(alter) => Ok(Some(SchemaChange::AlterType(alter.clone()))),
         sql::Statement::DropType(drop) => Ok(Some(SchemaChange::DropType(ddl::dropped(drop)))),
+        sql::Statement::CreateDomain(create) => domain::create(create, schema)
+            .map(SchemaChange::CreateDomain)
+            .map(Some),
+        sql::Statement::AlterDomain(alter) => domain::alter(alter, schema)
+            .map(SchemaChange::AlterDomain)
+            .map(Some),
+        sql::Statement::DropDomain(drop) => Ok(Some(SchemaChange::DropDomain(ddl::dropped(drop)))),
         sql::Statement::CreateSchema(create) => {
             Ok(Some(SchemaChange::CreateSchema(create.clone())))
         }
@@ -1196,6 +1207,7 @@ const NAMELESS: &str = "?column?";
 fn type_name(target: &sql::Type) -> &str {
     match target {
         sql::Type::Value(target) => value_type_name(target),
+        sql::Type::Domain(of) => of.domain().name(),
         sql::Type::Object(registry) | sql::Type::Objects(registry) => match registry {
             sql::Registry::Class => "regclass",
             sql::Registry::Type => "regtype",

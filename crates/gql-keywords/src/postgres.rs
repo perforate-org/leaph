@@ -316,6 +316,11 @@ pub enum PostgresFunction {
     Labelled,
     /// The label at a [place](Self::LabelPlace).
     LabelAt,
+    /// A value of a domain, whose name is the second, that is not NULL. That is refused.
+    Present,
+    /// A value of a domain, with the name of that, those of its rules, and whether it keeps to each
+    /// of them. One that does not is refused, and one of which that is not known is not.
+    Keeping,
     /// `host(inet)`: the text of an address without its network.
     Host,
     /// `abbrev(inet)`: a network without the parts that are not in its name.
@@ -1187,6 +1192,18 @@ const FUNCTIONS: &[(
         "enum_out",
         2..=2,
         PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Present,
+        "domain_present",
+        2..=2,
+        PostgresResult::Common,
+    ),
+    (
+        PostgresFunction::Keeping,
+        "domain_in",
+        4..=4,
+        PostgresResult::Common,
     ),
     (
         PostgresFunction::Host,

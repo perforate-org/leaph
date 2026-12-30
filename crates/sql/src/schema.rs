@@ -14,6 +14,7 @@
 mod alter;
 mod comment;
 mod constraint;
+mod domain;
 mod dropped;
 mod enumeration;
 mod filled;
@@ -40,6 +41,7 @@ pub use self::alter::{
 };
 pub use self::comment::{Comment, Commented};
 pub use self::constraint::{Action, Checked, Constraint, Reference, Rule};
+pub use self::domain::{AlterDomain, CreateDomain, DomainChange, DomainCheck};
 pub use self::dropped::{Dependents, Dropped, OnMissing};
 pub use self::enumeration::{AlterType, CreateType, LabelPlace, TypeChange};
 pub use self::filled::{FillTable, Filling};
@@ -93,6 +95,12 @@ pub enum SchemaChange {
     AlterType(AlterType),
     /// `DROP TYPE`: stop declaring it.
     DropType(Dropped),
+    /// `CREATE DOMAIN`: declare a type by another and the rules that its values keep to.
+    CreateDomain(CreateDomain),
+    /// `ALTER DOMAIN`: give it other rules.
+    AlterDomain(AlterDomain),
+    /// `DROP DOMAIN`: stop declaring it.
+    DropDomain(Dropped),
     /// `CREATE SCHEMA`: give names a place of their own.
     CreateSchema(CreateSchema),
     /// `DROP SCHEMA`: take it away.
@@ -173,6 +181,9 @@ impl SchemaChange {
             | Self::CreateType(_)
             | Self::AlterType(_)
             | Self::DropType(_)
+            | Self::CreateDomain(_)
+            | Self::AlterDomain(_)
+            | Self::DropDomain(_)
             | Self::CreateSchema(_)
             | Self::DropSchema(_)
             | Self::Comment(_)
@@ -258,7 +269,9 @@ impl ColumnChange {
     /// What a graph type says from then on of the column, if that is another thing.
     fn property(&self) -> Option<PropertyChange> {
         Some(match self {
-            Self::Type(value_type) => PropertyChange::SetType(value_type.clone()),
+            Self::Type(value_type) | Self::Domain { value_type, .. } => {
+                PropertyChange::SetType(value_type.clone())
+            }
             Self::Nullability(Nullability::NotNull) => PropertyChange::SetNotNull,
             Self::Nullability(Nullability::Nullable) => PropertyChange::DropNotNull,
             Self::Default(default) => stated(default.as_ref())
@@ -539,6 +552,7 @@ pub enum Mode {
 pub struct Column {
     pub(crate) name: String,
     pub(crate) value_type: ValueType,
+    pub(crate) domain: Option<String>,
     pub(crate) nullability: Nullability,
     pub(crate) default: Option<ColumnDefault>,
     pub(crate) sequence: Option<String>,
@@ -556,6 +570,13 @@ impl Column {
     #[must_use]
     pub const fn value_type(&self) -> &ValueType {
         &self.value_type
+    }
+
+    /// The domain that it is declared of, if it is of one: [`Self::value_type`] is the type below
+    /// that. What the column does not say of its own the domain says for it.
+    #[must_use]
+    pub fn domain(&self) -> Option<&str> {
+        self.domain.as_deref()
     }
 
     /// Whether the property may be null.
