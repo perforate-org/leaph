@@ -167,6 +167,8 @@ fn stated(
         | sql::Statement::DropSequence(_)
         | sql::Statement::CreateView(_)
         | sql::Statement::DropView(_)
+        | sql::Statement::RefreshView(_)
+        | sql::Statement::DropMaterializedView(_)
         | sql::Statement::CreateType(_)
         | sql::Statement::AlterType(_)
         | sql::Statement::DropType(_)
@@ -218,6 +220,12 @@ fn schema_change(
         }
         sql::Statement::CreateView(create) => Ok(Some(SchemaChange::CreateView(create.clone()))),
         sql::Statement::DropView(drop) => Ok(Some(SchemaChange::DropView(ddl::dropped(drop)))),
+        sql::Statement::RefreshView(refresh) => {
+            Ok(Some(SchemaChange::RefreshView(refresh.clone())))
+        }
+        sql::Statement::DropMaterializedView(drop) => {
+            Ok(Some(SchemaChange::DropMaterializedView(ddl::dropped(drop))))
+        }
         sql::Statement::CreateType(create) => Ok(Some(SchemaChange::CreateType(create.clone()))),
         sql::Statement::AlterType(alter) => Ok(Some(SchemaChange::AlterType(alter.clone()))),
         sql::Statement::DropType(drop) => Ok(Some(SchemaChange::DropType(ddl::dropped(drop)))),

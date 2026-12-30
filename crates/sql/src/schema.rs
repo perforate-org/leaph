@@ -51,7 +51,7 @@ pub use self::rename::{Part, Relation, Rename, recalled};
 pub(crate) use self::sequence::Options;
 pub use self::sequence::{AlterSequence, CreateSequence, Owner, SequenceChange, Steps};
 pub use self::truncate::{Numbering, Truncate};
-pub use self::view::{CreateView, OnView};
+pub use self::view::{CreateView, OnView, RefreshView};
 use crate::SqlError;
 
 /// One change to a graph's schema.
@@ -60,7 +60,8 @@ use crate::SqlError;
 pub enum SchemaChange {
     /// `CREATE [EDGE] TABLE`: declare a label.
     CreateTable(Table),
-    /// `CREATE TABLE … AS`: declare a label for the rows of a query.
+    /// `CREATE TABLE … AS`: declare a label for the rows of a query. `CREATE MATERIALIZED VIEW` does,
+    /// and keeps the query.
     FillTable(FillTable),
     /// A table some of whose columns are those of others.
     LikeTable(LikeTable),
@@ -82,6 +83,10 @@ pub enum SchemaChange {
     CreateView(CreateView),
     /// `DROP VIEW`: take it away.
     DropView(Dropped),
+    /// `REFRESH MATERIALIZED VIEW`: ask the query of one again.
+    RefreshView(RefreshView),
+    /// `DROP MATERIALIZED VIEW`: take it away with its rows.
+    DropMaterializedView(Dropped),
     /// `CREATE TYPE … AS ENUM`: declare a type by its labels.
     CreateType(CreateType),
     /// `ALTER TYPE`: give it another label or another name.
@@ -163,6 +168,8 @@ impl SchemaChange {
             | Self::DropSequence(_)
             | Self::CreateView(_)
             | Self::DropView(_)
+            | Self::RefreshView(_)
+            | Self::DropMaterializedView(_)
             | Self::CreateType(_)
             | Self::AlterType(_)
             | Self::DropType(_)

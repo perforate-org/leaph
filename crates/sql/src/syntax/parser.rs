@@ -716,6 +716,8 @@ impl Parser<'_> {
             self.drops()
         } else if self.eat("comment") {
             Ok(Statement::Comment(self.comment()?))
+        } else if self.eat("refresh") {
+            Ok(Statement::RefreshView(self.refresh_view()?))
         } else if self.eat("truncate") {
             Ok(Statement::Truncate(self.truncate()?))
         } else if self.is_word(0, "grant") {

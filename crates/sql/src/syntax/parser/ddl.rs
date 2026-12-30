@@ -71,6 +71,8 @@ impl Parser<'_> {
             Ok(Statement::CreateIndex(self.create_index()?))
         } else if self.eat("sequence") {
             Ok(Statement::CreateSequence(self.create_sequence()?))
+        } else if self.eat("materialized") {
+            self.kept_view().map(Statement::FillTable)
         } else if self.at_view() {
             Ok(Statement::CreateView(self.create_view()?))
         } else if self.eat("type") {
@@ -98,6 +100,9 @@ impl Parser<'_> {
             self.dropped().map(Statement::DropSequence)
         } else if self.eat("view") {
             self.dropped().map(Statement::DropView)
+        } else if self.eat("materialized") {
+            self.expect("view")?;
+            self.dropped().map(Statement::DropMaterializedView)
         } else if self.eat("type") {
             self.dropped().map(Statement::DropType)
         } else if self.eat("schema") {
@@ -135,19 +140,25 @@ impl Parser<'_> {
             ("index", Relation::Index),
             ("sequence", Relation::Sequence),
             ("view", Relation::View),
+            ("materialized", Relation::MaterializedView),
             ("schema", Relation::Schema),
         ]
         .into_iter();
         let Some((_, of)) = of.find(|(word, _)| self.eat(word)) else {
             return Err(refused);
         };
+        if of == Relation::MaterializedView {
+            self.expect("view")?;
+        }
         if self.at_renaming() {
             return Ok(Statement::Rename(self.renaming(of)?));
         }
         match of {
             Relation::Table => Ok(Statement::AlterTable(self.alter_table()?)),
             Relation::Sequence => Ok(Statement::AlterSequence(self.alter_sequence()?)),
-            Relation::Index | Relation::View | Relation::Schema => Err(refused),
+            Relation::Index | Relation::View | Relation::MaterializedView | Relation::Schema => {
+                Err(refused)
+            }
         }
     }
 
@@ -234,8 +245,8 @@ impl Parser<'_> {
         Ok((table, self.catalog_name()?))
     }
 
-    /// `ON {TABLE | INDEX | SEQUENCE | VIEW | TYPE | SCHEMA} name IS …`, `ON COLUMN table.column IS …` or `ON CONSTRAINT
-    /// name ON table IS …`, after `COMMENT`.
+    /// `ON {TABLE | INDEX | SEQUENCE | [MATERIALIZED] VIEW | TYPE | SCHEMA} name IS …`,
+    /// `ON COLUMN table.column IS …` or `ON CONSTRAINT name ON table IS …`, after `COMMENT`.
     pub(super) fn comment(&mut self) -> Result<Comment, SqlError> {
         self.expect("on")?;
         let refused = self.unsupported(Construct::Statement);
@@ -255,6 +266,9 @@ impl Parser<'_> {
             Commented::Sequence(self.own_name()?)
         } else if self.eat("view") {
             Commented::View(self.own_name()?)
+        } else if self.eat("materialized") {
+            self.expect("view")?;
+            Commented::MaterializedView(self.own_name()?)
         } else if self.eat("type") {
             Commented::Type(self.own_name()?)
         } else if self.eat("schema") {

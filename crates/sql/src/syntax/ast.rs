@@ -51,7 +51,7 @@ pub(crate) enum Statement {
     Change(Box<Change>),
     /// `CREATE [EDGE] TABLE …`
     CreateTable(CreateTable),
-    /// `CREATE TABLE … AS …` or `SELECT … INTO …`
+    /// `CREATE TABLE … AS …`, `SELECT … INTO …` or `CREATE MATERIALIZED VIEW …`
     FillTable(crate::schema::FillTable),
     /// `CREATE TABLE` with `LIKE` among its columns.
     LikeTable(crate::schema::LikeTable),
@@ -73,6 +73,10 @@ pub(crate) enum Statement {
     CreateView(crate::schema::CreateView),
     /// `DROP VIEW …`
     DropView(Dropped),
+    /// `REFRESH MATERIALIZED VIEW …`
+    RefreshView(crate::schema::RefreshView),
+    /// `DROP MATERIALIZED VIEW …`
+    DropMaterializedView(Dropped),
     /// `CREATE TYPE …`
     CreateType(crate::schema::CreateType),
     /// `CREATE SCHEMA`
@@ -161,6 +165,8 @@ pub(crate) enum Commented {
     Sequence(Name),
     /// `VIEW name`
     View(Name),
+    /// `MATERIALIZED VIEW name`
+    MaterializedView(Name),
     /// `TYPE name`
     Type(Name),
     /// `SCHEMA name`

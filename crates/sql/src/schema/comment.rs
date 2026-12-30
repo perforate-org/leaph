@@ -48,6 +48,8 @@ pub enum Commented {
     Sequence(String),
     /// `VIEW name`
     View(String),
+    /// `MATERIALIZED VIEW name`
+    MaterializedView(String),
     /// `TYPE name`
     Type(String),
     /// `SCHEMA name`

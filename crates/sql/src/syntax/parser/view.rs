@@ -9,7 +9,7 @@ use super::query::selected;
 use super::{Kind, Names, Parser, Symbol};
 use crate::Effect;
 use crate::error::{Construct, Location, SqlError};
-use crate::schema::{CreateView, OnView};
+use crate::schema::{CreateView, FillTable, Filling, OnView, RefreshView};
 use crate::views::{Naming, Place};
 
 /// The option of a view that says what is so of every one: it reads what whoever asks it may.
@@ -69,6 +69,72 @@ impl Parser<'_> {
             self.view_option()?;
         }
         self.expect("as")?;
+        let query = self.kept_query()?;
+        if self.is_word(0, "with") {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        Ok(CreateView {
+            name,
+            columns: columns.into_iter().map(|column| column.folded).collect(),
+            query,
+            there,
+        })
+    }
+
+    /// `VIEW [IF NOT EXISTS] name [(column, …)] AS query [WITH [NO] DATA]`, after `CREATE
+    /// MATERIALIZED`.
+    pub(super) fn kept_view(&mut self) -> Result<FillTable, SqlError> {
+        self.expect("view")?;
+        let existing = self.if_not_exists()?;
+        let (at, first) = (self.at(), self.next);
+        let name = self.new_name()?.folded;
+        let written = self.written_since(first).unwrap_or_default().to_owned();
+        let columns = self.column_names()?;
+        let columns: Vec<_> = columns.into_iter().map(|column| column.folded).collect();
+        self.expect("as")?;
+        let start = self.next;
+        let kept = self.kept_query()?;
+        let query = self.written_since(start).unwrap_or_default().to_owned();
+        let view = CreateView {
+            name: name.clone(),
+            columns: columns.clone(),
+            query: kept,
+            there: OnView::Refuse,
+        };
+        Ok(FillTable {
+            name,
+            written,
+            existing,
+            columns,
+            query,
+            rows: self.filling()?,
+            view: Some(view),
+            at,
+        })
+    }
+
+    /// `MATERIALIZED VIEW [CONCURRENTLY] name [WITH [NO] DATA]`, after `REFRESH`.
+    pub(super) fn refresh_view(&mut self) -> Result<RefreshView, SqlError> {
+        self.expect("materialized")?;
+        self.expect("view")?;
+        let is_beside = self.eat("concurrently");
+        let first = self.next;
+        let name = self.own_name()?.folded;
+        let written = self.written_since(first).unwrap_or_default().to_owned();
+        let refused = self.unsupported(Construct::Clause);
+        let rows = self.filling()?;
+        if is_beside && rows == Filling::Nothing {
+            return Err(refused);
+        }
+        Ok(RefreshView {
+            name,
+            written,
+            rows,
+        })
+    }
+
+    /// The query of a view that comes next, for the host to keep.
+    fn kept_query(&mut self) -> Result<String, SqlError> {
         let first = self.next;
         // It is read for what is wrong with it: whoever reads the view reads it again.
         let refused = self.unsupported(Construct::View);
@@ -82,16 +148,7 @@ impl Parser<'_> {
         if is_of_session {
             return Err(refused);
         }
-        if self.is_word(0, "with") {
-            return Err(self.unsupported(Construct::Clause));
-        }
-        let query = self.kept_since(first);
-        Ok(CreateView {
-            name,
-            columns: columns.into_iter().map(|column| column.folded).collect(),
-            query,
-            there,
-        })
+        Ok(self.kept_since(first))
     }
 
     /// `( security_invoker [= {true | on}] )`, after `WITH`.

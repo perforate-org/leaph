@@ -24,7 +24,7 @@ impl Parser<'_> {
             || self.is_word(after, "set") && self.is_word(after + 1, "schema")
     }
 
-    /// `[IF EXISTS] [ONLY] name [*] RENAME …`, after `ALTER {TABLE | INDEX | SEQUENCE | VIEW}`.
+    /// `[IF EXISTS] [ONLY] name [*] RENAME …`, after `ALTER {TABLE | INDEX | SEQUENCE | [MATERIALIZED] VIEW}`.
     pub(super) fn renaming(&mut self, of: Relation) -> Result<Rename, SqlError> {
         let missing = self.if_exists();
         if of == Relation::Table {
@@ -50,7 +50,10 @@ impl Parser<'_> {
             });
         }
         self.expect("rename")?;
-        let has_columns = matches!(of, Relation::Table | Relation::View);
+        let has_columns = matches!(
+            of,
+            Relation::Table | Relation::View | Relation::MaterializedView
+        );
         let part = if self.is_word(0, "to") {
             RenamedPart::Whole
         } else if !has_columns {
