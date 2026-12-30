@@ -22,7 +22,7 @@ use super::pools::{
     rkyv_decode_expr, rkyv_decode_label_expr, rkyv_decode_order_by, rkyv_decode_window,
 };
 use super::types::*;
-use crate::plan::ShortestPathCost;
+use crate::plan::{SearchedName, SearchedPart, ShortestPathCost};
 
 pub(super) struct Decoder<'a> {
     wire: &'a PhysicalPlanWire,
@@ -348,6 +348,26 @@ impl<'a> Decoder<'a> {
                 path_mode: *path_mode,
                 near_group_var: opt_rc_str(near_group_var),
                 far_group_var: opt_rc_str(far_group_var),
+            },
+            PlanOpWire::SearchPaths {
+                src,
+                dst,
+                parts,
+                path_var,
+                emit_path_binding,
+                mode,
+                path_mode,
+            } => PlanOp::SearchPaths {
+                src: rc_str(src),
+                dst: rc_str(dst),
+                parts: parts
+                    .iter()
+                    .map(|part| decode_searched_part(self, part))
+                    .collect::<Result<_, _>>()?,
+                path_var: opt_rc_str(path_var),
+                emit_path_binding: *emit_path_binding,
+                mode: shortest_mode_from_wire(*mode),
+                path_mode: *path_mode,
             },
             PlanOpWire::Let { bindings } => PlanOp::Let {
                 bindings: bindings
@@ -826,6 +846,29 @@ fn decode_inline_procedure_scope(scope: &InlineProcedureScopeWire) -> InlineProc
             InlineProcedureScope::Explicit(vec_rc_str(vars))
         }
     }
+}
+
+fn decode_searched_part(
+    dec: &Decoder<'_>,
+    part: &SearchedPartWire,
+) -> Result<SearchedPart, String> {
+    let name = |(name, used): &SearchedNameWire| SearchedName {
+        name: rc_str(name),
+        used: *used,
+    };
+    let exprs = |ids: &[u32]| ids.iter().map(|id| dec.expr(*id)).collect::<Result<_, _>>();
+    Ok(SearchedPart {
+        edge: name(&part.edge),
+        direction: part.direction,
+        label: opt_edge_label(&part.label),
+        label_expr: decode_opt_label_expr(dec, part.label_expr)?,
+        var_len: part.var_len.map(var_len_from_wire),
+        near_group_var: part.near_group_var.as_ref().map(name),
+        far_group_var: part.far_group_var.as_ref().map(name),
+        hop_filter: exprs(&part.hop_filter)?,
+        node: name(&part.node),
+        node_filter: exprs(&part.node_filter)?,
+    })
 }
 
 pub(super) fn decode_shortest_path_cost(

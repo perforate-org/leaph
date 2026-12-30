@@ -195,7 +195,9 @@ fn estimate_op_cost(op: &PlanOp, input_rows: f64, stats: Option<&dyn GraphStats>
             )
         }
 
-        PlanOp::ShortestPath { .. } => (input_rows * stats::COST_SHORTEST_PER_ROW, input_rows),
+        PlanOp::ShortestPath { .. } | PlanOp::SearchPaths { .. } => {
+            (input_rows * stats::COST_SHORTEST_PER_ROW, input_rows)
+        }
 
         PlanOp::Let { .. } | PlanOp::For { .. } => {
             // LET doesn't change row count; FOR may expand.

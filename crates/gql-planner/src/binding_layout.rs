@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::plan::{PlanOp, Str};
+use crate::plan::{NameUse, PlanOp, SearchedPart, Str};
 
 /// Maps plan variable names to dense `0..len` indices.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -177,6 +177,24 @@ fn register_op_bindings(op: &PlanOp, layout: &mut BindingLayout) {
             }
             if *emit_edge_binding {
                 layout.insert_name(edge.clone());
+            }
+            if *emit_path_binding && let Some(path_var) = path_var {
+                layout.insert_name(path_var.clone());
+            }
+        }
+        PlanOp::SearchPaths {
+            src,
+            dst,
+            parts,
+            path_var,
+            emit_path_binding,
+            ..
+        } => {
+            layout.insert_name(src.clone());
+            layout.insert_name(dst.clone());
+            let names = parts.iter().flat_map(SearchedPart::names);
+            for name in names.filter(|name| name.used == NameUse::Read) {
+                layout.insert_name(name.name.clone());
             }
             if *emit_path_binding && let Some(path_var) = path_var {
                 layout.insert_name(path_var.clone());

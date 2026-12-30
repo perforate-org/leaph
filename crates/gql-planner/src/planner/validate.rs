@@ -6,7 +6,8 @@ use leaph_gql::type_check::{
 use super::PlannerError;
 use crate::expr_children::for_each_immediate_child_expr;
 use crate::plan::{
-    PhysicalPlan, PlanDiagnostics, PlanOp, PropertyAssignment, SetPlanItem, ShortestPathCost,
+    PhysicalPlan, PlanDiagnostics, PlanOp, PropertyAssignment, SearchedPart, SetPlanItem,
+    ShortestPathCost,
 };
 pub(crate) fn validate_plan(plan: PhysicalPlan) -> Result<PhysicalPlan, PlannerError> {
     if let Some(error) = plan.diagnostics.dml_errors.first() {
@@ -48,6 +49,10 @@ fn first_unfused_gleaph_vector_expr_in_op(op: &PlanOp) -> Option<String> {
         | PlanOp::DistinctEdges { .. }
         | PlanOp::DistinctNodes { .. }
         | PlanOp::Current => None,
+        PlanOp::SearchPaths { parts, .. } => {
+            let mut asked = parts.iter().flat_map(SearchedPart::asked);
+            asked.find_map(first_unfused_gleaph_vector_expr_in_expr)
+        }
         PlanOp::ShortestPath { cost, .. } => match cost {
             ShortestPathCost::HopCount => None,
             ShortestPathCost::EdgeCostExpr { expr, .. } => {

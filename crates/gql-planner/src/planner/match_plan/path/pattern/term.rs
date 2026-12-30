@@ -15,22 +15,6 @@ use crate::join_order;
 use crate::plan::*;
 use crate::planner::PlannerError;
 
-/// Whether `term` is `(a)-[e]->(b)`, its edge quantified or not, or a repeated part between two
-/// nodes.
-///
-/// A shortest-path prefix chooses among the paths of a whole pattern. A plan has one search for
-/// each edge, which over several edges would choose the shortest of each part, for every node in
-/// between.
-fn is_one_hop_between_nodes(term: &PathTerm) -> bool {
-    let [from, hop, to] = term.factors.as_slice() else {
-        return false;
-    };
-    let is_node = |factor: &PathFactor| {
-        matches!(factor.primary, PathPrimary::Node(_)) && factor.quantifier.is_none()
-    };
-    is_node(from) && !matches!(hop.primary, PathPrimary::Node(_)) && is_node(to)
-}
-
 /// The nodes that a path of a pattern has come to.
 struct Reached<'a> {
     /// Those on the row before the path.
@@ -101,13 +85,6 @@ pub(super) fn plan_path_term(
     } = build;
     let PlanOutput { ops, annotations } = output;
     let term = super::lower::normalize_path_term(term)?;
-    if search.is_some() && !is_one_hop_between_nodes(&term) {
-        return Err(PlannerError::UnsupportedPattern(
-            "a shortest-path prefix on a pattern of several edges or parts is not \
-             implemented"
-                .into(),
-        ));
-    }
     // Compute join ordering and detect cyclic patterns.
     let hops = join_order::extract_hops(&term);
     if hops.len() > 1 {
@@ -173,6 +150,23 @@ pub(super) fn plan_path_term(
             }
         })
         .collect();
+
+    if let Some(search) = search
+        && super::searched::is_of_parts(&elements, path_var)?
+    {
+        if shortest_path_cost != ShortestPathCost::HopCount {
+            return Err(PlannerError::UnsupportedPattern(
+                "the least cost of a path of several parts is not implemented".into(),
+            ));
+        }
+        let output = PlanOutput { ops, annotations };
+        let build = PathBuild {
+            where_conjuncts,
+            vars,
+            output,
+        };
+        return super::searched::plan(&elements, search, path_var, inputs, build);
+    }
 
     let PlanVars {
         bound: bound_node_vars,

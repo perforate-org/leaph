@@ -1,7 +1,7 @@
 use leaph_gql::ast::{AggregateFunc, CmpOp, FixpointRows, Overriding, PathMode, Ranking, SetOp};
 use leaph_gql::types::EdgeDirection;
 
-use crate::plan::{KeyOrder, PathEnds};
+use crate::plan::{KeyOrder, NameUse, PathEnds};
 
 use super::PhysicalPlanWire;
 
@@ -131,6 +131,15 @@ pub enum PlanOpWire {
         path_mode: PathMode,
         near_group_var: Option<String>,
         far_group_var: Option<String>,
+    },
+    SearchPaths {
+        src: String,
+        dst: String,
+        parts: Vec<SearchedPartWire>,
+        path_var: Option<String>,
+        emit_path_binding: bool,
+        mode: ShortestModeWire,
+        path_mode: PathMode,
     },
     Let {
         bindings: Vec<LetBindingWire>,
@@ -628,6 +637,24 @@ pub enum ShortestPathCostWire {
     HopCount,
     EdgeCostExpr { edge_var: String, expr: u32 },
 }
+
+/// Wire image of [`SearchedPart`].
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct SearchedPartWire {
+    pub edge: SearchedNameWire,
+    pub direction: EdgeDirection,
+    pub label: Option<String>,
+    pub label_expr: Option<u32>,
+    pub var_len: Option<VarLenSpecWire>,
+    pub near_group_var: Option<SearchedNameWire>,
+    pub far_group_var: Option<SearchedNameWire>,
+    pub hop_filter: Vec<u32>,
+    pub node: SearchedNameWire,
+    pub node_filter: Vec<u32>,
+}
+
+/// Wire image of [`SearchedName`]: the name, and what it is for.
+pub(super) type SearchedNameWire = (String, NameUse);
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct LetBindingWire {

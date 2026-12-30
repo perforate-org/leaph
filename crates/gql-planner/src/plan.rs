@@ -863,6 +863,32 @@ pub enum PlanOp {
         far_group_var: Option<Str>,
     },
 
+    /// Chooses among the paths of a pattern of several parts, as
+    /// `ANY SHORTEST (a)-[:R]->*(b)-[:S]->*(c)`, or one whose nodes in between ask something.
+    ///
+    /// The rows bind `src` and `dst`. The paths between the two that match all of `parts` are put
+    /// into groups by these two alone, and `mode` chooses among each group, by the edges of the
+    /// whole path (ISO/IEC 39075:2024 16.6). What is asked of the parts is asked before that.
+    ///
+    /// Two matches along one path are two to choose from where they bind a name that is written to
+    /// different things, and one otherwise ([`NameUse::Unwritten`]).
+    SearchPaths {
+        /// Variable of the first node.
+        src: Str,
+        /// Variable of the last node.
+        dst: Str,
+        /// The parts, in order: at least two, or one that comes to a node which asks something.
+        parts: Vec<SearchedPart>,
+        /// Path variable bound to each path, if the pattern names one.
+        path_var: Option<Str>,
+        /// When false, the executor skips materializing `path_var` (if present).
+        emit_path_binding: bool,
+        /// Which paths to choose, and how many.
+        mode: ShortestMode,
+        /// Which paths there are to choose from: `WALK` for any.
+        path_mode: PathMode,
+    },
+
     // ──── GQL-specific (not in gleaph-old) ────
     /// LET bindings: compute and bind intermediate values.
     Let {
@@ -1423,6 +1449,12 @@ fn collect_label_uses_in_ops(ops: &[PlanOp], uses: &mut PlanLabelUses) {
                 }
                 for_each_row_expr(op, |expr| collect_label_uses_in_expr(expr, uses));
             }
+            PlanOp::SearchPaths { parts, .. } => {
+                for label in parts.iter().filter_map(|part| part.label.as_ref()) {
+                    uses.add_edge(label, LabelUseIntent::ReadExisting);
+                }
+                for_each_row_expr(op, |expr| collect_label_uses_in_expr(expr, uses));
+            }
             PlanOp::ExpandFilter {
                 label, dst_filter, ..
             } => {
@@ -1824,6 +1856,11 @@ fn for_each_row_expr(op: &PlanOp, mut visit: impl FnMut(&Expr)) {
             cost: ShortestPathCost::EdgeCostExpr { expr, .. },
             ..
         } => visit(expr),
+        PlanOp::SearchPaths { parts, .. } => {
+            for expr in parts.iter().flat_map(SearchedPart::asked) {
+                visit(expr);
+            }
+        }
         _ => {}
     }
 }
@@ -1831,6 +1868,79 @@ fn for_each_row_expr(op: &PlanOp, mut visit: impl FnMut(&Expr)) {
 // ════════════════════════════════════════════════════════════════════════════════
 // Supporting types
 // ════════════════════════════════════════════════════════════════════════════════
+
+/// A part of a pattern that [`PlanOp::SearchPaths`] searches: one edge or a repeated one, and the
+/// node that it comes to.
+#[derive(Clone, Debug)]
+pub struct SearchedPart {
+    /// Variable bound to the edge, or to the group of them if it is repeated.
+    pub edge: SearchedName,
+    /// Edge direction as written, from the node before the part to the one after it.
+    pub direction: EdgeDirection,
+    /// Single edge label to follow; `None` for any label or when `label_expr` is set.
+    pub label: Option<EdgeLabelRef>,
+    /// General edge label predicate (same convention as [`PlanOp::Expand`]).
+    pub label_expr: Option<LabelExpr>,
+    /// How often the edge is repeated; `None` for one edge that is not.
+    pub var_len: Option<VarLenSpec>,
+    /// Same semantics as [`PlanOp::Expand::near_group_var`].
+    pub near_group_var: Option<SearchedName>,
+    /// Same semantics as [`PlanOp::Expand::far_group_var`].
+    pub far_group_var: Option<SearchedName>,
+    /// What every edge of the part meets. As in [`PlanOp::HopFilter`], these read `edge` and the
+    /// two groups as the parts of the hop at hand. They may read the nodes before the part, and
+    /// the row.
+    pub hop_filter: Vec<Expr>,
+    /// Variable of the node after the part. It may be one that is bound before, by the row or by
+    /// an earlier part: the path is then at that node again. That of the last part is `dst`.
+    pub node: SearchedName,
+    /// What is asked once the path is at that node. These may read it, the nodes before it, and
+    /// the row.
+    pub node_filter: Vec<Expr>,
+}
+
+impl SearchedPart {
+    /// The variables that it binds, but for `node`.
+    pub fn groups(&self) -> impl Iterator<Item = &SearchedName> {
+        let nodes = self.near_group_var.iter().chain(&self.far_group_var);
+        std::iter::once(&self.edge).chain(nodes)
+    }
+
+    /// The variables that it binds.
+    pub fn names(&self) -> impl Iterator<Item = &SearchedName> {
+        self.groups().chain(std::iter::once(&self.node))
+    }
+
+    /// What it asks.
+    pub fn asked(&self) -> impl Iterator<Item = &Expr> {
+        self.hop_filter.iter().chain(&self.node_filter)
+    }
+}
+
+/// A variable that a search binds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchedName {
+    /// The variable.
+    pub name: Str,
+    /// What it is for.
+    pub used: NameUse,
+}
+
+/// What a variable of a search is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "plan-wire",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum NameUse {
+    /// Something after the search reads it.
+    Read,
+    /// It is written in the pattern, so what it binds tells two matches apart, but nothing after
+    /// the search reads it. The executor need not bind it.
+    Written,
+    /// The planner named what the pattern does not. Only the filters of the search read it.
+    Unwritten,
+}
 
 /// A property assignment for INSERT/SET operations.
 #[derive(Clone, Debug)]

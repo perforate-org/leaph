@@ -1,6 +1,6 @@
 use rapidhash::RapidHashSet;
 
-use crate::plan::{PlanAnnotations, PlanOp};
+use crate::plan::{NameUse, PlanAnnotations, PlanOp, SearchedName, SearchedPart};
 
 use super::vars::collect_variables_ref;
 
@@ -8,6 +8,13 @@ use super::vars::collect_variables_ref;
 pub fn apply_shortest_path_binding_pruning(ops: &mut [PlanOp], _annotations: &mut PlanAnnotations) {
     let mut live = LiveBindings::default();
     prune_shortest_path_bindings_in_ops(ops, &mut live);
+}
+
+/// The variables that `part` binds.
+fn searched_names(part: &mut SearchedPart) -> impl Iterator<Item = &mut SearchedName> {
+    let nodes = part.near_group_var.iter_mut();
+    let nodes = nodes.chain(&mut part.far_group_var);
+    [&mut part.edge, &mut part.node].into_iter().chain(nodes)
 }
 
 #[derive(Clone, Default)]
@@ -119,6 +126,25 @@ fn prune_shortest_path_bindings_in_ops(ops: &mut [PlanOp], live: &mut LiveBindin
                 ..
             } => {
                 *emit_edge_binding = live.contains(edge.as_ref());
+                *emit_path_binding = path_var
+                    .as_ref()
+                    .is_some_and(|path_var| live.contains(path_var.as_ref()));
+            }
+            PlanOp::SearchPaths {
+                parts,
+                path_var,
+                emit_path_binding,
+                ..
+            } => {
+                for name in parts.iter_mut().flat_map(searched_names) {
+                    if name.used != NameUse::Unwritten {
+                        name.used = if live.contains(name.name.as_ref()) {
+                            NameUse::Read
+                        } else {
+                            NameUse::Written
+                        };
+                    }
+                }
                 *emit_path_binding = path_var
                     .as_ref()
                     .is_some_and(|path_var| live.contains(path_var.as_ref()));
@@ -246,6 +272,28 @@ fn update_live_before_op(op: &PlanOp, live: &mut LiveBindings) {
             ..
         } => {
             live.remove(edge.as_ref());
+            if let Some(path_var) = path_var {
+                live.remove(path_var.as_ref());
+            }
+            live.insert(src.to_string());
+            live.insert(dst.to_string());
+        }
+        PlanOp::SearchPaths {
+            src,
+            dst,
+            parts,
+            path_var,
+            ..
+        } => {
+            for part in parts {
+                for expr in part.asked() {
+                    add_expr_vars_to_live(expr, live);
+                }
+            }
+            // What the search binds is not read of the rows before it.
+            for name in parts.iter().flat_map(SearchedPart::names) {
+                live.remove(name.name.as_ref());
+            }
             if let Some(path_var) = path_var {
                 live.remove(path_var.as_ref());
             }

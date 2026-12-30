@@ -29,10 +29,16 @@ pub(crate) fn opened(
         if let PathPatternExpr::Term(term) = &mut path.expr {
             open(term, &mut conditions)?;
         }
-        if !conditions.is_empty() && matches!(path.prefix, Some(PathPatternPrefix::Search(_))) {
-            return Err(unsupported(
-                "a condition within a path that is searched for is not implemented",
-            ));
+        // A search chooses among the paths that meet what they ask themselves, so that stays with
+        // the path. All of it is known at the last node.
+        if matches!(path.prefix, Some(PathPatternPrefix::Search(_)))
+            && let PathPatternExpr::Term(term) = &mut path.expr
+            && let Some(PathPrimary::Node(last)) =
+                term.factors.last_mut().map(|last| &mut last.primary)
+        {
+            let own = last.where_clause.take().map(|own| *own);
+            let asked = own.into_iter().chain(conditions.drain(..));
+            last.where_clause = asked.reduce(and).map(Box::new);
         }
         asked.append(&mut conditions);
     }
