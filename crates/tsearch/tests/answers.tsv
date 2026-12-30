@@ -1,0 +1,601 @@
+parse	 &#x1f;user@mail.orgA-|3.14.<!DOCTYPE x>				12, \n23,&#x1f;\n4,user@mail.orgA\n12,-|\n20,3.14\n12,.\n13,<!DOCTYPE x>
+parse	 <b>%20foo-bar1bar>"|				12, \n13,<b>\n12,%\n15,20foo-bar1bar\n9,20foo\n12,-\n9,bar1bar\n12,>"|
+parse	#|the|<!DOCTYPE x><br/>*(				12,#|\n1,the\n12,|\n13,<!DOCTYPE x>\n13,<br/>\n12,*(
+parse	%20~/				12,%\n22,20\n12,~\n12,/
+parse	&#x1f; ../́amp;index.html/12				23,&#x1f;\n12, ..\n12,/́\n1,amp\n12,;\n5,index.html/12\n6,index.html\n18,/12
+parse	(				12,(
+parse	)//com.				12,)\n12,/\n19,/com\n12,.
+parse	)1e5É//barİ<				12,)\n7,1e5\n2,É\n12,/\n19,/bar\n2,İ\n12,<
+parse	*foo-bar1+7				12,*\n15,foo-bar1\n11,foo\n12,-\n9,bar1\n21,+7
+parse	,example.com, 				12,,\n6,example.com\n12,, 
+parse	-&#x1f;:éкот?q=1<script> cats				12,-\n23,&#x1f;\n12,:\n2,éкот\n12,?\n1,q\n12,=\n22,1\n13,<script>\n12, cats
+parse	-1.5e-3				7,-1.5e-3
+parse	-5!É				21,-5\n12,!\n2,É
+parse	-5</script></script>É				21,-5\n13,</script>\n13,</script>\n2,É
+parse	.				12,.
+parse	.(				12,.(
+parse	..े				12,..\n2,े
+parse	./&amp;%20#				12,.\n12,/\n23,&amp;\n12,%\n22,20\n12,#
+parse	.1e5(A<script>Z(				12,.\n7,1e5\n12,(\n1,A\n13,<script>\n12,Z(
+parse	/<script>amp;				12,/\n13,<script>\n12,amp;
+parse	/catsexample.comcats1-aкотыßé́				19,/catsexample.comcats1-a\n2,котыßé́
+parse	/running				19,/running
+parse	1-afoo-bar1　A.barेwww.a-b.co.uk				22,1\n12,-\n15,afoo-bar1\n11,afoo\n12,-\n9,bar1\n12,　\n6,A.bar\n2,ेwww\n12,.\n6,a-b.co.uk
+parse	1.2.3E-1.5e-3;*http://foo-bar1e				8,1.2.3\n1,E\n7,-1.5e-3\n12,;*\n14,http://\n15,foo-bar1e\n11,foo\n12,-\n9,bar1e
+parse	1.2.3example.coḿ				6,1.2.3example.com\n12,́
+parse	12E~/>				3,12E\n12,~\n12,/>
+parse	12foo&amp;/x-ы1e5				3,12foo\n23,&amp;\n19,/x-\n3,ы1e5
+parse	1e5<br/> )99999				7,1e5\n13,<br/>\n12, )\n22,99999
+parse	42 big-bad-wolf. e-mail 				22,42\n12, \n16,big-bad-wolf\n11,big\n12,-\n11,bad\n12,-\n11,wolf\n12,. \n16,e-mail\n11,e\n12,-\n11,mail\n12, 
+parse	99999ß				3,99999ß
+parse	:.../foo-baruser@mail.org<br/>ेhttp://				12,:...\n19,/foo-baruser\n12,@\n6,mail.org\n13,<br/>\n2,ेhttp\n12,:\n12,/\n12,/
+parse	;				12,;
+parse	;'../_<‍				12,;'..\n19,/_\n12,<‍
+parse	;foo-bar 				12,;\n16,foo-bar\n11,foo\n12,-\n11,bar\n12, 
+parse	<!-- c --></b>~Z_0example.com.				13,<!-- c -->\n13,</b>\n19,~Z_0example.com\n12,.
+parse	<!-- c -->E-				13,<!-- c -->\n1,E\n12,-
+parse	<..котыx1//_running				12,<..\n3,котыx1\n12,/\n19,/_running
+parse	<?xml ?></b>#८{-1.5e-3.'				13,<?xml ?>\n13,</b>\n12,#\n2,८\n12,{\n7,-1.5e-3\n12,.'
+parse	<b>&amp;bar				13,<b>\n23,&amp;\n1,bar
+parse	<b>|				13,<b>\n12,|
+parse	<br/>amp;www.a-b.co.uk12				13,<br/>\n1,amp\n12,;\n6,www.a-b.co\n12,.\n3,uk12
+parse	<script><!DOCTYPE x>=😀_1e51e5user@mail.org<?xml ?>				13,<script>\n13,<!DOCTYPE x>\n12,=😀_1e51e5user@mail.org\n13,<?xml ?>
+parse	<script>ftp:;.<;x1<!--				13,<script>\n12,ftp:;.\n12,<;x1\n12,<!--
+parse	=+7http://</script>İ./<?xml ?>~?q=1				12,=\n21,+7\n14,http://\n13,</script>\n2,İ\n12,.\n12,/\n13,<?xml ?>\n12,~?\n1,q\n12,=\n22,1
+parse	> &#12;:				12,> \n23,&#12;\n12,:
+parse	Z,				1,Z\n12,,
+parse	\n#</b>eкоты				12,\n#\n13,</b>\n2,eкоты
+parse	_-5　				12,_\n21,-5\n12,　
+parse	a1.2.3~(коты)\\				19,a1.2.3\n12,~(\n2,коты\n12,)\\
+parse	cat - 1 ü 				1,cat\n12, \n12,- \n22,1\n12, \n2,ü\n12, 
+parse	com-1.5e-3				1,com\n7,-1.5e-3
+parse	e-mail ü running 				16,e-mail\n11,e\n12,-\n11,mail\n12, \n2,ü\n12, \n1,running\n12, 
+parse	e1e5े./‍*				3,e1e5े\n12,.\n12,/‍*
+parse	fat <b>a. fat 1 ü <b>blau run in\n				1,fat\n12, \n13,<b>\n1,a\n12,. \n1,fat\n12, \n22,1\n12, \n2,ü\n12, \n13,<b>\n1,blau\n12, \n1,run\n12, \n1,in\n12,\n
+parse	foo-5cats&				15,foo-5cats\n11,foo\n12,-\n9,5cats\n12,&
+parse	foo-bar&\\//<?xml ?>{				16,foo-bar\n11,foo\n12,-\n11,bar\n12,&\\\n12,/\n12,/\n13,<?xml ?>\n12,{
+parse	foo-bar1)<style a="x>">				15,foo-bar1\n11,foo\n12,-\n9,bar1\n12,)\n13,<style a="x>">
+parse	foo-bar<?xml ?>ftp:İ#				16,foo-bar\n11,foo\n12,-\n11,bar\n13,<?xml ?>\n1,ftp\n12,:\n2,İ\n12,#
+parse	foo-bara!				16,foo-bara\n11,foo\n12,-\n11,bara\n12,!
+parse	index.html				6,index.html
+parse	index.html\n				6,index.html\n12,\n
+parse	index.htmlhttp://com😀<b>				6,index.htmlhttp\n12,:\n12,/\n19,/com\n12,😀\n13,<b>
+parse	index.htmlthewww.a-b.co.ukrunningée				6,index.htmlthewww.a-b.co.ukrunning\n2,ée
+parse	of\nand\ncats, 				1,of\n12,\n\n1,and\n12,\n\n1,cats\n12,, 
+parse	run of x.com 				1,run\n12, \n1,of\n12, \n6,x.com\n12, 
+parse	run stars quick <b>				1,run\n12, \n1,stars\n12, \n1,quick\n12, \n13,<b>
+parse	running&amp;"1-a<!--99999<@				1,running\n23,&amp;\n12,"\n22,1\n12,-\n1,a\n12,<!\n12,-\n21,-99999\n12,<@
+parse	sky cats été 				1,sky\n12, \n1,cats\n12, \n2,été\n12, 
+parse	www.a-b.co.uké				6,www.a-b.co.uk\n2,é
+parse	x				1,x
+parse	x.com blau a 				6,x.com\n12, \n1,blau\n12, \n1,a\n12, 
+parse	x99999 <style a="x>">				3,x99999\n12, \n13,<style a="x>">
+parse	|..//~				12,|..\n12,/\n12,/~
+parse	|/&#12;				12,|\n12,/\n23,&#12;
+parse	~bar\n				19,~bar\n12,\n
+parse	~котыrunning				12,~\n2,котыrunning
+parse	 ́</script>кот́:com~				12, ́\n13,</script>\n2,кот́\n12,:\n1,com\n12,~
+parse	ßZ😀~/example.com~				2,ßZ\n12,😀~\n19,/example.com\n12,~
+parse	éİ0				3,éİ0
+parse	İ{index.html#<script>/1.2.3É				2,İ\n12,{\n6,index.html\n12,#\n13,<script>\n12,/1.2.3É
+parse	́日本<style a="x>">http://<br/>A:1-a				12,́\n2,日本\n13,<style a="x>">\n12,http://\n13,<br/>\n12,A:1-a
+parse	кот<style a="x>"> </script>1-a				2,кот\n13,<style a="x>">\n12, \n13,</script>\n22,1\n12,-\n1,a
+parse	े.foo-bar1Zthefoo-bar1comcom				2,े\n12,.\n15,foo-bar1Zthefoo-bar1comcom\n11,foo\n12,-\n9,bar1Zthefoo\n12,-\n9,bar1comcom
+parse	८&#12;12ftp:ftp:x-ыfoo-bar=				2,८\n23,&#12;\n3,12ftp\n12,:\n1,ftp\n12,:\n17,x-ыfoo-bar\n11,x\n12,-\n10,ыfoo\n12,-\n11,bar\n12,=
+parse	८</script><b>) aamp;3.14				2,८\n13,</script>\n13,<b>\n12,) \n1,aamp\n12,;\n20,3.14
+parse	‍12८1e5x-ы&amp;*				12,‍\n15,12८1e5x-ы\n9,12८1e5x\n12,-\n10,ы\n23,&amp;\n12,*
+parse	　ेx-ы८1-a.				12,　\n15,ेx-ы८1-a\n10,ेx\n12,-\n9,ы८1\n12,-\n11,a\n12,.
+parse	日本 -5index.htmlfoo-bar<!DOCTYPE x>E*				2,日本\n12, \n21,-5\n6,index.htmlfoo\n12,-\n1,bar\n13,<!DOCTYPE x>\n1,E\n12,*
+parse	日本-É&#12;É-A‍				17,日本-É\n10,日本\n12,-\n10,É\n23,&#12;\n17,É-A‍\n10,É\n12,-\n10,A‍
+tov	english	#кот&amp;!3.14foo-bar1.theкоты			'3.14foo-bar1.the':2 'кот':1 'коты':3
+tov	english	%20			'20':1
+tov	english	&#x1f;cats..котыéİ‍			'cat':1 'котыéi‍':2
+tov	english	:the?q=1<!DOCTYPE x>running<!--/ 			'1':3 'q':2 'run':4
+tov	english	<b>			
+tov	english	<script>८\ne.)comrunning			
+tov	english	?q=1!			'1':2 'q':1
+tov	english	and, the rat - cats 42 blau fat <b>fat <b>			'42':5 'blau':6 'cat':4 'fat':7,8 'rat':3
+tov	english	com			'com':1
+tov	english	dog été ü\n			'dog':1 'été':2 'ü':3
+tov	english	dog, blau and <b>foo-bar supernovae fat, 1 <b>the <b>			'1':9 'bar':6 'blau':2 'dog':1 'fat':8 'foo':5 'foo-bar':4 'supernova':7
+tov	english	foo-bar1 Z			'bar1':3 'foo':2 'foo-bar1':1 'z':4
+tov	english	in of\nthe cat blau big-bad-wolf blau foo-bar - 			'bad':8 'bar':13 'big':7 'big-bad-wolf':6 'blau':5,10 'cat':4 'foo':12 'foo-bar':11 'wolf':9
+tov	english	running <b>foo-bar\nsky\nthe. 42\nrun a\nfoo-bar, 			'42':7 'bar':4,12 'foo':3,11 'foo-bar':2,10 'run':1,8 'sky':5
+tov	english	  <?xml ?>&amp;			
+tov	english	ßuser@mail.org			'mail.org':2 'ßuser':1
+tov	english	été - in\nquick <b>			'quick':3 'été':1
+tov	english	ü, été - in the fat 1 and or - 			'1':6 'fat':5 'été':2 'ü':1
+tov	english	　<!-- c -->foo-bar1foo-barкоты</script><!-- c -->!			'bar1foo':3 'barкоты':4 'foo':2 'foo-bar1foo-barкоты':1
+tov	french	not a - in. 			'a':2 'in':3 'not':1
+tov	french	rat\nstars and\ne-mail\nfat quick foo-bar x.com 			'and':3 'bar':11 'e':5 'e-mail':4 'fat':7 'foo':10 'foo-bar':9 'mail':6 'quick':8 'rat':1 'star':2 'x.com':12
+tov	german	-ßexample.coḿcom</script>			'coḿcom':2 'ssexampl':1
+tov	german	.-51-a			'-51':1 'a':2
+tov	german	./ftp:			'./ftp':1
+tov	german	//日本-			'日本':1
+tov	german	=~<br/>\nfoo-bar!e			'bar':3 'e':4 'foo':2 'foo-bar':1
+tov	german	?q=1*<br/>‍😀&#12;-12			'-12':3 '1':2 'q':1
+tov	german	E<!-- c -->коты;😀!			'e':1 'коты':2
+tov	german	a - cat <b>e-mail 			'a':1 'cat':2 'e':4 'e-mail':3 'mail':5
+tov	german	big-bad-wolf or sky <b>the fat run. of stars, 			'bad':3 'big':2 'big-bad-wolf':1 'fat':8 'of':10 'or':5 'run':9 'sky':6 'star':11 'the':7 'wolf':4
+tov	german	blau - blau <b>cat\na blau cat <b>e-mail of 			'a':4 'blau':1,2,5 'cat':3,6 'e':8 'e-mail':7 'mail':9 'of':10
+tov	german	running not - été 			'not':2 'running':1 'été':3
+tov	hindi	-5</b>			'-5':1
+tov	hindi	../foo-bar_//-51.2.3a?q=1İ			'../foo-bar_':1 '1i':5 '51.2.3':2 'q':4
+tov	hindi	</b>99999{			'99999':1
+tov	hindi	bar&#x1f;x1e5<style a="x>"></script>котx1			'bar':1 'x1e5':2 'котx1':3
+tov	hindi	catsx-ы-1.5e-3x-ыx-ы120cats			'1.5e-3':4 'catsx':2 'catsx-ы':1 'x':6 'x-ыx-ы120cats':5 'ы':3 'ы120cats':8 'ыx':7
+tov	hindi	dog, 42 <b>e-mail a - fat, sky big-bad-wolf, a, 			'42':2 'bad':11 'big':10 'big-bad-wolf':9 'dog':1 'e':4 'e-mail':3 'fat':7 'mail':5 'sky':8 'wolf':12
+tov	hindi	dog. blau blau 			'blau':2,3 'dog':1
+tov	hindi	example.com			'example.com':1
+tov	hindi	or - foo-bar <b>cat\nor rat - x.com\nof foo-bar\n			'bar':4,12 'cat':5 'foo':3,11 'foo-bar':2,10 'rat':7 'x.com':8
+tov	russian	_example.com-1.5e-3			'-1.5e-3':2 'example.com':1
+tov	russian	or sky fat 			'fat':3 'sky':2
+tov	russian	~/http://12<script>			'/12':2 '~/http':1
+tov	russian	été - rat not foo-bar foo-bar - cat run foo-bar <b>			'bar':6,9,14 'cat':10 'foo':5,8,13 'foo-bar':4,7,12 'rat':2 'run':11 'été':1
+tov	russian	été, fat <b>été 			'fat':2 'été':1,3
+tov	simple	'#			
+tov	simple	1 of in\nfat\nü\nstars\ndog x.com. 			'1':1 'dog':7 'fat':4 'in':3 'of':2 'stars':6 'x.com':8 'ü':5
+tov	simple	12.1.2.3‍Ee:кот			'12.1.2.3':1 'ee':2 'кот':3
+tov	simple	<a @/"(‍ß			'a':1 'ß':2
+tov	simple	blau and x.com - ü foo-bar a\nblau and 			'a':8 'and':2,10 'bar':7 'blau':1,9 'foo':6 'foo-bar':5 'x.com':3 'ü':4
+tov	simple	fooAZ-%20É			'20é':2 'fooaz':1
+tov	spanish	/./			
+tov	spanish	cat, ü\nnot, 			'cat':1 'not':3 'ü':2
+tov	spanish	cats e-mail 1 			'1':5 'cats':1 'e-mail':2 'mail':4
+tov	spanish	quick\n1. blau 			'1':2 'blau':3 'quick':1
+tov	spanish	rat quick\nü - 			'quick':2 'rat':1 'ü':3
+tov	spanish	Éx-ы""1-a			'1':4 'ex':2 'ex-ы':1 'ы':3
+tov	spanish	　:-1.5e-3~/ bar			'-1.5e-3':1 'bar':2
+tov	spanish	　index.html <!-- c -->\\ebar			'ebar':2 'index.html':1
+toq	english	'o!f the cats'			'o' <-> 'f' <2> 'cat'
+toq	english	(!'th''e')|(a:AB)&('the')<2>(é)&(cats)			!( 'th' <-> 'e' ) | 'é' & 'cat'
+toq	english	('') <-> ((!'1 the 2') | ('fat rats'))			E:syntax error in tsquery: "('') <-> ((!'1 the 2') | ('fat rats'))"
+toq	english	('fat rats') | ('')<2>!cats <0> (('the'&'the') | (''|a))			E:syntax error in tsquery: "('fat rats') | ('')<2>!cats <0> (('the'&'the') | (''|a))"
+toq	english	('of the cats'|'the') | x.com | 'the' <-> running|('1 the 2':*ab)			'cat' | 'x.com' | 'run' | '1':*AB <2> '2':*AB
+toq	english	((!running)<2>é)<2>('fat rats')			!'run' <2> 'é' <2> ( 'fat' <-> 'rat' )
+toq	english	(((foo-<-1>bar) <-> (the))|(x.com)) <0> ('the')<2>(x.com<2>the:*)			E:syntax error in tsquery: "(((foo-<-1>bar) <-> (the))|(x.com)) <0> ('the')<2>(x.com<2>the:*)"
+toq	english	((é:*C&('')) <0> a:*ab) <0> ('of the ''cats')			E:syntax error in tsquery: "((é:*C&('')) <0> a:*ab) <0> ('of the ''cats')"
+toq	english	(é) <0> ((the)|(x.com) <-> (é))			'é' <0> ( 'x.com' <-> 'é' )
+toq	english	cats			'cat'
+toq	english	the			
+toq	english	é			'é'
+toq	french	(x.com)|((é)|'fat rats')<2>'of the cats'			'x.com' | ( 'é' | 'fat' <-> 'rat' ) <2> ( 'of' <-> 'the' <-> 'cat' )
+toq	french	(é<2>(é) <-> ('of the cats'))|(('') <-> ('the'))&!''			E:syntax error in tsquery: "(é<2>(é) <-> ('of the cats'))|(('') <-> ('the'))&!''"
+toq	french	cats :AB			E:syntax error in tsquery: "cats :AB"
+toq	french	x.com			'x.com'
+toq	german	!a			!'a'
+toq	german	''			E:syntax error in tsquery: "''"
+toq	german	'f::at rats'			'f' <-> 'at' <-> 'rat'
+toq	hindi	'1 the 2'			'1' <2> '2'
+toq	hindi	(!(x.com)) <0> ('of the cats':*ab)			!'x.com' <0> 'cat':*AB
+toq	hindi	('' | 'fat rats') & (the)<2>f|oo-bar | the			E:syntax error in tsquery: "('' | 'fat rats') & (the)<2>f|oo-bar | the"
+toq	hindi	(cats | (running) | (foo-bar) & cats:*ab)&(a)&(!('the':d))			'cat' | 'run' | 'foo-bar' <-> 'foo' <-> 'bar' & 'cat':*AB
+toq	hindi	foo-bar			'foo-bar' <-> 'foo' <-> 'bar'
+toq	hindi	running:*C | 'fat rats'<2>x.com | ((é) <-> (é:*)&!(a:d))			'run':*C | 'fat' <-> 'rat' <2> 'x.com' | 'é' <-> 'é':*
+toq	russian	'1 the 2' <-> !(cats:A<2>(é))			'1' <2> '2' <-> !( 'cat':A <2> 'é' )
+toq	russian	'fat rats'			'fat' <-> 'rat'
+toq	russian	'of the cats'			'cat'
+toq	russian	(!(x.com)) <-> (the)<2>(the) <-> ((running|(the:*ab)) | (foo-bar) <-> 'of the cats')			!'x.com' <4> ( 'run' | 'foo-bar' <-> 'foo' <-> 'bar' <-> 'cat' )
+toq	russian	((!x.com) & foo-bar) <0> ((foo-bar)<2>((cats) & (the:AB)))			( !'x.com' & 'foo-bar' <-> 'foo' <-> 'bar' ) <0> ( 'foo-bar' <-> 'foo' <-> 'bar' <2> 'cat' )
+toq	russian	(a:*) <0> foo-ébar			'foo-ébar' <-> 'foo' <-> 'ébar'
+toq	russian	foo-bar			'foo-bar' <-> 'foo' <-> 'bar'
+toq	russian	run%ning			'run' <-> 'ning'
+toq	russian	running			'run'
+toq	simple	!(the:A<2>the)			!( 'the':A <2> 'the' )
+toq	simple	''			E:syntax error in tsquery: "''"
+toq	simple	(the) <-> (running) <-> (the) <0> running<2>(('')|('fat rats'))			E:syntax error in tsquery: "(the) <-> (running) <-> (the) <0> running<2>(('')|('fat rats'))"
+toq	simple	cats|!('of the cats')			'cats' | !( 'of' <-> 'the' <-> 'cats' )
+toq	simple	foo-bar			'foo-bar' <-> 'foo' <-> 'bar'
+toq	spanish	x.com & (running)			'x.com' & 'running'
+plain	english	+7<?xml ?><!--,*é			'+7' & 'é'
+plain	english	@x1　com&#12;"😀			'x1' & 'com'
+plain	english	a\nbig-bad-wolf 1 			'big-bad-wolf' & 'big' & 'bad' & 'wolf' & '1'
+plain	english	and running and - 			'run'
+plain	english	and running of, 			'run'
+plain	english	dog. run foo-bar\n			'dog' & 'run' & 'foo-bar' & 'foo' & 'bar'
+plain	english	sky not of 			'sky'
+plain	english	коты:\\.""%20x			'коты' & '20x'
+plain	hindi	x.com quick blau, 			'x.com' & 'quick' & 'blau'
+plain	hindi	x1\n<br/>‍1e5index.html\n@			'x1' & '1e5' & 'index.html'
+plain	hindi	८|)|			'८'
+plain	russian	99999E;catswww.a-b.co.uka.a			'99999e' & 'catswww.a-b.co.uka'
+plain	simple	1. ü of 			'1' & 'ü' & 'of'
+plain	spanish	&#12;A<!-- c -->/<			
+plain	spanish	cat - 1 <b>and 			'cat' & '1' & 'and'
+phrase	english	;<			
+phrase	english	<b>котrunningx-ы {८&#12;			'котrunningx-ы' <-> 'котrunningx' <-> 'ы' <-> '८'
+phrase	english	x-ы			'x-ы' <-> 'x' <-> 'ы'
+phrase	english	ßे			'ßे'
+phrase	french	cats. x.com stars e-mail not 			'cat' <-> 'x.com' <-> 'star' <-> 'e-mail' <-> 'e' <-> 'mail' <-> 'not'
+phrase	french	　{</b>xexample.com<script> 			'xexample.com'
+phrase	hindi	_ftp:>. ../e<style a="x>">			'ftp' <-> '/e'
+phrase	hindi	big-bad-wolf. fat big-bad-wolf <b>and fat 			'big-bad-wolf' <-> 'big' <-> 'bad' <-> 'wolf' <-> 'fat' <-> 'big-bad-wolf' <-> 'big' <-> 'bad' <-> 'wolf' <2> 'fat'
+phrase	hindi	stars - of. not x.com. cats 			'star' <3> 'x.com' <-> 'cat'
+phrase	russian	or. supernovae of not 42\n			'supernova' <3> '42'
+phrase	russian	run, of été 42 sky. 			'run' <2> 'été' <-> '42' <-> 'sky'
+phrase	russian	́bare<!--<?xml ?>)user@mail.orgE			'bare' <-> 'user@mail.orge'
+phrase	simple	the running. x.com <b>cats - quick 			'the' <-> 'running' <-> 'x.com' <-> 'cats' <-> 'quick'
+phrase	spanish	<!--example.com.\\12			'example.com' <-> '12'
+phrase	spanish	not running\nin foo-bar\nin 			'not' <-> 'running' <-> 'in' <-> 'foo-b' <-> 'foo' <-> 'bar' <-> 'in'
+web	english	 &-"<->or			
+web	english	 OR  			
+web	english	 OR -" foo-barfoo-bar<->			!( 'foo-barfoo-bar' <-> 'foo' <-> 'barfoo' <-> 'bar' )
+web	english	 and " OR :*-or)|or			
+web	english	 and or-"|or&			
+web	english	!-"fat rats"<->((""			!( 'fat' <-> 'rat' )
+web	english	!fat rats			'fat' & 'rat'
+web	english	&fat rats'cat":*the \\			'fat' & 'rat' <-> 'cat'
+web	english	-"			
+web	english	catdogs:*\\dogs:*<->||			'catdog' & 'dog'
+web	english	or:*:*"!''			
+web	english	thefat rats			'thefat' & 'rat'
+web	english	|( foo-bar(			'foo-bar' <-> 'foo' <-> 'bar'
+web	french	'&"&)cat			'cat'
+web	french	'theor			'theor'
+web	french	<->&"foo-bar&orcat-			'foo-bar' <-> 'foo' <-> 'bar' <-> 'orcat'
+web	french	cat and -"&-"			'cat' & 'and'
+web	german	 and '|" and  or 			'and' & 'and' <-> 'or'
+web	german	' OR é and :*(			'é' & 'and'
+web	german	(dogs-"-!cat or 			'dog' & 'cat' <-> 'or'
+web	german	:*dogs-é\\			'dogs-é' <-> 'dog' <-> 'é'
+web	german	fat ratsthe			'fat' & 'ratsth'
+web	german	or			'or'
+web	hindi	"			
+web	hindi	<->\\&fat rats OR  OR fat ratsé			'fat' & 'rat' | 'fat' & 'ratsé'
+web	hindi	dogsé			'dogsé'
+web	russian	 or \\"- "catthe 			'catth'
+web	russian	:*thefat ratsfat rats"|-"			'thefat' & 'ratsfat' & 'rat'
+web	russian	dogs"&cat			'dog' & 'cat'
+web	russian	dogs)-"(fat rats			'dog' & !( 'fat' <-> 'rat' )
+web	russian	dogsthe!the!			'dogsth'
+web	russian	orcat			'orcat'
+web	russian	thecatfat rats OR foo-bar!(			'thecatfat' & 'rat' | 'foo-bar' <-> 'foo' <-> 'bar'
+web	simple	!the			'the'
+web	simple	\\the OR \\ or -"|&			'the'
+web	simple	cat"			'cat'
+web	simple	fat rats\\'foo-bar')fat rats"			'fat' & 'rats' <-> 'foo-bar' <-> 'foo' <-> 'bar' & 'fat' & 'rats'
+web	spanish	)  or <-><->			'or'
+web	spanish	<->			
+web	spanish	\\fat ratsfat rats! 			'fat' & 'ratsfat' & 'rats'
+vin	''a:44A e				E:syntax error in tsvector: "''a:44A e"
+vin	a				'a'
+vin	a be:19A,9,6				'a' 'be':6,9,19A
+vin	a:1 b:85C a:5A,5C d:60B be:81,11A				'a':1,5A 'b':85C 'be':11A,81 'd':60B
+vin	a:12D :*Aa:26D				':*Aa':26 'a':12
+vin	a:211,50 a:110A b c:16383,12a,247A d				'a':50,110A,211 'b' 'c':12A,247A,16383 'd'
+vin	a:3B c:6A,206A,4B				'a':3B 'c':4B,6A,206A
+vin	a:50A e:38B,12,8D				'a':50A 'e':8,12,38B
+vin	b:11C,12A,70 ba:70				'b':11C,12A,70 'ba':70
+vin	b:2A!,8				E:syntax error in tsvector: "b:2A!,8"
+vin	b:4C,70 a:5A c:68A,5				'a':5A 'b':4C,70 'c':5,68A
+vin	b:4D,16383D				'b':4,16383
+vin	bc:7,8a,20:000				E:syntax error in tsvector: "bc:7,8a,20:000"
+vin	bd:10,149,6a a:139,177 bb bb:11A,4 b:2a				'a':139,177 'b':2A 'bb':4,11A 'bd':6A,10,149
+vin	c b bc:9Dé,9C				E:syntax error in tsvector: "c b bc:9Dé,9C"
+vin	c d:70 b b:8,77,224 b:10				'b':8,10,77,224 'c' 'd':70
+vin	c:20000a,4A,4a				'c':4A,16383A
+vin	c:225B d:12B,4,28 d:70 c:20000A,::60,2 b:8C,9,3C				E:syntax error in tsvector: "c:225B d:12B,4,28 d:70 c:20000A,::60,2 b:8C,9,3C"
+vin	c:3 ac:5B,5A,203A ea:9B d e:20000				'ac':5A,203A 'c':3 'd' 'e':16383 'ea':9B
+vin	c:3D a:12B,5C				'a':5C,12B 'c':3
+vin	c:50 d:3				'c':50 'd':3
+vin	c:60 ea:70				'c':60 'ea':70
+vin	c:60B,12 c:10A,11,6				'c':6,10A,11,12,60B
+vin	c:83A,16383)A,10B b c:10C,60C,2D e ac:11D,59B				E:syntax error in tsvector: "c:83A,16383)A,10B b c:10C,60C,2D e ac:11D,59B"
+vin	ce:229D,60a,16383C				'ce':60A,229,16383C
+vin	ce:70				'ce':70
+vin	d":50,9C				'd"':9C,50
+vin	d:10B,70B,70 d:61D a c:20000 a:3C,4,10a				'a':3C,4,10A 'c':16383 'd':10B,61,70B
+vin	d:20000,5a,8A db:7a,50B,274B c:<320000,53 a:222D e:262D,4D,50A				E:syntax error in tsvector: "d:20000,5a,8A db:7a,50B,274B c:<320000,53 a:222D e:262D,4D,50A"
+vin	d:7 b:4A c:4,70A,10C b:5A,16383D,76A b:50,280)A				E:syntax error in tsvector: "d:7 b:4A c:4,70A,10C b:5A,16383D,76A b:50,280)A"
+vin	db:20000,98B,50a c:4,7a,20000C				'c':4,7A,16383C 'db':50A,98B,16383
+vin	dc:12 a da:60C d:3A,5B b:3D,3B				'a' 'b':3B 'd':3A,5B 'da':60C 'dc':12
+vin	e,:2,50 bd				'bd' 'e,':2,50
+vin	e:16383,8 e:9A				'e':8,9A,16383
+vin	e:50C,29D,11C da				'da' 'e':11C,29,50C
+vin	e:5C,50A				'e':5C,50A
+vin	e:60 a:11a,3D'',20000				E:syntax error in tsvector: "e:60 a:11a,3D'',20000"
+vin	ec d:2B ab:6 e:16383a,10a b:9B				'ab':6 'b':9B 'd':2B 'e':10A,16383A 'ec'
+vin	ed:163C,7D,20000 b:5A,8				'b':5A,8 'ed':7,163C,16383
+vin	ee:50D)				E:syntax error in tsvector: "ee:50D)"
+qin	!((a)<2>d)&(b)				!( 'a' <2> 'd' ) & 'b'
+qin	!(d<2>e:*C),:A | (e:AB)				E:syntax error in tsquery: "!(d<2>e:*C),:A | (e:AB)"
+qin	%b				'%b'
+qin	(!(a<2>(b:AB))) <-> ((a:A<16385>B & e:*) <0> (c:*))				E:distance in phrase operator must be an integer value between zero and 16384 inclusive
+qin	(!c)|(b <0> e) | ((a&d)|(c))				!'c' | 'b' <0> 'e' | 'a' & 'd' | 'c'
+qin	(!d:AB <0> e) | c				!'d':AB <0> 'e' | 'c'
+qin	((a) <-> (!d:d) | (a:d)) & (&b&(d)) <-> (d)				E:syntax error in tsquery: "((a) <-> (!d:d) | (a:d)) & (&b&(d)) <-> (d)"
+qin	((a:*C) | (b)) <0> ((a)&d & ((d,:A) & (b)))				( 'a':*C | 'b' ) <0> ( 'a' & 'd' & 'd,':A & 'b' )
+qin	((b)|d)&((e&d:A) | (a&(b<->)))				E:syntax error in tsquery: "((b)|d)&((e&d:A) | (a&(b<->)))"
+qin	((d:d)&e <-> &(c))&(((e:*ab)'|(c:d))|(e&(a)))				E:syntax error in tsquery: "((d:d)&e <-> &(c))&(((e:*ab)'|(c:d))|(e&(a)))"
+qin	((e <-> (a)) & (b&b))|(!(c))				'e' <-> 'a' & 'b' & 'b' | !'c'
+qin	((e <-> d) & ((c) <-> (c)))|(a | a|(e&(b)))				'e' <-> 'd' & 'c' <-> 'c' | 'a' | 'a' | 'e' & 'b'
+qin	((e) <0> ((e)<2>(a)))&((a) <!-> e & c)				E:syntax error in tsquery: "((e) <0> ((e)<2>(a)))&((a) <!-> e & c)"
+qin	((e:*)<2>b)|((c)|(d)) | (c <-> a:*)&(a)				'e':* <2> 'b' | 'c' | 'd' | 'c' <-> 'a':* & 'a'
+qin	((e:*C <-> d)<2>((d)|c)) | (!e:A|(c))				'e':*C <-> 'd' <2> ( 'd' | 'c' ) | !'e':A | 'c'
+qin	(<"a)<2>d:*C				E:syntax error in tsquery: "(<"a)<2>d:*C"
+qin	(a)&e <-> c:AB<2>(e)				'a' & 'e' <-> 'c':AB <2> 'e'
+qin	(b) <0> (b)&(d)&(e <-> c) | d<2>c				'b' <0> 'b' & 'd' & 'e' <-> 'c' | 'd' <2> 'c'
+qin	(b)<2>(e)*				E:syntax error in tsquery: "(b)<2>(e)*"
+qin	(b:AB) <-> e <-> e <-> ((!(b)) | (c))				'b':AB <-> 'e' <-> 'e' <-> ( !'b' | 'c' )
+qin	(d&(a)&e)&(e:*ab|c) <0> ((d) <-> d)				'd' & 'a' & 'e' & ( 'e':*AB | 'c' ) <0> ( 'd' <-> 'd' )
+qin	(d)<2>(b:*) <0> (a:*ab <-> b:*) | !b|((b:*ab)|c)				'd' <2> 'b':* <0> ( 'a':*AB <-> 'b':* ) | !'b' | 'b':*AB | 'c'
+qin	(d)|a:AB <0> (a) | ((a)&(b)) <-> (a) & (c)				'd' | 'a':AB <0> 'a' | ( 'a' & 'b' ) <-> 'a' & 'c'
+qin	(e:A)|(b) <-> a:AB&((!d:''*C) <-> c)				E:syntax error in tsquery: "(e:A)|(b) <-> a:AB&((!d:''*C) <-> c)"
+qin	a <-> (d & d:*)				'a' <-> ( 'd' & 'd':* )
+qin	b				'b'
+qin	c				'c'
+qin	c:A<2>a				'c':A <2> 'a'
+qin	c:AB				'c':AB
+qin	c:d <0> (!d:*)				'c':D <0> !'d':*
+qin	c<2>(a:*C)				'c' <2> 'a':*C
+qin	d				'd'
+qin	d  & (!(b))<2>(e)				'd' & !'b' <2> 'e'
+qin	e <0> a <-> ((a:A) <-> e) | b				'e' <0> 'a' <-> ( 'a':A <-> 'e' ) | 'b'
+qin	e:*ab|(d) | b <-> e:A				'e':*AB | 'd' | 'b' <-> 'e':A
+qin	e<:A2>(e <-> (!a) | (b))				E:syntax error in tsquery: "e<:A2>(e <-> (!a) | (b))"
+num	((e <-> (e)) <0> (e)) <0> e				7
+num	(b) <0> (e|(b))				5
+num	(c) <-> (a)				3
+num	(e <0> (a)|b<2>e) & ((a:d) <-> a & (d:A <-> (b)))				15
+num	b				1
+num	d				1
+num	e <0> (e:AB <-> c)|e:*<2>(e:*)				9
+num	e:*ab				1
+tree	!(((a) <0> (d))|((e:A) <-> (c)))				T
+tree	!(c)				T
+tree	!(e:*C)				T
+tree	(((e) | b) & (a)) <-> d <-> b:*ab&(e:*)				( ( 'e' | 'b' ) & 'a' ) <-> 'd' <-> 'b':*AB & 'e':*
+tree	((a) <-> (!(e)))|(a)				'a' | 'a'
+tree	((a:*C) & d & ((b)|b)) <0> (((a) & (b)) <-> (d)<2>b:A)				( 'a':*C & 'd' & ( 'b' | 'b' ) ) <0> ( ( 'a' & 'b' ) <-> 'd' <2> 'b':A )
+tree	((d <-> (a)) <0> b) | (c) <-> (e)&(c<2>c)				'd' <-> 'a' <0> 'b' | 'c' <-> 'e' & 'c' <2> 'c'
+tree	((d) & (a)|(c))<2>(!a) <-> (d <-> (d))				( 'd' & 'a' | 'c' ) <-> ( 'd' <-> 'd' )
+tree	((d) & a|((b:*)|c)) & (e <0> (e) <-> e <-> e)				( 'd' & 'a' | 'b':* | 'c' ) & 'e' <0> 'e' <-> 'e' <-> 'e'
+tree	((d:*ab) <-> (e) <-> ((c:*) <0> (b:*ab))) | ((e) <-> a|(a<2>(e)))				'd':*AB <-> 'e' <-> ( 'c':* <0> 'b':*AB ) | 'e' <-> 'a' | 'a' <2> 'e'
+tree	(a)|(c:AB) <-> ((e) & (d:*))|b:AB				'a' | 'c':AB <-> ( 'e' & 'd':* ) | 'b':AB
+tree	(a:d) | (b) & (b:AB&(e)) | e				'a':D | 'b' & 'b':AB & 'e' | 'e'
+tree	(e:*ab) <0> (b)|a:*C <-> c:*C				'e':*AB <0> 'b' | 'a':*C <-> 'c':*C
+tree	a				'a'
+tree	c				'c'
+tree	c:AB				'c':AB
+tree	d				'd'
+tree	e				'e'
+match	a:20000 ec:50A,50 e:262 c:50,11 dc:5a,6,12B	e			t
+match	a:298A,11 d:70a,12,6	!((c:A) <-> (e<2>(d:*)<2>b))			t
+match	a:61,9A	d <0> a			f
+match	a:70B,113,16383a c:50D ce:8A,16383a,8	b:*ab <0> ((a) & (d:*C <0> (a)))			f
+match	a:7B,6A,70C ab:8,70B d:83,70	!e			t
+match	a:9 a:60D be:240 c e:1A,70	(((c:A) <-> d) | ((d & (b)) <0> (!b))) <0> (e)			f
+match	b	(b) <-> (a&(d:*ab))			f
+match	b:10,3B d:4,50 e d:3A a:161a,8	e			t
+match	b:10,70,202a	b			t
+match	b:11B,3A a de:16383C e:6A be:20000B,1	(e & e) | e:*|c & ((c) <-> (c))			t
+match	b:16383C c:5D,6,115C bb:70C	((b)<2>(a)&(a))&!(a)			f
+match	b:180D,1,118C a:6,4B e:1D	d:d			f
+match	b:2B,47 d:264,80a cd	(e)<2>b			f
+match	b:50,62D,16383a bb:57A	((c)|b)<2>!(a)<2>(b)			f
+match	b:5a b:16383,133	!(c&d | e)			t
+match	b:6a e d ae:1a,11 d:16383D,60C,98B	b			t
+match	b:7D de:6C a:13,120C,7A a:22 e:147D	a			t
+match	ba:5A,7 d c:12,50 bd a	d | (a|(a:AB)) <-> (e)			t
+match	ba:7 b:2D,2 d:4,8D a:12C,9D,12 eb:6	!((d)<2>d)&(b|((b) | a))			t
+match	bd:290D,16383 b	(b)|((((d) <-> b) & (d))<2>(!d))			t
+match	be:273A e:8a,1,12 d	d:A			t
+match	c ce a:9,2B	b:AB & (c:AB)			f
+match	c:10a,7 d:8	(b) <-> a			f
+match	c:11B bc:184,7a a:9D	(c)&b			f
+match	c:259 d:70 ca:50C,70C,20000D b:11B c:11B,18a,8C	c			t
+match	c:297D d e:16383C	d:*			t
+match	c:3D c:183A,8C	(c)|(d)			t
+match	c:70,70 e:50D,70C da:88,5a,10A	c:d | (a)			t
+match	ca ea:12A	(a) & (b)<2>((d) <0> (a:*C))			f
+match	cd:16383C c	(c:d) <-> b:*ab			f
+match	cd:50a,20000a d:4,5C,70	!c			t
+match	ce:50C,23,295a c:191 d:70 d:60D,14D e:8,4	b			f
+match	d bc a:6D,2B,11C b:98,4A a:70D,50C	e:AB & a			f
+match	d d:240C ee	(a)&c			f
+match	d d:60a c:9a,106	a:AB			f
+match	d e:250A	a			f
+match	d:20000C,4A e:12 a:19,10,5 cc:265D da:9	!(d)			f
+match	d:217C,11A,9C	!((e<2>(b)) | ((a)<2>(c)))			t
+match	d:283a,50D db:6,5C,2A	e <-> (b)			f
+match	d:2C a:11A	!((a) <-> (b) <-> c <0> (a))			t
+match	d:3 d e:10B	(b)&b			f
+match	d:5 b	!(e | c)			t
+match	d:50,32a d b:12a	!(b) | d			t
+match	d:52A,50A,9B	e			f
+match	d:60B d:52B b:50C,16383A,9A	!b			f
+match	d:67D	d			t
+match	d:7 a:10D	e:*ab <0> c:*C			f
+match	d:7,219,16383D bd b:16383B a de:215,8B	(b) <-> a | (a)<2>e <-> ((b) <-> (c))|((c | (e)) & (a:*))&((e)<2>(c:d)<2>d)			f
+match	d:70C,3A,60C b:3,7D	(a)&a<2>(d) | d			t
+match	d:73a	b & c:A			f
+match	da:60C	!(e)			t
+match	e e:60,11C d:2A,288C,1C	b			f
+match	e:16383a,70	!(a)&(b)&c			f
+match	e:260C,119 e dc db:11B c:291,245D,20000	e:*ab|(e)			t
+match	e:64A,114	(((d <-> c)<2>(!(c)))|(((d)|b) <-> (b)))&a&(d) <-> (a)|((e:AB) | (e)&!e)			t
+match	e:7,7,16383C d:7a,5C,60A c:3,50D,281D b:60,6 aa	e | (e)&(e)			t
+match	e:70,20000A e:50D e:289 dc:60a,70A,12B c:4	(b:*) <-> (d:AB)<2>e:*ab			f
+match	ec e:62,60 e	!(d:*)			t
+match	ec:1	d			f
+match	ee:11A b:50A,7D ce:16383,11C,11 ae:60C,160,5A be:83C	!(d)			t
+rank	a d:9D,3,210 e:4a,10A	(c) & (e) | (d)	0	0.1,0.2,0.4,1.0	1049612323
+rank	a:170C,50 e:4 b:70,50B	c	75	0.1,0.2,0.4,1.0	0
+rank	a:39 c:293B e d:70D ec:6	(c & (e)<2>(d <-> e:d)) <-> a	42	0.1,0.2,0.4,1.0	903106349
+rank	a:55 c:3,12,2D a:208A,3A,9	b	2	0.5,0.2,0.2,0.1	0
+rank	a:63a,98A,50A c:4A,4,81B	b	32	0.2,0.4,1.0,0.2	0
+rank	a:70C ed:4a e:241C	c	1	0.1,0.2,0.4,1.0	0
+rank	a:70a,276A,257D b:11,128D,12a e:2 b:10,12,60a e:7D,70	(a) <0> e	63	0.1,0.2,0.4,1.0	763417843
+rank	aa e:69C	b:*ab	63	-1,1.0,0.1,0.5	0
+rank	aa:60A,70D,16383A d:1D,5,20000	e	123	0.1,0.2,0.4,1.0	0
+rank	ab:16383D	e<2>e:*ab	63	1,0.2,0.1,0.4	0
+rank	ac e:140 de:70	(d|a) & ((b) <-> e) <0> ((!e:d) & (b&e))	63	0.1,0.2,0.4,1.0	463988743
+rank	ad:61,3A	(d) & (a)	16	0.4,-1,-1,0.5	507307272
+rank	b ea:8C b:60,7	c <-> (e) <-> (a) <-> (e) | (b<2>(b) <0> d)	32	0.4,1,1.0,0.7	1030405269
+rank	b:192 c:12 ed:1C ad:207D,12B,89B db:70	d	0	0.1,0.2,0.4,1.0	0
+rank	b:252,11 e:5C b:60	(a) & (e)	1	0.1,0.2,0.4,1.0	497202299
+rank	b:289,60B,104	(e) & c	52	0.1,0.2,0.4,1.0	507307272
+rank	b:296B c	a<2>a	0	0.7,0.7,0.5,0.2	0
+rank	b:50C,179a c:50D	((e) <-> c:*)&e & (e)	1	0.1,-1,0.4,0.5	498918664
+rank	b:60C,20000B,162B	b	4	0.1,0.2,0.4,1.0	1053333188
+rank	ba:6D cd:3A,50	(e)&e&(a)<2>(b)	8	0.4,0.5,1.0,0.4	498918664
+rank	bd:16383,20000D,16383A ec:100 e:4a,1D,50a a a:1B	((b:AB) | ((e:*C) <0> a)) <0> (a)	4	0.1,0.2,0.4,1.0	1058906559
+rank	c	(e <-> a) <0> (d)	118	0.1,0.2,0.4,1.0	507307272
+rank	c	a	8	0.4,1,0.2,0.5	0
+rank	c a:9 d:60C,7C	(d)<2>(b)	16	0.1,0.2,0.4,1.0	498918664
+rank	c:116B	d	4	-1,0.2,1,1	0
+rank	c:291	(b)|c<2>d | a	8	-1,0.7,-1,1	1014563271
+rank	c:60 c ee:70C eb:4,8a ea:7,8B	(b <-> ((e:*ab) <-> (c)))<2>(b&b|(d&a))	4	0.1,0.4,1.0,-1	1034086196
+rank	cb:60a,152 c:2A c:60C	!!b	1	0.1,0.2,0.4,1.0	0
+rank	cd:10D ed:11a	!d	21	0.1,1.0,0.2,0.2	0
+rank	cd:2 d:3,60,4A c:70B,20000D,9a b c:136D	b<2>(a) <-> !a | b:*C	63	0.1,0.2,0.4,1.0	954567369
+rank	d e:20000,12,5 ae:16383,11A e:8D ea:11,60D	a:d&d	1	0.1,0.2,0.4,1.0	493056939
+rank	d:134	((c:A)|e)&(b)	63	0.2,1,0.7,0.5	507307272
+rank	dc:12a ee:84,279B aa:20000C,70A cb be	(d:d) <0> (b)	0	0.1,0.2,0.4,1.0	507307272
+rank	e c:3,27D,4B ad:20000a,6B d a:16C,10A	c	0	1.0,0.7,0.1,1.0	1060163567
+rank	e:211D aa:4C,1D e:2a be db:20000a,288,70A	!c	0	-1,-1,1.0,1	0
+rank	e:70,162,6B	!b | (e|(a) <-> (!(a)))	16	0.1,0.2,0.4,1.0	1035271613
+rank	e:81B,20000,70A	!d	1	0.1,0.2,0.4,1.0	0
+rank	eb:70A,70B,4 ce:145	c <0> c | (d) & c <0> b	4	0.1,0.2,0.4,1.0	0
+rank	ee	b	0	0.1,0.2,0.4,1.0	0
+rank	ee:7D	!(b & e)	4	0.5,0.7,0.7,0.5	0
+cd	a	c <-> (b) | (e)	4	0.1,0.2,0.4,1.0	0
+cd	a:20000	(d:AB <-> a)|(!e)	0	1.0,0.4,0.4,1	1065353216
+cd	aa a:12B	d	4	0.1,0.2,0.4,1.0	0
+cd	ab:299D	d	17	0.1,0.2,0.4,1.0	0
+cd	ab:9D e:175A,291a,10A	(d <0> (e)) <-> (b) <0> (c)	32	0.1,0.2,0.4,1.0	0
+cd	ae:70D d:7B,2B,60A b:288D	(c:A)<2>(c:d) <0> (c)	32	0.1,0.2,0.4,1.0	0
+cd	b	((a)&c <-> ((c)&(a:d))) <-> (a)	63	0.1,0.2,0.4,1.0	0
+cd	b c a:234C b:264C,16383 dd:9D,214D,97B	(b)<2>(d)	2	0.1,0.2,0.4,1.0	0
+cd	b e:9	a	8	0.1,0.2,0.4,1.0	0
+cd	b:215 a:9 cb:178 d:3A a:8,299B	b & d:d <0> (a) <-> d	32	-1,1,0.5,0.5	0
+cd	ba:8,133 d:8C,11 b cd:226C,60a,5 d:11D	c <-> (c)	0	0.1,0.2,0.4,1.0	0
+cd	bb:60C b:5C,162D,5D b:11C,50C,20000	!(d:*C)	93	0.5,0.5,-1,0.5	0
+cd	bb:9C a:11C,5C e:59,60	((e) & (a))<2>e:AB	8	0.1,0.2,0.4,1.0	0
+cd	bc b:5D,135D b e a:20000a	(e) | c<2>(c <-> e)	79	-1,-1,-1,0.5	0
+cd	be:10C,60D,91 ac:20000D e:7,5 c:20000D,50,2 b	b	0	-1,-1,0.4,0.2	0
+cd	be:16383A a c:37 e:108A ee:7C	b:d	0	0.1,0.5,0.5,-1	0
+cd	c c:242D,50 eb:70,6D,2a ec bc:134a,102B	(d)&b <-> ((c) & b)	4	0.1,0.4,0.1,0.5	0
+cd	c:146B ac:54A db:20000a	b|(c) | c&a	0	0.2,0.4,0.7,0.4	1060320051
+cd	c:1B a:20000D,60 e:50B c:131 cd:50	!(a:*C <0> b)	1	1.0,1,0.2,0.4	0
+cd	c:7C a:70C,279C cb:16383D,3,60A	b	63	0.1,0.2,0.4,1.0	0
+cd	cb:4B,33C,50a	!a	8	0.1,0.2,0.4,1.0	0
+cd	d:14a a:184	e:A <-> (b:AB)	8	0.5,-1,1,1	0
+cd	d:2 c:23C ba	d	2	0.1,0.2,0.4,1.0	1023969417
+cd	d:2,20000	((d) <-> (a)) | (e|(d))	16	0.5,0.5,0.5,0.4	1065353216
+cd	d:20000 e:20000,60A,5 dc	d <0> ((a) <-> (c))	0	0.2,-1,1.0,1	0
+cd	d:5D e ec	b <-> c	2	0.2,0.4,1.0,0.1	0
+cd	d:5a a:70,9A	e&(c)	1	0.1,0.2,0.4,1.0	0
+cd	d:8,16383a,8B c:7A a:9A,150a,6	b	1	0.1,0.2,0.4,1.0	0
+cd	da:97D,20000 a:20000,20000	((b)<2>(e:d))&(d&a) <-> (b&(a:*C) | (b))	0	0.1,0.2,0.4,1.0	0
+cd	dd:16383 e	!(c) <-> d	0	0.1,0.2,0.4,1.0	0
+cd	de:11B d a e:4 eb:1	d	63	0.1,0.5,0.2,0.5	0
+cd	e:117B c e:9A d:1 d:9,20000C,235D	(d:A)<2>e:*	53	0.1,0.2,0.4,1.0	0
+cd	e:12,2,20000 cd:16383C ee:11a,8D b:50B,7A e:4	b & (e) <-> (b)|b & (c <-> (c))	16	0.4,0.4,1,1	0
+cd	e:5 e	(c) <-> b&(b:d) & c	63	0.5,-1,1,-1	0
+cd	e:70,128a e:16383a,84,20000	(b)&b	0	0.4,0.4,0.4,-1	0
+cd	e:8	((e:*)|(c) & d <-> (a)) <-> (((a)|(c:*ab))|((c) <-> (e)))	63	0.1,0.2,0.4,1.0	0
+cd	e:88 a:222B	e	1	-1,0.5,0.1,0.5	1035627200
+cd	eb:58B	!(a)	8	0.1,0.2,0.4,1.0	0
+cd	ec:7,4D,235C a b:194C,180 b:187D d:3,9B,151	d	32	0.1,0.2,0.4,1.0	1052770304
+cd	ec:7B,136,1	!((e) | e&a)	8	0.1,0.2,0.4,1.0	0
+head	english	1 1 42 	(cat)|sky | (blue:d)	MaxFragments=2	1 1 42 
+head	english	1 fat. big-bad-wolf 	star & (bad) & (cat) | wolf	ShortWord=1, MinWords=9, FragmentDelimiter='|'	1 fat. big-<b>bad</b>-<b>wolf</b> 
+head	english	1, the e-mail - quick and été, rat 1, 	(sky) <-> run:d	FragmentDelimiter='|',MaxFragments=2	1, the e-mail - quick and été, rat 1, 
+head	english	1\nrat in 	(star)&((cat) | fat)	HighlightAll=true, HighlightAll=ON, MaxWords=9,MinWords=3	1\nrat in 
+head	english	42 cats\nx.com - 	(dog) <-> wolf<2>rat	MaxFragments=5 MaxWords=9,MinWords=3	42 cats\nx.com
+head	english	a a running. 1 in - 42 - or a 	dog:*C	StartSel=*, StopSel="''",FragmentDelimiter='|',MaxWords=5	E:MinWords must be less than MaxWords
+head	english	a foo-bar and >a12index.htmlindex.htmla	bad|(wolf:d)&((wolf)<2>star)	ShortWord=0 HighlightAll=true FragmentDelimiter='|'	a foo-bar and >a12index.htmlindex.htmla
+head	english	a or rat - ́<,comÉ	run	FragmentDelimiter='|', HighlightAll=0	a or rat - ́<,comÉ
+head	english	a, x.com or\nfoo-bar and or supernovae 1, 	(star) & (run) <0> (rat)		a, x.com or\nfoo-bar and or supernovae 1, 
+head	english	a. dog, dog 	(blue) | quick & (quick|(bad))	MaxWords=10,StartSel=*, StopSel="''"	E:MinWords must be less than MaxWords
+head	english	and <b>and <b>ü - 	sky	FragmentDelimiter='|', HighlightAll=true, MaxWords=9,MinWords=3	and <b>and <b>ü - 
+head	english	and or supernovae dog. dog <b>x.com - x.com and <b>İcom	(star|(wolf:A)) | rat	FragmentDelimiter='|', MaxWords=10	E:MinWords must be less than MaxWords
+head	english	big-bad-wolf <b>ü the )><b>"..日本<style a="x>">	wolf <-> (sky) & (star) & blue	MinWords=2	big-bad
+head	english	blau e-mail <b>a 	dog & bad<2>blue		blau e-mail  a 
+head	english	blau, or - of - cats or <b>run <b>and the 	dog | (run)	MaxWords=9,MinWords=3 MinWords=1 HighlightAll=ON	blau, or - of - cats or <b><b>run</b> <b>and the 
+head	english	blau\ndog - in\nstars dog stars. fat not 	(bad <0> (sky)) <0> ((star:A) <0> run)		blau\ndog - in\n<b>stars</b> dog <b>stars</b>. fat not 
+head	english	cat - cat - cats a - 42 running, ü supernovae .(3.14_"<!-- c -->)\nкот	quick:*	StartSel=*, StopSel="''" MaxWords=9,MinWords=3	cat - cat - cats
+head	english	cat\ne-mail <b>ü cats supernovae x.com sky. dog, 	wolf	MaxFragments=3 StartSel=*, StopSel="''"	cat\ne-mail  ü cats supernovae x.com sky. dog, 
+head	english	dog x.com\nthe <b>stars <b>cats in sky of\nbar;_http://!#ftp:<!DOCTYPE x>	star:AB<2>blue <-> blue|rat	MaxWords=9,MinWords=3 FragmentDelimiter='|'	dog x.com\nthe
+head	english	e-mail <b>running e-mail 	(sky) <-> cat	MaxWords,FragmentDelimiter='|',MinWords=2	E:unrecognized headline parameter: "MaxWords,FragmentDelimiter"
+head	english	e-mail or <b>big-bad-wolf. 	(run) & !(star:*C)	MaxWords=20	e-mail or  big-bad-wolf. 
+head	english	e-mail rat big-bad-wolf |xcoḿA	((rat)&star) & cat:*C		e-mail <b>rat</b> big-bad-wolf |xcoḿA
+head	english	e-mail x.com blau 1-a</script>e=	quick	StartSel=*, StopSel="''",MaxWords=9,MinWords=3	e-mail x.com
+head	english	e-mail. fat <b>big-bad-wolf - 	((star) <-> rat) & (blue|bad)	MaxWords=2	E:MinWords must be less than MaxWords
+head	english	e-mail. fat. the 	((rat) <-> bad:*ab) | ((cat:AB)&dog)	FragmentDelimiter='|'	e-mail. fat. the 
+head	english	fat <b>dog x.com\n	run	MaxWords=10, ShortWord=0, ShortWord=1	E:MinWords must be less than MaxWords
+head	english	fat run, big-bad-wolf of\ncat - or fat <b>rat\n	(wolf <-> star)|(!sky:*ab)	StartSel=*, StopSel="''" MaxFragments=1	fat run, big-bad-*wolf'' of\ncat - or fat  rat\n
+head	english	in - dog. 1 of <b>or - blau quick. dog <!---user@mail.org.<b>A.	cat:*C	FragmentDelimiter='|',StartSel=*, StopSel="''",MaxWords=9,MinWords=3	in - dog. 1
+head	english	in - x.com été 	(fat:AB) | wolf <0> blue	ShortWord=0, MaxWords=, MaxWords=9,MinWords=3	E:invalid input syntax for type integer: ","
+head	english	not sky quick 	fat <-> ((bad) <-> dog)		not sky quick 
+head	english	of 1 - été. 	blue	MinWords=2,MaxWords=	E:invalid parameter list format: "MinWords=2,MaxWords="
+head	english	of <b>quick not ü running - x.com cat <b>cat 	(rat)|quick|(fat|dog)		of  <b>quick</b> not ü running - x.com cat  cat 
+head	english	of a. e-mail, 1-aZcats	(dog) <0> (cat)	MaxFragments=3	of a. e-mail, 1-aZcats
+head	english	of dog 1 	(wolf) <-> fat <-> (dog | (bad))		of <b>dog</b> 1 
+head	english	rat. not cat 	quick	MinWords=9	rat. not cat 
+head	english	run - run 42 	cat|wolf<2>(sky:d<2>(sky))		run - run 42 
+head	english	run in blau supernovae été cats cats of <b>running|	((rat:A) <0> sky) | sky:*ab	MaxWords=2 FragmentDelimiter='|'	E:MinWords must be less than MaxWords
+head	english	run of 42 	((cat:AB)<2>fat) <-> (cat & (blue:A))	StartSel=*, StopSel="''", StartSel=*, StopSel="''", MaxWords=2	E:MinWords must be less than MaxWords
+head	english	run run - or &#x1f;> \\	((fat)&(fat:*C)) | wolf & (cat)	MinWords=4	run run - or &#x1f;
+head	english	run. 1 fat, 42 supernovae ü sky cat\n	rat & (run) <-> run	StartSel=*, StopSel="''" ShortWord=1 MaxWords=10	E:MinWords must be less than MaxWords
+head	english	run. the foo-bar, running 1 - été 1 - the, ́-5	(blue:*) & dog <0> (cat) <-> (rat)	HighlightAll=ON	run. the foo-bar, running 1 - été 1 - the, ́-5
+head	english	sky quick fat 	sky	ShortWord=1	<b>sky</b> quick fat 
+head	english	sky\ne-mail, 1 <?xml ?>/\\~../ 	!(rat|(blue:*ab))	FragmentDelimiter='|'	sky\ne-mail, 1  /\\~../ 
+head	english	sky\nnot - cats 	(rat) <-> (dog)	StartSel=*, StopSel="''", MaxFragments=3	sky\nnot - cats 
+head	english	stars\nstars rat - the.1e5-Zftp:eİ	(blue) <-> (run|(sky))	MinWords=2 MaxWords=9,MinWords=3 StartSel=*, StopSel="''"	stars\nstars rat
+head	english	supernovae big-bad-wolf quick\n	(star <-> (cat)) <0> (run:AB & wolf)	ShortWord=5	supernovae big-bad-<b>wolf</b> quick\n
+head	english	supernovae x.com or 	(bad:A<2>(star))|(sky) <-> star	MaxFragments=1	supernovae x.com or 
+head	english	x.com cats\nrunning\n1 supernovae. not - sky\nété े	cat <0> bad<2>!star	MaxWords=20 MaxWords= MinWords=2	E:invalid input syntax for type integer: "MinWords=2"
+head	english	x.com running\nquick. 	((dog)<2>dog) <-> ((quick) | rat)	StartSel=E'\\\\x''' MaxWords=9,MinWords=3 MinWords=9	E:MinWords must be less than MaxWords
+head	english	ü - cats big-bad-wolf </b>index.html99999+7É	(run) <-> (dog) & (blue | (sky))	HighlightAll=true	ü - cats big-bad-wolf </b>index.html99999+7É
+head	english	ü, e-mail - 1 in, x.com\nrunning not <b>ü - 	(bad | quick) <0> (quick:*ab)|(bad:*C)		ü, e-mail - 1 in, x.com\nrunning not  ü - 
+head	simple	1. running rat. кот//3.14	cat&bad:A | (star)	MinWords=9 FragmentDelimiter='|'	1. running rat. кот//3.14
+head	simple	and cat supernovae of dog, the run, x.com <b>	star<2>bad <-> (blue & rat)	MaxFragments=1	and cat supernovae of dog, the run, x.com  
+head	simple	big-bad-wolf foo-bar rat\ncats;?q=1े	(fat) | (star&sky:d)	StartSel=*, StopSel="''" a b=1	E:invalid parameter list format: "StartSel=*, StopSel="''" a b=1"
+head	simple	cat sky <b>running '	(bad & (fat))&(dog)	MaxWords=5,MaxFragments=1,ShortWord=3	E:MinWords must be less than MaxWords
+head	simple	foo-bar - the - été <b>=é	bad	MaxWords=20,FragmentDelimiter='|',FragmentDelimiter='|'	foo-bar - the - été  =é
+head	simple	foo-bar x.com <b>cats supernovae <b>stars of 42\nété\n. <!-- c -->0a@	rat	HighlightAll=true	foo-bar x.com <b>cats supernovae <b>stars of 42\nété\n. <!-- c -->0a@
+head	simple	foo-bar. or\nfat in in dog <b>a, e-mail <b>	!(run) <-> quick	FragmentDelimiter='|'	foo-bar. or\nfat in in dog  a, e-mail  
+head	simple	foo-bar. run supernovae a <b>not <b>dog. a <b>rat, 	!quick | (quick:d) <0> rat		foo-bar. run supernovae a  not  dog. a  <b>rat</b>, 
+head	simple	foo-bar\ne-mail not 	(sky) <-> (dog)	FragmentDelimiter='|'	foo-bar\ne-mail not 
+head	simple	in - quick quick 	sky:*C & (run:*ab) <-> (quick)	FragmentDelimiter='|', MinWords=2	in - <b>quick</b>
+head	simple	in of cats <b>	run&(cat) | (rat) | dog		in of cats  
+head	simple	in running cats. not\nthe foo-bar e-mail. blau 	rat:*	MaxFragments=0, MaxWords=3	E:MinWords must be less than MaxWords
+head	simple	of 1 running - quick of a. supernovae fat. a running, dog cats - a. in foo-bar <b>1 <b>not été quick 42\n.%20	wolf	MaxWords=9,MinWords=3	of 1 running
+head	simple	or. blau e-mail, 	((blue)|(dog)) <-> (cat)<2>(cat)		or. blau e-mail, 
+head	simple	quick <b>42\nof not - running 42. été - blau. 	(fat) & (dog:*C)<2>fat | (run)	MaxWords= MaxFragments=3	E:invalid input syntax for type integer: "MaxFragments=3"
+head	simple	run or, 1 	!(bad:A) <-> fat	MaxWords=9,MinWords=3,MinWords=2	run or
+head	simple	run supernovae. not sky. stars or, the ü\n	wolf	FragmentDelimiter='|' ShortWord=1	run supernovae. not sky. stars or, the ü\n
+head	simple	running or running - sky, cats\ncat <b>quick quick 	((fat:AB)<2>run)|((quick) | (dog))		running or running - sky, cats\ncat  <b>quick</b> <b>quick</b> 
+head	simple	x.com. stars rat 	((star) <-> cat:*ab)&(cat <0> (star))	MaxFragments=3	x.com. stars rat 
+vcmp	a ab:50B,2D c:57B,16383B	b:20000a,60 b:191B b e:6C c:68,3			-1
+vcmp	ac ca:50D	b:9C d:86 b:12C e:111A e:193D,21D,229a			-1
+vcmp	ad:4B de:6B	d:159C,1,5B e:16383,16383C,50B dc			-1
+vcmp	b	a:85B b:8B,31			-1
+vcmp	b:154C,191D b:70D,20000,12	d:12C,16383D,10			1
+vcmp	c:10,20000D d:6a,16383A,60B c:11	d:20000a d:7,70a,10B e d:70A a:12D,10A			-1
+vcmp	d a b:3,11B	ac:2D,16383,70C a:10D ab:2B,50,60D e:182,3A a:6B			-1
+vcmp	d:50B e:2D b:193C a:103,12C d:56,20000C,4a	e:1a,2D,70			1
+vcmp	d:8a e:11,8 ba:5a,6a be:84C cd	d:1B c:286a			1
+vcmp	e	bb:70B,20000A,8 cc			-1
+cat	a:3D,11C,12 e:12D,50,10 e:7 bc:7,168a b:5,6D,20000D	e d:48B,5D ea			'a':3,11C,12 'b':5,6,16383 'bc':7,168A 'd':16383 'e':7,10,12,50 'ea'
+cat	a:50,20000D	ad:4a cd:60,145A a b b:220C,10D,74a			'a':50,16383 'ad':16383A 'b':16383 'cd':16383
+cat	b a:1	d:70D,10D,3B ac:5D			'a':1 'ac':6 'b' 'd':4B,11,71
+cat	b:16383A dd:5,94a,20000a	ee:32B e:16383C,2B,12			'b':16383A 'dd':5,94A,16383A 'e':16383B 'ee':16383B
+cat	b:37,4C b:9,10B e:155C bc e:60	d c:60D,12 a d:235A,80C,50D db			'a' 'b':4C,9,10B,37 'bc' 'c':167,215 'd':205,235C,390A 'db' 'e':60,155C
+cat	bc:171,7,11B da:20000,11A,124 c:11,50a c db:256C	dc			'bc':7,11B,171 'c':11,50A 'da':11A,124,16383 'db':256C 'dc'
+cat	be:160B,5B,6a c:20000C,12 e b:70D ee:44,3a,9	d:6C,76C dd:10 c:60,3a			'b':70 'be':5B,6A,160B 'c':12,16383C 'd':16383C 'dd':16383 'e' 'ee':3A,9,44
+cat	c:1	c:60a a:9			'a':10 'c':1,61A
+cat	c:4a c d:274,16383B,8 c e:6B,50C,16383B	c:50D,7D ca:70A c d:50,8 d:56A,84D			'c':4A,16383 'ca':16383A 'd':8,274,16383B 'e':6B,50C,16383B
+cat	d c	c:11C,87B			'c':11C,87B 'd'
+cat	d:11a db:3 a:28D b:1D c:20000,60B,236A	c:50B c a db:5 d:150C			'a':28 'b':1 'c':60B,236A,16383 'd':11A,16383C 'db':3,16383
+cat	d:2 d:16383,7,13a eb:50a,6a,5	a:10a,8,9 a:16383B b			'a':16383 'b' 'd':2,7,13A,16383 'eb':5,6A,50A
+cat	d:278B dd:8a	a:270 dc:60D			'a':548 'd':278B 'dc':338 'dd':8A
+cat	d:50a,11a a:3 e:7 a:70B d:9a,67A,20000D	c d:7,4D,16383D ad			'a':3,70B 'ad' 'c' 'd':9A,11A,50A,67A,16383 'e':7
+cat	d:9 e:20000A,65B e dd:266C,146B,12 b:70B,283	a:5B,212B aa:203C e:12			'a':16383B 'aa':16383C 'b':70B,283 'd':9 'dd':12,146B,266C 'e':65B,16383A
+cat	dc:244B ca:44B,20000a e:4,70D e:96 b	c:60D			'b' 'c':16383 'ca':44B,16383A 'dc':244B 'e':4,70,96
+cat	dd:9B e:16383 d:60C b dd:269C,128D	e:257D,240			'b' 'd':60C 'dd':9B,128,269C 'e':16383
+cat	e db:2D c:10B,6,50B	c:1,70D,11B b:1D a:11D,9 d:3,70A,60a c:16383B,20000,10a			'a':59,61 'b':51 'c':6,10B,50B,51,60A,61B,120,16383B 'd':53,110A,120A 'db':2 'e'
+cat	e:70D,254,4	ee:8A,290D			'e':4,70,254 'ee':262A,544
+cat	e:8,25,6B	e b:60,8a ad:20000B,20000C			'ad':16383B 'b':33A,85 'e':6B,8,25
