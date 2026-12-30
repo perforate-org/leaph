@@ -2,11 +2,12 @@
 //! numbers.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{Keyword, ValueType};
+use leaph_gql::ast::{BinaryOp, Keyword, ValueType};
 use leaph_gql::postgres::{Drawn, quoted_name};
 
 use super::super::ast::{
-    AlterSequence, CreateSequence, Expr, ExprKind, Function, Name, SequenceAction, Spelling,
+    AlterSequence, CreateSequence, Expr, ExprKind, Function, Name, Operator, SequenceAction,
+    Spelling, Type,
 };
 use super::super::lexer::{Kind, Symbol};
 use super::Parser;
@@ -14,11 +15,15 @@ use crate::Effect;
 use crate::catalog::{OWN_SCHEMA, name_parts};
 use crate::error::{Construct, Location, SqlError};
 use crate::numbering::{Asked, Recall};
-use crate::schema::Options;
+use crate::schema::{Anew, End, Options, Recount};
 use crate::views::Naming;
 
 /// What may be said of a sequence that this front end does not read.
 const UNREAD: &[&str] = &["cycle", "logged", "owner", "rename", "set"];
+
+/// How many whole numbers `random` has to choose from at most: as many as there are of 64 bits with
+/// a fraction, one by one.
+const MOST_DRAWN: i64 = 1 << 53;
 
 impl Parser<'_> {
     /// `[IF NOT EXISTS] name [AS type] [option …] [OWNED BY …]`, after `CREATE SEQUENCE`.
@@ -34,19 +39,8 @@ impl Parser<'_> {
             owner: None,
         };
         loop {
-            if self.is_word(0, "as") {
-                let refused = self.unsupported(Construct::Clause);
-                self.bump();
-                self.type_schema();
-                let first = self.next;
-                self.name()?;
-                create.value_type = self.value_type(first)?;
-                if !matches!(
-                    create.value_type,
-                    ValueType::Int16 { .. } | ValueType::Int32 { .. } | ValueType::Int64 { .. }
-                ) {
-                    return Err(refused);
-                }
+            if let Some(value_type) = self.sequence_type()? {
+                create.value_type = value_type;
             } else if self.eat("owned") {
                 create.owner = self.owner()?;
             } else if !self.sequence_option(&mut create.options)? {
@@ -55,27 +49,58 @@ impl Parser<'_> {
         }
     }
 
-    /// `[IF EXISTS] name {RESTART [[WITH] number] | OWNED BY …} …`, after `ALTER SEQUENCE`.
+    /// `AS` and the type of the numbers of a sequence, if that is next.
+    fn sequence_type(&mut self) -> Result<Option<ValueType>, SqlError> {
+        let refused = self.unsupported(Construct::Clause);
+        if !self.eat("as") {
+            return Ok(None);
+        }
+        self.type_schema();
+        let first = self.next;
+        self.name()?;
+        let value_type = self.value_type(first)?;
+        let is_whole = matches!(
+            value_type,
+            ValueType::Int16 { .. } | ValueType::Int32 { .. } | ValueType::Int64 { .. }
+        );
+        is_whole.then_some(Some(value_type)).ok_or(refused)
+    }
+
+    /// `[IF EXISTS] name {AS type | option | RESTART [[WITH] number] | OWNED BY …} …`, after
+    /// `ALTER SEQUENCE`.
     pub(super) fn alter_sequence(&mut self) -> Result<AlterSequence, SqlError> {
         let missing = self.if_exists();
         let name = self.own_name()?.folded;
-        let mut actions = Vec::new();
+        let first = self.next;
+        let mut owners = Vec::new();
+        let mut count = Recount::default();
         loop {
             let refused = self.unsupported(Construct::Clause);
-            let mut options = Options::default();
             if self.eat("restart") {
-                actions.push(SequenceAction::Restart(self.restart()?));
+                if count.restart.replace(self.restart()?).is_some() {
+                    return Err(refused);
+                }
             } else if self.eat("owned") {
-                actions.push(SequenceAction::Owner(self.owner()?));
-            } else if !self.sequence_option(&mut options)? {
+                owners.push(SequenceAction::Owner(self.owner()?));
+            } else if let Some(value_type) = self.sequence_type()? {
+                count.value_type = Some(value_type);
+            } else if !self.sequence_option(&mut count.options)? {
                 break;
-            } else if options != Options::default() {
-                return Err(refused);
             }
         }
-        if actions.is_empty() {
-            return Err(self.error("RESTART or OWNED BY"));
+        if self.next == first {
+            return Err(self.error("an option of the sequence"));
         }
+        let restart = count.restart;
+        count.restart = None;
+        let is_counted = count != Recount::default();
+        count.restart = restart;
+        let mut actions = match restart {
+            Some(anew) if !is_counted => vec![SequenceAction::Restart(anew.said())],
+            None if !is_counted && !owners.is_empty() => Vec::new(),
+            Some(_) | None => vec![SequenceAction::Count(count)],
+        };
+        actions.append(&mut owners);
         Ok(AlterSequence {
             name,
             missing,
@@ -84,10 +109,14 @@ impl Parser<'_> {
     }
 
     /// `[[WITH] number]`, after `RESTART`.
-    pub(super) fn restart(&mut self) -> Result<Option<i64>, SqlError> {
+    pub(super) fn restart(&mut self) -> Result<Anew, SqlError> {
         let is_said = self.eat("with")
             || matches!(self.kind(0), Kind::Number(_) | Kind::Symbol(Symbol::Minus));
-        is_said.then(|| self.whole_number()).transpose()
+        if is_said {
+            self.whole_number().map(Anew::With)
+        } else {
+            Ok(Anew::First)
+        }
     }
 
     /// `BY {[schema.]table.column | NONE}`, after `OWNED`.
@@ -106,8 +135,24 @@ impl Parser<'_> {
     pub(super) fn sequence_option(&mut self, options: &mut Options) -> Result<bool, SqlError> {
         let refused = self.unsupported(Construct::Clause);
         if self.eat("no") {
-            let is_known = self.eat("minvalue") || self.eat("maxvalue") || self.eat("cycle");
-            return is_known.then_some(true).ok_or(refused);
+            let place = if self.eat("minvalue") {
+                &mut options.least
+            } else if self.eat("maxvalue") {
+                &mut options.most
+            } else {
+                return self.eat("cycle").then_some(true).ok_or(refused);
+            };
+            return place.replace(End::Usual).map_or(Ok(true), |_| Err(refused));
+        }
+        let least = self.eat("minvalue");
+        if least || self.eat("maxvalue") {
+            let end = End::At(self.whole_number()?);
+            let place = if least {
+                &mut options.least
+            } else {
+                &mut options.most
+            };
+            return place.replace(end).map_or(Ok(true), |_| Err(refused));
         }
         let place = if self.eat("cache") {
             let _kept = self.whole_number()?;
@@ -118,10 +163,6 @@ impl Parser<'_> {
         } else if self.eat("start") {
             self.eat("with");
             &mut options.start
-        } else if self.eat("minvalue") {
-            &mut options.least
-        } else if self.eat("maxvalue") {
-            &mut options.most
         } else if self.is_any(UNREAD) {
             return Err(refused);
         } else {
@@ -150,6 +191,55 @@ impl Parser<'_> {
     }
 
     // ---- Functions ----
+
+    /// `(least, most)`, after `random`: a whole number from the one to the other, both of which
+    /// have to be there as such, by the number from 0 to 1 that is drawn without them.
+    pub(super) fn random_between(&mut self, at: Location) -> Result<Expr, SqlError> {
+        let refused = SqlError::unsupported(Construct::Function, at);
+        self.expect_symbol(Symbol::Open, "(")?;
+        let least = self.end_of_random()?;
+        self.expect_symbol(Symbol::Comma, ",")?;
+        let most = self.end_of_random()?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        let width = most
+            .checked_sub(least)
+            .and_then(|width| width.checked_add(1))
+            .filter(|width| (1..=MOST_DRAWN).contains(width));
+        let Some(width) = width else {
+            return Err(refused);
+        };
+        self.drawn = self.drawn.saturating_add(1);
+        let is_short = [least, most].map(i32::try_from).iter().all(Result::is_ok);
+        let of = |kind| Expr { kind, at };
+        let call = |name, args| ExprKind::Function(Function::plain(at, Spelling::Call, name, args));
+        let binary = |left, op, right| {
+            let op = Operator::Arithmetic(op);
+            of(ExprKind::Binary(
+                Box::new(of(left)),
+                op,
+                Box::new(of(right)),
+            ))
+        };
+        let whole = |value, target| ExprKind::Cast(Box::new(value), Type::Value(target));
+        let long = || ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        };
+        let short = ValueType::Int32 {
+            keyword: Keyword::new("INT32"),
+        };
+        let number = |value| ExprKind::Literal(Value::Int64(value));
+        let drawn = binary(call("random", Vec::new()), BinaryOp::Mul, number(width));
+        let more = whole(of(call("floor", vec![drawn])), long());
+        let drawn = binary(more, BinaryOp::Add, number(least));
+        Ok(of(whole(drawn, if is_short { short } else { long() })))
+    }
+
+    /// An end of what `random` draws from.
+    fn end_of_random(&mut self) -> Result<i64, SqlError> {
+        let refused = self.unsupported(Construct::Function);
+        let number = self.whole_number().map_err(|_| refused)?;
+        Ok(number)
+    }
 
     /// The call of `name`, whose arguments come next, if that is of a sequence: what a sequence is
     /// asked for has its names as an array in the first place, and of what it gave to the

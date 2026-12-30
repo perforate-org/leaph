@@ -278,6 +278,7 @@ fn constraint(
     Ok(Constraint {
         name: stated.name.clone(),
         rule,
+        included: all(&stated.included)?,
         checked: stated.checked,
         binds: stated.binds,
     })
@@ -416,6 +417,7 @@ fn column_change(
         sql::ColumnAction::NoIdentity(missing) => ColumnChange::NoIdentity(*missing),
         sql::ColumnAction::Giving(giving) => ColumnChange::Giving(*giving),
         sql::ColumnAction::Restart(next) => ColumnChange::Restart(*next),
+        sql::ColumnAction::Count(count) => ColumnChange::Count(count.clone()),
     })
 }
 
@@ -557,6 +559,7 @@ pub(crate) fn alter_sequence(
     let changes = alter.actions.iter().map(|action| {
         Ok(match action {
             sql::SequenceAction::Restart(next) => SequenceChange::Restart(*next),
+            sql::SequenceAction::Count(count) => SequenceChange::Count(count.clone()),
             sql::SequenceAction::Owner(of) => SequenceChange::Owner(owner(of.as_ref(), schema)?),
         })
     });

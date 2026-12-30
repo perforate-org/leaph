@@ -7,6 +7,7 @@ use super::{Formula, Nulls};
 pub struct Constraint {
     pub(crate) name: Option<String>,
     pub(crate) rule: Rule,
+    pub(crate) included: Vec<String>,
     pub(crate) checked: Checked,
     pub(crate) binds: Binding,
 }
@@ -28,6 +29,13 @@ impl Constraint {
     #[must_use]
     pub const fn checked(&self) -> Checked {
         self.checked
+    }
+
+    /// The columns that `INCLUDE` has the index of a key keep beside those of it, which do not
+    /// have to differ.
+    #[must_use]
+    pub fn included(&self) -> &[String] {
+        &self.included
     }
 
     /// Which rows have to.

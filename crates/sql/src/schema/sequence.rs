@@ -57,6 +57,13 @@ impl Steps {
     ///
     /// [`Missteps`] when they do not fit the type.
     pub fn retyped(self, before: &ValueType, now: &ValueType) -> Result<Self, Missteps> {
+        let ends = self.ends_of(before, now);
+        Self::fitting(self.start, self.by, ends, Self::ends(now))
+    }
+
+    /// The least and the greatest number once they are of the type `now` that were of another
+    /// `before`.
+    fn ends_of(self, before: &ValueType, now: &ValueType) -> (i64, i64) {
         let (ends, new) = (Self::ends(before), Self::ends(now));
         let least = if self.least == ends.0 {
             new.0
@@ -68,7 +75,7 @@ impl Steps {
         } else {
             self.most
         };
-        Self::fitting(self.start, self.by, (least, most), new)
+        (least, most)
     }
 
     /// As [`Self::new`], of a type whose least and greatest number are `ends`.
@@ -126,20 +133,107 @@ impl Steps {
 pub(crate) struct Options {
     pub(crate) start: Option<i64>,
     pub(crate) by: Option<i64>,
-    pub(crate) least: Option<i64>,
-    pub(crate) most: Option<i64>,
+    pub(crate) least: Option<End>,
+    pub(crate) most: Option<End>,
+}
+
+/// Where a statement says that a sequence ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum End {
+    /// `NO MINVALUE` or `NO MAXVALUE`: where one ends of which nothing is said.
+    Usual,
+    /// Here.
+    At(i64),
+}
+
+impl End {
+    /// The number, where one of which nothing is said ends at `usual`.
+    const fn or(self, usual: i64) -> i64 {
+        match self {
+            Self::Usual => usual,
+            Self::At(number) => number,
+        }
+    }
 }
 
 impl Options {
     /// How a sequence of `value_type` counts by them.
     pub(crate) fn steps(self, value_type: &ValueType) -> Result<Steps, SqlError> {
-        let ends = Steps::ends(value_type);
         let by = self.by.unwrap_or(1);
-        let (first, last) = if by < 0 { (ends.0, -1) } else { (1, ends.1) };
-        let least = self.least.unwrap_or(first);
-        let most = self.most.unwrap_or(last);
+        let (first, last) = Self::usual(by, value_type);
+        let least = self.least.map_or(first, |end| end.or(first));
+        let most = self.most.map_or(last, |end| end.or(last));
         let start = self.start.unwrap_or(if by < 0 { most } else { least });
+        let ends = Steps::ends(value_type);
         Steps::fitting(start, by, (least, most), ends).map_err(SqlError::Sequence)
+    }
+
+    /// Where a sequence of `value_type` that goes `by` that much ends, of which nothing is said.
+    const fn usual(by: i64, value_type: &ValueType) -> (i64, i64) {
+        let ends = Steps::ends(value_type);
+        if by < 0 { (ends.0, -1) } else { (1, ends.1) }
+    }
+}
+
+/// `RESTART`, and what it says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Anew {
+    /// Nothing: with the first number.
+    First,
+    /// With this one.
+    With(i64),
+}
+
+impl Anew {
+    /// The number that it says.
+    pub(crate) const fn said(self) -> Option<i64> {
+        match self {
+            Self::First => None,
+            Self::With(next) => Some(next),
+        }
+    }
+}
+
+/// How a sequence that is there is to count from now on, as far as a statement says: the rest stays.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Recount {
+    pub(crate) value_type: Option<ValueType>,
+    pub(crate) options: Options,
+    pub(crate) restart: Option<Anew>,
+}
+
+impl Recount {
+    /// The type that its numbers are to be of; `None` when that stays.
+    #[must_use]
+    pub const fn value_type(&self) -> Option<&ValueType> {
+        self.value_type.as_ref()
+    }
+
+    /// How it counts then, if it counted by `held` before, and its numbers were of `value_type`.
+    ///
+    /// # Errors
+    ///
+    /// [`Missteps`] when no sequence counts so.
+    pub fn steps(&self, held: Steps, value_type: &ValueType) -> Result<Steps, Missteps> {
+        let options = self.options;
+        let now = self.value_type.as_ref().unwrap_or(value_type);
+        let by = options.by.unwrap_or(held.by);
+        let (first, last) = Options::usual(by, now);
+        let ends = held.ends_of(value_type, now);
+        let least = options.least.map_or(ends.0, |end| end.or(first));
+        let most = options.most.map_or(ends.1, |end| end.or(last));
+        let start = options.start.unwrap_or(held.start);
+        Steps::fitting(start, by, (least, most), Steps::ends(now))
+    }
+
+    /// The number that it goes on with, where it counts by `steps` by then; `None` when that is the
+    /// one after the last that it gave.
+    #[must_use]
+    pub fn restart(&self, steps: Steps) -> Option<i64> {
+        self.restart.map(|anew| match anew {
+            Anew::First => steps.start,
+            Anew::With(next) => next,
+        })
     }
 }
 
@@ -212,7 +306,7 @@ impl Owner {
 }
 
 /// `ALTER SEQUENCE name …`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AlterSequence {
     pub(crate) name: String,
     pub(crate) missing: OnMissing,
@@ -240,11 +334,13 @@ impl AlterSequence {
 }
 
 /// One change to a sequence.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum SequenceChange {
     /// `RESTART`: the next number is this, or the first again.
     Restart(Option<i64>),
+    /// What else is said of how it counts, with `RESTART` if that is said as well.
+    Count(Recount),
     /// `OWNED BY`: it belongs to this column, or to none.
     Owner(Option<Owner>),
 }

@@ -291,6 +291,8 @@ pub(crate) struct ConstraintDef {
     pub(crate) name: Option<String>,
     /// What the rows keep to.
     pub(crate) rule: RuleDef,
+    /// The columns after `INCLUDE`, of a key.
+    pub(crate) included: Vec<Name>,
     /// When they have to.
     pub(crate) checked: crate::schema::Checked,
     /// Which rows have to.
@@ -396,6 +398,8 @@ pub(crate) struct AlterSequence {
 pub(crate) enum SequenceAction {
     /// `RESTART [WITH number]`
     Restart(Option<i64>),
+    /// `[AS type] option … [RESTART [WITH number]]`
+    Count(crate::schema::Recount),
     /// `OWNED BY {table.column | NONE}`
     Owner(Option<(Name, Name)>),
 }
@@ -457,6 +461,8 @@ pub(crate) enum ColumnAction {
     Giving(crate::schema::Giving),
     /// `RESTART …`
     Restart(Option<i64>),
+    /// `{SET option | RESTART …} …`
+    Count(crate::schema::Recount),
 }
 
 /// `[IF EXISTS] name, … [CASCADE]`, after `DROP` and what they are.

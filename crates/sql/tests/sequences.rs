@@ -180,7 +180,18 @@ fn a_sequence_is_altered_and_dropped() {
         assert_eq!(alter.changes(), wanted, "{said}");
         assert_eq!(alter.missing(), OnMissing::Refuse);
     }
-    for said in ["", "INCREMENT 2", "RESTART WITH", "RENAME a TO t", "CYCLE"] {
+    for said in [
+        "",
+        "INCREMENT",
+        "INCREMENT 2 INCREMENT 3",
+        "NO MAXVALUE MAXVALUE 3",
+        "MINVALUE 3 NO MINVALUE",
+        "RESTART RESTART",
+        "RESTART WITH",
+        "AS text",
+        "RENAME a TO t",
+        "CYCLE",
+    ] {
         let _why = refused(&format!("ALTER SEQUENCE s {said}"));
     }
     let drop = dropped("DROP SEQUENCE IF EXISTS public.s CASCADE");
@@ -193,6 +204,91 @@ fn a_sequence_is_altered_and_dropped() {
     let drop = dropped("DROP SEQUENCE s, public.\"T\"");
     assert_eq!(drop.names(), ["s", "T"]);
     let _why = refused("DROP SEQUENCE s,");
+}
+
+/// How a sequence of 32 bits that counts from 5 on, by 2 from 1 to the end of those, counts once
+/// `said` is said of it, and what it goes on with.
+fn recounted(said: &str) -> Result<([i64; 4], Option<i64>), Missteps> {
+    let held = created("CREATE SEQUENCE s AS int START 5 INCREMENT 2");
+    let alter = altered(&format!("ALTER SEQUENCE s {said}"));
+    let [SequenceChange::Count(count)] = alter.changes() else {
+        panic!("{alter:?}");
+    };
+    let steps = count.steps(held.steps(), held.value_type())?;
+    Ok((told(steps), count.restart(steps)))
+}
+
+#[test]
+fn a_sequence_counts_otherwise_only_as_far_as_is_said() {
+    let (short, int) = (i64::from(i16::MAX), i64::from(i32::MAX));
+    for (said, wanted, next) in [
+        ("CACHE 7", [5, 2, 1, int], None),
+        ("INCREMENT BY 3", [5, 3, 1, int], None),
+        ("INCREMENT -1", [5, -1, 1, int], None),
+        ("START 9 MAXVALUE 90", [9, 2, 1, 90], None),
+        ("MINVALUE -4 RESTART", [5, 2, -4, int], Some(5)),
+        ("START 6 RESTART", [6, 2, 1, int], Some(6)),
+        ("RESTART 8 INCREMENT 4", [5, 4, 1, int], Some(8)),
+        ("AS smallint", [5, 2, 1, short], None),
+        ("AS bigint", [5, 2, 1, i64::MAX], None),
+        ("AS bigint MAXVALUE 7", [5, 2, 1, 7], None),
+        ("NO MINVALUE", [5, 2, 1, int], None),
+        (
+            "START -3 INCREMENT -1 NO MINVALUE NO MAXVALUE",
+            [-3, -1, i32::MIN.into(), -1],
+            None,
+        ),
+    ] {
+        assert_eq!(recounted(said), Ok((wanted, next)), "{said}");
+    }
+    for (said, wanted) in [
+        ("INCREMENT 0", Missteps::Nowhere),
+        ("MAXVALUE 2147483648", Missteps::Type(2_147_483_648)),
+        ("MAXVALUE 1", Missteps::Ends { least: 1, most: 1 }),
+        (
+            "MAXVALUE 4",
+            Missteps::Start {
+                start: 5,
+                least: 1,
+                most: 4,
+            },
+        ),
+    ] {
+        assert_eq!(recounted(said), Err(wanted), "{said}");
+    }
+    let alter = altered("ALTER SEQUENCE s AS int OWNED BY NONE");
+    let [SequenceChange::Count(count), SequenceChange::Owner(None)] = alter.changes() else {
+        panic!("{alter:?}");
+    };
+    assert!(matches!(count.value_type(), Some(ValueType::Int32 { .. })));
+}
+
+#[test]
+fn an_identity_counts_otherwise_as_a_sequence_does() {
+    let alter = |said: &str| format!("ALTER TABLE person ALTER id {said}");
+    let steps = created("CREATE SEQUENCE s").steps();
+    let long = ValueType::Int64 {
+        keyword: Keyword::new("INT64"),
+    };
+    for (stated, wanted, next) in [
+        ("SET INCREMENT BY 3", [1, 3, 1, i64::MAX], None),
+        (
+            "SET START WITH 4 SET INCREMENT 2 RESTART",
+            [4, 2, 1, i64::MAX],
+            Some(4),
+        ),
+        ("RESTART 9 SET MAXVALUE 99", [1, 1, 1, 99], Some(9)),
+        ("SET CACHE 5", [1, 1, 1, i64::MAX], None),
+    ] {
+        let ColumnChange::Count(count) = said(&alter(stated)) else {
+            panic!("{stated}");
+        };
+        let now = count.steps(steps, &long).unwrap();
+        assert_eq!((told(now), count.restart(now)), (wanted, next), "{stated}");
+    }
+    for stated in ["SET INCREMENT", "SET INCREMENT 2 SET", "SET SOMETHING 2"] {
+        let _why = refused(&alter(stated));
+    }
 }
 
 #[test]
