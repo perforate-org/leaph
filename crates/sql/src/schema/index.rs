@@ -43,8 +43,9 @@ impl CreateIndex {
         &self.columns
     }
 
-    /// The columns that an index of words keeps beside those, so that it can tell which rows a
-    /// condition of theirs is met by. No row is found by what they say alone.
+    /// The columns that it keeps beside those. No row is found by what they say alone. An index of
+    /// words tells by them which rows a condition of theirs is met by; one in an order only saves
+    /// reads by them, so that a host may leave them out of it.
     #[must_use]
     pub fn included(&self) -> &[String] {
         &self.included

@@ -970,14 +970,15 @@ impl Parser<'_> {
             }
         };
         self.expect_symbol(Symbol::Close, ")")?;
+        let included = if self.eat("include") {
+            self.included_columns()?
+        } else {
+            Vec::new()
+        };
         let nulls = self.nulls()?;
         if let Uniqueness::Unique(said) = &mut uniqueness {
             *said = nulls;
         }
-        let included = match method {
-            Method::Words if self.eat("include") => self.included_columns()?,
-            Method::Ordered | Method::Words => Vec::new(),
-        };
         let condition = match method {
             Method::Ordered if self.eat("where") => Some(self.written(Self::expr)?),
             Method::Ordered | Method::Words => None,

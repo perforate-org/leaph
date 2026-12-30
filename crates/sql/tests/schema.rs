@@ -568,7 +568,7 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         "CREATE INDEX i ON p USING bm25 (a, b)",
         "CREATE INDEX i ON p USING bm25 (a DESC)",
         "CREATE INDEX i ON p USING bm25 (a) WITH (text_config = 'english')",
-        "CREATE INDEX i ON p (a) INCLUDE (b)",
+        "CREATE INDEX i ON p (a) WHERE a > 1 INCLUDE (b)",
         "CREATE INDEX i ON p (a int4_ops)",
     ] {
         assert_eq!(refused(sql), Construct::Clause, "{sql}");
@@ -1021,7 +1021,7 @@ fn an_index_finds_rows_by_order_or_by_words() {
 }
 
 #[test]
-fn an_index_of_words_keeps_other_columns_beside_them() {
+fn an_index_keeps_other_columns_beside_its_own() {
     let schema = schema_of(&[created("CREATE TABLE p (a text, \"Owner\" text, at int4)")]);
     for (sql, included) in [
         ("CREATE INDEX i ON p USING bm25 (a)", &[][..]),
@@ -1029,6 +1029,11 @@ fn an_index_of_words_keeps_other_columns_beside_them() {
         (
             "CREATE INDEX i ON p USING bm25 (a) INCLUDE (owner, at)",
             &["Owner", "at"],
+        ),
+        ("CREATE INDEX i ON p (a) INCLUDE (at) WHERE at > 1", &["at"]),
+        (
+            "CREATE UNIQUE INDEX ON p (a) INCLUDE (owner) NULLS NOT DISTINCT",
+            &["Owner"],
         ),
     ] {
         let index = indexed(sql, &schema);
