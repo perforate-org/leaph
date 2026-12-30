@@ -3,8 +3,8 @@
 use leaph_gql::ast::ValueType;
 
 use super::{
-    Column, ColumnDefault, Constraint, Dependents, Nullability, OnExisting, OnMissing, Recount,
-    Steps,
+    Column, ColumnDefault, Constraint, Dependents, Formula, Nullability, OnExisting, OnMissing,
+    Recount, Steps,
 };
 
 /// `ALTER TABLE table change, change, …`.
@@ -211,6 +211,16 @@ pub enum ColumnChange {
         name: String,
         /// The type below it.
         value_type: ValueType,
+    },
+    /// `TYPE … USING`: its values are of this type, and each row there has the one that is worked
+    /// out of what the row has now, cast to the type.
+    Work {
+        /// The type.
+        value_type: ValueType,
+        /// The domain that it is the type below, if it is of one.
+        domain: Option<String>,
+        /// The value.
+        by: Box<Formula>,
     },
     /// `SET NOT NULL` or `DROP NOT NULL`.
     Nullability(Nullability),

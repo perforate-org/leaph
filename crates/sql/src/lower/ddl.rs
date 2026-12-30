@@ -405,6 +405,11 @@ fn column_change(
             name: name.clone(),
             value_type: value_type.clone(),
         },
+        sql::ColumnAction::Work(value_type, domain, by) => ColumnChange::Work {
+            value_type: value_type.clone(),
+            domain: domain.clone(),
+            by: Box::new(own.formula(by, by.value.at)?),
+        },
         sql::ColumnAction::Nullability(nullability) => ColumnChange::Nullability(*nullability),
         sql::ColumnAction::Default(stated) => {
             let stated = stated.as_ref();

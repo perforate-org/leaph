@@ -976,10 +976,14 @@ impl Parser<'_> {
         if generated.is_some() {
             return Err(SqlError::unsupported(Construct::Clause, at));
         }
-        if self.eat("using") {
-            self.cast_alone(column, &typed)?;
-        }
-        Ok(ColumnAction::Type(typed.value_type, typed.domain))
+        let by = self.eat("using").then(|| self.written(Self::expr));
+        let by = by.transpose()?;
+        let by = by.filter(|by| !is_cast_alone(&by.value, column, &typed));
+        let Typed { value_type, domain } = typed;
+        Ok(match by {
+            None => ColumnAction::Type(value_type, domain),
+            Some(by) => ColumnAction::Work(value_type, domain, by),
+        })
     }
 
     /// How the sequence of an identity counts from now on: `{SET option | RESTART …} …`, after a
@@ -1012,43 +1016,6 @@ impl Parser<'_> {
         let refused = self.unsupported(Construct::Clause);
         let is_one = self.sequence_option(&mut count.options)?;
         is_one.then_some(()).ok_or(refused)
-    }
-
-    /// The value after `USING`, which is `column` cast to the type `typed`, as it would be anyway. To
-    /// labels it may be cast by way of text, as from those of another type it has to be.
-    fn cast_alone(&mut self, column: &Name, typed: &Typed) -> Result<(), SqlError> {
-        let refused = self.unsupported(Construct::Clause);
-        let Typed { value_type, domain } = typed;
-        let value = self.expr()?;
-        let ExprKind::Cast(value, cast) = &value.bare().kind else {
-            return Err(refused);
-        };
-        let read = if is_labels(value_type)
-            && let ExprKind::Cast(
-                read,
-                Type::Value(ValueType::String {
-                    max_length: None, ..
-                }),
-            ) = &value.bare().kind
-        {
-            read
-        } else {
-            value
-        };
-        let ExprKind::Column {
-            table: None,
-            column: read,
-        } = &read.bare().kind
-        else {
-            return Err(refused);
-        };
-        let is_same = match cast {
-            Type::Value(cast) => domain.is_none() && cast == value_type,
-            Type::Domain(of) => domain.as_deref() == Some(of.domain().name()),
-            Type::Object(_) | Type::Objects(_) => false,
-        };
-        let is_so = read.folded == column.folded && is_same;
-        is_so.then_some(()).ok_or(refused)
     }
 
     // ---- Indexes ----
@@ -1261,4 +1228,38 @@ fn is_labels(value_type: &ValueType) -> bool {
         value_type
     };
     matches!(one, ValueType::Enumerated(_))
+}
+
+/// Whether `value` is `column` cast to the type `typed`, as it would be anyway. To labels it may
+/// be cast by way of text, as from those of another type it has to be.
+fn is_cast_alone(value: &Expr, column: &Name, typed: &Typed) -> bool {
+    let Typed { value_type, domain } = typed;
+    let ExprKind::Cast(value, cast) = &value.bare().kind else {
+        return false;
+    };
+    let read = if is_labels(value_type)
+        && let ExprKind::Cast(
+            read,
+            Type::Value(ValueType::String {
+                max_length: None, ..
+            }),
+        ) = &value.bare().kind
+    {
+        read
+    } else {
+        value
+    };
+    let ExprKind::Column {
+        table: None,
+        column: read,
+    } = &read.bare().kind
+    else {
+        return false;
+    };
+    let is_same = match cast {
+        Type::Value(cast) => domain.is_none() && cast == value_type,
+        Type::Domain(of) => domain.as_deref() == Some(of.domain().name()),
+        Type::Object(_) | Type::Objects(_) => false,
+    };
+    read.folded == column.folded && is_same
 }
