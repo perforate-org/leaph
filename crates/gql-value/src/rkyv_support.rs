@@ -21,6 +21,7 @@ use rkyv::{Archive, Deserialize, Place, Serialize};
 
 use thiserror::Error;
 
+use crate::search::{TsQuery, TsVector};
 use crate::{
     DenyExtensionBinaryDecode, ExtensionBinaryDecode, ExtensionValue, Value, ValueBinaryError,
 };
@@ -216,6 +217,64 @@ impl std::fmt::Display for ExtensionDeserializeWrongVariant {
 
 impl std::error::Error for ExtensionDeserializeWrongVariant {}
 
+/// Archives a [`TsVector`] and a [`TsQuery`] as the bytes that [`Value::to_binary_bytes`] has of
+/// them.
+#[derive(Debug)]
+pub struct SearchBytes;
+
+/// What [`SearchBytes`] archives.
+pub(crate) trait Searched: Sized {
+    fn to_wire(&self) -> Vec<u8>;
+    fn from_wire(bytes: &[u8]) -> Option<Self>;
+}
+
+impl Searched for TsVector {
+    fn to_wire(&self) -> Vec<u8> {
+        self.as_bytes().to_vec()
+    }
+
+    fn from_wire(bytes: &[u8]) -> Option<Self> {
+        Self::from_bytes(bytes)
+    }
+}
+
+impl Searched for TsQuery {
+    fn to_wire(&self) -> Vec<u8> {
+        self.to_bytes()
+    }
+
+    fn from_wire(bytes: &[u8]) -> Option<Self> {
+        Self::from_bytes(bytes)
+    }
+}
+
+impl<T: Searched> ArchiveWith<T> for SearchBytes {
+    type Archived = ArchivedVec<u8>;
+    type Resolver = VecResolver;
+
+    fn resolve_with(field: &T, resolver: Self::Resolver, out: Place<Self::Archived>) {
+        Archive::resolve(&field.to_wire(), resolver, out);
+    }
+}
+
+impl<T: Searched, S: Fallible + ?Sized> SerializeWith<T, S> for SearchBytes
+where
+    Vec<u8>: Serialize<S>,
+{
+    fn serialize_with(field: &T, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
+        field.to_wire().serialize(serializer)
+    }
+}
+
+impl<T: Searched, D: Fallible + ?Sized> DeserializeWith<ArchivedVec<u8>, T, D> for SearchBytes
+where
+    D::Error: Source,
+{
+    fn deserialize_with(field: &ArchivedVec<u8>, _: &mut D) -> Result<T, D::Error> {
+        T::from_wire(field.as_slice()).ok_or_else(|| D::Error::new(ValueBinaryError::InvalidSearch))
+    }
+}
+
 /// Alignment required for [`rkyv::from_bytes`] on archived GQL wire types.
 pub const RKYV_WIRE_ALIGN: usize = 16;
 
@@ -317,6 +376,19 @@ where
 #[cfg(test)]
 mod wire_deserialize_tests {
     use super::*;
+
+    #[test]
+    fn what_a_search_is_of_is_archived() {
+        for value in [
+            Value::TsVector("'fox':3A,7 'jump'".parse().expect("a vector")),
+            Value::TsQuery("fox:*a <2> !jump".parse().expect("a query")),
+            Value::TsQuery(TsQuery::default()),
+        ] {
+            let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&value).expect("encode");
+            let decoded = rkyv_from_aligned_bytes::<Value>(&bytes).expect("decode");
+            assert_eq!(decoded, value);
+        }
+    }
 
     #[test]
     fn rkyv_from_aligned_bytes_accepts_to_bytes_vec() {

@@ -15,6 +15,7 @@ use super::day::{is_clock, is_interval, quoted, since_midnight};
 use super::fresh::drawing;
 use super::function::{call, is_aggregate, json, makes_array, text, texts};
 use super::merge::MERGE_ACTION;
+use super::search::joining;
 use super::shown::{Shown, is_written};
 use super::subquery::{Given, Subqueries};
 use super::table::{Column, Sight, Table};
@@ -727,6 +728,9 @@ impl<'a> Scope<'a> {
             }
             sql::Operator::Concat => self.together(left, right),
             sql::Operator::Json(function) => {
+                if let Some(made) = self.of_texts(left, function, right)? {
+                    return Ok(made);
+                }
                 let of_arrays = [
                     (JsonFunction::Contains, PostgresFunction::Contains),
                     (JsonFunction::Contained, PostgresFunction::Contained),
@@ -847,7 +851,11 @@ impl<'a> Scope<'a> {
             (false, false) => {
                 let left_said = Box::new(self.joined(left, right)?);
                 let right_said = Box::new(self.joined(right, left)?);
-                return Ok(ExprKind::Concat(left_said, right_said));
+                let known = self.known_by(left, sql::Operator::Concat, right);
+                return Ok(match joining(known.declared.as_ref()) {
+                    Some(function) => call(function.name(), vec![*left_said, *right_said]),
+                    None => ExprKind::Concat(left_said, right_said),
+                });
             }
         };
         let values = vec![self.beside(left, right)?, self.beside(right, left)?];
@@ -1107,7 +1115,11 @@ pub(super) fn dimensions(declared: &ValueType) -> usize {
 pub(super) fn is_whole(declared: &ValueType) -> bool {
     matches!(
         declared,
-        ValueType::Json | ValueType::Bytes { .. } | ValueType::List { .. }
+        ValueType::Json
+            | ValueType::Bytes { .. }
+            | ValueType::List { .. }
+            | ValueType::TsVector
+            | ValueType::TsQuery
     )
 }
 

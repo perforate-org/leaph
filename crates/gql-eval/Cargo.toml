@@ -14,6 +14,7 @@ half.workspace = true
 jiff.workspace = true
 leaph-decimal.workspace = true
 leaph-gql = { workspace = true, features = ["cmp", "join_hash", "i256", "u256", "f16", "decimal"] }
+leaph-tsearch.workspace = true
 regex-lite.workspace = true
 sha2.workspace = true
 
@@ -25,6 +26,9 @@ f256 = ["leaph-gql/f256"]
 # The rules of the zones of the IANA database, about 200 KB: without them, `AT TIME ZONE` knows
 # only offsets and abbreviations.
 zones = ["jiff/tzdb-bundle-always"]
+# The stems and the stop words of 29 languages, about 1 MB: without them a text is searched only for
+# words that are given as they are found, and `to_tsvector` knows no configuration.
+languages = ["leaph-tsearch/languages"]
 # String predicates (`STARTS WITH`, `LIKE`, ...), which only the Cypher and SQL dialects write.
 cypher = ["leaph-gql/cypher", "leaph-gql-planner/cypher"]
 

@@ -155,6 +155,14 @@ impl Parser<'_> {
                 self.advance();
                 Ok(self.wrap_not_null(ValueType::Cidr))
             }
+            Some(Token::Ident(s)) if kw_eq(s, "TSVECTOR") => {
+                self.advance();
+                Ok(self.wrap_not_null(ValueType::TsVector))
+            }
+            Some(Token::Ident(s)) if kw_eq(s, "TSQUERY") => {
+                self.advance();
+                Ok(self.wrap_not_null(ValueType::TsQuery))
+            }
             Some(Token::Ident(s)) if kw_eq(s, "JSON") => {
                 self.advance();
                 Ok(self.wrap_not_null(ValueType::Json))

@@ -927,6 +927,11 @@ pub(super) fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &
             keyword: Keyword::new("INT64"),
         })
     };
+    let real = || {
+        Type::Scalar(ValueType::Float32 {
+            keyword: Keyword::new("FLOAT32"),
+        })
+    };
     let object = || {
         Type::Scalar(ValueType::Uint32 {
             keyword: Keyword::new("UINT32"),
@@ -967,6 +972,11 @@ pub(super) fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &
         PostgresResult::Interval => Type::Scalar(ValueType::Duration),
         PostgresResult::Inet => Type::Scalar(ValueType::Inet),
         PostgresResult::Cidr => Type::Scalar(ValueType::Cidr),
+        PostgresResult::TsVector => Type::Scalar(ValueType::TsVector),
+        PostgresResult::TsQuery => Type::Scalar(ValueType::TsQuery),
+        PostgresResult::Document => Type::Scalar(ValueType::Json),
+        PostgresResult::Real => real(),
+        PostgresResult::Reals => Type::TypedList(Box::new(real())),
         PostgresResult::Texts => Type::TypedList(Box::new(Type::Scalar(ValueType::String {
             min_length: None,
             max_length: None,

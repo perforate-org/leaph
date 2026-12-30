@@ -18,6 +18,8 @@
 //!   `{"Cidr":"10.0.0.0/8"}`);
 //! - `Json` is a string that spells the document (`{"Json":"[1, null]"}`), so that a reader that
 //!   has no exact numbers loses none before it asks for them;
+//! - `TsVector` and `TsQuery` are strings as `PostgreSQL` has them (`{"TsVector":"'fox':3"}`,
+//!   `{"TsQuery":"'fox' & 'jump'"}`);
 //! - `Bytes` is a base64 string (`{"Bytes":"AQID"}`);
 //! - `Record` is an object whose field order is preserved; duplicate keys are rejected;
 //! - `List` and `Path` are arrays; path elements are `{"Vertex":"id"}` / `{"Edge":"id"}`;
@@ -499,6 +501,8 @@ impl Serialize for Value {
             Value::Inet(value) => map.serialize_entry("Inet", &value.to_string())?,
             Value::Cidr(value) => map.serialize_entry("Cidr", &value.block().to_string())?,
             Value::Json(value) => map.serialize_entry("Json", &value.to_string())?,
+            Value::TsVector(value) => map.serialize_entry("TsVector", &value.to_string())?,
+            Value::TsQuery(value) => map.serialize_entry("TsQuery", &value.to_string())?,
             Value::Date(value) => map.serialize_entry("Date", value)?,
             Value::Time(value) => map.serialize_entry("Time", value)?,
             Value::LocalTime(value) => map.serialize_entry("LocalTime", value)?,
@@ -614,6 +618,8 @@ impl<'de> Deserialize<'de> for Value {
                         crate::network::Network::read_block(text).ok()
                     })?),
                     "Json" => Value::Json(next_parsed(&mut map, |text| text.parse().ok())?),
+                    "TsVector" => Value::TsVector(next_parsed(&mut map, |text| text.parse().ok())?),
+                    "TsQuery" => Value::TsQuery(next_parsed(&mut map, |text| text.parse().ok())?),
                     "Date" => Value::Date(map.next_value_seed(FlexSeed::<i32>(PhantomData))?),
                     "Time" => Value::Time(map.next_value_seed(FlexSeed::<u64>(PhantomData))?),
                     "LocalTime" => {
@@ -727,6 +733,8 @@ mod tests {
             Value::Inet(crate::network::Network::read("1.2.3.4/8").unwrap()),
             Value::Cidr(crate::network::Network::read_block("1.2.3.4").unwrap()),
             Value::Json(crate::json::Json::text("a \"b\"")),
+            Value::TsVector("'a b':1A c".parse().unwrap()),
+            Value::TsQuery("'a b' <-> !c:*".parse().unwrap()),
             Value::Date(12345),
             Value::Time(1),
             Value::LocalTime(2),

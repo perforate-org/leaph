@@ -58,6 +58,9 @@ impl Scope<'_> {
         if let Some(own) = self.of_addresses(function) {
             return self.addressed(function, own);
         }
+        if let Some(own) = self.of_search(function) {
+            return self.searched(function, own);
+        }
         let made = self.function_made(function, call)?;
         Ok(match self.extreme_of(function) {
             Some(of) => label::at_place(made, &of),
@@ -266,6 +269,10 @@ impl Scope<'_> {
         };
         if !is_simple(function) {
             return Err(refused());
+        }
+        if let Some(own) = self.of_search(function) {
+            let value = Expr::new(self.searched(function, own)?);
+            return Ok((value, self.shown_of(function)));
         }
         let values = self.values(function, function.at)?;
         let value = scalar.apply(values).ok_or_else(refused)?;
@@ -1259,6 +1266,11 @@ pub(super) fn given(result: PostgresResult) -> Option<ValueType> {
         PostgresResult::Interval => return Some(ValueType::Duration),
         PostgresResult::Inet => return Some(ValueType::Inet),
         PostgresResult::Cidr => return Some(ValueType::Cidr),
+        PostgresResult::TsVector => return Some(ValueType::TsVector),
+        PostgresResult::TsQuery => return Some(ValueType::TsQuery),
+        PostgresResult::Document => return Some(ValueType::Json),
+        PostgresResult::Real => ColumnType::Float4,
+        PostgresResult::Reals => return Some(array_of(ColumnType::Float4.value_type())),
         PostgresResult::Moment => return Some(zoned_datetime()),
         PostgresResult::Texts | PostgresResult::TextLists => return Some(texts()),
         PostgresResult::Bytes => ColumnType::Bytes,
@@ -1326,7 +1338,7 @@ fn said(kind: ExprKind, target: ValueType) -> ExprKind {
 }
 
 /// What the host says of `setting`.
-fn setting(setting: Setting) -> ExprKind {
+pub(super) fn setting(setting: Setting) -> ExprKind {
     said(
         ExprKind::Parameter(setting.parameter().to_owned()),
         setting.value_type(),

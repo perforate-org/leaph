@@ -47,6 +47,11 @@ Silent semantic degradation is not a class: a parsed clause either changes the p
   `CAST('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' AS UUID)`.
 - `INET` is a value type of an address of the Internet in a network, and `CIDR` one of a network,
   which ISO GQL does not have either: `CAST('10.1.2.3/8' AS INET)`. Both are as in PostgreSQL.
+- `TSVECTOR` is a value type of the words that a text is found by, and `TSQUERY` one of what is
+  searched for, as in PostgreSQL: `CAST('cat:1A sat:2' AS TSVECTOR)`. What makes them of a text,
+  such as `to_tsvector('english', body)`, knows a language only where the host builds
+  `leaph-gql-eval` with the feature `languages`. A statement of SQL that names no language goes by
+  the parameter `session.search`.
 - `JSON` is a value type of a document, which ISO GQL does not have. A value is written as
   `CAST('{"a": [1, null]}' AS JSON)`, and its parts are read by the functions that PostgreSQL has
   for `jsonb`, such as `jsonb_extract_path(doc, 'a', '0')` and `jsonb_contains(doc, other)`.

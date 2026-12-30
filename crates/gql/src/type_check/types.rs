@@ -234,6 +234,8 @@ pub fn infer_literal(v: &Value) -> Type {
         Value::Uuid(_) => Type::Scalar(ValueType::Uuid),
         Value::Inet(_) => Type::Scalar(ValueType::Inet),
         Value::Cidr(_) => Type::Scalar(ValueType::Cidr),
+        Value::TsVector(_) => Type::Scalar(ValueType::TsVector),
+        Value::TsQuery(_) => Type::Scalar(ValueType::TsQuery),
         Value::Json(_) => Type::Scalar(ValueType::Json),
         Value::Date(_) => Type::Scalar(ValueType::Date),
         Value::Time(_) => Type::Scalar(ValueType::Time),

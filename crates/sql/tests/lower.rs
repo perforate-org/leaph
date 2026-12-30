@@ -2089,7 +2089,7 @@ fn the_session_and_the_clock_are_asked() {
         let all = plan(
             "SELECT version(), current_database(), current_schema(), current_schemas(true), \
              pg_backend_pid(), inet_client_addr(), inet_client_port(), inet_server_addr(), \
-             inet_server_port()",
+             inet_server_port(), get_current_ts_config()",
         );
         assert!(all.contains(setting.parameter()), "{setting:?}");
     }

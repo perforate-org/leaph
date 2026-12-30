@@ -311,11 +311,13 @@ pub enum Setting {
     Server,
     /// `inet_server_port()`
     ServerPort,
+    /// `get_current_ts_config()`: the language that a text is searched in where none is said.
+    Search,
 }
 
 impl Setting {
     /// All of them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Version,
         Self::Database,
         Self::Schema,
@@ -325,6 +327,7 @@ impl Setting {
         Self::ClientPort,
         Self::Server,
         Self::ServerPort,
+        Self::Search,
     ];
 
     /// What the function called `name` (already folded) asks for that takes no arguments.
@@ -338,6 +341,7 @@ impl Setting {
             "inet_client_port" => Self::ClientPort,
             "inet_server_addr" => Self::Server,
             "inet_server_port" => Self::ServerPort,
+            "get_current_ts_config" => Self::Search,
             _ => return None,
         })
     }
@@ -356,6 +360,7 @@ impl Setting {
             Self::ClientPort => "session.client.port",
             Self::Server => "session.server",
             Self::ServerPort => "session.server.port",
+            Self::Search => "session.search",
         }
     }
 
@@ -363,7 +368,7 @@ impl Setting {
     #[must_use]
     pub fn value_type(self) -> ValueType {
         let column = match self {
-            Self::Version | Self::Database | Self::Schema => ColumnType::Text,
+            Self::Version | Self::Database | Self::Schema | Self::Search => ColumnType::Text,
             Self::Schemas => ColumnType::Names,
             Self::Backend | Self::ClientPort | Self::ServerPort => ColumnType::Int4,
             Self::Client | Self::Server => ColumnType::Address,

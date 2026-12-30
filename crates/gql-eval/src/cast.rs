@@ -14,6 +14,7 @@ use leaph_gql::spelling;
 
 use leaph_gql::value::json::{Json, JsonRef, Node};
 
+use crate::postgres::NotSearched;
 use crate::scalar::{ExprEvaluationError, convert_number};
 use crate::store::{NotStored, store};
 use crate::temporal::{self, Clock, Moment};
@@ -148,6 +149,12 @@ fn misspelt(why: NotStored, target: &ValueType) -> ExprEvaluationError {
             | ValueType::ZonedDateTime { .. }
             | ValueType::Duration,
         ) => ExprEvaluationError::MisspeltTime,
+        (ExprEvaluationError::InvalidValue, ValueType::TsVector) => {
+            ExprEvaluationError::Search(NotSearched::Vector)
+        }
+        (ExprEvaluationError::InvalidValue, ValueType::TsQuery) => {
+            ExprEvaluationError::Search(NotSearched::Query)
+        }
         (ExprEvaluationError::InvalidValue, _) => ExprEvaluationError::Misspelt,
         (refused, _) => refused,
     }

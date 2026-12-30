@@ -3172,6 +3172,8 @@ impl Formatter<'_> {
             ValueType::Inet => self.kw("INET"),
             ValueType::Cidr => self.kw("CIDR"),
             ValueType::Json => self.kw("JSON"),
+            ValueType::TsVector => self.kw("TSVECTOR"),
+            ValueType::TsQuery => self.kw("TSQUERY"),
             ValueType::Float128 => self.kw("FLOAT128"),
             ValueType::Float256 => self.kw("FLOAT256"),
             ValueType::Decimal {
@@ -3293,6 +3295,8 @@ impl Formatter<'_> {
             Value::Inet(_) => self.cast_text(v, "INET"),
             Value::Cidr(_) => self.cast_text(v, "CIDR"),
             Value::Json(whole) => self.cast_text(whole, "JSON"),
+            Value::TsVector(_) => self.cast_text(v, "TSVECTOR"),
+            Value::TsQuery(_) => self.cast_text(v, "TSQUERY"),
             Value::Date(_) => self.cast_text(v, "DATE"),
             Value::Time(_) => self.cast_text(v, "TIME WITHOUT TIME ZONE"),
             Value::ZonedTime(..) => self.cast_text(v, "TIME WITH TIME ZONE"),

@@ -67,6 +67,8 @@ pub fn type_name(value_type: &ValueType) -> Option<String> {
         ValueType::Uuid => "uuid",
         ValueType::Inet => "inet",
         ValueType::Cidr => "cidr",
+        ValueType::TsVector => "tsvector",
+        ValueType::TsQuery => "tsquery",
         ValueType::Json => "jsonb",
         ValueType::Int16 { .. } => "smallint",
         ValueType::Int32 { .. } => "integer",

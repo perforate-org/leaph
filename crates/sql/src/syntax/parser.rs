@@ -2084,6 +2084,8 @@ const KEPT: &[&str] = &[
     "timestamp",
     "timestamptz",
     "timetz",
+    "tsquery",
+    "tsvector",
     "uuid",
     "varchar",
 ];
@@ -2115,6 +2117,8 @@ const TYPED: &[&str] = &[
     "timestamp",
     "timestamptz",
     "timetz",
+    "tsquery",
+    "tsvector",
     "uuid",
 ];
 
@@ -2200,8 +2204,10 @@ fn gql_type(text: &str) -> Cow<'_, str> {
         "float4" | "real" => "FLOAT32",
         "float" | "float8" | "double precision" => "FLOAT64",
         // PostgreSQL keeps names, and one letter of `"char"`, in types of their own.
-        // A path is the text that spells it.
-        "text" | "name" | "\"char\"" | "bpchar" | "jsonpath" => "STRING",
+        // A path is the text that spells it, and what a text is searched by is known by its name.
+        "text" | "name" | "\"char\"" | "bpchar" | "jsonpath" | "regconfig" | "regdictionary" => {
+            "STRING"
+        }
         "oid" => "UINT32",
         "bytea" => "BYTES",
         "jsonb" => "JSON",
