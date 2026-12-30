@@ -153,6 +153,18 @@ impl CopyStatement {
         }
     }
 
+    /// This, whose rows have `columns` alone where they are all those of a table: as it names none,
+    /// they are those that are not worked out from others.
+    #[must_use]
+    pub fn of_columns(mut self, columns: Vec<String>) -> Self {
+        if let Copied::Table { columns: named, .. } = &mut self.source
+            && named.is_empty()
+        {
+            *named = columns;
+        }
+        self
+    }
+
     /// The statement whose rows are sent to the client. For those that a client sends, one whose
     /// columns are those that they are for.
     #[must_use]
