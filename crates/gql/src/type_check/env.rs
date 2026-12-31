@@ -2,11 +2,13 @@
 
 use crate::ast::ValueType;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use rapidhash::{RapidHashMap, RapidHashSet};
+use rapidhash::RapidHashMap;
 
 use crate::token::Span;
 
+use super::known::Known;
 use super::schema::PropertySchema;
 use super::types::{Type, types_broadly_same_category};
 
@@ -87,51 +89,51 @@ impl TypeWarning {
 
 /// Typing environment: maps variable names to inferred types.
 pub(crate) struct TypeEnv<'a> {
-    pub bindings: RapidHashMap<String, Type>,
+    pub bindings: Known<String, Type>,
     pub warnings: Vec<TypeWarning>,
     pub schema: &'a dyn PropertySchema,
     /// Variables introduced by OPTIONAL MATCH — property access strips `NonNull`.
-    pub optional_vars: RapidHashSet<String>,
+    pub optional_vars: Known<String, ()>,
     /// `(var, property)` pairs narrowed to non-null by flow-sensitive WHERE analysis.
-    pub narrowed_nonnull: RapidHashSet<(String, String)>,
+    pub narrowed_nonnull: Known<(String, String), ()>,
     /// Variables whose label sets were narrowed by WHERE predicates.
-    pub narrowed_labels: RapidHashMap<String, Vec<String>>,
+    pub narrowed_labels: Known<String, Vec<String>>,
     /// Edge variables narrowed to a specific label by `type(e) = 'X'` in WHERE (Cypher extension).
     #[cfg(feature = "cypher")]
-    pub narrowed_edge_labels: RapidHashMap<String, String>,
+    pub narrowed_edge_labels: Known<String, String>,
     /// The types of the parameters that are known, by their names without the `$`.
-    pub parameters: BTreeMap<String, Type>,
+    pub parameters: Rc<BTreeMap<String, Type>>,
 }
 
 impl<'a> TypeEnv<'a> {
     pub fn new(schema: &'a dyn PropertySchema) -> Self {
         Self {
-            bindings: RapidHashMap::default(),
+            bindings: Known::default(),
             warnings: Vec::new(),
             schema,
-            optional_vars: RapidHashSet::default(),
-            narrowed_nonnull: RapidHashSet::default(),
-            narrowed_labels: RapidHashMap::default(),
+            optional_vars: Known::default(),
+            narrowed_nonnull: Known::default(),
+            narrowed_labels: Known::default(),
             #[cfg(feature = "cypher")]
-            narrowed_edge_labels: RapidHashMap::default(),
-            parameters: BTreeMap::new(),
+            narrowed_edge_labels: Known::default(),
+            parameters: Rc::default(),
         }
     }
 
     /// One in which `parameters` have these types.
     pub(super) fn with_parameters(
         schema: &'a dyn PropertySchema,
-        parameters: BTreeMap<String, Type>,
+        parameters: impl Into<Rc<BTreeMap<String, Type>>>,
     ) -> Self {
         Self {
-            parameters,
+            parameters: parameters.into(),
             ..Self::new(schema)
         }
     }
 
     /// It without its bindings and what is known of them.
     pub(super) fn emptied(&self) -> Self {
-        Self::with_parameters(self.schema, self.parameters.clone())
+        Self::with_parameters(self.schema, Rc::clone(&self.parameters))
     }
 
     /// The type of the parameter `name`.
@@ -152,7 +154,7 @@ impl<'a> TypeEnv<'a> {
             narrowed_labels: self.narrowed_labels.clone(),
             #[cfg(feature = "cypher")]
             narrowed_edge_labels: self.narrowed_edge_labels.clone(),
-            parameters: self.parameters.clone(),
+            parameters: Rc::clone(&self.parameters),
         }
     }
 
@@ -220,24 +222,26 @@ impl<'a> TypeEnv<'a> {
 
     /// Create a snapshot of current bindings for scoped inference (e.g., LET-IN).
     /// Returns the previous bindings so they can be restored.
-    pub fn snapshot_bindings(&self) -> RapidHashMap<String, Type> {
+    pub fn snapshot_bindings(&self) -> Known<String, Type> {
         self.bindings.clone()
     }
 
     /// Restore bindings from a snapshot.
-    pub fn restore_bindings(&mut self, snapshot: RapidHashMap<String, Type>) {
+    pub fn restore_bindings(&mut self, snapshot: Known<String, Type>) {
         self.bindings = snapshot;
     }
 
     /// Replace the current visible scope and drop flow-sensitive facts from
     /// the previous scope.
     pub fn replace_scope(&mut self, bindings: RapidHashMap<String, Type>) {
-        self.bindings = bindings;
-        self.optional_vars.clear();
-        self.narrowed_nonnull.clear();
-        self.narrowed_labels.clear();
+        self.bindings = bindings.into_iter().collect();
+        self.optional_vars = Known::default();
+        self.narrowed_nonnull = Known::default();
+        self.narrowed_labels = Known::default();
         #[cfg(feature = "cypher")]
-        self.narrowed_edge_labels.clear();
+        {
+            self.narrowed_edge_labels = Known::default();
+        }
     }
 
     pub fn warn_at_with_provenance(

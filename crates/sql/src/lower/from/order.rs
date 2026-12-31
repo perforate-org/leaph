@@ -11,6 +11,8 @@
 //! [Simplicity Done Right for Join Ordering]: https://vldb.org/cidrdb/papers/2021/cidr2021_paper01.pdf
 //! [Simpli-Squared]: https://arxiv.org/pdf/2111.00163
 
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use leaph_gql::ast::{CmpOp, Expr, ExprKind, SimpleQueryStatement};
@@ -34,6 +36,10 @@ const EQUAL: f64 = 0.1;
 const OTHER: f64 = 0.3;
 /// What part of the cost of the written order another may have to be taken: these are guesses.
 const BETTER: f64 = 0.5;
+
+/// How many steps are taken to order tables that are put in order together. Each is tried as the
+/// first, and after each of those before it, by every condition.
+const STEPS: usize = 1 << 17;
 
 /// What binds the rows of a table, by the numbers of the variables that it binds.
 enum Binding {
@@ -80,13 +86,78 @@ struct Tables {
     facts: Vec<Fact>,
 }
 
+/// Variables, by their numbers: a bit for each.
+#[derive(Clone, Default)]
+struct Variables(Vec<u64>);
+
+impl Variables {
+    /// Adds `variable`.
+    fn insert(&mut self, variable: usize) {
+        let (word, bit) = Self::place(variable);
+        if self.0.len() <= word {
+            self.0.resize(word.saturating_add(1), 0);
+        }
+        if let Some(word) = self.0.get_mut(word) {
+            *word |= bit;
+        }
+    }
+
+    /// Whether `variable` is one of them.
+    fn contains(&self, variable: usize) -> bool {
+        let (word, bit) = Self::place(variable);
+        self.0.get(word).is_some_and(|word| word & bit != 0)
+    }
+
+    /// The word that `variable` has its bit in, and the bit.
+    const fn place(variable: usize) -> (usize, u64) {
+        (variable / 64, 1 << (variable % 64))
+    }
+}
+
+/// The numbers of the variables that tables bind and that matter for the order of them.
+struct Numbers {
+    /// All that the tables bind.
+    bound: BTreeSet<String>,
+    /// Those that have been numbered.
+    given: BTreeMap<String, usize>,
+}
+
+impl Numbers {
+    /// None yet, of those that are `bound`.
+    const fn of(bound: BTreeSet<String>) -> Self {
+        Self {
+            bound,
+            given: BTreeMap::new(),
+        }
+    }
+
+    /// That of `name`, which it has from now on.
+    fn number(&mut self, name: String) -> usize {
+        let next = self.given.len();
+        *self.given.entry(name).or_insert(next)
+    }
+
+    /// Those of what `expr` reads of what is bound.
+    fn read_by(&mut self, expr: &Expr) -> Vec<usize> {
+        let found = RefCell::new(BTreeSet::new());
+        let _none = reads(expr, &|read| {
+            if self.bound.contains(read) {
+                let _is_new = found.borrow_mut().insert(read.to_owned());
+            }
+            false
+        });
+        let found = found.into_inner().into_iter();
+        found.map(|name| self.number(name)).collect()
+    }
+}
+
 /// Some of the tables, in an order.
 #[derive(Clone, Default)]
 struct Order {
     /// The tables.
     tables: Vec<usize>,
     /// The variables that they bind.
-    bound: Vec<usize>,
+    bound: Variables,
     /// How many rows they have together.
     rows: f64,
     /// How many were read for them.
@@ -106,30 +177,40 @@ impl Order {
     fn has(&self, variables: &[usize]) -> bool {
         variables
             .iter()
-            .all(|variable| self.bound.contains(variable))
+            .all(|variable| self.bound.contains(*variable))
+    }
+
+    /// What the next tables are put in order after, which are not counted with these.
+    fn begun(self) -> Self {
+        Self {
+            bound: self.bound,
+            ..Self::none()
+        }
     }
 }
 
 impl Tables {
-    /// The tables of `range` in the order to bind them in, after all those before them.
-    fn ordered(&self, range: Range<usize>) -> Vec<usize> {
-        let before = (0..range.start).fold(Order::none(), |order, table| self.with(&order, table));
-        let before = Order {
-            tables: Vec::new(),
-            rows: 1.0,
-            cost: 0.0,
-            ..before
-        };
+    /// How many tables are put in order together at most, which are fewer the more conditions
+    /// there are.
+    fn together(&self) -> usize {
+        let of_each = self.facts.len().saturating_add(1);
+        let most = STEPS.checked_div(of_each).unwrap_or(STEPS);
+        let is_few = |count: &usize| count.saturating_pow(3) <= most;
+        (1..STEPS).take_while(is_few).last().unwrap_or(1)
+    }
+
+    /// The tables of `range` in the order to bind them in, after those of `before`.
+    fn ordered(&self, before: &Order, range: &Range<usize>) -> Order {
         let written = range
             .clone()
             .fold(before.clone(), |order, table| self.with(&order, table));
         let firsts = range
             .clone()
-            .filter(|first| self.may_be_next(&before, *first, &range));
-        let tried = firsts.map(|first| self.from(self.with(&before, first), &range));
+            .filter(|first| self.may_be_next(before, *first, range));
+        let tried = firsts.map(|first| self.from(self.with(before, first), range));
         let best = tried.min_by(|one, other| one.cost.total_cmp(&other.cost));
         let best = best.filter(|best| best.cost <= written.cost * BETTER);
-        best.unwrap_or(written).tables
+        best.unwrap_or(written)
     }
 
     /// `order`, and after it the others of `range`, always the one that costs least.
@@ -193,7 +274,9 @@ impl Tables {
         };
         let mut with = order.clone();
         with.tables.push(table);
-        with.bound.extend(binds);
+        for variable in binds {
+            with.bound.insert(variable);
+        }
         with.cost += order.rows * read;
         with.rows *= found;
         for fact in &self.facts {
@@ -222,16 +305,20 @@ impl From<'_> {
         };
         let count = self.tables.len();
         let known = self.known(nest);
+        let most = known.together();
         let mut order = Vec::with_capacity(count);
+        let mut before = Order::none();
         while order.len() < count {
             let from = order.len();
             let together = self.joins.iter().skip(from).take_while(|on| may_move(on));
-            let through = from.saturating_add(together.count());
-            if through == from {
-                order.push(from);
+            let through = from.saturating_add(together.take(most).count());
+            before = if through == from {
+                known.with(&before, from)
             } else {
-                order.extend(known.ordered(from..through));
-            }
+                known.ordered(&before, &(from..through))
+            };
+            order.append(&mut before.tables);
+            before = before.begun();
         }
         if order.iter().copied().eq(0..count) {
             return;
@@ -246,20 +333,36 @@ impl From<'_> {
 
     /// What is known of the tables, for the order of them.
     fn known(&self, nest: Nest<'_>) -> Tables {
-        let mut names: Vec<String> = Vec::new();
-        let mut number = |name: String| {
-            let known = names.iter().position(|known| *known == name);
-            known.unwrap_or_else(|| {
-                names.push(name);
-                names.len().saturating_sub(1)
-            })
-        };
+        let bound = self.tables.iter().flat_map(|table| match table.bound_as() {
+            Binds::Vertex(vertex) => vec![vertex],
+            Binds::Edge(edge, [from, to]) => vec![edge, from, to],
+            Binds::Made(columns) => columns,
+        });
+        let mut numbers = Numbers::of(bound.collect());
+        let required = |joined: &&Joined<'_>| matches!(joined.presence, Presence::Required);
+        let joining = self.joins.iter().filter(required).flat_map(|on| &on.on);
+        let facts = joining.chain(&self.filters);
+        let facts = facts.filter(|condition| !condition.expr().has_call());
+        let facts = facts.filter_map(|condition| {
+            let over = self.over(&condition.over, self.tables.len());
+            let scope = Scope::nested(&over, nest.outer);
+            let lowered = scope.truth(condition.expr()).ok()?;
+            (!self.is_identity(&lowered)).then(|| self.fact(&lowered, &mut numbers, nest))
+        });
+        let facts = facts.collect();
         let tables = self.tables.iter().zip(&self.joins);
         let tables = tables.map(|(table, joined)| match table.bound_as() {
-            Binds::Vertex(vertex) => Binding::Vertex(number(vertex)),
-            Binds::Edge(edge, ends) => Binding::Edge(number(edge), ends.map(&mut number)),
+            Binds::Vertex(vertex) => Binding::Vertex(numbers.number(vertex)),
+            Binds::Edge(edge, ends) => {
+                let edge = numbers.number(edge);
+                Binding::Edge(edge, ends.map(|end| numbers.number(end)))
+            }
             Binds::Made(columns) => Binding::Made {
-                columns: columns.into_iter().map(&mut number).collect(),
+                // What no condition reads tells nothing.
+                columns: columns
+                    .iter()
+                    .filter_map(|column| numbers.given.get(column).copied())
+                    .collect(),
                 rows: match table.statement() {
                     Some(SimpleQueryStatement::For(_)) | None => LISTED,
                     Some(_) => MADE,
@@ -271,39 +374,23 @@ impl From<'_> {
                 },
             },
         });
-        let tables = tables.collect();
-        let required = |joined: &&Joined<'_>| matches!(joined.presence, Presence::Required);
-        let joining = self.joins.iter().filter(required).flat_map(|on| &on.on);
-        let facts = joining.chain(&self.filters);
-        let facts = facts.filter(|condition| !condition.expr().has_call());
-        let facts = facts.filter_map(|condition| {
-            let over = self.over(&condition.over, self.tables.len());
-            let scope = Scope::nested(&over, nest.outer);
-            let lowered = scope.truth(condition.expr()).ok()?;
-            (!self.is_identity(&lowered)).then(|| self.fact(&lowered, &names, nest))
-        });
         Tables {
-            facts: facts.collect(),
-            tables,
+            tables: tables.collect(),
+            facts,
         }
     }
 
-    /// What `condition` says of the variables that are numbered as `names` has them.
-    fn fact(&self, condition: &Expr, names: &[String], nest: Nest<'_>) -> Fact {
-        let read_by = |expr: &Expr| -> Vec<usize> {
-            let names = names.iter().enumerate();
-            names
-                .filter(|(_, name)| reads(expr, &|read| read == name.as_str()))
-                .map(|(number, _)| number)
-                .collect()
-        };
-        let told = |read: &Expr, by: Vec<usize>| {
+    /// What `condition` says of the variables, which `numbers` numbers.
+    fn fact(&self, condition: &Expr, numbers: &mut Numbers, nest: Nest<'_>) -> Fact {
+        let told = |numbers: &mut Numbers, read: &Expr, by: Vec<usize>| {
             let (variable, column) = read_of(read)?;
-            let vertex = names.iter().position(|name| name == variable)?;
+            if !numbers.bound.contains(variable) {
+                return None;
+            }
             let mut tables = self.tables.iter();
             let is_one = tables.any(|table| table.is_named_by(variable, column, nest.schema));
             Some(Told {
-                variable: vertex,
+                variable: numbers.number(variable.to_owned()),
                 by,
                 part: if is_one { MANY.recip() } else { EQUAL },
             })
@@ -314,24 +401,30 @@ impl From<'_> {
             right,
         } = &condition.kind
         {
-            vec![told(left, read_by(right)), told(right, read_by(left))]
+            {
+                let (by_right, by_left) = (numbers.read_by(right), numbers.read_by(left));
+                vec![told(numbers, left, by_right), told(numbers, right, by_left)]
+            }
         } else if let ExprKind::InList {
             expr,
             list,
             negated: false,
         } = &condition.kind
         {
-            vec![told(expr, list.iter().flat_map(read_by).collect())]
+            {
+                let by = list.iter().flat_map(|one| numbers.read_by(one)).collect();
+                vec![told(numbers, expr, by)]
+            }
         } else {
             return Fact {
-                reads: read_by(condition),
+                reads: numbers.read_by(condition),
                 leaves: OTHER,
                 tells: Vec::new(),
             };
         };
         let tells: Vec<_> = equated.into_iter().flatten().collect();
         Fact {
-            reads: read_by(condition),
+            reads: numbers.read_by(condition),
             leaves: tells.iter().map(|told| told.part).fold(EQUAL, f64::min),
             tells,
         }

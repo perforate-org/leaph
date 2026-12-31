@@ -156,6 +156,11 @@ impl<'a> Subqueries<'a> {
         }
     }
 
+    /// Counts an expression that is lowered `at`, of the whole statement.
+    pub(super) fn count(&self, at: Location) -> Result<(), SqlError> {
+        self.tally.count(at)
+    }
+
     /// Notes that one of these makes a value of all rows of the query that is `at`.
     pub(super) fn make_whole(&self, at: Location) {
         self.tally.make_whole(at);

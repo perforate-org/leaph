@@ -8,6 +8,7 @@ use leaph_gql::type_check::types::{
     decimal_vt, is_decimal_vt, is_float_vt, is_integer_vt, is_string_vt, of_any_precision,
 };
 
+use super::arguments::Arguments;
 use super::day::{Dated, clocked, dated, lasting, later};
 use super::expr::{Scope, dimensions, entry, innermost, is_quoted, is_whole, nullable};
 use super::function::{
@@ -16,7 +17,8 @@ use super::function::{
 };
 use super::label::OfType;
 use super::merge::MERGE_ACTION;
-use super::network;
+use super::network::{self, of_addresses};
+use super::search::of_search;
 use super::shown::{Look, wider};
 use super::window::Ranked;
 use crate::catalog::ColumnType;
@@ -292,57 +294,28 @@ impl Scope<'_> {
 
     /// What is known of the type of what is one of `all`.
     pub(super) fn known_of_any<'a>(self, all: impl IntoIterator<Item = &'a sql::Expr>) -> Known {
-        let is_open = |one: &sql::Expr| is_null(one) || is_quoted(one);
-        let all = all.into_iter().filter(|one| !is_open(one));
-        let mut all = all.map(|one| self.known(one));
-        let Some(first) = all.next() else {
-            return Known::default();
-        };
-        all.fold(first, |known, one| {
-            let is_integer = known.width.is_some() && one.width.is_some();
-            let is_number = known.number_type().is_some() && one.number_type().is_some();
-            if is_number && !is_integer && known.declared != one.declared {
-                return known.reckoned(&one);
-            }
-            let is_later = match (&known.declared, &one.declared) {
-                (Some(known), Some(one)) => is_wider(one, known),
-                (None, _) | (_, None) => false,
-            };
-            Known {
-                declared: if is_later {
-                    one.declared
-                } else {
-                    known.declared.or(one.declared)
-                },
-                width: known
-                    .width
-                    .zip(one.width)
-                    .and_then(|(widest, one)| wider(widest, one)),
-            }
-        })
+        let said = all.into_iter().filter(|one| !is_open(one));
+        common_of_known(said.map(|one| self.known(one)))
     }
 
     /// What is known of the type of what `function` gives, or of each where it gives several.
     pub(super) fn known_given_by(self, function: &sql::Function) -> Known {
         let name = function.name.as_str();
-        let values = || function.args.iter().filter_map(value);
-        let first = || {
-            let first = function.args.first().and_then(value);
-            first.map_or_else(Known::default, |first| self.known(first))
-        };
+        let args = Arguments::of(self, function);
+        let first = || args.first();
         if let Some(of_type) = OfType::named(name) {
-            let declared = values().find_map(|value| self.type_of(value));
+            let declared = args.known().find_map(|known| known.declared.clone());
             return Known::said(declared.map(|declared| of_type.given(declared)));
         }
-        if let Some(own) = self.of_addresses(function) {
+        if let Some(own) = of_addresses(function, &args) {
             return Known::said(given(own.result()));
         }
-        if let Some(own) = self.of_search(function) {
+        if let Some(own) = of_search(function, &args) {
             return Known::said(own.result());
         }
         match name {
             "min" | "max" | "any_value" | "abs" => first(),
-            "nullif" => self.known_of_any(values()),
+            "nullif" => args.any(),
             "count" => Known::integer(ColumnType::Int8),
             "bool_and" | "bool_or" | "every" => Known::truth(),
             "sum" => summed(&first()),
@@ -356,7 +329,7 @@ impl Scope<'_> {
             | "sinh" | "cosh" | "tanh" | "degrees" | "radians" => Known::of(float()),
             // Of a decimal they are one, with the digits that a float does not have.
             "sqrt" | "exp" | "ln" | "log" | "log10" | "power" | "pow" => {
-                let is_exact = values().any(|value| self.known(value).is_exact());
+                let is_exact = args.known().any(Known::is_exact);
                 Known::said((!is_exact).then(float))
             }
             "round" | "trunc" if function.args.len() > 1 => Known::of(decimal_vt(None)),
@@ -368,10 +341,9 @@ impl Scope<'_> {
                     of.declared.filter(is_float_vt).map(|_| float())
                 })
             }
-            "mod" => match values().collect::<Vec<_>>().as_slice() {
-                [left, right] => of_numbers((left, self.known(left)), (right, self.known(right))),
-                _ => Known::default(),
-            },
+            "mod" => args
+                .both()
+                .map_or_else(Known::default, |[left, right]| of_numbers(left, right)),
             "length" | "char_length" | "character_length" | "octet_length" | "bit_length" => {
                 Known::integer(ColumnType::Int4)
             }
@@ -379,13 +351,13 @@ impl Scope<'_> {
             "mode" | "percentile_cont" | "percentile_disc" => {
                 Known::said(self.type_in_order(function, first().declared.as_ref()))
             }
-            name if gives_array(name) => Known::said(self.array_among(function)),
-            name if gives_one(name) => self.known_of_any(values()),
+            name if gives_array(name) => Known::said(args.array()),
+            name if gives_one(name) => args.any(),
             "unnest" => Known::said(first().declared.as_ref().and_then(innermost)),
             MERGE_ACTION => Known::of(text()),
             "generate_subscripts" | GROUPING => Known::of(ColumnType::Int4.value_type()),
             "generate_series" => {
-                let of = self.known_of_any(values());
+                let of = args.any();
                 Known {
                     declared: first().declared.as_ref().map(beginning),
                     width: of.width,
@@ -394,9 +366,7 @@ impl Scope<'_> {
             name => {
                 let result = PostgresFunction::in_sql(name).map(PostgresFunction::result);
                 let when = |given: fn(&ValueType) -> ValueType| {
-                    let when = function.args.get(1).and_then(value);
-                    let when = when.and_then(|when| self.type_of(when));
-                    Known::said(when.as_ref().map(given))
+                    Known::said(args.type_of(1).as_ref().map(given))
                 };
                 let known = match result {
                     Some(PostgresResult::Beginning) => when(beginning),
@@ -405,7 +375,7 @@ impl Scope<'_> {
                 };
                 let width = match of_bits(name) {
                     Some(Bits::First) => first().width,
-                    Some(Bits::Widest) => self.known_of_any(values()).width,
+                    Some(Bits::Widest) => args.any().width,
                     Some(Bits::Text) | None => known.width,
                 };
                 Known { width, ..known }
@@ -425,14 +395,6 @@ impl Scope<'_> {
         };
         let is_several = matches!(by, Some(ValueType::List { .. }));
         Some(if is_several { array_of(of) } else { of })
-    }
-
-    /// The type of the array among the arguments of `function`, the first of the most dimensions.
-    pub(super) fn array_among(self, function: &sql::Function) -> Option<ValueType> {
-        let values = function.args.iter().filter_map(value);
-        let own = values.filter_map(|value| self.type_of(value));
-        let arrays = own.filter(|own| matches!(own, ValueType::List { .. }));
-        arrays.rev().max_by_key(dimensions)
     }
 
     /// The type of `sql` as a `target`: a cast to an array leaves it as many dimensions as it has.
@@ -460,6 +422,40 @@ impl Scope<'_> {
         let asking = of_rows.asking();
         asking.map_or(Look::PLAIN, |asking| asking.look(query, of_rows))
     }
+}
+
+/// Whether `one` is of the type of those beside it: it is `NULL` or a quoted literal.
+pub(super) fn is_open(one: &sql::Expr) -> bool {
+    is_null(one) || is_quoted(one)
+}
+
+/// What is known of the type of what is one of those of which `all` is known.
+pub(super) fn common_of_known(mut all: impl Iterator<Item = Known>) -> Known {
+    let Some(first) = all.next() else {
+        return Known::default();
+    };
+    all.fold(first, |known, one| {
+        let is_integer = known.width.is_some() && one.width.is_some();
+        let is_number = known.number_type().is_some() && one.number_type().is_some();
+        if is_number && !is_integer && known.declared != one.declared {
+            return known.reckoned(&one);
+        }
+        let is_later = match (&known.declared, &one.declared) {
+            (Some(known), Some(one)) => is_wider(one, known),
+            (None, _) | (_, None) => false,
+        };
+        Known {
+            declared: if is_later {
+                one.declared
+            } else {
+                known.declared.or(one.declared)
+            },
+            width: known
+                .width
+                .zip(one.width)
+                .and_then(|(widest, one)| wider(widest, one)),
+        }
+    })
 }
 
 /// What is known of what the arithmetic `op` makes of `left` and `right`, of which this is known.

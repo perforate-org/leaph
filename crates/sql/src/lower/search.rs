@@ -6,6 +6,7 @@ use leaph_gql::ast::{Expr, ExprKind, ValueType};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 
+use super::arguments::Arguments;
 use super::expr::{Scope, is_quoted};
 use super::function::{call, given, setting};
 use super::known::value;
@@ -111,74 +112,6 @@ fn read(function: PostgresFunction, text: Expr) -> Expr {
 }
 
 impl Scope<'_> {
-    /// What `function` is, if it is one of the search that a call by its name alone is not.
-    pub(super) fn of_search(self, function: &sql::Function) -> Option<Searched> {
-        let args = function.args.iter().filter_map(value).collect::<Vec<_>>();
-        let declared = |place: usize| self.type_of(args.get(place)?);
-        let all = |function| Searched {
-            function,
-            given: Given::All,
-        };
-        match function.name.as_str() {
-            "length" => {
-                is_vector(declared(0).as_ref()).then(|| all(PostgresFunction::VectorLength))
-            }
-            "arrayoverlap" => [declared(0), declared(1)]
-                .iter()
-                .any(|own| is_query(own.as_ref()))
-                .then(|| all(PostgresFunction::QueryBoth)),
-            name => {
-                let known = PostgresFunction::in_sql(name)?;
-                if known.has_language() {
-                    return Some(self.of_language(known, &args));
-                }
-                let is_ranked = matches!(
-                    known,
-                    PostgresFunction::VectorRanked | PostgresFunction::VectorRankedByCovers
-                );
-                let is_weighted = args.len() == 4
-                    || args.len() == 3
-                        && (is_vector(declared(1).as_ref())
-                            || matches!(declared(0), Some(ValueType::List { .. })));
-                (is_ranked && is_weighted).then_some(Searched {
-                    function: known,
-                    given: Given::Weights,
-                })
-            }
-        }
-    }
-
-    /// The same of `known`, which reads `args` by the rules of a language.
-    fn of_language(self, known: PostgresFunction, args: &[&sql::Expr]) -> Searched {
-        let declared = |place: usize| self.type_of(args.get(place)?);
-        let is_shown = known == PostgresFunction::Headline;
-        // What it is shown for says whether the third are the options.
-        let has_options = is_shown && args.len() == 3 && is_query(declared(1).as_ref());
-        let count = if has_options {
-            4
-        } else if is_shown || known == PostgresFunction::VectorOfJson {
-            3
-        } else if known == PostgresFunction::Lexized {
-            0
-        } else {
-            2
-        };
-        let is_unsaid = args.len() < count;
-        let document = declared(usize::from(!is_unsaid));
-        let function = match (known, document) {
-            (PostgresFunction::Headline, Some(ValueType::Json)) => PostgresFunction::JsonHeadline,
-            (known, _) => known,
-        };
-        Searched {
-            function,
-            given: if is_unsaid {
-                Given::NoLanguage
-            } else {
-                Given::All
-            },
-        }
-    }
-
     /// `function`, which is `searched`.
     pub(super) fn searched(
         self,
@@ -242,5 +175,70 @@ impl Scope<'_> {
         Ok(Some(
             plainly(PostgresFunction::VectorQueried, vec![vector, query]).kind,
         ))
+    }
+}
+
+/// What `function` is, if it is one of the search that a call by its name alone is not.
+pub(super) fn of_search(function: &sql::Function, args: &Arguments<'_, '_>) -> Option<Searched> {
+    let declared = |place: usize| args.type_of(place);
+    let all = |function| Searched {
+        function,
+        given: Given::All,
+    };
+    match function.name.as_str() {
+        "length" => is_vector(declared(0).as_ref()).then(|| all(PostgresFunction::VectorLength)),
+        "arrayoverlap" => [declared(0), declared(1)]
+            .iter()
+            .any(|own| is_query(own.as_ref()))
+            .then(|| all(PostgresFunction::QueryBoth)),
+        name => {
+            let known = PostgresFunction::in_sql(name)?;
+            if known.has_language() {
+                return Some(of_language(known, args));
+            }
+            let is_ranked = matches!(
+                known,
+                PostgresFunction::VectorRanked | PostgresFunction::VectorRankedByCovers
+            );
+            let is_weighted = args.count() == 4
+                || args.count() == 3
+                    && (is_vector(declared(1).as_ref())
+                        || matches!(declared(0), Some(ValueType::List { .. })));
+            (is_ranked && is_weighted).then_some(Searched {
+                function: known,
+                given: Given::Weights,
+            })
+        }
+    }
+}
+
+/// The same of `known`, which reads `args` by the rules of a language.
+fn of_language(known: PostgresFunction, args: &Arguments<'_, '_>) -> Searched {
+    let declared = |place: usize| args.type_of(place);
+    let is_shown = known == PostgresFunction::Headline;
+    // What it is shown for says whether the third are the options.
+    let has_options = is_shown && args.count() == 3 && is_query(declared(1).as_ref());
+    let count = if has_options {
+        4
+    } else if is_shown || known == PostgresFunction::VectorOfJson {
+        3
+    } else if known == PostgresFunction::Lexized {
+        0
+    } else {
+        2
+    };
+    let is_unsaid = args.count() < count;
+    let document = declared(usize::from(!is_unsaid));
+    let function = match (known, document) {
+        (PostgresFunction::Headline, Some(ValueType::Json)) => PostgresFunction::JsonHeadline,
+        (known, _) => known,
+    };
+    Searched {
+        function,
+        given: if is_unsaid {
+            Given::NoLanguage
+        } else {
+            Given::All
+        },
     }
 }

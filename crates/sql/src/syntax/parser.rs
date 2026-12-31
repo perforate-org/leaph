@@ -692,7 +692,11 @@ impl Parser<'_> {
         } else {
             self.statement()?
         };
-        let whole = Whole { asides, statement };
+        let whole = Whole {
+            asides,
+            statement,
+            length: self.sql.len(),
+        };
         self.aims.fed = self.fed(&whole, first);
         self.made_table(whole, first)
     }

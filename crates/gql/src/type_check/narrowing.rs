@@ -187,14 +187,16 @@ pub(crate) fn apply_narrowing(env: &mut TypeEnv<'_>, facts: &[NarrowingFact]) {
     for fact in facts {
         match fact {
             NarrowingFact::PropertyNonNull { var, property } => {
-                env.narrowed_nonnull.insert((var.clone(), property.clone()));
+                env.narrowed_nonnull
+                    .insert((var.clone(), property.clone()), ());
             }
             NarrowingFact::LabelNarrowed { var, label } => {
-                env.narrowed_labels
-                    .entry(var.clone())
-                    .or_default()
-                    .push(label.clone());
-                if let Some(Type::Node(info)) = env.bindings.get_mut(var) {
+                let mut labels = env.narrowed_labels.get(var).cloned().unwrap_or_default();
+                labels.push(label.clone());
+                env.narrowed_labels.insert(var.clone(), labels);
+                let schema = env.schema;
+                env.bindings.change(var, |ty| {
+                    let Type::Node(info) = ty else { return };
                     // Add label to the primary (first) label set, or create one.
                     if info.label_sets.is_empty() {
                         info.label_sets.push(vec![label.clone()]);
@@ -202,39 +204,43 @@ pub(crate) fn apply_narrowing(env: &mut TypeEnv<'_>, facts: &[NarrowingFact]) {
                         info.label_sets[0].push(label.clone());
                     }
                     // Refresh properties from schema with the updated label set.
-                    let refreshed = env.schema.node_property_types(&info.label_sets[0]);
+                    let refreshed = schema.node_property_types(&info.label_sets[0]);
                     if !refreshed.is_empty() {
                         info.properties = refreshed;
                     }
-                }
+                });
             }
             NarrowingFact::OrLabelNarrowed { var, label_sets } => {
-                if let Some(Type::Node(info)) = env.bindings.get_mut(var) {
+                env.bindings.change(var, |ty| {
+                    let Type::Node(info) = ty else { return };
                     // Replace label_sets with the OR alternatives.
                     info.label_sets = label_sets.clone();
                     // Clear cached properties — they'll be resolved per-set in lookup.
                     info.properties = Vec::new();
-                }
+                });
             }
             #[cfg(feature = "cypher")]
             NarrowingFact::EdgeLabelNarrowed { var, label } => {
                 env.narrowed_edge_labels.insert(var.clone(), label.clone());
-                if let Some(Type::Edge(info)) = env.bindings.get_mut(var)
-                    && info.label.is_none()
-                {
+                let schema = env.schema;
+                env.bindings.change(var, |ty| {
+                    let Type::Edge(info) = ty else { return };
+                    if info.label.is_some() {
+                        return;
+                    }
                     info.label = Some(label.clone());
                     // Also populate properties from schema now that the label is known.
                     if info.properties.is_empty() {
-                        info.properties = env.schema.edge_property_types(label);
+                        info.properties = schema.edge_property_types(label);
                     }
                     // Also populate endpoint constraints.
                     if info.endpoints.is_empty() {
-                        info.endpoints = env.schema.edge_endpoint_types(label);
+                        info.endpoints = schema.edge_endpoint_types(label);
                     }
                     if info.undirected.is_none() {
-                        info.undirected = env.schema.edge_is_undirected(label);
+                        info.undirected = schema.edge_is_undirected(label);
                     }
-                }
+                });
             }
         }
     }

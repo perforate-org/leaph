@@ -9,6 +9,12 @@ use crate::Source;
 use crate::catalog::SystemTable;
 use crate::error::{Location, SqlError};
 
+/// How many expressions may be lowered for each byte of a statement.
+const EACH: usize = 4;
+
+/// How many may be of any statement.
+const AT_LEAST: usize = 1 << 16;
+
 /// The numbers that the subqueries of a statement take, and whose tables it reads.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Tally {
@@ -24,24 +30,40 @@ pub(crate) struct Tally {
     wholes: Rc<RefCell<BTreeSet<Location>>>,
     /// What the statement reads of values that are rows.
     fields: Rc<BTreeSet<String>>,
+    /// How many more expressions may be lowered. Those who count on from here share it.
+    left: Rc<Cell<usize>>,
 }
 
 impl Tally {
     /// That of a statement which is known to ask `source`, if it is, and which reads these `fields`
-    /// of values that are rows.
-    pub(super) fn of(source: Option<Source>, fields: &BTreeSet<String>) -> Self {
+    /// of values that are rows. Its text is `length` bytes.
+    pub(super) fn of(source: Option<Source>, fields: &BTreeSet<String>, length: usize) -> Self {
         Self {
             next: Cell::new(0),
             source: RefCell::new(source),
             looks: Rc::default(),
             wholes: Rc::default(),
             fields: Rc::new(fields.clone()),
+            left: Rc::new(Cell::new(
+                length.saturating_mul(EACH).saturating_add(AT_LEAST),
+            )),
         }
     }
 
     /// What the statement reads of values that are rows, if it reads any: `*` is all of one.
     pub(super) fn fields(&self) -> Option<Rc<BTreeSet<String>>> {
         (!self.fields.is_empty()).then(|| Rc::clone(&self.fields))
+    }
+
+    /// Counts an expression that is lowered `at`.
+    ///
+    /// What is made of a text is in proportion to it. Some of it is made more than once, as that
+    /// by which an aggregate sorts its own values is, and so what is in one such within another is
+    /// made time and again.
+    pub(super) fn count(&self, at: Location) -> Result<(), SqlError> {
+        let left = self.left.get().checked_sub(1);
+        self.left.set(left.ok_or(SqlError::TooDeep { at })?);
+        Ok(())
     }
 
     /// The number of the next subquery.

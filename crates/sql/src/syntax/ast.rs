@@ -25,6 +25,8 @@ pub(crate) struct Whole {
     pub(crate) asides: Vec<Aside>,
     /// The statement.
     pub(crate) statement: Statement,
+    /// How many bytes of text it is.
+    pub(crate) length: usize,
 }
 
 /// What `WITH` names to be done once, before its statement.
