@@ -6,7 +6,7 @@
 //! `GRAPH_TABLE ( … )` can be skipped over by counting parentheses; the parser refuses it
 //! anywhere else.
 
-use std::iter::Peekable;
+use std::iter::{self, Peekable};
 use std::str::CharIndices;
 
 use leaph_gql::json::JsonFunction;
@@ -177,22 +177,22 @@ const fn radix(letter: char) -> Option<u32> {
     }
 }
 
-/// The tokens of `sql`, ending with [`Kind::End`].
-pub(crate) fn tokens(sql: &str) -> Result<Vec<Token>, SqlError> {
-    let mut lexer = Lexer {
+/// The tokens of `sql`, ending with [`Kind::End`] or with why the text has no more, each read when
+/// it is asked for: all of them take more than a hundred times as much memory as a text of short
+/// ones.
+pub(crate) fn tokens(sql: &str) -> impl Iterator<Item = Result<Token, SqlError>> {
+    let mut lexer = Some(Lexer {
         chars: sql.char_indices().peekable(),
         at: Location::START,
         len: sql.len(),
-    };
-    let mut tokens = Vec::new();
-    loop {
-        let token = lexer.token()?;
-        let end = matches!(token.kind, Kind::End);
-        tokens.push(token);
-        if end {
-            return Ok(tokens);
+    });
+    iter::from_fn(move || {
+        let token = lexer.as_mut()?.token();
+        if !matches!(&token, Ok(token) if token.kind != Kind::End) {
+            lexer = None;
         }
-    }
+        Some(token)
+    })
 }
 
 /// The state of reading one text.
@@ -529,7 +529,7 @@ impl Lexer<'_> {
     fn among<T: Copy>(&mut self, c: char, all: &[(&str, T)]) -> Option<T> {
         let (spelt, function) = all.iter().find(|(spelt, _)| {
             let ahead = self.chars.clone().map(|(_, c)| c);
-            let mut ahead = std::iter::once(c).chain(ahead);
+            let mut ahead = iter::once(c).chain(ahead);
             spelt.chars().all(|c| ahead.next() == Some(c))
         })?;
         for _ in spelt.chars().skip(1) {
@@ -605,15 +605,17 @@ enum Escapes {
 
 #[cfg(test)]
 mod tests {
-    use super::{JSON, Kind, Symbol, operator, tokens};
+    use super::{JSON, Kind, Symbol, Token, operator, tokens};
+    use crate::error::SqlError;
     use leaph_gql::json::JsonFunction;
 
+    fn read(sql: &str) -> Result<Vec<Token>, SqlError> {
+        tokens(sql).collect()
+    }
+
     fn kinds(sql: &str) -> Vec<Kind> {
-        tokens(sql)
-            .unwrap()
-            .into_iter()
-            .map(|token| token.kind)
-            .collect()
+        let read = read(sql).unwrap();
+        read.into_iter().map(|token| token.kind).collect()
     }
 
     #[test]
@@ -674,10 +676,10 @@ mod tests {
             ("0b102", "22"),
             ("0o8", "0o"),
         ] {
-            let refused = tokens(junk).unwrap_err().to_string();
+            let refused = read(junk).unwrap_err().to_string();
             assert!(refused.ends_with(&format!("found {found}")), "{refused}");
         }
-        assert!(tokens(&format!("0x{}", "f".repeat(33))).is_err());
+        assert!(read(&format!("0x{}", "f".repeat(33))).is_err());
         let two = |text: &str| Kind::Number(text.to_owned());
         assert_eq!(kinds("0x1F .5"), [two("31"), two(".5"), Kind::End]);
     }
@@ -707,7 +709,7 @@ mod tests {
 
     #[test]
     fn locations_count_characters() {
-        let found = tokens("'é'\n  x").unwrap();
+        let found = read("'é'\n  x").unwrap();
         let x = found.get(1).unwrap();
         assert_eq!((x.at.line(), x.at.column(), x.start), (2, 3, 7));
     }
@@ -715,7 +717,9 @@ mod tests {
     #[test]
     fn unterminated_text_is_an_error() {
         for sql in ["'open", "\"open", "/* open", "$"] {
-            assert!(tokens(sql).is_err(), "{sql}");
+            assert!(read(sql).is_err(), "{sql}");
+            // Nothing comes after what is wrong.
+            assert_eq!(tokens(sql).count(), 1, "{sql}");
         }
     }
 }

@@ -4,7 +4,7 @@ use leaph_gql::ast::ValueType;
 use leaph_gql::type_check::{PropertySchema, Type};
 use leaph_sql::{
     Access, Construct, Discarded, Effect, Heeded, Held, Hold, LockAct, Motion, Next, Owned, Parsed,
-    Passed, Session, SetOf, SetTo, SqlError, Tending, Term, Turn, split,
+    Passed, Session, SetOf, SetTo, SqlError, Tending, Term, Turn, count, split,
 };
 
 /// Declares nothing.
@@ -187,6 +187,18 @@ fn a_text_of_several_statements_is_taken_apart() {
     assert_eq!(statements.last(), Some(&"COMMIT"));
     assert!(split("").unwrap().is_empty());
     assert!(split("SELECT 'a").is_err());
+}
+
+#[test]
+fn the_tokens_of_a_text_are_counted_as_far_as_it_is_sql() {
+    for (sql, tokens) in [
+        ("", 0),
+        ("-- nothing", 0),
+        ("SELECT 'a b', 1; ;", 6),
+        ("SELECT 1, 'a", 3),
+    ] {
+        assert_eq!(count(sql), tokens, "{sql}");
+    }
 }
 
 #[test]
