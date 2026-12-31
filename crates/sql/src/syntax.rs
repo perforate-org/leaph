@@ -10,4 +10,4 @@ pub(crate) mod ast;
 mod lexer;
 mod parser;
 
-pub(crate) use parser::{copy, naming, script, session, split};
+pub(crate) use parser::{copy, count, naming, script, session, split};
