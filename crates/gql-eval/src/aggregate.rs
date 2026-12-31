@@ -755,6 +755,22 @@ impl Accumulator {
         Ok(())
     }
 
+    /// The one value of its rows that it holds, which is as long as that row has it.
+    pub(crate) const fn held(&self) -> Option<&Value> {
+        match &self.0 {
+            State::Extreme { kept, .. } => kept.as_ref(),
+            State::CountStar(_)
+            | State::Count { .. }
+            | State::Sum { .. }
+            | State::Average { .. }
+            | State::Collect { .. }
+            | State::Bits { .. }
+            | State::Spread { .. }
+            | State::Pairs { .. }
+            | State::Percentile { .. } => None,
+        }
+    }
+
     /// What it is of its rows and, after them, those of `later`, which folds as it does; `None`
     /// where that takes the rows themselves: they come in an order, or each value once.
     ///
