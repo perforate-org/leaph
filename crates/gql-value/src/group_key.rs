@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use crate::Value;
 use crate::join_hash::hash_value_for_join;
 use crate::numeric_order::{
-    NormalizedNumeric, compare_normalized_numeric, normalized_numeric_parts, small_integer,
+    Endless, NormalizedNumeric, compare_normalized_numeric, normalized_numeric_parts, small_integer,
 };
 
 /// A value that `DISTINCT`, `GROUP BY` and the set operations tell rows apart by, for a
@@ -86,36 +86,6 @@ fn by_name(fields: &[(String, Value)]) -> Vec<&(String, Value)> {
     let mut fields: Vec<_> = fields.iter().collect();
     fields.sort_by(|left, right| left.0.cmp(&right.0));
     fields
-}
-
-/// A float that stands for no number.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Endless {
-    Nan,
-    Above,
-    Below,
-}
-
-impl Endless {
-    fn of(value: &Value) -> Option<Self> {
-        let of = |is_nan: bool, is_infinite: bool, is_below: bool| match (is_nan, is_infinite) {
-            (true, _) => Some(Self::Nan),
-            (false, true) if is_below => Some(Self::Below),
-            (false, true) => Some(Self::Above),
-            (false, false) => None,
-        };
-        match value {
-            #[cfg(feature = "f16")]
-            Value::Float16(v) => of(v.is_nan(), v.is_infinite(), v.is_sign_negative()),
-            Value::Float32(v) => of(v.is_nan(), v.is_infinite(), v.is_sign_negative()),
-            Value::Float64(v) => of(v.is_nan(), v.is_infinite(), v.is_sign_negative()),
-            #[cfg(feature = "f128")]
-            Value::Float128(v) => of(v.is_nan(), v.is_infinite(), v.is_sign_negative()),
-            #[cfg(feature = "f256")]
-            Value::Float256(v) => of(v.is_nan(), v.is_infinite(), v.is_sign_negative()),
-            _ => None,
-        }
-    }
 }
 
 /// What a kind of values begins its hash with, past the tags of [`hash_value_for_join`].

@@ -5,7 +5,9 @@
 //! the shortest decimal that reads back as it, which is how it is written and shown: `0.1` is the
 //! same number as a float of 32 or 64 bits and as a decimal. Each float has an interval of numbers
 //! that read as it, and stands for one in its own, so floats of one type are in the order of their
-//! values, and the order of all numbers is total.
+//! values, and the order of all numbers is total. The infinities have no digits, and so no key, but
+//! compare: one is more than each number, the other less, and each is equal to itself. NaN compares
+//! with nothing.
 
 use crate::Value;
 #[cfg(feature = "decimal")]
@@ -159,8 +161,48 @@ pub fn normalized_numeric_parts(
     }
 }
 
-/// Compares two numeric values by exact value across numeric types, or returns `None` when either
-/// has no normal form (see [`normalized_numeric_parts`]).
+/// A float that stands for no number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Endless {
+    Nan,
+    Above,
+    Below,
+}
+
+impl Endless {
+    pub(crate) fn of(value: &Value) -> Option<Self> {
+        let of = |is_nan: bool, is_infinite: bool, is_below: bool| match (is_nan, is_infinite) {
+            (true, _) => Some(Self::Nan),
+            (false, true) if is_below => Some(Self::Below),
+            (false, true) => Some(Self::Above),
+            (false, false) => None,
+        };
+        match value {
+            #[cfg(feature = "f16")]
+            Value::Float16(v) => of(v.is_nan(), v.is_infinite(), v.is_sign_negative()),
+            Value::Float32(v) => of(v.is_nan(), v.is_infinite(), v.is_sign_negative()),
+            Value::Float64(v) => of(v.is_nan(), v.is_infinite(), v.is_sign_negative()),
+            #[cfg(feature = "f128")]
+            Value::Float128(v) => of(v.is_nan(), v.is_infinite(), v.is_sign_negative()),
+            #[cfg(feature = "f256")]
+            Value::Float256(v) => of(v.is_nan(), v.is_infinite(), v.is_sign_negative()),
+            _ => None,
+        }
+    }
+
+    /// Where it is from all that have an end; `None` for NaN, which is nowhere.
+    const fn side(self) -> Option<Ordering> {
+        match self {
+            Self::Nan => None,
+            Self::Above => Some(Ordering::Greater),
+            Self::Below => Some(Ordering::Less),
+        }
+    }
+}
+
+/// Compares two numeric values by exact value across numeric types: an infinity is equal to itself,
+/// and more, or less, than all else. Returns `None` for NaN, and when either is not numeric or has
+/// digits that do not fit the normal form (see [`normalized_numeric_parts`]).
 #[must_use]
 pub fn compare_normalized_numeric(left: &Value, right: &Value) -> Option<Ordering> {
     // Integers of at most 64 bits compare as themselves, held as 128 bits.
@@ -176,8 +218,15 @@ pub fn compare_normalized_numeric(left: &Value, right: &Value) -> Option<Orderin
         return Some(left.cmp(&right));
     }
     if let (Value::Float64(left), Value::Float64(right)) = (left, right) {
-        let is_finite = left.is_finite() && right.is_finite();
-        return is_finite.then(|| left.partial_cmp(right)).flatten();
+        return left.partial_cmp(right);
+    }
+    if !(left.is_numeric() && right.is_numeric()) {
+        return None;
+    }
+    let sides = [left, right].map(Endless::of);
+    if sides != [None, None] {
+        let [left, right] = sides.map(|side| side.map_or(Some(Ordering::Equal), Endless::side));
+        return Some(left?.cmp(&right?));
     }
     let left = normalized_numeric_parts(left).ok()?;
     let right = normalized_numeric_parts(right).ok()?;
@@ -756,16 +805,60 @@ mod tests {
         );
     }
 
+    /// Values in ascending order, those in one list being equal.
+    fn ascending() -> Vec<Vec<Value>> {
+        let of = |double: f64, single: f32| {
+            vec![
+                Value::Float64(double),
+                Value::Float32(single),
+                #[cfg(feature = "f16")]
+                Value::Float16(half::f16::from_f32(single)),
+                #[cfg(feature = "f128")]
+                Value::Float128(f128::from(double)),
+                #[cfg(feature = "f256")]
+                Value::Float256(f256::f256::from(double)),
+            ]
+        };
+        vec![
+            of(f64::NEG_INFINITY, f32::NEG_INFINITY),
+            vec![Value::Float64(f64::MIN)],
+            vec![Value::Int128(i128::MIN)],
+            vec![Value::Int64(-1), Value::Float32(-1.0)],
+            vec![Value::Int64(0), Value::Float64(-0.0)],
+            #[cfg(feature = "decimal")]
+            vec![decimal("0.5"), Value::Float64(0.5)],
+            vec![Value::Uint128(u128::MAX)],
+            vec![Value::Float64(f64::MAX)],
+            of(f64::INFINITY, f32::INFINITY),
+        ]
+    }
+
     #[test]
-    fn exact_numeric_comparison_rejects_non_finite_float() {
-        assert_eq!(
-            compare_normalized_numeric(&Value::Float64(f64::NAN), &Value::Int64(0)),
-            None
-        );
-        assert_eq!(
-            compare_normalized_numeric(&Value::Float64(f64::INFINITY), &Value::Int64(0)),
-            None
-        );
+    fn infinities_are_past_every_number_and_equal_to_themselves() {
+        let ascending = ascending();
+        for (at, left) in ascending.iter().enumerate() {
+            for (of, right) in ascending.iter().enumerate() {
+                for (left, right) in left.iter().flat_map(|l| right.iter().map(move |r| (l, r))) {
+                    let ordering = compare_normalized_numeric(left, right);
+                    assert_eq!(ordering, Some(at.cmp(&of)), "{left:?} {right:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nan_and_what_is_no_number_compare_with_nothing() {
+        let odd = [
+            Value::Float64(f64::NAN),
+            Value::Float32(-f32::NAN),
+            Value::Text("1".into()),
+        ];
+        for odd in &odd {
+            for value in ascending().iter().flatten().chain([odd]) {
+                assert_eq!(compare_normalized_numeric(odd, value), None, "{value:?}");
+                assert_eq!(compare_normalized_numeric(value, odd), None, "{value:?}");
+            }
+        }
     }
 
     #[cfg(all(feature = "f128", feature = "decimal"))]
