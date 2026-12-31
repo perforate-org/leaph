@@ -339,8 +339,8 @@ pub(crate) fn infer_expr(env: &TypeEnv<'_>, expr: &Expr) -> Type {
 fn infer_property_access(env: &TypeEnv<'_>, target: &Expr, property: &str) -> Type {
     let target_ty = infer_expr(env, target);
     let target_optional =
-        matches!(&target.kind, ExprKind::Variable(v) if env.optional_vars.contains(v.as_str()));
-    let narrowed = matches!(&target.kind, ExprKind::Variable(v) if env.narrowed_nonnull.contains(&(v.clone(), property.to_string())));
+        matches!(&target.kind, ExprKind::Variable(v) if env.optional_vars.contains_key(v.as_str()));
+    let narrowed = matches!(&target.kind, ExprKind::Variable(v) if env.narrowed_nonnull.contains_key(&(v.clone(), property.to_string())));
 
     let raw_type = match &target_ty {
         Type::Node(info) => lookup_node_property(info, property, env),

@@ -476,6 +476,9 @@ impl<'a> Scope<'a> {
     /// Each kind is lowered by one of three functions, so that what is in another takes little of
     /// the stack.
     pub(crate) fn expr(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
+        if let Some(asking) = self.asking() {
+            asking.count(sql.at)?;
+        }
         if let sql::ExprKind::Column { table, column } = &sql.kind {
             return match self.column(table.as_ref(), column) {
                 Ok((expr, _)) => Ok(expr),

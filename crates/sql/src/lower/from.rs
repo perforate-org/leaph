@@ -344,10 +344,17 @@ impl<'q> From<'q> {
         }
     }
 
+    /// How many tables one `FROM` has at most. Each name is looked for in all of them, and what is
+    /// said of a join reads those before it.
+    const MOST: usize = 256;
+
     /// Adds `table`, whose rows are `bound` so.
     fn push(&mut self, table: Table, bound: Bound) -> Result<(), SqlError> {
         if self.tables.iter().any(|seen| seen.name() == table.name()) {
             return Err(SqlError::DuplicateTable(table.name().to_owned()));
+        }
+        if self.tables.len() >= Self::MOST {
+            return Err(SqlError::TooManyTables { most: Self::MOST });
         }
         self.tables.push(table.at_place(self.tables.len()));
         self.joins.push(Joined {

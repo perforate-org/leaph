@@ -158,7 +158,7 @@ pub fn infer_statement_block_binding_kinds_with_schema(
         let mut scope = scope_after_next(&outputs, next);
         let later = block.next.iter().skip(index).map(|next| &next.statement);
         if next.yield_items.is_none() && passes_graph_bindings(previous, later) {
-            for (name, ty) in &env.bindings {
+            for (name, ty) in env.bindings.iter() {
                 if !scope.contains_key(name) {
                     scope.insert(name.clone(), ty.clone());
                 }

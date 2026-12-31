@@ -13,10 +13,13 @@ use leaph_gql::type_check::types::is_temporal_vt;
 use leaph_gql_planner::plan::TextMatch;
 
 use super::Kind;
+use super::arguments::Arguments;
 use super::expr::{Scope, dimensions, entry};
 use super::known::value;
 use super::label::OfType;
 use super::merge::MERGE_ACTION;
+use super::network::of_addresses;
+use super::search::of_search;
 use super::shown::Shown;
 use super::type_name::TYPE_OF;
 use super::window::Ranked;
@@ -55,10 +58,11 @@ impl Scope<'_> {
         if let Some(of_type) = OfType::named(&function.name) {
             return self.labels(of_type, function, call);
         }
-        if let Some(own) = self.of_addresses(function) {
+        let args = Arguments::of(self, function);
+        if let Some(own) = of_addresses(function, &args) {
             return self.addressed(function, own);
         }
-        if let Some(own) = self.of_search(function) {
+        if let Some(own) = of_search(function, &args) {
             return self.searched(function, own);
         }
         let made = self.function_made(function, call)?;
@@ -270,7 +274,7 @@ impl Scope<'_> {
         if !is_simple(function) {
             return Err(refused());
         }
-        if let Some(own) = self.of_search(function) {
+        if let Some(own) = of_search(function, &Arguments::of(self, function)) {
             let value = Expr::new(self.searched(function, own)?);
             return Ok((value, self.shown_of(function)));
         }
@@ -379,7 +383,7 @@ impl Scope<'_> {
     /// among them is of too.
     fn common(self, function: &sql::Function) -> Option<ValueType> {
         if let Some(wanted) = array_wanted(&function.name) {
-            let array = self.array_among(function)?;
+            let array = Arguments::of(self, function).array()?;
             return match wanted {
                 Wanted::Array => Some(array),
                 Wanted::Entry => entry(&array),

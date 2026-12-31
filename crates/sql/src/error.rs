@@ -39,6 +39,18 @@ pub enum SqlError {
         /// Where it goes too deep.
         at: Location,
     },
+    /// A query selects more columns than one may.
+    #[error("a select list has at most {most} columns")]
+    TooManyColumns {
+        /// How many it may.
+        most: usize,
+    },
+    /// A query reads more tables side by side than one may.
+    #[error("a query joins at most {most} tables")]
+    TooManyTables {
+        /// How many it may.
+        most: usize,
+    },
     /// A query that `WITH RECURSIVE` names and that reads itself in a way no rows come of.
     #[error("recursive query \"{name}\" (at {at}) {why}")]
     Recursion {

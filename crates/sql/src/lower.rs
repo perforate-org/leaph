@@ -4,6 +4,7 @@
 //! OFFSET … LIMIT …`, with every returned column named the way SQL names it.
 
 mod aim;
+mod arguments;
 mod aside;
 mod day;
 mod ddl;
@@ -118,7 +119,7 @@ fn stated(
     (rows, source): (Rows, Option<Source>),
     fields: &BTreeSet<String>,
 ) -> Result<Stated, SqlError> {
-    let tally = Tally::of(source, fields);
+    let tally = Tally::of(source, fields, whole.length);
     let mut before = Vec::with_capacity(whole.asides.len());
     let mut asides = Vec::with_capacity(whole.asides.len());
     let nest = Nest {
@@ -823,6 +824,10 @@ pub(crate) struct Selected {
 }
 
 impl Selected {
+    /// How many columns a query selects at most, as in PostgreSQL. `x.*, x.*` in a query within
+    /// another is twice as many at each level.
+    const MOST: usize = 1664;
+
     /// The select list `items`, each lowered in the scope that `scope_of` has for its index and
     /// named as SQL names its column.
     fn lower<'s>(
@@ -844,8 +849,12 @@ impl Selected {
             Ok::<_, SqlError>(())
         };
         let mut push = |names: &mut Vec<Heading>, read: Expr, name: String, look: Look| {
+            if names.len() >= Self::MOST {
+                return Err(SqlError::TooManyColumns { most: Self::MOST });
+            }
             lowered.push(return_item(read, name.clone()));
             names.push(Heading { name, look });
+            Ok(())
         };
         for (index, item) in items.iter().enumerate() {
             let scope = scope_of(index);
@@ -857,7 +866,7 @@ impl Selected {
                         shown: Shown::Plain,
                         value_type: Some(ValueType::Json),
                     };
-                    push(&mut names, scope.documented(expr)?, column_name(expr), look);
+                    push(&mut names, scope.documented(expr)?, column_name(expr), look)?;
                 }
                 sql::SelectItem::Expr { expr, alias } => {
                     let (lowered_expr, name) = if let sql::ExprKind::Column { table, column } =
@@ -870,7 +879,7 @@ impl Selected {
                     };
                     let name = alias.clone().unwrap_or(name);
                     part(names.len(), scope, (Some(expr), &lowered_expr))?;
-                    push(&mut names, lowered_expr, name, scope.look(expr));
+                    push(&mut names, lowered_expr, name, scope.look(expr))?;
                 }
                 sql::SelectItem::Star => {
                     if scope.tables().is_empty() {
@@ -880,7 +889,7 @@ impl Selected {
                     }
                     for column in scope.all_columns()? {
                         part(names.len(), scope, (None, &column.read))?;
-                        push(&mut names, column.read, column.name, column.look);
+                        push(&mut names, column.read, column.name, column.look)?;
                     }
                 }
                 sql::SelectItem::TableStar(qualifier) => {
@@ -893,23 +902,23 @@ impl Selected {
                     };
                     for column in columns {
                         part(names.len(), scope, (None, &column.read))?;
-                        push(&mut names, column.read, column.name, column.look);
+                        push(&mut names, column.read, column.name, column.look)?;
                     }
                 }
             }
         }
-        for (index, item) in lowered.iter_mut().enumerate() {
-            let mut earlier = names.iter().take(index);
+        let mut earlier = BTreeSet::new();
+        for (index, (item, own)) in lowered.iter_mut().zip(&names).enumerate() {
             // By the name of a table the rows of it are still read, where they are sorted.
             let is_table = |alias: &String| {
                 let mut tables = scope_of(index).tables().iter();
                 tables.any(|table| table.variable() == alias)
             };
-            if earlier.any(|earlier| Some(&earlier.name) == item.alias.as_ref())
-                || item.alias.as_ref().is_some_and(is_table)
-            {
+            let is_taken = |alias: &String| earlier.contains(alias) || is_table(alias);
+            if item.alias.as_ref().is_some_and(is_taken) {
                 item.alias = Some(format!("__c{index}"));
             }
+            let _is_new = earlier.insert(&own.name);
         }
         Ok(Self {
             items: lowered,

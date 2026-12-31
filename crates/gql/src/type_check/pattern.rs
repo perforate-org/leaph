@@ -19,7 +19,7 @@ pub(crate) fn build_env_from_graph_pattern(
         if let Some(ref var) = path.variable {
             let info = path_type_info_from_prefix(path);
             if optional {
-                env.optional_vars.insert(var.clone());
+                env.optional_vars.insert(var.clone(), ());
             }
             env.bind(var.clone(), Type::Path(info));
         }
@@ -92,7 +92,7 @@ fn extract_from_path_primary(
             let is_quantified = quantifier.is_some();
             if let Some(var) = variable {
                 if optional {
-                    env.optional_vars.insert(var.clone());
+                    env.optional_vars.insert(var.clone(), ());
                 }
                 env.bind(var.clone(), Type::Path(PathTypeInfo::unbounded()));
             }
@@ -124,7 +124,7 @@ fn bind_node(env: &mut TypeEnv<'_>, node: &NodePattern, optional: bool, group: b
         return;
     }
     if optional {
-        env.optional_vars.insert(var.clone());
+        env.optional_vars.insert(var.clone(), ());
     }
     let properties = if labels.is_empty() {
         Vec::new()
@@ -173,7 +173,7 @@ fn bind_edge(
         return;
     }
     if optional {
-        env.optional_vars.insert(var.clone());
+        env.optional_vars.insert(var.clone(), ());
     }
 
     // NOTE: a quantified edge variable no longer binds as a Path. Since the runtime gained

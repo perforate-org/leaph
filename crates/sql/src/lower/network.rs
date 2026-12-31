@@ -3,6 +3,7 @@
 use leaph_gql::ast::{BinaryOp, Expr, ExprKind, ValueType};
 use leaph_gql::postgres::PostgresFunction;
 
+use super::arguments::Arguments;
 use super::expr::Scope;
 use super::function::{call, given};
 use super::known::{Known, value};
@@ -16,7 +17,7 @@ const fn is_address(known: &Known) -> bool {
 }
 
 /// What the function called `name` is where an argument is an address, if it is another then.
-fn of_addresses(name: &str) -> Option<PostgresFunction> {
+fn named(name: &str) -> Option<PostgresFunction> {
     Some(match name {
         "int8and" => PostgresFunction::AddressAnd,
         "int8or" => PostgresFunction::AddressOr,
@@ -78,18 +79,6 @@ fn called(function: PostgresFunction, values: Vec<Expr>) -> ExprKind {
 }
 
 impl Scope<'_> {
-    /// What `function` is, if it is another where an argument is an address.
-    pub(super) fn of_addresses(self, function: &sql::Function) -> Option<PostgresFunction> {
-        let first = || function.args.first().and_then(value);
-        if function.name == "set_masklen" {
-            let is_network = self.type_of(first()?) == Some(ValueType::Cidr);
-            return is_network.then_some(PostgresFunction::NetworkWithin);
-        }
-        let own = of_addresses(&function.name)?;
-        let mut args = function.args.iter().filter_map(value);
-        args.any(|arg| is_address(&self.known(arg))).then_some(own)
-    }
-
     /// `function`, which is `own` as an argument is an address.
     pub(super) fn addressed(
         self,
@@ -100,4 +89,17 @@ impl Scope<'_> {
         let values = values.map(|value| self.expr(value));
         Ok(called(own, values.collect::<Result<_, _>>()?))
     }
+}
+
+/// What `function` is, if it is another where an argument is an address.
+pub(super) fn of_addresses(
+    function: &sql::Function,
+    args: &Arguments<'_, '_>,
+) -> Option<PostgresFunction> {
+    if function.name == "set_masklen" {
+        let is_network = args.type_of(0) == Some(ValueType::Cidr);
+        return is_network.then_some(PostgresFunction::NetworkWithin);
+    }
+    let own = named(&function.name)?;
+    args.known().any(is_address).then_some(own)
 }

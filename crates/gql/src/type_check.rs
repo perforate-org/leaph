@@ -15,6 +15,7 @@ mod diagnostics;
 mod env;
 mod graph_type_schema;
 mod infer;
+mod known;
 mod narrowing;
 mod pattern;
 mod phase_b;
@@ -170,9 +171,11 @@ pub fn infer_composite_query_binding_kinds_and_warnings_with_schema(
     schema: &dyn PropertySchema,
 ) -> (Vec<BTreeMap<String, BindingKind>>, Vec<TypeWarning>) {
     let mut env = TypeEnv::new(schema);
-    let mut kinds_acc = Some(Vec::new());
-    walk_composite_query_for_type_check(&mut env, cq, &mut kinds_acc);
-    (kinds_acc.unwrap_or_default(), env.warnings)
+    let mut kinds = Vec::new();
+    walk_composite_query_for_type_check(&mut env, cq, &mut |env, _| {
+        kinds.push(phase_b::binding_kinds_from_env(env));
+    });
+    (kinds, env.warnings)
 }
 
 /// Strict-mode: returns `GqlError::TypeError` on first warning.
@@ -309,12 +312,27 @@ fn infer_composite_query_return_types(
     columns
 }
 
+/// Checks `cq`, and gives its columns.
+///
+/// What a query within another gives is asked where that one is checked, at each level: to check
+/// it once more for that would take twice as long for each level.
+fn check_columns(env: &mut TypeEnv<'_>, cq: &CompositeQueryExpr) -> Vec<OutputColumn> {
+    let mut columns: Option<Vec<OutputColumn>> = None;
+    walk_composite_query_for_type_check(env, cq, &mut |env, branch| {
+        let others = infer_linear_query_return_types(env, branch);
+        match &mut columns {
+            Some(columns) => unite_columns(columns, others),
+            None => columns = Some(others),
+        }
+    });
+    columns.unwrap_or_default()
+}
+
 /// Checks both queries of `fixpoint`, and gives the columns of its rows.
 fn check_fixpoint(env: &mut TypeEnv<'_>, fixpoint: &FixpointStatement) -> Vec<OutputColumn> {
     let (mut columns, mut step) = fixpoint_step_type_env(env, fixpoint);
     // The step begins with what was found wrong with the first query.
-    check_composite_query(&mut step, &fixpoint.step);
-    let others = infer_composite_query_return_types(&step, &fixpoint.step);
+    let others = check_columns(&mut step, &fixpoint.step);
     unite_columns(&mut columns, others);
     env.warnings.extend(step.warnings);
     columns
@@ -327,8 +345,7 @@ fn fixpoint_step_type_env<'a>(
     fixpoint: &FixpointStatement,
 ) -> (Vec<OutputColumn>, TypeEnv<'a>) {
     let mut first = env.fork();
-    check_composite_query(&mut first, &fixpoint.first);
-    let columns = infer_composite_query_return_types(&first, &fixpoint.first);
+    let columns = check_columns(&mut first, &fixpoint.first);
     let mut step = env.fork();
     step.bind(fixpoint.newest.clone(), list_of_rows(&columns));
     step.warnings = first.warnings;
@@ -338,12 +355,10 @@ fn fixpoint_step_type_env<'a>(
 /// What the body of `aside` sees at its end, checked, and the type of the rows that it returns.
 fn aside_type_env<'a>(env: &TypeEnv<'a>, aside: &AsideStatement) -> (TypeEnv<'a>, Type) {
     let mut body = env.fork();
-    check_composite_query(&mut body, &aside.body);
-    let columns = if aside.body.left.result.is_some() {
-        infer_composite_query_return_types(&body, &aside.body)
-    } else {
-        Vec::new()
-    };
+    let mut columns = check_columns(&mut body, &aside.body);
+    if aside.body.left.result.is_none() {
+        columns.clear();
+    }
     (body, list_of_rows(&columns))
 }
 
@@ -434,15 +449,14 @@ fn check_statement(env: &mut TypeEnv<'_>, stmt: &Statement) {
     }
 }
 
+/// Checks `cq`, and has `see` each of its branches once that is checked, with what it binds.
 fn walk_composite_query_for_type_check(
     env: &mut TypeEnv<'_>,
     cq: &CompositeQueryExpr,
-    kinds_acc: &mut Option<Vec<BTreeMap<String, BindingKind>>>,
+    see: &mut dyn FnMut(&TypeEnv<'_>, &LinearQueryStatement),
 ) {
     check_linear_query(env, &cq.left);
-    if let Some(kinds) = kinds_acc {
-        kinds.push(phase_b::binding_kinds_from_env(env));
-    }
+    see(env, &cq.left);
     if cq.rest.is_empty() {
         return;
     }
@@ -450,9 +464,7 @@ fn walk_composite_query_for_type_check(
     for (op, lq) in &cq.rest {
         let mut branch_env = env.fork();
         check_linear_query(&mut branch_env, lq);
-        if let Some(kinds) = kinds_acc {
-            kinds.push(phase_b::binding_kinds_from_env(&branch_env));
-        }
+        see(&branch_env, lq);
         let right_types = infer_return_column_types(&branch_env, lq);
         env.warnings.extend(branch_env.warnings);
         if left_types.len() != right_types.len() {
@@ -485,7 +497,7 @@ fn walk_composite_query_for_type_check(
 }
 
 fn check_composite_query(env: &mut TypeEnv<'_>, cq: &CompositeQueryExpr) {
-    walk_composite_query_for_type_check(env, cq, &mut None);
+    walk_composite_query_for_type_check(env, cq, &mut |_, _| {});
 }
 
 /// Extract inferred types for each RETURN column in a linear query.
@@ -653,15 +665,14 @@ fn check_simple_query(env: &mut TypeEnv<'_>, sq: &SimpleQueryStatement) {
         }
         SimpleQueryStatement::InlineProcedureCall(ipc) => {
             let mut body_env = inline_procedure_body_type_env(env, &ipc.scope);
-            check_composite_query(&mut body_env, &ipc.body);
-            let return_types = infer_composite_query_return_types(&body_env, &ipc.body);
+            let return_types = check_columns(&mut body_env, &ipc.body);
             env.warnings.extend(body_env.warnings);
             for (name, ty) in return_types {
                 // Nothing can refer to a column without a name.
                 let Some(name) = name else { continue };
                 env.bind(name.clone(), ty);
                 if ipc.optional {
-                    env.optional_vars.insert(name);
+                    env.optional_vars.insert(name, ());
                 }
             }
         }
@@ -938,14 +949,14 @@ fn inline_procedure_body_type_env<'a>(
             let mut scoped = env.emptied();
             for name in vars {
                 scoped.bind(name.clone(), env.get(name));
-                if env.optional_vars.contains(name) {
-                    scoped.optional_vars.insert(name.clone());
+                if env.optional_vars.contains_key(name) {
+                    scoped.optional_vars.insert(name.clone(), ());
                 }
-                for (var, property) in &env.narrowed_nonnull {
+                for ((var, property), ()) in env.narrowed_nonnull.iter() {
                     if var == name {
                         scoped
                             .narrowed_nonnull
-                            .insert((var.clone(), property.clone()));
+                            .insert((var.clone(), property.clone()), ());
                     }
                 }
                 if let Some(labels) = env.narrowed_labels.get(name) {

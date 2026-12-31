@@ -217,6 +217,7 @@ impl Parser<'_> {
         Ok(Whole {
             asides: Vec::new(),
             statement: Statement::FillTable(filled),
+            length: whole.length,
         })
     }
 }
