@@ -450,6 +450,15 @@ impl<'a> Parser<'a> {
 
     // ── Error helpers ────────────────────────────────────────────────────
 
+    /// Fails unless every token was read: `what` could go on here.
+    pub(crate) fn end(&self, what: &str) -> Result<(), GqlError> {
+        if self.at_end() {
+            Ok(())
+        } else {
+            Err(self.expected(what))
+        }
+    }
+
     /// Creates an "expected X" parse error at the current position.
     #[must_use]
     pub fn expected(&self, what: &str) -> GqlError {

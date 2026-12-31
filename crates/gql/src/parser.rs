@@ -10,9 +10,9 @@
 use crate::ast::GqlProgram;
 use crate::error::GqlError;
 use crate::lexer;
-use crate::token::Comment;
 #[cfg(feature = "gleaph")]
 use crate::token::CommentKind;
+use crate::token::{Comment, Location};
 
 #[cfg(feature = "gleaph")]
 fn normalize_doc_comment_text(text: &str) -> String {
@@ -48,44 +48,36 @@ pub struct ParseResult {
     pub comments: Vec<Comment>,
 }
 
+/// The tokens and the comments of `input`, or where it has none.
+fn tokens_of(input: &str) -> Result<lexer::TokenizeResult, GqlError> {
+    lexer::tokenize_or_misread(input).map_err(|misread| misread.placed(input))
+}
+
+/// What `read` makes of the tokens of `input`, or why it made nothing and where it stopped.
+///
+/// It is for whole texts: the parsers of a part of a text, as [`parse_value_type`], do not know
+/// where in the text it lies, and leave the place to the caller.
+fn placed<'tokens, T>(
+    input: &str,
+    parser: &mut Parser<'tokens>,
+    read: impl FnOnce(&mut Parser<'tokens>) -> Result<T, GqlError>,
+) -> Result<T, GqlError> {
+    read(parser).map_err(|error| error.placed(Location::of(input, parser.current_span().start)))
+}
+
 /// Parses a GQL source string into a [`GqlProgram`] AST.
 ///
 /// This is the main entry point. It tokenizes the input then runs the
 /// recursive-descent parser. Comments are discarded unless the `gleaph`
 /// feature is enabled, in which case `///` comments are retained in
 /// [`GqlProgram::doc_comments`](crate::ast::GqlProgram::doc_comments).
+///
+/// # Errors
+///
+/// [`GqlError::Parse`], whose message ends with where the text stops being GQL, as
+/// `at line 2, column 7`.
 pub fn parse(input: &str) -> Result<GqlProgram, GqlError> {
-    #[cfg(feature = "gleaph")]
-    let result = lexer::tokenize_with_comments(input)?;
-    #[cfg(feature = "gleaph")]
-    {
-        let mut parser = Parser::new(&result.tokens);
-        let mut program = parser.parse_program()?;
-        if !parser.at_end() {
-            return Err(parser.expected("end of input"));
-        }
-        program.doc_comments = result
-            .comments
-            .into_iter()
-            .filter_map(|comment| (comment.kind == CommentKind::Doc).then_some(comment))
-            .map(|comment| crate::token::DocComment {
-                span: comment.span,
-                text: normalize_doc_comment_text(&comment.text),
-            })
-            .collect();
-        Ok(program)
-    }
-
-    #[cfg(not(feature = "gleaph"))]
-    {
-        let tokens = lexer::tokenize(input)?;
-        let mut parser = Parser::new(&tokens);
-        let program = parser.parse_program()?;
-        if !parser.at_end() {
-            return Err(parser.expected("end of input"));
-        }
-        Ok(program)
-    }
+    Ok(parse_with_comments(input)?.program)
 }
 
 /// Parses a GQL source string, preserving comments alongside the AST.
@@ -94,12 +86,13 @@ pub fn parse(input: &str) -> Result<GqlProgram, GqlError> {
 /// be correlated to AST nodes by comparing their [`Span`](crate::token::Span)
 /// positions.
 pub fn parse_with_comments(input: &str) -> Result<ParseResult, GqlError> {
-    let result = lexer::tokenize_with_comments(input)?;
+    let result = tokens_of(input)?;
     let mut parser = Parser::new(&result.tokens);
-    let program = parser.parse_program()?;
-    if !parser.at_end() {
-        return Err(parser.expected("end of input"));
-    }
+    let program = placed(input, &mut parser, |parser| {
+        let program = parser.parse_program()?;
+        parser.end("end of input")?;
+        Ok(program)
+    })?;
     #[cfg(feature = "gleaph")]
     let mut program = program;
     #[cfg(feature = "gleaph")]
@@ -132,15 +125,14 @@ pub fn parse_index_statements(
     let tokens = lexer::tokenize(input).ok()?;
     let mut parser = Parser::new(&tokens);
     parser.at_index_statement().then(|| {
-        let mut statements = vec![parser.parse_index_statement()?];
-        while parser.eat_keyword("NEXT") {
-            statements.push(parser.parse_index_statement()?);
-        }
-        if parser.at_end() {
+        placed(input, &mut parser, |parser| {
+            let mut statements = vec![parser.parse_index_statement()?];
+            while parser.eat_keyword("NEXT") {
+                statements.push(parser.parse_index_statement()?);
+            }
+            parser.end("end of input")?;
             Ok(statements)
-        } else {
-            Err(parser.expected("end of input"))
-        }
+        })
     })
 }
 
@@ -156,7 +148,7 @@ pub fn parse_explain_access(input: &str) -> Option<Result<crate::ast::ExplainAcc
     let mut parser = Parser::new(&tokens);
     parser
         .at_explain_access()
-        .then(|| parser.parse_explain_access())
+        .then(|| placed(input, &mut parser, Parser::parse_explain_access))
 }
 
 /// Parses a single GQL expression from a source string.
@@ -165,9 +157,7 @@ pub fn parse_expr(input: &str) -> Result<crate::ast::Expr, GqlError> {
     let tokens = lexer::tokenize(input)?;
     let mut parser = Parser::new(&tokens);
     let expr = parser.parse_expr()?;
-    if !parser.at_end() {
-        return Err(parser.expected("end of input"));
-    }
+    parser.end("end of input")?;
     Ok(expr)
 }
 
@@ -180,9 +170,7 @@ pub fn parse_graph_table(input: &str) -> Result<crate::ast::GraphTable, GqlError
     let tokens = lexer::tokenize(input)?;
     let mut parser = Parser::new(&tokens);
     let table = parser.parse_graph_table()?;
-    if !parser.at_end() {
-        return Err(parser.expected("end of input"));
-    }
+    parser.end("end of input")?;
     Ok(table)
 }
 
@@ -192,9 +180,7 @@ pub fn parse_value_type(input: &str) -> Result<crate::ast::ValueType, GqlError> 
     let tokens = lexer::tokenize(input)?;
     let mut parser = Parser::new(&tokens);
     let ty = parser.parse_value_type()?;
-    if !parser.at_end() {
-        return Err(parser.expected("end of input"));
-    }
+    parser.end("end of input")?;
     Ok(ty)
 }
 
