@@ -14,6 +14,8 @@
 //!   paths, comparison operators, etc.)
 //! - Comments (`//`, `--`, `/* */`)
 
+use std::ops::ControlFlow;
+
 use crate::error::GqlError;
 use crate::token::{Comment, CommentKind, Span, Spanned, Token};
 
@@ -52,6 +54,25 @@ pub fn tokenize_with_comments(input: &str) -> Result<TokenizeResult, GqlError> {
         tokens: lexer.tokens,
         comments: lexer.comments,
     })
+}
+
+/// How many tokens and comments `input` has, up to where it stops being GQL.
+///
+/// It keeps none of them, so it takes no memory to speak of: a host that bounds the memory of what
+/// it is asked can tell by it, before it parses a text, how much that will take.
+#[must_use]
+pub fn count(input: &str) -> usize {
+    let mut lexer = Lexer::new(input);
+    let mut found = 0;
+    loop {
+        let read = lexer.step();
+        found += lexer.tokens.len() + lexer.comments.len();
+        lexer.tokens.clear();
+        lexer.comments.clear();
+        if !matches!(read, Ok(ControlFlow::Continue(()))) {
+            return found;
+        }
+    }
 }
 
 /// Tokenizes an openCypher source string.
@@ -126,14 +147,18 @@ impl<'a> Lexer<'a> {
     }
 
     fn run(&mut self) -> Result<(), GqlError> {
-        while self.pos < self.bytes.len() {
-            self.skip_ws_and_comments()?;
-            if self.pos >= self.bytes.len() {
-                break;
-            }
-            self.next_token()?;
-        }
+        while self.step()?.is_continue() {}
         Ok(())
+    }
+
+    /// Reads the next token and the comments before it, unless the text ends there.
+    fn step(&mut self) -> Result<ControlFlow<()>, GqlError> {
+        self.skip_ws_and_comments()?;
+        if self.pos >= self.bytes.len() {
+            return Ok(ControlFlow::Break(()));
+        }
+        self.next_token()?;
+        Ok(ControlFlow::Continue(()))
     }
 
     // ── Whitespace & comments ────────────────────────────────────────────
@@ -1173,6 +1198,18 @@ mod tests {
 
     fn toks(input: &str) -> Vec<Token> {
         tokenize_bare(input).unwrap()
+    }
+
+    #[test]
+    fn what_is_counted_is_what_is_read() {
+        for (text, tokens) in [
+            ("", 0),
+            ("  // nothing", 1),
+            ("RETURN 'a b', 1 /* c */ -- d", 6),
+            ("RETURN 1, 'a", 3),
+        ] {
+            assert_eq!(count(text), tokens, "{text}");
+        }
     }
 
     // ── Basic punctuation ────────────────────────────────────────────────
