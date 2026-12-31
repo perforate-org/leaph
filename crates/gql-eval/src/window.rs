@@ -96,6 +96,17 @@ pub trait Rows<E, A> {
     ///
     /// Returns the host's error when an operand cannot be evaluated or folded.
     fn fold(&self, aggregate: &A, row: usize, folded: &mut Accumulator) -> Result<(), Self::Error>;
+
+    /// Takes note of `value`, which was just made and stays while others are made: there may be one
+    /// for each row and more, however long each is. All of them are gone, but for those that it
+    /// comes to, once the values of the part are there.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's error when it has no room for it. Without it, there is room for all.
+    fn keep(&self, _value: &Value) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// The rows that are alike in what a window parts them by, in its order.
@@ -192,9 +203,10 @@ impl Part {
         (function, frame): (&WindowFunction<E, A>, &WindowFrame<E>),
         left: &mut usize,
     ) -> Result<Vec<Value>, R::Error> {
+        let kept = |value: Value| host.keep(&value).map(|()| value);
         let each = |expr: &E| {
             let rows = self.rows.iter();
-            rows.map(|row| host.eval(expr, *row))
+            rows.map(|row| kept(host.eval(expr, *row)?))
                 .collect::<Result<Vec<_>, _>>()
         };
         let optional = |expr: &Option<E>| expr.as_ref().map(each).transpose();
@@ -204,7 +216,10 @@ impl Part {
                 offsets: optional(offset)?,
                 defaults: optional(default)?,
             };
-            Ok::<_, R::Error>(places.values(to)?)
+            places
+                .values(to)
+                .map(|value| kept(value?))
+                .collect::<Result<Vec<_>, _>>()
         };
         Ok(match function {
             WindowFunction::RowNumber => (1..).take(self.rows.len()).map(Value::Int64).collect(),
@@ -234,15 +249,15 @@ impl Part {
                 let values = each(value)?;
                 let frames = self.frames(host, frame)?;
                 frames
-                    .map(|around| picked(&values, around.first()))
-                    .collect()
+                    .map(|around| kept(picked(&values, around.first())))
+                    .collect::<Result<_, _>>()?
             }
             WindowFunction::LastValue(value) => {
                 let values = each(value)?;
                 let frames = self.frames(host, frame)?;
                 frames
-                    .map(|around| picked(&values, around.last()))
-                    .collect()
+                    .map(|around| kept(picked(&values, around.last())))
+                    .collect::<Result<_, _>>()?
             }
             WindowFunction::NthValue { value, nth } => {
                 let values = each(value)?;
@@ -250,9 +265,9 @@ impl Part {
                 let frames = self.frames(host, frame)?.zip(&numbers);
                 let nth = frames.map(|(around, nth)| {
                     let place = nth_place(nth)?;
-                    Ok(picked(&values, place.and_then(|place| around.nth(place))))
+                    kept(picked(&values, place.and_then(|place| around.nth(place))))
                 });
-                nth.collect::<Result<_, WindowError>>()?
+                nth.collect::<Result<_, _>>()?
             }
             WindowFunction::Aggregate(aggregate) => {
                 self.folded(host, aggregate, self.frames(host, frame)?, left)?
@@ -320,7 +335,9 @@ impl Part {
             let held = frames.iter().map(Around::len);
             let after = left.checked_sub(held.fold(0, usize::saturating_add));
             *left = after.ok_or(WindowError::TooMany)?;
-        } else if let Some(values) = slid(&frames, &empty, &fold)? {
+        } else if let Some(values) =
+            slid(&frames, &empty, (&fold, &|value: &Value| host.keep(value)))?
+        {
             return Ok(values);
         }
         let mut values: Vec<Value> = Vec::with_capacity(frames.len());
@@ -335,6 +352,7 @@ impl Part {
                 }
                 folded.finish()?
             };
+            host.keep(&value)?;
             values.push(value);
             last = Some(around);
         }
@@ -343,20 +361,23 @@ impl Part {
 }
 
 /// What `fold` makes of each of `frames`, begun with `empty`, where it can put together what it has
-/// made of rows that follow one another.
+/// made of rows that follow one another. What stays it has `keep` take note of.
 fn slid<X: From<AggregateError>>(
     frames: &[Around],
     empty: &Accumulator,
-    fold: &impl Fn(usize, &mut Accumulator) -> Result<(), X>,
+    (fold, keep): (
+        &impl Fn(usize, &mut Accumulator) -> Result<(), X>,
+        &impl Fn(&Value) -> Result<(), X>,
+    ),
 ) -> Result<Option<Vec<Value>>, X> {
-    let mut before = Slide::new(empty, fold);
-    let mut after = Slide::new(empty, fold);
+    let mut before = Slide::new(empty, (fold, keep));
+    let mut after = Slide::new(empty, (fold, keep));
     let mut values: Vec<Value> = Vec::with_capacity(frames.len());
     let mut last = None;
     for around in frames {
         if let Some(value) = values.last().filter(|_| last == Some(around)) {
-            let value = value.clone();
-            values.push(value);
+            keep(value)?;
+            values.push(value.clone());
             continue;
         }
         let Some(mut folded) = before.over(around.before())? else {
@@ -374,7 +395,9 @@ fn slid<X: From<AggregateError>>(
             };
             folded = all;
         }
-        values.push(folded.finish()?);
+        let value = folded.finish()?;
+        keep(&value)?;
+        values.push(value);
         last = Some(around);
     }
     Ok(Some(values))
@@ -396,8 +419,8 @@ struct Shifted {
 
 impl Shifted {
     /// The value of the row that lies so far `to` that side of each.
-    fn values(&self, to: Towards) -> Result<Vec<Value>, WindowError> {
-        let places = (0..self.values.len()).map(|place| {
+    fn values(&self, to: Towards) -> impl Iterator<Item = Result<Value, WindowError>> {
+        (0..self.values.len()).map(move |place| {
             let offset = match &self.offsets {
                 None => 1,
                 Some(offsets) => match offsets.get(place) {
@@ -414,8 +437,7 @@ impl Shifted {
             let default = || self.defaults.as_ref().and_then(|all| all.get(place));
             let found = there.and_then(|there| self.values.get(there));
             Ok(found.or_else(default).cloned().unwrap_or(Value::Null))
-        });
-        places.collect()
+        })
     }
 }
 

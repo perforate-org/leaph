@@ -2,13 +2,17 @@
 
 use std::ops::Range;
 
+use leaph_gql::Value;
+
 use crate::aggregate::{Accumulator, AggregateError};
 
 /// Two stacks: the first has folded what is left of its rows from each of them on, the second all
 /// that have come since it was filled. A row is folded once into each, whatever the frames are.
-pub(super) struct Slide<'a, F> {
+pub(super) struct Slide<'a, F, K> {
     empty: &'a Accumulator,
     fold: &'a F,
+    /// Takes note of what a stack keeps of values.
+    keep: &'a K,
     /// The places of the rows.
     rows: Range<usize>,
     /// Those of the first stack, from the last row of it to the first.
@@ -16,11 +20,12 @@ pub(super) struct Slide<'a, F> {
     second: Accumulator,
 }
 
-impl<'a, F> Slide<'a, F> {
-    pub(super) fn new(empty: &'a Accumulator, fold: &'a F) -> Self {
+impl<'a, F, K> Slide<'a, F, K> {
+    pub(super) fn new(empty: &'a Accumulator, (fold, keep): (&'a F, &'a K)) -> Self {
         Self {
             empty,
             fold,
+            keep,
             rows: 0..0,
             first: Vec::new(),
             second: empty.clone(),
@@ -35,6 +40,7 @@ impl<'a, F> Slide<'a, F> {
     ) -> Result<Option<Accumulator>, X>
     where
         F: Fn(usize, &mut Accumulator) -> Result<(), X>,
+        K: Fn(&Value) -> Result<(), X>,
     {
         if rows.start >= self.rows.end {
             self.rows = rows.start..rows.start;
@@ -61,6 +67,7 @@ impl<'a, F> Slide<'a, F> {
     fn refilled<X: From<AggregateError>>(&mut self) -> Result<bool, X>
     where
         F: Fn(usize, &mut Accumulator) -> Result<(), X>,
+        K: Fn(&Value) -> Result<(), X>,
     {
         self.first.clear();
         self.second = self.empty.clone();
@@ -72,6 +79,9 @@ impl<'a, F> Slide<'a, F> {
                     return Ok(false);
                 };
                 folded = all;
+            }
+            if let Some(value) = folded.held() {
+                (self.keep)(value)?;
             }
             self.first.push(folded);
         }
