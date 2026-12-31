@@ -36,21 +36,25 @@ use crate::lexer::{self, Language};
 use crate::token::Token;
 
 use super::helpers::Parser;
+use super::placed;
 
 /// Parses an openCypher query into the GQL program that means the same.
 ///
 /// # Errors
 ///
 /// [`GqlError::Parse`] when `input` is not a Cypher query this crate reads, including the
-/// Cypher constructs it refuses (such as `CALL` and `FOREACH`).
+/// Cypher constructs it refuses (such as `CALL` and `FOREACH`). Its message ends with where the
+/// text stops being Cypher.
 pub fn parse_cypher(input: &str) -> Result<GqlProgram, GqlError> {
-    let tokens = functions::rewrite(lexer::tokenize_cypher(input)?)?;
+    let read = lexer::tokenize_cypher_or_misread(input).map_err(|misread| misread.placed(input))?;
+    let tokens = functions::rewrite(read.tokens)?;
     let mut parser = Parser::with_language(&tokens, Language::Cypher);
     let start = parser.save();
-    let block = parser.parse_cypher_query()?;
-    if !parser.at_end() {
-        return Err(parser.expected("a Cypher clause or end of input"));
-    }
+    let block = placed(input, &mut parser, |parser| {
+        let block = parser.parse_cypher_query()?;
+        parser.end("a Cypher clause or end of input")?;
+        Ok(block)
+    })?;
     let span = parser.span_since(start);
     Ok(GqlProgram {
         span,

@@ -26,6 +26,7 @@ mod query;
 mod renaming;
 mod session;
 mod spoken;
+mod storing;
 mod tending;
 mod view;
 mod window;
@@ -234,11 +235,19 @@ pub(crate) fn naming(condition: &str, column: &str) -> Result<Vec<Range<usize>>,
     Ok(named.map(|(_, token)| token.start..token.end).collect())
 }
 
+/// How many tokens `sql` has, up to where it stops being SQL.
+pub(crate) fn count(sql: &str) -> usize {
+    let found =
+        lexer::tokens(sql).filter(|token| matches!(token, Ok(token) if token.kind != Kind::End));
+    found.count()
+}
+
 /// The statements of `sql` as they are written there.
 pub(crate) fn split(sql: &str) -> Result<Vec<&str>, SqlError> {
     let mut statements = Vec::new();
     let mut first = None;
-    for token in lexer::tokens(sql)? {
+    for token in lexer::tokens(sql) {
+        let token = token?;
         if matches!(token.kind, Kind::End | Kind::Symbol(Symbol::Semicolon)) {
             let whole = first.take().and_then(|start| sql.get(start..token.start));
             statements.extend(whole.map(str::trim_end));
@@ -361,7 +370,7 @@ enum Names {
 impl<'s> Parser<'s> {
     /// The parser of `sql`, before its first token.
     fn new(sql: &'s str, views: &'s dyn Views) -> Result<Self, SqlError> {
-        let tokens = lexer::tokens(sql)?;
+        let tokens = lexer::tokens(sql).collect::<Result<Vec<_>, _>>()?;
         let words = tokens.iter().filter_map(|token| match &token.kind {
             Kind::Word(word) | Kind::Quoted(word) => Some(word.clone()),
             Kind::Text(_)
@@ -1779,6 +1788,9 @@ impl Parser<'_> {
         }
         if let Some(listed) = self.listed(&name, at)? {
             return Ok(listed);
+        }
+        if name == "random" && !matches!(self.kind(1), Kind::Symbol(Symbol::Close)) {
+            return self.random_between(at);
         }
         let function = self.function(name, at)?;
         let kind = if self.eat("over") {

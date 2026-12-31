@@ -291,8 +291,12 @@ pub(crate) struct ConstraintDef {
     pub(crate) name: Option<String>,
     /// What the rows keep to.
     pub(crate) rule: RuleDef,
+    /// The columns after `INCLUDE`, of a key.
+    pub(crate) included: Vec<Name>,
     /// When they have to.
     pub(crate) checked: crate::schema::Checked,
+    /// Which rows have to.
+    pub(crate) binds: crate::schema::Binding,
 }
 
 impl ConstraintDef {
@@ -394,6 +398,8 @@ pub(crate) struct AlterSequence {
 pub(crate) enum SequenceAction {
     /// `RESTART [WITH number]`
     Restart(Option<i64>),
+    /// `[AS type] option … [RESTART [WITH number]]`
+    Count(crate::schema::Recount),
     /// `OWNED BY {table.column | NONE}`
     Owner(Option<(Name, Name)>),
 }
@@ -424,8 +430,14 @@ pub(crate) enum AlterAction {
     AddConstraint(ConstraintDef),
     /// `DROP CONSTRAINT …`
     DropConstraint(crate::schema::DropConstraint),
+    /// `VALIDATE CONSTRAINT name`
+    ValidateConstraint(String),
+    /// `ADD [CONSTRAINT name] {PRIMARY KEY | UNIQUE} USING INDEX index`
+    AdoptIndex(Location, crate::schema::AdoptIndex),
     /// `ALTER [COLUMN] name …`
     AlterColumn(Name, ColumnAction),
+    /// What says how the rows are stored, or what is known of them, which changes no answer.
+    Stored,
 }
 
 /// What an `ALTER COLUMN` declares.
@@ -433,6 +445,8 @@ pub(crate) enum AlterAction {
 pub(crate) enum ColumnAction {
     /// `[SET DATA] TYPE type`, and the domain that it is of, if it is of one.
     Type(ValueType, Option<String>),
+    /// `[SET DATA] TYPE type USING value`, of a value that is not the column cast to the type.
+    Work(ValueType, Option<String>, FormulaDef),
     /// `{SET | DROP} NOT NULL`
     Nullability(crate::schema::Nullability),
     /// `SET DEFAULT …`, or `DROP DEFAULT` with `None`
@@ -449,6 +463,8 @@ pub(crate) enum ColumnAction {
     Giving(crate::schema::Giving),
     /// `RESTART …`
     Restart(Option<i64>),
+    /// `{SET option | RESTART …} …`
+    Count(crate::schema::Recount),
 }
 
 /// `[IF EXISTS] name, … [CASCADE]`, after `DROP` and what they are.

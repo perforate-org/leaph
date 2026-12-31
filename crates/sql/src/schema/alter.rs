@@ -3,7 +3,8 @@
 use leaph_gql::ast::ValueType;
 
 use super::{
-    Column, ColumnDefault, Constraint, Dependents, Nullability, OnExisting, OnMissing, Steps,
+    Column, ColumnDefault, Constraint, Dependents, Formula, Nullability, OnExisting, OnMissing,
+    Recount, Steps,
 };
 
 /// `ALTER TABLE table change, change, …`.
@@ -46,6 +47,10 @@ pub enum TableChange {
     AddConstraint(Constraint),
     /// `DROP CONSTRAINT`.
     DropConstraint(DropConstraint),
+    /// `VALIDATE CONSTRAINT name`: have it bind every row, once each was found to keep to it.
+    ValidateConstraint(String),
+    /// `ADD [CONSTRAINT name] {PRIMARY KEY | UNIQUE} USING INDEX index`.
+    AdoptIndex(AdoptIndex),
     /// `ALTER COLUMN`: declare something else of a column.
     AlterColumn(AlterColumn),
 }
@@ -103,6 +108,45 @@ impl DropColumn {
     #[must_use]
     pub const fn dependents(&self) -> Dependents {
         self.dependents
+    }
+}
+
+/// `ADD [CONSTRAINT name] {PRIMARY KEY | UNIQUE} USING INDEX index`: a key of the columns of a
+/// unique index that is there, which is called as the key from then on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdoptIndex {
+    pub(crate) name: Option<String>,
+    pub(crate) index: String,
+    pub(crate) key: Adopted,
+}
+
+/// The key that an index comes to be of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Adopted {
+    /// `PRIMARY KEY`
+    Primary,
+    /// `UNIQUE`
+    Unique,
+}
+
+impl AdoptIndex {
+    /// The name of the key, unless it goes by that of the index.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// The name of the index.
+    #[must_use]
+    pub fn index(&self) -> &str {
+        &self.index
+    }
+
+    /// The key that it is to be of.
+    #[must_use]
+    pub const fn key(&self) -> Adopted {
+        self.key
     }
 }
 
@@ -168,6 +212,16 @@ pub enum ColumnChange {
         /// The type below it.
         value_type: ValueType,
     },
+    /// `TYPE … USING`: its values are of this type, and each row there has the one that is worked
+    /// out of what the row has now, cast to the type.
+    Work {
+        /// The type.
+        value_type: ValueType,
+        /// The domain that it is the type below, if it is of one.
+        domain: Option<String>,
+        /// The value.
+        by: Box<Formula>,
+    },
     /// `SET NOT NULL` or `DROP NOT NULL`.
     Nullability(Nullability),
     /// `SET DEFAULT`, or `DROP DEFAULT` with `None`.
@@ -181,6 +235,8 @@ pub enum ColumnChange {
     Giving(Giving),
     /// `RESTART`: the next number of its sequence is this, or the first again.
     Restart(Option<i64>),
+    /// `SET` and what is said of how its sequence counts, with `RESTART` if that is said as well.
+    Count(Recount),
 }
 
 /// Whether a row may say what an identity column is to have.

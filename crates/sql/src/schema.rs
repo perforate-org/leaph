@@ -36,11 +36,11 @@ use leaph_gql::token::Span;
 use leaph_gql::types::EdgeDirection;
 
 pub use self::alter::{
-    AddColumn, AlterColumn, AlterTable, ColumnChange, DropColumn, DropConstraint, Giving,
-    TableChange,
+    AddColumn, AdoptIndex, Adopted, AlterColumn, AlterTable, ColumnChange, DropColumn,
+    DropConstraint, Giving, TableChange,
 };
 pub use self::comment::{Comment, Commented};
-pub use self::constraint::{Action, Checked, Constraint, Reference, Rule};
+pub use self::constraint::{Action, Binding, Checked, Constraint, Reference, Rule};
 pub use self::domain::{AlterDomain, CreateDomain, DomainChange, DomainCheck};
 pub use self::dropped::{Dependents, Dropped, OnMissing};
 pub use self::enumeration::{AlterType, CreateType, LabelPlace, TypeChange};
@@ -50,8 +50,8 @@ pub use self::index::{Contents, CreateIndex, Direction, IndexColumn, IndexKey, M
 pub use self::like::{Included, Like, LikeTable};
 pub use self::namespace::CreateSchema;
 pub use self::rename::{Part, Relation, Rename, recalled};
-pub(crate) use self::sequence::Options;
-pub use self::sequence::{AlterSequence, CreateSequence, Owner, SequenceChange, Steps};
+pub use self::sequence::{AlterSequence, CreateSequence, Owner, Recount, SequenceChange, Steps};
+pub(crate) use self::sequence::{Anew, End, Options};
 pub use self::truncate::{Numbering, Truncate};
 pub use self::view::{CreateView, OnView, RefreshView};
 use crate::SqlError;
@@ -260,7 +260,10 @@ fn altered(
                 }
             }));
         }
-        TableChange::AddConstraint(_) | TableChange::DropConstraint(_) => {}
+        TableChange::AddConstraint(_)
+        | TableChange::DropConstraint(_)
+        | TableChange::ValidateConstraint(_)
+        | TableChange::AdoptIndex(_) => {}
     }
     Ok(())
 }
@@ -269,9 +272,9 @@ impl ColumnChange {
     /// What a graph type says from then on of the column, if that is another thing.
     fn property(&self) -> Option<PropertyChange> {
         Some(match self {
-            Self::Type(value_type) | Self::Domain { value_type, .. } => {
-                PropertyChange::SetType(value_type.clone())
-            }
+            Self::Type(value_type)
+            | Self::Domain { value_type, .. }
+            | Self::Work { value_type, .. } => PropertyChange::SetType(value_type.clone()),
             Self::Nullability(Nullability::NotNull) => PropertyChange::SetNotNull,
             Self::Nullability(Nullability::Nullable) => PropertyChange::DropNotNull,
             Self::Default(default) => stated(default.as_ref())
@@ -279,7 +282,9 @@ impl ColumnChange {
                     PropertyChange::SetDefault(value)
                 }),
             Self::Identity(..) => PropertyChange::DropDefault,
-            Self::NoIdentity(_) | Self::Giving(_) | Self::Restart(_) => return None,
+            Self::NoIdentity(_) | Self::Giving(_) | Self::Restart(_) | Self::Count(_) => {
+                return None;
+            }
         })
     }
 }

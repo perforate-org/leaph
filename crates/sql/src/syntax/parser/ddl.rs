@@ -13,9 +13,9 @@ use super::{Level, Names, Parser};
 use crate::catalog::{Namespace, OWN_SCHEMA};
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{
-    Action, Checked, Contents, CreateSchema, Dependents, Direction, DropConstraint, Generated,
-    Giving, Method, Mode, Nullability, Nulls, OnDelete, OnExisting, OnMissing, Options, Relation,
-    Storage, Uniqueness,
+    Action, Anew, Binding, Checked, Contents, CreateSchema, Dependents, Direction, DropConstraint,
+    Generated, Giving, Method, Mode, Nullability, Nulls, OnDelete, OnExisting, OnMissing, Options,
+    Recount, Relation, Storage, Uniqueness,
 };
 use crate::views::{Naming, Place, Placed};
 
@@ -434,6 +434,7 @@ impl Parser<'_> {
         } else {
             TableShape::Vertex
         };
+        self.storage()?;
         self.on_commit()?;
         if !likes.is_empty() {
             let table = (name.folded, written, existing);
@@ -527,6 +528,9 @@ impl Parser<'_> {
         } else {
             RuleDef::References(self.references(columns)?)
         };
+        if self.is_word(0, "not") && self.is_word(1, "valid") {
+            return Err(self.unsupported(Construct::Constraint));
+        }
         self.checked(at, name, rule)
     }
 
@@ -588,18 +592,32 @@ impl Parser<'_> {
         Ok(nulls)
     }
 
-    /// `rule` with when it is checked, `[[NOT] DEFERRABLE] [INITIALLY {DEFERRED | IMMEDIATE}]`.
+    /// `rule` with when it is checked, `[[NOT] DEFERRABLE] [INITIALLY {DEFERRED | IMMEDIATE}]`,
+    /// and `[NOT VALID]`.
     fn checked(
         &mut self,
         at: Location,
         name: Option<String>,
         rule: RuleDef,
     ) -> Result<ConstraintDef, SqlError> {
-        let mut checked = Checked::Each;
+        let (mut checked, mut binds) = (Checked::Each, Binding::All);
+        let is_key = matches!(rule, RuleDef::Primary(_) | RuleDef::Unique(..));
+        let included = if is_key && self.eat("include") {
+            self.included_columns()?
+        } else {
+            Vec::new()
+        };
         loop {
             if self.is_word(0, "not") && self.is_word(1, "deferrable") {
                 self.bump();
                 self.bump();
+            } else if self.is_word(0, "not") && self.is_word(1, "valid") {
+                if is_key {
+                    return Err(self.unsupported(Construct::Constraint));
+                }
+                self.bump();
+                self.bump();
+                binds = Binding::Written;
             } else if self.eat("deferrable") {
                 if checked == Checked::Each {
                     checked = Checked::EachUnlessDeferred;
@@ -618,7 +636,9 @@ impl Parser<'_> {
                     at,
                     name,
                     rule,
+                    included,
                     checked,
+                    binds,
                 });
             }
         }
@@ -860,6 +880,10 @@ impl Parser<'_> {
     /// One action of an `ALTER TABLE`.
     fn alter_action(&mut self) -> Result<AlterAction, SqlError> {
         if self.eat("add") {
+            if let Some(key) = self.at_adoption() {
+                let at = self.at();
+                return Ok(AlterAction::AdoptIndex(at, self.adoption(key)?));
+            }
             if self.at_constraint() {
                 return Ok(AlterAction::AddConstraint(self.constraint()?));
             }
@@ -885,9 +909,17 @@ impl Parser<'_> {
             let missing = self.if_exists();
             let name = self.catalog_name()?;
             Ok(AlterAction::DropColumn(name, missing, self.dependents()))
+        } else if self.eat("validate") {
+            self.expect("constraint")?;
+            Ok(AlterAction::ValidateConstraint(self.name()?))
+        } else if self.stored()? {
+            Ok(AlterAction::Stored)
         } else if self.eat("alter") {
             self.eat("column");
             let name = self.catalog_name()?;
+            if self.column_stored()? {
+                return Ok(AlterAction::Stored);
+            }
             let action = self.column_action(&name)?;
             Ok(AlterAction::AlterColumn(name, action))
         } else {
@@ -905,7 +937,8 @@ impl Parser<'_> {
             return Ok(ColumnAction::Identity(giving, options, called));
         }
         if self.eat("restart") {
-            return Ok(ColumnAction::Restart(self.restart()?));
+            let next = self.restart()?;
+            return self.column_count(Some(next));
         }
         if self.eat("drop") {
             if self.eat("default") {
@@ -932,7 +965,7 @@ impl Parser<'_> {
                 return Ok(ColumnAction::Nullability(Nullability::NotNull));
             }
             if !self.eat("data") {
-                return Err(refused);
+                return self.column_count(None);
             }
         }
         if !self.eat("type") {
@@ -943,47 +976,46 @@ impl Parser<'_> {
         if generated.is_some() {
             return Err(SqlError::unsupported(Construct::Clause, at));
         }
-        if self.eat("using") {
-            self.cast_alone(column, &typed)?;
-        }
-        Ok(ColumnAction::Type(typed.value_type, typed.domain))
+        let by = self.eat("using").then(|| self.written(Self::expr));
+        let by = by.transpose()?;
+        let by = by.filter(|by| !is_cast_alone(&by.value, column, &typed));
+        let Typed { value_type, domain } = typed;
+        Ok(match by {
+            None => ColumnAction::Type(value_type, domain),
+            Some(by) => ColumnAction::Work(value_type, domain, by),
+        })
     }
 
-    /// The value after `USING`, which is `column` cast to the type `typed`, as it would be anyway. To
-    /// labels it may be cast by way of text, as from those of another type it has to be.
-    fn cast_alone(&mut self, column: &Name, typed: &Typed) -> Result<(), SqlError> {
+    /// How the sequence of an identity counts from now on: `{SET option | RESTART …} …`, after a
+    /// `SET`, or where that `restart` was said before.
+    fn column_count(&mut self, restart: Option<Anew>) -> Result<ColumnAction, SqlError> {
+        let mut count = Recount {
+            restart,
+            ..Recount::default()
+        };
+        if restart.is_none() {
+            self.counted(&mut count)?;
+        }
+        loop {
+            if self.eat("restart") {
+                count.restart = Some(self.restart()?);
+            } else if self.eat("set") {
+                self.counted(&mut count)?;
+            } else {
+                break;
+            }
+        }
+        Ok(match count.restart {
+            Some(next) if count.options == Options::default() => ColumnAction::Restart(next.said()),
+            Some(_) | None => ColumnAction::Count(count),
+        })
+    }
+
+    /// One option of how a sequence counts, noted in `count`.
+    fn counted(&mut self, count: &mut Recount) -> Result<(), SqlError> {
         let refused = self.unsupported(Construct::Clause);
-        let Typed { value_type, domain } = typed;
-        let value = self.expr()?;
-        let ExprKind::Cast(value, cast) = &value.bare().kind else {
-            return Err(refused);
-        };
-        let read = if is_labels(value_type)
-            && let ExprKind::Cast(
-                read,
-                Type::Value(ValueType::String {
-                    max_length: None, ..
-                }),
-            ) = &value.bare().kind
-        {
-            read
-        } else {
-            value
-        };
-        let ExprKind::Column {
-            table: None,
-            column: read,
-        } = &read.bare().kind
-        else {
-            return Err(refused);
-        };
-        let is_same = match cast {
-            Type::Value(cast) => domain.is_none() && cast == value_type,
-            Type::Domain(of) => domain.as_deref() == Some(of.domain().name()),
-            Type::Object(_) | Type::Objects(_) => false,
-        };
-        let is_so = read.folded == column.folded && is_same;
-        is_so.then_some(()).ok_or(refused)
+        let is_one = self.sequence_option(&mut count.options)?;
+        is_one.then_some(()).ok_or(refused)
     }
 
     // ---- Indexes ----
@@ -1030,6 +1062,7 @@ impl Parser<'_> {
         if let Uniqueness::Unique(said) = &mut uniqueness {
             *said = nulls;
         }
+        self.storage()?;
         let condition = match method {
             Method::Ordered | Method::Contents if self.eat("where") => {
                 Some(self.written(Self::expr)?)
@@ -1195,4 +1228,38 @@ fn is_labels(value_type: &ValueType) -> bool {
         value_type
     };
     matches!(one, ValueType::Enumerated(_))
+}
+
+/// Whether `value` is `column` cast to the type `typed`, as it would be anyway. To labels it may
+/// be cast by way of text, as from those of another type it has to be.
+fn is_cast_alone(value: &Expr, column: &Name, typed: &Typed) -> bool {
+    let Typed { value_type, domain } = typed;
+    let ExprKind::Cast(value, cast) = &value.bare().kind else {
+        return false;
+    };
+    let read = if is_labels(value_type)
+        && let ExprKind::Cast(
+            read,
+            Type::Value(ValueType::String {
+                max_length: None, ..
+            }),
+        ) = &value.bare().kind
+    {
+        read
+    } else {
+        value
+    };
+    let ExprKind::Column {
+        table: None,
+        column: read,
+    } = &read.bare().kind
+    else {
+        return false;
+    };
+    let is_same = match cast {
+        Type::Value(cast) => domain.is_none() && cast == value_type,
+        Type::Domain(of) => domain.as_deref() == Some(of.domain().name()),
+        Type::Object(_) | Type::Objects(_) => false,
+    };
+    read.folded == column.folded && is_same
 }

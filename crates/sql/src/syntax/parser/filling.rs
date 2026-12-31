@@ -225,8 +225,8 @@ impl Parser<'_> {
 /// no other query within it.
 fn is_outermost(before: &str) -> Result<bool, SqlError> {
     let mut open = 0_usize;
-    for token in lexer::tokens(before)? {
-        match &token.kind {
+    for token in lexer::tokens(before) {
+        match &token?.kind {
             Kind::Symbol(Symbol::Open) => open = open.saturating_add(1),
             Kind::Symbol(Symbol::Close) => open = open.saturating_sub(1),
             Kind::Word(word) if open == 0 && OPERATORS.contains(&word.as_str()) => {

@@ -191,6 +191,8 @@ pub enum Tending {
     Analyze,
     /// `VACUUM`, which lets go of what no one reads any more. No transaction may be open.
     Vacuum,
+    /// `REINDEX`, which makes what an index has again.
+    Reindex,
 }
 
 /// What `EXPLAIN` tells of a statement.
@@ -401,6 +403,15 @@ impl Session {
     pub fn of(sql: &str) -> Result<Option<Self>, SqlError> {
         syntax::session(sql)
     }
+}
+
+/// How many tokens `sql` has, up to where it stops being SQL.
+///
+/// It keeps none of them, so it takes no memory to speak of: a host that bounds the memory of what
+/// it is asked can tell by it, before it reads a text, how much that will take.
+#[must_use]
+pub fn count(sql: &str) -> usize {
+    syntax::count(sql)
 }
 
 /// The statements of `sql`, each as it is written there, without the semicolons between them.

@@ -301,6 +301,23 @@ fn a_column_is_of_a_domain() {
         };
         assert_eq!(*alter.said(), expected, "{sql}");
     }
+    for (sql, wanted) in [
+        ("small USING id::plain", Some("small")),
+        ("small USING id::int", Some("small")),
+        ("int USING id::plain", None),
+    ] {
+        let SchemaChange::AlterTable(alter) = change(&format!("ALTER TABLE t ALTER id TYPE {sql}"))
+        else {
+            panic!("{sql}");
+        };
+        let [TableChange::AlterColumn(alter)] = alter.changes() else {
+            panic!("{sql}");
+        };
+        let ColumnChange::Work { domain, .. } = alter.said() else {
+            panic!("{sql}: {alter:?}");
+        };
+        assert_eq!(domain.as_deref(), wanted, "{sql}");
+    }
 }
 
 #[test]
@@ -316,9 +333,6 @@ fn what_no_domain_has_is_refused() {
         "SELECT ARRAY[1]::small[]",
         "ALTER DOMAIN small VALIDATE CONSTRAINT low",
         "ALTER DOMAIN small RENAME low TO least",
-        "ALTER TABLE t ALTER id TYPE small USING id::plain",
-        "ALTER TABLE t ALTER id TYPE small USING id::int",
-        "ALTER TABLE t ALTER id TYPE int USING id::plain",
         "CREATE CAST (text AS small) WITH INOUT",
         "CREATE SEQUENCE s AS small",
     ] {

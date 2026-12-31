@@ -1,5 +1,7 @@
 //! Each value against what its definition says of every row by itself.
 
+use std::cell::Cell;
+
 use leaph_gql::Value;
 use leaph_gql::ast::{
     AggregateFunc, FrameBound, FrameExclusion, FrameUnit, NullOrder, Ranking, SortDirection,
@@ -14,6 +16,12 @@ use crate::sort_order::SortKey;
 /// Rows of a key and a value; an expression is a column or a constant.
 struct Table(Vec<[Value; 2]>);
 
+/// The same rows, where the values made of them are counted and may be so many.
+struct Counted {
+    table: Table,
+    left: Cell<usize>,
+}
+
 enum Expr {
     Column(usize),
     Always(Value),
@@ -26,6 +34,7 @@ struct Fold(AggregateFunc, Duplicates, Option<Value>);
 enum Failure {
     Window(WindowError),
     Aggregate(AggregateError),
+    Crowded,
 }
 
 impl From<WindowError> for Failure {
@@ -78,6 +87,28 @@ impl Rows<Expr, Fold> for Table {
             return Ok(());
         }
         folded.update(&Operand(value))
+    }
+}
+
+impl Rows<Expr, Fold> for Counted {
+    type Error = Failure;
+
+    fn eval(&self, expr: &Expr, row: usize) -> Result<Value, Failure> {
+        self.table.eval(expr, row)
+    }
+
+    fn empty(&self, aggregate: &Fold) -> Result<Accumulator, Failure> {
+        self.table.empty(aggregate)
+    }
+
+    fn fold(&self, of: &Fold, row: usize, folded: &mut Accumulator) -> Result<(), Failure> {
+        self.table.fold(of, row, folded)
+    }
+
+    fn keep(&self, _: &Value) -> Result<(), Failure> {
+        let left = self.left.get().checked_sub(1).ok_or(Failure::Crowded)?;
+        self.left.set(left);
+        Ok(())
     }
 }
 
@@ -504,6 +535,53 @@ fn values_that_hold_their_rows_hold_no_more_than_they_may() {
         &mut 0,
     );
     assert_eq!(sums, Ok([0, 1, 3].map(int).to_vec()));
+}
+
+#[test]
+fn each_value_that_stays_is_told_of() {
+    let column = || Expr::Column(1);
+    let shift = |offset, default| WindowFunction::Lag {
+        value: column(),
+        offset,
+        default,
+    };
+    let fold = |func, duplicates| WindowFunction::Aggregate(Fold(func, duplicates, None));
+    let nth = WindowFunction::NthValue {
+        value: column(),
+        nth: Expr::Always(int(2)),
+    };
+    let all = [None, None];
+    let two = [Some(-1), Some(0)];
+    // Of three rows.
+    for (function, bounds, times) in [
+        (WindowFunction::RowNumber, all, 0),
+        // The value of each row, and the one that is found for it.
+        (WindowFunction::FirstValue(column()), all, 6),
+        (WindowFunction::LastValue(column()), all, 6),
+        (nth, all, 9),
+        (shift(None, None), all, 6),
+        (shift(Some(Expr::Always(int(1))), Some(column())), all, 12),
+        (fold(AggregateFunc::Max, Duplicates::Keep), all, 3),
+        // Where rows leave the frame, the greatest of those from each on.
+        (fold(AggregateFunc::Max, Duplicates::Keep), two, 5),
+        (fold(AggregateFunc::Sum, Duplicates::Keep), two, 3),
+        // Once more for the rows before it was seen that a row cannot leave.
+        (fold(AggregateFunc::Count, Duplicates::Drop), two, 5),
+        (fold(AggregateFunc::Collect, Duplicates::Keep), all, 3),
+    ] {
+        let table = keyed([1, 2, 3].map(int));
+        let part = whole(&table, &[ASCENDING]);
+        let left = Cell::new(times);
+        let counted = Counted { table, left };
+        let frame = frame(FrameUnit::Rows, bounds, FrameExclusion::NoOthers);
+        let values = || part.values(&counted, (&function, &frame), &mut 9);
+        assert_eq!(values().map(|values| values.len()), Ok(3));
+        assert_eq!(counted.left.take(), 0);
+        if let Some(fewer) = times.checked_sub(1) {
+            counted.left.set(fewer);
+            assert_eq!(values(), Err(Failure::Crowded));
+        }
+    }
 }
 
 #[test]

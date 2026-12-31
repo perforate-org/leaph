@@ -35,6 +35,7 @@ impl Parser<'_> {
             "lock" => Self::lock_tables,
             "analyze" | "analyse" => |parser: &mut Self| parser.tend(Tending::Analyze),
             "vacuum" => |parser: &mut Self| parser.tend(Tending::Vacuum),
+            "reindex" => Self::reindex,
             "do" => Self::block_of_steps,
             "create" if self.is_word(1, "extension") => Self::extend,
             "alter" if self.is_of_owner() => Self::own,

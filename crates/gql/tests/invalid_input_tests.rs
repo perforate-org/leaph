@@ -664,3 +664,63 @@ mod type_check_invalid {
     // Note: GroupingViolation is caught by the semantic validator (not type checker),
     // so it's tested above in the validation section as validate_group_by_ungrouped_non_aggregate.
 }
+
+// ── Where a text stops being GQL ─────────────────────────────────────────
+
+/// What [`parser::parse`] says of `text`, which is no GQL.
+fn told(text: &str) -> String {
+    parser::parse(text).map_or_else(|error| error.to_string(), |_| "nothing".to_owned())
+}
+
+#[test]
+fn a_parse_error_names_the_token_that_does_not_go_there() {
+    assert_eq!(
+        told("MATCH (n) RETRUN n"),
+        "parse error: expected end of input, got 'RETRUN' at line 1, column 11"
+    );
+}
+
+#[test]
+fn a_parse_error_counts_lines_and_characters() {
+    let told = told("MATCH (n)\nWHERE n.name = 'é' ) RETURN n");
+    assert!(told.ends_with("got ')' at line 2, column 20"), "{told}");
+}
+
+#[test]
+fn a_parse_error_at_the_end_names_the_end() {
+    let told = told("MATCH (n");
+    assert!(
+        told.ends_with("got end of input at line 1, column 9"),
+        "{told}"
+    );
+}
+
+#[test]
+fn what_is_no_token_is_named_where_it_starts() {
+    let string = told("RETURN 1,\n  'open");
+    assert!(string.ends_with(" at line 2, column 3"), "{string}");
+    let comment = told("RETURN 1 /* open");
+    assert!(comment.ends_with(" at line 1, column 10"), "{comment}");
+    let character = told("RETURN 1 \u{1F600}");
+    assert!(character.ends_with(" at line 1, column 10"), "{character}");
+}
+
+#[test]
+fn an_index_statement_that_does_not_read_names_the_place() {
+    let read = parser::parse_index_statements("CREATE INDEX a FOR nothing");
+    let told = read.map(|read| read.map_or_else(|error| error.to_string(), |_| String::new()));
+    let told = told.unwrap_or_default();
+    assert!(told.contains(" at line 1, column "), "{told}");
+}
+
+#[cfg(feature = "opencypher")]
+#[test]
+fn a_cypher_error_names_the_place() {
+    let told = |text| {
+        parser::parse_cypher(text).map_or_else(|error| error.to_string(), |_| "nothing".to_owned())
+    };
+    let clause = told("MATCH (n) RETRUN n");
+    assert!(clause.ends_with(" at line 1, column 11"), "{clause}");
+    let string = told("RETURN 'open");
+    assert!(string.ends_with(" at line 1, column 8"), "{string}");
+}
