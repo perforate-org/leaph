@@ -17,7 +17,7 @@
 use std::ops::ControlFlow;
 
 use crate::error::GqlError;
-use crate::token::{Comment, CommentKind, Span, Spanned, Token};
+use crate::token::{Comment, CommentKind, Location, Span, Spanned, Token};
 
 /// Result type alias for the lexer.
 pub type LexResult = Result<Vec<Spanned>, GqlError>;
@@ -36,9 +36,7 @@ pub struct TokenizeResult {
 /// Comments and whitespace are silently consumed. Returns a [`GqlError::Parse`]
 /// on unrecognized characters or malformed literals.
 pub fn tokenize(input: &str) -> LexResult {
-    let mut lexer = Lexer::new(input);
-    lexer.run()?;
-    Ok(lexer.tokens)
+    Ok(tokenize_with_comments(input)?.tokens)
 }
 
 /// Tokenizes a GQL source string, preserving comments alongside the token
@@ -48,12 +46,35 @@ pub fn tokenize(input: &str) -> LexResult {
 /// [`TokenizeResult`] contains both the token stream and a list of all
 /// comments found in the source.
 pub fn tokenize_with_comments(input: &str) -> Result<TokenizeResult, GqlError> {
+    Lexer::new(input).read().map_err(|misread| misread.error)
+}
+
+/// Why a text is no tokens, and where.
+#[derive(Debug)]
+pub(crate) struct Misread {
+    pub(crate) error: GqlError,
+    /// The byte offset of the token or the comment that does not read.
+    pub(crate) at: usize,
+}
+
+impl Misread {
+    /// Why `input` does not read, with the place.
+    pub(crate) fn placed(self, input: &str) -> GqlError {
+        self.error.placed(Location::of(input, self.at))
+    }
+}
+
+/// [`tokenize_with_comments`], telling where the text does not read.
+pub(crate) fn tokenize_or_misread(input: &str) -> Result<TokenizeResult, Misread> {
+    Lexer::new(input).read()
+}
+
+/// [`tokenize_cypher`], telling where the text does not read.
+#[cfg(feature = "opencypher")]
+pub(crate) fn tokenize_cypher_or_misread(input: &str) -> Result<TokenizeResult, Misread> {
     let mut lexer = Lexer::new(input);
-    lexer.run()?;
-    Ok(TokenizeResult {
-        tokens: lexer.tokens,
-        comments: lexer.comments,
-    })
+    lexer.language = Language::Cypher;
+    lexer.read()
 }
 
 /// How many tokens and comments `input` has, up to where it stops being GQL.
@@ -83,10 +104,9 @@ pub fn count(input: &str) -> usize {
 /// GQL spells `->`, `<-` and `<->`.
 #[cfg(feature = "opencypher")]
 pub fn tokenize_cypher(input: &str) -> LexResult {
-    let mut lexer = Lexer::new(input);
-    lexer.language = Language::Cypher;
-    lexer.run()?;
-    Ok(lexer.tokens)
+    tokenize_cypher_or_misread(input)
+        .map(|read| read.tokens)
+        .map_err(|misread| misread.error)
 }
 
 /// The language a source text is written in, where the two spell a token differently.
@@ -115,6 +135,8 @@ struct Lexer<'a> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    /// Where the token or the comment being read starts.
+    start: usize,
     tokens: Vec<Spanned>,
     comments: Vec<Comment>,
     #[cfg(feature = "opencypher")]
@@ -127,6 +149,7 @@ impl<'a> Lexer<'a> {
             src,
             bytes: src.as_bytes(),
             pos: 0,
+            start: 0,
             tokens: Vec::new(),
             comments: Vec::new(),
             #[cfg(feature = "opencypher")]
@@ -146,6 +169,20 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// The tokens and the comments of the whole source.
+    fn read(mut self) -> Result<TokenizeResult, Misread> {
+        match self.run() {
+            Ok(()) => Ok(TokenizeResult {
+                tokens: self.tokens,
+                comments: self.comments,
+            }),
+            Err(error) => Err(Misread {
+                error,
+                at: self.start,
+            }),
+        }
+    }
+
     fn run(&mut self) -> Result<(), GqlError> {
         while self.step()?.is_continue() {}
         Ok(())
@@ -157,6 +194,7 @@ impl<'a> Lexer<'a> {
         if self.pos >= self.bytes.len() {
             return Ok(ControlFlow::Break(()));
         }
+        self.start = self.pos;
         self.next_token()?;
         Ok(ControlFlow::Continue(()))
     }
@@ -222,6 +260,7 @@ impl<'a> Lexer<'a> {
                 && self.bytes[self.pos + 1] == b'*'
             {
                 let comment_start = self.pos;
+                self.start = comment_start;
                 self.pos += 2; // skip /*
                 let text_start = self.pos;
                 let mut depth = 1u32;

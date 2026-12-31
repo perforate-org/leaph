@@ -4,6 +4,8 @@
 //! Keywords are not pre-classified; they appear as [`Token::Ident`] and the parser
 //! matches them case-insensitively.
 
+use std::fmt;
+
 /// A position in source text (byte offset).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
@@ -30,6 +32,63 @@ impl Span {
 impl Default for Span {
     fn default() -> Self {
         Span::DUMMY
+    }
+}
+
+/// A place in a source text: a 1-based line and a 1-based column counted in characters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub struct Location {
+    /// The line, from 1.
+    line: u32,
+    /// The column in characters, from 1.
+    column: u32,
+}
+
+impl Location {
+    /// The start of the text.
+    pub const START: Self = Self { line: 1, column: 1 };
+
+    /// The location of the byte `offset` of `text`, or its end when the text is shorter.
+    #[must_use]
+    pub fn of(text: &str, offset: usize) -> Self {
+        text.char_indices()
+            .take_while(|(at, _)| *at < offset)
+            .fold(Self::START, |place, (_, c)| place.after(c))
+    }
+
+    /// The line, from 1.
+    #[must_use]
+    pub fn line(self) -> u32 {
+        self.line
+    }
+
+    /// The column in characters, from 1.
+    #[must_use]
+    pub fn column(self) -> u32 {
+        self.column
+    }
+
+    /// The location after `c`.
+    #[must_use]
+    pub fn after(self, c: char) -> Self {
+        if c == '\n' {
+            Self {
+                line: self.line.saturating_add(1),
+                column: 1,
+            }
+        } else {
+            Self {
+                line: self.line,
+                column: self.column.saturating_add(1),
+            }
+        }
+    }
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}, column {}", self.line, self.column)
     }
 }
 

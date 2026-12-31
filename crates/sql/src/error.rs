@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+pub use leaph_gql::token::Location;
 use leaph_gql_planner::PlannerError;
 
 /// A SQL statement that could not be lowered or planned.
@@ -390,54 +391,6 @@ impl fmt::Display for Miswindow {
                 "RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY column",
             ),
         }
-    }
-}
-
-/// A place in SQL text: a 1-based line and a 1-based column counted in characters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[non_exhaustive]
-pub struct Location {
-    /// The line, from 1.
-    line: u32,
-    /// The column in characters, from 1.
-    column: u32,
-}
-
-impl Location {
-    /// The start of the text.
-    pub(crate) const START: Self = Self { line: 1, column: 1 };
-
-    /// The line, from 1.
-    #[must_use]
-    pub fn line(self) -> u32 {
-        self.line
-    }
-
-    /// The column in characters, from 1.
-    #[must_use]
-    pub fn column(self) -> u32 {
-        self.column
-    }
-
-    /// The location after `c`.
-    pub(crate) fn after(self, c: char) -> Self {
-        if c == '\n' {
-            Self {
-                line: self.line.saturating_add(1),
-                column: 1,
-            }
-        } else {
-            Self {
-                line: self.line,
-                column: self.column.saturating_add(1),
-            }
-        }
-    }
-}
-
-impl fmt::Display for Location {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "line {}, column {}", self.line, self.column)
     }
 }
 
