@@ -120,6 +120,16 @@ pub trait Operands {
     ///
     /// Returns the host's error when an expression cannot be evaluated.
     fn sort_keys(&self) -> Result<Vec<Value>, Self::Error>;
+
+    /// Takes note of `value`, which a `DISTINCT` aggregate remembers until it is finished: each that
+    /// it had not folded before, so there may be as many as rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's error when it has no room for it. Without it, there is room for all.
+    fn remember(&self, _value: &Value) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// What an aggregate does with a value it has already folded.
@@ -150,13 +160,22 @@ impl Seen {
         }
     }
 
-    /// How many of the `times` that `value` came count, if any does; remembers it when one does.
-    fn admits(&mut self, value: &Value, times: NonZeroU64) -> Option<NonZeroU64> {
+    /// How many of the `times` that `value` of `row` came count, if any does; remembers it when one
+    /// does, and tells `row` of that.
+    fn admits<O: Operands>(
+        &mut self,
+        row: &O,
+        value: &Value,
+        times: NonZeroU64,
+    ) -> Result<Option<NonZeroU64>, O::Error> {
         match self {
-            Self::Untracked => Some(times),
+            Self::Untracked => Ok(Some(times)),
             Self::Values(values) => {
-                let fresh = values.insert(GroupKey::new(value.clone()));
-                fresh.then_some(NonZeroU64::MIN)
+                if !values.insert(GroupKey::new(value.clone())) {
+                    return Ok(None);
+                }
+                row.remember(value)?;
+                Ok(Some(NonZeroU64::MIN))
             }
         }
     }
@@ -661,7 +680,7 @@ impl Accumulator {
             State::Count { seen, count } => {
                 let value = row.value()?;
                 if value != Value::Null
-                    && let Some(times) = seen.admits(&value, times)
+                    && let Some(times) = seen.admits(row, &value, times)?
                 {
                     count.add(times)?;
                 }
@@ -669,7 +688,7 @@ impl Accumulator {
             State::Sum { seen, sum } => {
                 let value = row.value()?;
                 if value != Value::Null
-                    && let Some(times) = seen.admits(&value, times)
+                    && let Some(times) = seen.admits(row, &value, times)?
                 {
                     sum.add(value, times)?;
                 }
@@ -677,7 +696,7 @@ impl Accumulator {
             State::Average { seen, sum, count } => {
                 let value = row.value()?;
                 if value != Value::Null
-                    && let Some(times) = seen.admits(&value, times)
+                    && let Some(times) = seen.admits(row, &value, times)?
                 {
                     sum.add(value, times)?;
                     count.add(times)?;
@@ -697,7 +716,7 @@ impl Accumulator {
                 samples,
             } => {
                 let value = row.value()?;
-                if let Some(times) = seen.admits(&value, times) {
+                if let Some(times) = seen.admits(row, &value, times)? {
                     let sort_keys = read_sort_keys(row, order)?;
                     push_times(samples, &Sample { value, sort_keys }, times);
                 }
@@ -705,7 +724,7 @@ impl Accumulator {
             State::Bits { kind, seen, kept } => {
                 let value = row.value()?;
                 if value != Value::Null
-                    && let Some(times) = seen.admits(&value, times)
+                    && let Some(times) = seen.admits(row, &value, times)?
                 {
                     let value = kind.repeated(&value, times);
                     let value = value.ok_or(AggregateError::NotInteger)?;
@@ -719,7 +738,7 @@ impl Accumulator {
                 let value = row.value()?;
                 if value != Value::Null {
                     let number = value.as_f64().ok_or(AggregateError::NotNumeric)?;
-                    if let Some(times) = seen.admits(&value, times) {
+                    if let Some(times) = seen.admits(row, &value, times)? {
                         moments.add(number, times)?;
                     }
                 }
@@ -728,7 +747,7 @@ impl Accumulator {
                 if let Some((y, x)) = read_pair(row)? {
                     let numbers = y.as_f64().zip(x.as_f64());
                     let (of_y, of_x) = numbers.ok_or(AggregateError::NotNumeric)?;
-                    if let Some(times) = seen.admits(&Value::List(vec![y, x]), times) {
+                    if let Some(times) = seen.admits(row, &Value::List(vec![y, x]), times)? {
                         pairs.add(of_y, of_x, times)?;
                     }
                 }
@@ -744,7 +763,7 @@ impl Accumulator {
                 if value != Value::Null {
                     let number = value.as_f64().ok_or(AggregateError::NotNumeric)?;
                     agree(fraction, read_fraction(&row.second()?)?)?;
-                    if let Some(times) = seen.admits(&value, times) {
+                    if let Some(times) = seen.admits(row, &value, times)? {
                         let sort_keys = read_sort_keys(row, order)?;
                         let value = (value, number);
                         push_times(samples, &Sample { value, sort_keys }, times);
@@ -989,6 +1008,7 @@ fn read_fraction(value: &Value) -> Result<f64, AggregateError> {
 mod tests {
     use super::*;
     use leaph_gql::ast::SortDirection;
+    use std::cell::Cell;
 
     /// `(value, fraction, sort key)`; a `None` operand is one the aggregate must not read.
     struct Row(Option<Value>, Option<Value>, Option<Value>);
@@ -1250,6 +1270,49 @@ mod tests {
             ),
             Ok(Value::Int64(2))
         );
+    }
+
+    /// A value, with how many may be remembered.
+    struct Told<'a>(i64, &'a Cell<usize>);
+
+    impl Operands for Told<'_> {
+        type Error = Failure;
+
+        fn value(&self) -> Result<Value, Failure> {
+            Ok(Value::Int64(self.0))
+        }
+
+        fn second(&self) -> Result<Value, Failure> {
+            Err(Failure::Unread)
+        }
+
+        fn sort_keys(&self) -> Result<Vec<Value>, Failure> {
+            Err(Failure::Unread)
+        }
+
+        fn remember(&self, value: &Value) -> Result<(), Failure> {
+            assert_eq!(*value, Value::Int64(self.0));
+            self.1
+                .set(self.1.get().checked_sub(1).ok_or(Failure::Unread)?);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn each_value_that_is_remembered_is_told_of() {
+        let left = Cell::new(2);
+        let count = |duplicates| {
+            let mut count = Accumulator::new(AggregateFunc::Count, duplicates, Vec::new()).unwrap();
+            for value in [1, 2, 1, 2] {
+                count.update(&Told(value, &left)).unwrap();
+            }
+            count
+        };
+        let _all = count(Duplicates::Keep);
+        assert_eq!(left.get(), 2);
+        let mut each = count(Duplicates::Drop);
+        assert_eq!(left.get(), 0);
+        assert_eq!(each.update(&Told(3, &left)), Err(Failure::Unread));
     }
 
     #[test]
