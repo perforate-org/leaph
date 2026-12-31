@@ -1374,6 +1374,36 @@ mod tests {
     }
 
     #[test]
+    fn an_infinity_compares_with_numbers_and_nan_with_nothing() {
+        let compared = |left: f64, op, right: Value| {
+            eval_compare_expr(Value::Float64(left), op, right).map(|is| is == Value::Bool(true))
+        };
+        let (above, below) = (f64::INFINITY, f64::NEG_INFINITY);
+        for (left, op, right, is) in [
+            (above, CmpOp::Gt, Value::Int64(5), true),
+            (above, CmpOp::Le, Value::Int64(5), false),
+            (below, CmpOp::Lt, Value::Int64(5), true),
+            (above, CmpOp::Eq, Value::Float32(f32::INFINITY), true),
+            (above, CmpOp::Gt, Value::Float64(above), false),
+            (above, CmpOp::Ne, Value::Float64(below), true),
+        ] {
+            assert_eq!(
+                compared(left, op, right.clone()),
+                Ok(is),
+                "{left} {op:?} {right:?}"
+            );
+        }
+        for with in [
+            Value::Int64(5),
+            Value::Float64(above),
+            Value::Float64(f64::NAN),
+        ] {
+            let refused = compared(f64::NAN, CmpOp::Eq, with);
+            assert_eq!(refused, Err(ExprEvaluationError::IncomparableValues));
+        }
+    }
+
+    #[test]
     fn incomparable_comparison_maps_to_distinct_error() {
         assert_eq!(
             eval_compare_expr(Value::Text("a".into()), CmpOp::Lt, Value::Int64(1)),
