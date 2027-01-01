@@ -268,6 +268,17 @@ fn a_query_says_how_long_it_sets_something() {
 }
 
 #[test]
+fn a_client_is_told_to_say_how_long_as_a_truth_value() {
+    let parsed = Parsed::of("SELECT set_config('a.b', $1, $2)").unwrap();
+    let shape = parsed.shape(&Nothing).unwrap();
+    let told: Vec<_> = shape.parameters.values().collect();
+    assert!(
+        matches!(told[..], [_, Type::Scalar(ValueType::Bool { .. })]),
+        "{told:?}"
+    );
+}
+
+#[test]
 fn a_query_may_set_what_the_connection_is_set_to() {
     for (sql, expected) in [
         ("SELECT 1", &[][..]),

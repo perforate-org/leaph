@@ -58,7 +58,7 @@ use crate::error::{self, Construct, Location, SqlError};
 use crate::locks::{self, Lock, LockAct};
 use crate::session::Session;
 use crate::views::{Known, Mentions, NoViews, Views};
-use crate::{Effect, Recall, Source};
+use crate::{Effect, Recall, Source, sets};
 
 /// Functions that are called by their name alone, without `( )`.
 const CALLED: &[&str] = &[
@@ -1980,6 +1980,11 @@ impl Parser<'_> {
                 self.expect_symbol(Symbol::Close, ")")?;
                 break;
             }
+        }
+        if CatalogFunction::named(&name) == Some(CatalogFunction::SetSetting)
+            && let [_, _, Argument::Value(is_local)] = args.as_mut_slice()
+        {
+            sets::told(is_local);
         }
         let ordering = if self.is_word(0, "within") && self.is_word(1, "group") {
             self.bump();

@@ -162,6 +162,24 @@ fn given(expr: &Expr) -> Option<SetTo> {
     }
 }
 
+/// Has the last argument of `set_config`, which is `expr`, be a truth value where it is a
+/// parameter: a client is told so, and sends one.
+pub(crate) fn told(expr: &mut Expr) {
+    if let ExprKind::Parameter(name) = &expr.kind {
+        let inner = Expr {
+            kind: ExprKind::Parameter(name.clone()),
+            at: expr.at,
+        };
+        expr.kind = ExprKind::Cast(Box::new(inner), Type::Value(truth()));
+    }
+}
+
+fn truth() -> ValueType {
+    ValueType::Bool {
+        keyword: Keyword::new("BOOL"),
+    }
+}
+
 /// How long a setting is set where `expr` says whether that is for the transaction only.
 fn lasting(expr: &Expr) -> Option<SetFor> {
     let expr = bare(expr);
@@ -171,11 +189,8 @@ fn lasting(expr: &Expr) -> Option<SetFor> {
     let ExprKind::Literal(value) = &expr.kind else {
         return None;
     };
-    let truth = ValueType::Bool {
-        keyword: Keyword::new("BOOL"),
-    };
     // NULL stays what it is.
-    let is_local = store(value.clone(), &truth).ok()? == Value::Bool(true);
+    let is_local = store(value.clone(), &truth()).ok()? == Value::Bool(true);
     Some(SetFor::Said(if is_local {
         Term::Transaction
     } else {
