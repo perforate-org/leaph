@@ -8,11 +8,13 @@ mod array;
 mod clock;
 mod interval;
 mod kind;
+mod number;
 mod unescaped;
 mod written;
 
 use crate::Value;
 use crate::ast::ValueType;
+use crate::type_check::types::{is_decimal_vt, is_integer_vt};
 
 pub use array::as_deep;
 pub use clock::says_zone;
@@ -49,6 +51,9 @@ pub fn read(spelt: &str, declared: &ValueType) -> Option<Value> {
         | ValueType::LocalDateTime { .. }
         | ValueType::ZonedDateTime { .. }
         | ValueType::Timestamp => clock::read(spelt, declared).map(Value::Text),
+        declared if is_integer_vt(declared) || is_decimal_vt(declared) => {
+            number::read(spelt).map(Value::Text)
+        }
         _ => None,
     }
 }

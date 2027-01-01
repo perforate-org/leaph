@@ -7,14 +7,19 @@ use leaph_gql::type_check::types::{is_decimal_vt, is_float_vt, is_integer_vt};
 
 use crate::label::{labelled, within};
 
+mod spoken;
+
+pub(crate) use spoken::{is_by_the_clock, is_spoken, spoken};
+
 /// `value`, or what it says as a `declared` if it is a quoted literal, as [`read`] has it.
 pub(crate) fn said(value: Expr, declared: &ValueType) -> Expr {
-    if let ExprKind::Literal(Value::Text(spelt)) = &value.kind
-        && let Some(said) = read(spelt, declared)
-    {
+    let ExprKind::Literal(Value::Text(spelt)) = &value.kind else {
+        return value;
+    };
+    if let Some(said) = read(spelt, declared) {
         return Expr::new(ExprKind::Literal(said));
     }
-    value
+    spoken(spelt, declared).unwrap_or(value)
 }
 
 /// `value`, which is only good as an `array`: what it says as one if it is a quoted literal, and a
@@ -55,6 +60,12 @@ pub(crate) fn beside(value: Expr, other: &ValueType) -> Expr {
 
 /// `value` as a `target`. That of an enumerated type is a text that is one of its labels.
 pub(crate) fn cast(value: Expr, target: ValueType) -> Expr {
+    let time = if let ExprKind::Literal(Value::Text(spelt)) = &value.kind {
+        spoken(spelt, &target)
+    } else {
+        None
+    };
+    let value = time.unwrap_or(value);
     let target = if let ExprKind::Literal(literal) = &value.kind {
         as_deep(&target, literal)
     } else {

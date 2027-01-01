@@ -105,9 +105,14 @@ impl Misspelt {
     /// `text`, which is no `target` since that has no room for it.
     pub(crate) fn beyond(text: String, target: &ValueType) -> Self {
         let kind = Kind::declared(target);
-        let is_digit = |c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '_');
+        let is_whole = |text: &str| {
+            let is_digit = |c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '_');
+            text.trim().chars().all(is_digit)
+        };
+        let in_digits = read(&text, target);
         // The fraction of one that is to be whole is no matter of its size.
-        let is_whole = text.trim().chars().all(is_digit);
+        let is_whole =
+            matches!(&in_digits, Some(Value::Text(digits)) if is_whole(digits)) || is_whole(&text);
         let how = match kind {
             Some(kind) if kind.is_integer() && !is_whole => Misreading::Malformed,
             Some(kind) if kind.is_time() => Misreading::NoSuchTime,

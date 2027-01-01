@@ -318,6 +318,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_number_is_read_in_other_bases_and_in_groups() {
+        for (spelt, target, made) in [
+            ("0x10", "INT32", Value::Int32(16)),
+            (" -0X1f ", "INT64", Value::Int64(-31)),
+            ("1_000", "INT16", Value::Int16(1000)),
+        ] {
+            assert_eq!(cast(text(spelt), target), Ok(made), "{spelt}");
+        }
+        let thousand = cast(text("1_000.5"), "DECIMAL(10, 1)");
+        assert_eq!(thousand, cast(text("1000.5"), "DECIMAL(10, 1)"));
+        assert!(thousand.is_ok(), "{thousand:?}");
+        for (spelt, target, why) in [
+            (
+                "0xffffffffff",
+                "INT32",
+                "value \"0xffffffffff\" is out of range for type integer",
+            ),
+            (
+                "1__0",
+                "INT32",
+                "invalid input syntax for type integer: \"1__0\"",
+            ),
+            (
+                "1_000",
+                "FLOAT64",
+                "invalid input syntax for type double precision: \"1_000\"",
+            ),
+        ] {
+            assert_eq!(refused(text(spelt), target), why);
+        }
+    }
+
     /// Why `value` is no `target`.
     fn refused(value: Value, target: &str) -> String {
         let why = cast(value, target).expect_err("no such value");
