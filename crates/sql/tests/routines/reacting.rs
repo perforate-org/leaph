@@ -159,6 +159,22 @@ fn a_trigger_says_what_it_is() {
 }
 
 #[test]
+fn a_trigger_is_of_a_table_that_is_there() {
+    let host = Host::default();
+    for (table, why) in [
+        ("doubled", "\"doubled\" is a view"),
+        ("nope", "relation \"nope\" does not exist"),
+    ] {
+        let sql =
+            format!("CREATE TRIGGER a BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION f()");
+        let Err(told) = host.lowered(&sql) else {
+            panic!("{sql}");
+        };
+        assert_eq!(told.to_string(), why);
+    }
+}
+
+#[test]
 fn a_trigger_is_dropped_of_its_table() {
     let host = Host::default();
     for (sql, told) in [
@@ -212,11 +228,11 @@ fn what_no_trigger_can_be_is_refused() {
         ),
         (
             format!("BEFORE UPDATE {row} WHEN (NEW.id) EXECUTE FUNCTION f()"),
-            "argument of trigger WHEN conditions must be type boolean, not type integer",
+            "argument of WHEN must be type boolean, not type integer",
         ),
         (
             format!("BEFORE UPDATE {row} WHEN (NEW.nope = 1) EXECUTE FUNCTION f()"),
-            "record \"new\" has no field \"nope\"",
+            "column new.nope does not exist",
         ),
         (
             format!("BEFORE UPDATE {row} WHEN (id = 1) EXECUTE FUNCTION f()"),
@@ -244,7 +260,7 @@ fn what_no_trigger_can_be_is_refused() {
         ),
         (
             "BEFORE UPDATE ON nope FOR EACH ROW EXECUTE FUNCTION g()".to_owned(),
-            "no table nope is declared",
+            "relation \"nope\" does not exist",
         ),
         (
             format!("BEFORE UPDATE {row} EXECUTE FUNCTION g()"),

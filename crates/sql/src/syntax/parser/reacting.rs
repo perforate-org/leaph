@@ -77,7 +77,13 @@ impl Parser<'_> {
         let events = self.events()?;
         self.expect("on")?;
         let begun = self.next;
+        let at = self.at();
         let table = self.trigger_table(begun)?;
+        if self.views.view(&table.folded).is_some() {
+            let name = Placed::name(&table.folded).to_owned();
+            let why = Mistrigger::OnView(name);
+            return Err(SqlError::Trigger { at, why });
+        }
         if self.is_any(&["from", "not", "deferrable", "initially", "referencing"]) {
             return Err(self.unsupported(Construct::Trigger));
         }

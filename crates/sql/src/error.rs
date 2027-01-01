@@ -301,7 +301,7 @@ pub enum SqlError {
         at: Location,
     },
     /// A value of another type than its place has a use for.
-    #[error("argument of {place} must be type {}, not type {of}", .place.wanted())]
+    #[error("argument of {} must be type {}, not type {of}", .place.holder(), .place.wanted())]
     Mistyped {
         /// The place.
         place: Position,
@@ -432,7 +432,7 @@ pub enum SqlError {
         at: Option<Location>,
     },
     /// A schema change aimed at a table the graph type does not declare.
-    #[error("no table {0} is declared")]
+    #[error("relation \"{0}\" does not exist")]
     UnknownTable(String),
     /// `CREATE TABLE` of a table the graph type already declares.
     #[error("table {0} is already declared")]
@@ -704,6 +704,15 @@ impl Position {
             "bigint"
         } else {
             "boolean"
+        }
+    }
+
+    /// The clause that has a value there.
+    fn holder(self) -> String {
+        if self == Self::TriggerWhen {
+            "WHEN".to_owned()
+        } else {
+            self.to_string()
         }
     }
 
@@ -1221,6 +1230,8 @@ pub enum Misroutine {
 pub enum Mistrigger {
     /// It names an event twice.
     Twice,
+    /// It is to be of the view of this name.
+    OnView(String),
     /// The function of this name that it calls is not one of triggers.
     Other(String),
     /// Something else calls one.
@@ -1249,6 +1260,7 @@ impl fmt::Display for Mistrigger {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Twice => f.write_str("duplicate trigger events specified"),
+            Self::OnView(name) => write!(f, "\"{name}\" is a view"),
             Self::Other(name) => write!(f, "function {name} must return type trigger"),
             Self::Called => f.write_str("trigger functions can only be called as triggers"),
             Self::Query => f.write_str("SQL functions cannot return type trigger"),

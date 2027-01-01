@@ -148,7 +148,7 @@ fn firing(
     let scope = Scope::new(&rows);
     let mut value = scope.expr(program).map_err(of_record)?;
     if let Some(when) = &create.when {
-        let holds = condition(when, event, scope).map_err(of_record)?;
+        let holds = condition(when, event, scope)?;
         let as_it_is = Expr::new(ExprKind::RecordLiteral(Vec::new()));
         value = either(holds, value, as_it_is);
     }
