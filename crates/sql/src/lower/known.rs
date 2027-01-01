@@ -10,7 +10,7 @@ use leaph_gql::type_check::types::{
 
 use super::arguments::Arguments;
 use super::day::{Dated, clocked, dated, is_clock, lasting, later};
-use super::expr::{Scope, dimensions, entry, innermost, is_quoted, is_whole, nullable};
+use super::expr::{Scope, dimensions, entry, innermost, is_array, is_quoted, is_whole, nullable};
 use super::function::{
     Bits, GROUPING, array_of, float, given, gives_array, gives_one, of_bits, result, text,
     type_given, zoned_datetime,
@@ -254,19 +254,7 @@ impl Scope<'_> {
                 of_numbers((left, self.known(left)), (right, self.known(right)))
             }
             sql::Operator::Json(function) => Known::said(result(function)),
-            sql::Operator::Concat => {
-                let both = [self.type_of(left), self.type_of(right)];
-                if self.is_array(left) || self.is_array(right) {
-                    let is_array = |of: &ValueType| matches!(of, ValueType::List { .. });
-                    return Known::said(both.into_iter().flatten().find(is_array));
-                }
-                if both.iter().flatten().any(is_string_vt) {
-                    return Known::of(text());
-                }
-                let is_text = is_quoted(left) || is_quoted(right);
-                let whole = both.into_iter().flatten().find(is_whole);
-                Known::said(whole.or_else(|| is_text.then(text)))
-            }
+            sql::Operator::Concat => self.known_joined(left, right),
             sql::Operator::And
             | sql::Operator::Or
             | sql::Operator::Compare(_)
@@ -286,6 +274,20 @@ impl Scope<'_> {
         let links = links.into_iter().rev();
         links.fold(self.known(first), |known, (left, op, right)| {
             known_reckoned((left, known), op, (right, self.known(right)))
+        })
+    }
+
+    /// The same of `left || right`, where a chain is followed likewise.
+    fn known_joined(self, left: &sql::Expr, right: &sql::Expr) -> Known {
+        let mut links = vec![(left, right)];
+        let mut first = left;
+        while let sql::ExprKind::Binary(left, sql::Operator::Concat, right) = &first.kind {
+            links.push((left, right));
+            first = left;
+        }
+        let links = links.into_iter().rev();
+        links.fold(self.known(first), |known, (left, right)| {
+            known_together((left, known), (right, self.known(right)))
         })
     }
 
@@ -467,6 +469,20 @@ pub(super) fn common_of_known(mut all: impl Iterator<Item = Known>) -> Known {
                 .and_then(|(widest, one)| wider(widest, one)),
         }
     })
+}
+
+/// What is known of `left || right`, by what is of each.
+fn known_together((left, one): (&sql::Expr, Known), (right, other): (&sql::Expr, Known)) -> Known {
+    let is_array = is_array(left, &one) || is_array(right, &other);
+    let mut both = [one.declared, other.declared].into_iter().flatten();
+    if is_array {
+        return Known::said(both.find(|of| matches!(of, ValueType::List { .. })));
+    }
+    if both.clone().any(|of| is_string_vt(&of)) {
+        return Known::of(text());
+    }
+    let is_text = is_quoted(left) || is_quoted(right);
+    Known::said(both.find(is_whole).or_else(|| is_text.then(text)))
 }
 
 /// What is known of what the arithmetic `op` makes of `left` and `right`, of which this is known.

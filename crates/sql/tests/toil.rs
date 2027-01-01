@@ -48,6 +48,60 @@ fn a_function_within_another_looks_at_its_argument_once() {
     }
 }
 
+/// The type of each is known from those of both its sides.
+#[test]
+fn an_operator_within_another_looks_at_each_side_once() {
+    for (form, innermost) in [
+        ("{} || 'a'", "'a'::text"),
+        ("'a' || ({})", "'a'::text"),
+        ("({}) || ARRAY[1]", "ARRAY[1]"),
+        ("1 || ({})", "ARRAY[1]"),
+        ("({}) || ('a' || 'b')", "'a'::text"),
+        ("({}) % 7", "1"),
+        ("7 % ({})", "1"),
+        ("({}) + 1", "1"),
+        ("1 - ({})", "1"),
+        ("2 * ({})", "1.5"),
+        ("({}) / 2", "1"),
+        ("2 / ({})", "1"),
+        ("-({})", "1"),
+        ("(({}) = 1)::int", "1"),
+        ("({}) -> 'a'", "'{}'::jsonb"),
+        ("({}) IS NOT NULL", "1"),
+        ("NOT ({})", "true"),
+        ("({}) AND true", "true"),
+        ("({}) IS DISTINCT FROM true", "true"),
+        ("({}) IN (true, false)", "true"),
+        ("(ARRAY[{}])[1]", "1"),
+        ("CASE WHEN true THEN {} ELSE 2 END", "1"),
+        ("CASE WHEN ({}) = 1 THEN 1 ELSE 2 END", "1"),
+        ("CASE {} WHEN 1 THEN 1 ELSE 2 END", "1"),
+        ("greatest({}, 2)", "1"),
+        ("round({}, 2)", "1.5"),
+        ("abs({})", "1"),
+        ("mod({}, 7)", "1"),
+        ("upper({})", "'a'"),
+        ("concat({}, 'a')", "'a'"),
+        ("({})::int", "1"),
+        ("({}) + interval '1 day'", "timestamp '2020-01-01'"),
+        ("date_trunc('day', {})", "now()"),
+        ("array_append({}, 1)", "ARRAY[1]"),
+    ] {
+        let of = |levels| Parsed::of(&format!("SELECT {}", nested(form, innermost, levels)));
+        // Some go more than one level deeper each time.
+        let parsed = (LEVELS / 2..=LEVELS)
+            .rev()
+            .find_map(|levels| of(levels).ok());
+        let parsed = parsed.unwrap();
+        let lowered = parsed.lower(&NoSchema);
+        assert!(lowered.is_ok(), "{form}: {lowered:?}");
+        assert!(parsed.shape(&NoSchema).is_ok(), "{form}");
+    }
+    let chain = format!("SELECT {}", many(60, " || ", |n| format!("'{n}'::text")));
+    let lowered = Parsed::of(&chain).unwrap().lower(&NoSchema);
+    assert!(lowered.is_ok(), "{lowered:?}");
+}
+
 /// The types of the columns of a `UNION` are known from both sides.
 #[test]
 fn a_union_within_another_is_looked_at_once() {
