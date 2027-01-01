@@ -259,7 +259,7 @@ impl Parser<'_> {
 
     /// Has each `TG_ARGV[n]` that is left read the next one: those begin with 0, and the places of
     /// any other array with 1.
-    pub(super) fn from_nothing(&mut self) {
+    pub(super) fn count_arguments_from_one(&mut self) {
         let mut tokens = Vec::with_capacity(self.tokens.len());
         let mut left = std::mem::take(&mut self.tokens).into_iter().peekable();
         while let Some(token) = left.next() {

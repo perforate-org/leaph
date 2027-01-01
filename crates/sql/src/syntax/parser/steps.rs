@@ -87,7 +87,7 @@ impl Parser<'_> {
     /// The same of one that a trigger calls in this `frame`.
     pub(super) fn reacting(&mut self, name: &str, frame: Frame) -> Result<Program, SqlError> {
         let at = self.at();
-        self.from_nothing();
+        self.count_arguments_from_one();
         let records = Records::new(frame.event, frame.columns);
         let mut writing = Writing::reacting((name.to_owned(), at), records);
         for (name, told) in frame.told {

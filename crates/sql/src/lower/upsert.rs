@@ -74,11 +74,8 @@ pub(super) fn upsert(
         // It would be looked for by a value that it is not to have.
         return Err(refused());
     }
-    let names = columns.iter().map(|column| match column {
-        Written::Property(name) => Ok(name.clone()),
-        Written::Id | Written::Src | Written::Dst => Err(refused()),
-    });
-    let names = names.collect::<Result<Vec<_>, _>>()?;
+    let names = columns.iter().map(own_name).collect::<Option<Vec<_>>>();
+    let names = names.ok_or_else(refused)?;
     let key = conflict.key.as_ref();
     let key = key.map(|key| Key::of(&table, label, key, schema));
     let key = key.transpose()?;
@@ -91,14 +88,8 @@ pub(super) fn upsert(
         fresh,
         overriding,
     };
-    let (reacting, new) = if schema.node_reacts_to_insert(name) {
-        let steady = schema.node_steady_defaults(label);
-        let unsaid = defaults.iter().cloned().chain(steady);
-        let unsaid = unsaid.chain(unfilled(schema, name)).collect();
-        new.reacted((&table, name), unsaid).ok_or_else(refused)?
-    } else {
-        (Vec::new(), new)
-    };
+    let seen = new.seen((&table, name), &defaults, schema);
+    let (reacting, new) = seen.ok_or_else(refused)?;
     let New {
         given,
         fresh,
@@ -158,28 +149,19 @@ pub(super) fn upsert(
     let (fresh, overriding) =
         Fresh::read(fresh, &given, overriding, is_read).ok_or_else(refused)?;
     let draws: Vec<_> = fresh.iter().map(Fresh::call).collect();
-    let theirs = fresh.into_iter().map(Fresh::given);
-    let properties = given
-        .into_iter()
-        .chain(theirs)
-        .map(|(name, value)| PropertySetting {
-            span: Span::DUMMY,
-            name,
-            value,
-        });
-    let of_table = table.variable().to_owned();
-    let set = set.into_iter().map(|(property, value)| SetItem::Property {
+    let values = given.into_iter().chain(fresh.into_iter().map(Fresh::given));
+    let properties = values.map(|(name, value)| PropertySetting {
         span: Span::DUMMY,
-        variable: of_table.clone(),
-        property,
+        name,
         value,
     });
+    let set = settings(&table, set);
     let conflict = InsertConflict {
         key: key.map(Key::into_gql),
         action,
         overriding,
     };
-    let insert = table.into_upsert(properties.collect(), conflict, set.collect())?;
+    let insert = table.into_upsert(properties.collect(), conflict, set)?;
     let first = bound.into_iter().chain(reacting);
     let first = first.chain(draws).chain(asked);
     Ok(first.chain([insert]).collect())
@@ -359,6 +341,25 @@ fn one_row(
     Some((Some(bound), reads.collect()))
 }
 
+/// The name of `column`, if it was declared.
+fn own_name(column: &Written) -> Option<String> {
+    match column {
+        Written::Property(name) => Some(name.clone()),
+        Written::Id | Written::Src | Written::Dst => None,
+    }
+}
+
+/// What sets the columns of a row of `table` that `set` has to what it says of them.
+fn settings(table: &Table, set: Vec<(String, Expr)>) -> Vec<SetItem> {
+    let set = set.into_iter().map(|(property, value)| SetItem::Property {
+        span: Span::DUMMY,
+        variable: table.variable().to_owned(),
+        property,
+        value,
+    });
+    set.collect()
+}
+
 /// The columns of the vertices with `label` that are NULL where nothing is said of them.
 fn unfilled(schema: &dyn PropertySchema, label: &str) -> Vec<(String, Expr)> {
     let nothing = |name| (name, Expr::new(ExprKind::Literal(Value::Null)));
@@ -376,6 +377,24 @@ struct New {
 }
 
 impl New {
+    /// It, a row of `table`, the vertices with `label`, as the triggers have it that there are of
+    /// those, and the statements that ask that: none where there is no trigger. `defaults` are
+    /// those of its columns that are not drawn. `None` as for [`Self::reacted`].
+    fn seen(
+        self,
+        (table, label): (&Table, &str),
+        defaults: &[(String, Expr)],
+        schema: &dyn PropertySchema,
+    ) -> Option<(Vec<SimpleQueryStatement>, Self)> {
+        if !schema.node_reacts_to_insert(label) {
+            return Some((Vec::new(), self));
+        }
+        let steady = schema.node_steady_defaults(&[label.to_owned()]);
+        let unsaid = defaults.iter().cloned().chain(steady);
+        let unsaid = unsaid.chain(unfilled(schema, label)).collect();
+        self.reacted((table, label), unsaid)
+    }
+
     /// The statements that ask what triggers make of it, a row of `table`, the vertices with
     /// `label`, that has `unsaid` where it says nothing, and what the row says then: all that they
     /// saw. `None` if it says itself what may have to be drawn.
