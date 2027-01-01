@@ -1236,6 +1236,10 @@ fn extend_boundary_projection_with_hidden_variables(ops: &mut [PlanOp], hidden: 
     else {
         return;
     };
+    // One of no columns keeps all that is bound.
+    if columns.is_empty() {
+        return;
+    }
     let returned: BTreeSet<String> = columns
         .iter()
         .filter_map(|col| match (&col.alias, &col.expr.kind) {

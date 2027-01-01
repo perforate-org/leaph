@@ -386,6 +386,14 @@ fn with_keeps_every_name_by_a_star() {
     );
 }
 
+/// `RETURN *` hands on what is no part of the graph too.
+#[test]
+fn a_star_keeps_all_that_is_bound() {
+    let plan = block(parse("MATCH (n:P) LET a = 1 RETURN * NEXT RETURN n, a").unwrap());
+    let told = explain(&plan);
+    assert!(told.contains("3. Project(*)"), "{told}");
+}
+
 /// `WHERE` after `WITH` reads what the items leave out as well.
 #[test]
 fn with_filters_by_what_it_leaves_out() {
