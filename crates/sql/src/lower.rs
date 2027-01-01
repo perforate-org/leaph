@@ -13,6 +13,7 @@ mod distinct;
 mod dml;
 mod domain;
 mod expr;
+mod fitting;
 mod fresh;
 mod from;
 mod function;
@@ -71,7 +72,7 @@ use self::subquery::Subqueries;
 use self::table::{Naming, Presence};
 use self::tally::Tally;
 use self::window::{Carried, Carrying, Windows};
-use crate::error::{Amiss, Clause, Construct, Location, Misrecursion, SqlError};
+use crate::error::{Amiss, Clause, Construct, Location, Misrecursion, Position, SqlError};
 use crate::label::ranked;
 use crate::schema::SchemaChange;
 use crate::syntax::ast as sql;
@@ -394,11 +395,13 @@ fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried
     };
     let (limit, offset, part) = part_of(query)?;
     let mut group_by = selected.group_by(query.group_by.as_ref(), scope)?;
-    let mut having = query
-        .having
-        .as_ref()
-        .map(|having| asked.of_groups(scope, &asked.having).truth(having))
-        .transpose()?;
+    let mut having = match &query.having {
+        Some(having) => {
+            let scope = asked.of_groups(scope, &asked.having);
+            Some(scope.truth(having, Position::Having)?)
+        }
+        None => None,
+    };
     let has_aggregate = selected.has_aggregate() || windows.has_aggregate();
     if asked.kind == Kind::Groups && !has_aggregate {
         // All rows are one group, though nothing may be reckoned of it.
@@ -440,14 +443,25 @@ fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried
     if is_shown {
         selected.show();
     }
+    let items = std::mem::take(&mut selected.items);
     let body = ReturnBody::Items {
-        items: selected.items,
+        items,
         group_by,
         having,
         order_by,
         limit,
         offset,
     };
+    Ok(answered((query, rows), parts, body, selected))
+}
+
+/// What gives the `rows` of `query`: `parts` and then `body`, which returns what is `selected`.
+fn answered(
+    (query, rows): (&sql::Query, Kind),
+    parts: Vec<SimpleQueryStatement>,
+    body: ReturnBody,
+    selected: Selected,
+) -> Queried {
     let body = linear(
         parts,
         Some(ResultStatement::Return(Box::new(ReturnStatement {
@@ -456,12 +470,12 @@ fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried
             body,
         }))),
     );
-    Ok(Queried {
+    Queried {
         body,
         headings: selected.names,
         fields: selected.fields,
         rows,
-    })
+    }
 }
 
 /// What is read of groups.
@@ -522,14 +536,20 @@ fn part_of(
     query: &sql::Query,
 ) -> Result<(Option<LimitClause>, Option<OffsetClause>, Option<Part>), SqlError> {
     let constant = Scope::new(&[]);
-    let count = |count: &sql::Expr| {
+    let count = |count: &sql::Expr, place| {
+        constant.fit_count(count, place)?;
         let count = constant.expr(count)?;
         let whole = crate::catalog::ColumnType::Int8.value_type();
         Ok::<_, SqlError>(crate::literal::beside(count, &whole))
     };
-    let offset = query.offset.as_ref().map(count).transpose()?;
+    let offset = query.offset.as_ref();
+    let offset = offset.map(|offset| count(offset, Position::Offset));
+    let offset = offset.transpose()?;
     let limit = query.limit.as_ref();
-    let limit = limit.map(|limit| Ok::<_, SqlError>((count(&limit.count)?, limit.ties)));
+    let limit = limit.map(|limit| {
+        let count = count(&limit.count, Position::Limit)?;
+        Ok::<_, SqlError>((count, limit.ties))
+    });
     let limit = match limit.transpose()? {
         Some((count, sql::Ties::Kept)) => {
             // Without a number none are left out.

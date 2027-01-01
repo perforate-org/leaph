@@ -309,7 +309,6 @@ fn unsupported_constructs_are_refused() {
             "SELECT count(DISTINCT id) OVER () FROM person",
             Construct::Window,
         ),
-        ("SELECT soundex(name) FROM person", Construct::Function),
         ("CREATE ROLE r", Construct::Statement),
     ];
     for (sql, construct) in cases {
@@ -1870,8 +1869,8 @@ fn a_date_with_an_interval_is_a_timestamp() {
             "day::timestamp + CASE WHEN cost > 1 THEN NULL ELSE interval '1 h' END = at",
         ),
         (
-            "at + '1 day' > at - '2026-01-02'",
-            "at + interval '1 day'::interval > at - '2026-01-02 00:00:00'::timestamptz",
+            "at + '1 day' - at > at - '2026-01-02'",
+            "at + interval '1 day'::interval - at > at - '2026-01-02 00:00:00'::timestamptz",
         ),
         (
             "interval '1 day' + '2 days' > at - at",
@@ -1911,10 +1910,6 @@ fn a_date_with_an_interval_is_a_timestamp() {
         };
         assert_eq!(plan(condition), plan(cast));
     }
-    // What PostgreSQL has no operator for says no type of its own.
-    let sql = "SELECT name FROM event e WHERE interval '1 day' - day = '1'";
-    let plan = format!("{:?}", leaph_sql::to_gql(sql, &Events).unwrap());
-    assert!(!plan.contains("Cast"), "{plan}");
 }
 
 #[test]

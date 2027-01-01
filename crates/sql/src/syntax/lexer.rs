@@ -154,7 +154,7 @@ pub(crate) fn operator(function: JsonFunction) -> &'static str {
 }
 
 /// How the operator that the function called `name` is is written.
-pub(crate) fn called(name: &'static str) -> &'static str {
+pub(crate) fn called(name: &str) -> &'static str {
     match spelling(INFIX, &name) {
         "" => spelling(PREFIX, &name),
         spelt => spelt,
@@ -162,7 +162,7 @@ pub(crate) fn called(name: &'static str) -> &'static str {
 }
 
 /// How the operator that stands for `sought` in `all` is written.
-fn spelling<T: PartialEq>(all: &[(&'static str, T)], sought: &T) -> &'static str {
+fn spelling<T: PartialEq<S>, S>(all: &[(&'static str, T)], sought: &S) -> &'static str {
     let found = all.iter().find(|(_, known)| known == sought);
     found.map_or("", |(spelt, _)| spelt)
 }

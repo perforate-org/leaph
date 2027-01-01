@@ -96,6 +96,11 @@ impl Shown {
         matches!(self, Self::Row | Self::Rows)
     }
 
+    /// Whether the type of the value in GQL tells another than SQL has it be of.
+    pub(super) const fn is_other(self) -> bool {
+        self.is_changed() || self.is_of_rows()
+    }
+
     /// Whether SQL writes another text than of the value itself.
     pub(super) const fn is_changed(self) -> bool {
         match self {

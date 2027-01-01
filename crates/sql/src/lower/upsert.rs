@@ -26,7 +26,7 @@ use super::subquery::Subqueries;
 use super::table::{Presence, Table, Written};
 use super::window::reads;
 use super::{Nest, dml, returning, variable};
-use crate::error::{Construct, SqlError};
+use crate::error::{Construct, Position, SqlError};
 use crate::literal;
 use crate::syntax::ast as sql;
 
@@ -94,7 +94,8 @@ pub(super) fn upsert(
                 let scope = Scope::new(tables).lowering(asking);
                 let [table, _] = tables;
                 let set = dml::assigned(table, assignments, scope, schema)?;
-                let filter = filter.as_ref().map(|filter| scope.truth(filter));
+                let filter = filter.as_ref();
+                let filter = filter.map(|filter| scope.truth(filter, Position::Where));
                 let filter = filter.transpose()?;
                 Ok::<_, SqlError>((ConflictAction::Update { filter }, set))
             };

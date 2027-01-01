@@ -112,6 +112,22 @@ pub enum SqlError {
         /// Where it does.
         at: Option<Location>,
     },
+    /// A column of `USING` that there is none of on one side of the join.
+    #[error("column \"{column}\" specified in USING clause does not exist in {side} table")]
+    Unjoined {
+        /// The column.
+        column: String,
+        /// The side.
+        side: Flank,
+    },
+    /// A column of `USING` that there are several of on one side of the join.
+    #[error("common column name \"{column}\" appears more than once in {side} table")]
+    JoinedTwice {
+        /// The column.
+        column: String,
+        /// The side.
+        side: Flank,
+    },
     /// A name the catalog holds in more than one spelling that differ only in case.
     #[error("{0} names more than one label or column that differ only in case: quote it")]
     AmbiguousName(String),
@@ -205,14 +221,90 @@ pub enum SqlError {
         /// Where that is.
         at: Location,
     },
-    /// A function of a value that it cannot be of.
+    /// A function that there is none of for values of these types.
     #[error("function {name}({of}) does not exist")]
     Misapplied {
         /// The function.
-        name: &'static str,
-        /// The type of the value.
+        name: String,
+        /// The types of the values, with commas between them.
         of: String,
         /// Where it is called.
+        at: Location,
+    },
+    /// An operator that there is none of for values of these types.
+    #[error("operator does not exist: {}{sign} {right}", before(.left.as_deref()))]
+    NoOperator {
+        /// The type of what is before it, unless it is before its only operand.
+        left: Option<String>,
+        /// The operator.
+        sign: String,
+        /// The type of what is after it.
+        right: String,
+        /// Where it is.
+        at: Location,
+    },
+    /// An `ANY` or `ALL` of what is no array.
+    #[error("op ANY/ALL (array) requires array on right side")]
+    NoArray {
+        /// Where the operator before it is.
+        at: Location,
+    },
+    /// A value of another type than its place has a use for.
+    #[error("argument of {place} must be type {}, not type {of}", .place.wanted())]
+    Mistyped {
+        /// The place.
+        place: Position,
+        /// The type of the value.
+        of: String,
+        /// Where the value begins.
+        at: Location,
+    },
+    /// A value that `CAST` makes nothing of its target of.
+    #[error("cannot cast type {of} to {target}")]
+    Uncastable {
+        /// The type of the value.
+        of: String,
+        /// The type that it is to be of.
+        target: String,
+        /// Where it is told to be.
+        at: Location,
+    },
+    /// A value of a type that the column which is to keep it has no use for.
+    #[error("column \"{column}\" is of type {declared} but expression is of type {of}")]
+    Misassigned {
+        /// The name of the column.
+        column: String,
+        /// The type of the column.
+        declared: String,
+        /// The type of the value.
+        of: String,
+        /// Where the value begins, if the statement says it there.
+        at: Option<Location>,
+    },
+    /// Values that are to be of one type, and of which two are of types that have none in common.
+    #[error("{among} types {one} and {other} cannot be matched")]
+    Unmatched {
+        /// What they are among.
+        among: Among,
+        /// The type of the first of the two.
+        one: String,
+        /// That of the second.
+        other: String,
+        /// Where the second begins, if the statement says it there.
+        at: Option<Location>,
+    },
+    /// An aggregate where the rows are not all there yet.
+    #[error("aggregate functions are not allowed in {}", .place.clause())]
+    EarlyAggregate {
+        /// Where it is called.
+        place: Position,
+        /// Where that is.
+        at: Location,
+    },
+    /// An aggregate of what another makes of the same rows.
+    #[error("aggregate function calls cannot be nested")]
+    NestedAggregate {
+        /// Where the inner one is called.
         at: Location,
     },
     /// A statement that changes the schema, given where a query or a change to data is read.
@@ -366,6 +458,12 @@ impl SqlError {
         | Self::Unsorted { at }
         | Self::NamedTwice { at, .. }
         | Self::Misapplied { at, .. }
+        | Self::NoOperator { at, .. }
+        | Self::NoArray { at }
+        | Self::Mistyped { at, .. }
+        | Self::EarlyAggregate { at, .. }
+        | Self::Uncastable { at, .. }
+        | Self::NestedAggregate { at }
         | Self::AssignedArity { at, .. }
         | Self::SubqueryArity { at, .. }
         | Self::Type { at, .. } = self
@@ -379,6 +477,8 @@ impl SqlError {
         | Self::NoColumns { at, .. }
         | Self::UngroupedColumn { at, .. }
         | Self::SetArity { at, .. }
+        | Self::Unmatched { at, .. }
+        | Self::Misassigned { at, .. }
         | Self::InsertArity { at, .. }
         | Self::ValuesArity { at } = self
         {
@@ -393,6 +493,124 @@ impl SqlError {
             *sought = qualifier.map_or(Sought::Alone, |_| Sought::Qualified);
         }
         self
+    }
+}
+
+/// A side of a join.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flank {
+    /// What is before `JOIN`.
+    Left,
+    /// What is after it.
+    Right,
+}
+
+impl fmt::Display for Flank {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        })
+    }
+}
+
+/// A place that has a use for values of one type only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Position {
+    /// `WHERE`
+    Where,
+    /// `ON` after a `JOIN`
+    JoinOn,
+    /// `HAVING`
+    Having,
+    /// `FILTER (WHERE …)`
+    Filter,
+    /// `WHEN` of a `CASE` that has no value of its own
+    When,
+    /// `AND`
+    And,
+    /// `OR`
+    Or,
+    /// `NOT`
+    Not,
+    /// `IS [NOT] TRUE | FALSE | UNKNOWN`, as that is written
+    Is(&'static str),
+    /// `LIMIT`
+    Limit,
+    /// `OFFSET`
+    Offset,
+}
+
+impl Position {
+    /// The type that it wants.
+    const fn wanted(self) -> &'static str {
+        if matches!(self, Self::Limit | Self::Offset) {
+            "bigint"
+        } else {
+            "boolean"
+        }
+    }
+
+    /// The clause that it is, where that is told of for something else than a type.
+    fn clause(self) -> String {
+        if self == Self::JoinOn {
+            "JOIN conditions".to_owned()
+        } else {
+            self.to_string()
+        }
+    }
+}
+
+impl fmt::Display for Position {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Where => "WHERE",
+            Self::JoinOn => "JOIN/ON",
+            Self::Having => "HAVING",
+            Self::Filter => "FILTER",
+            Self::When => "CASE/WHEN",
+            Self::And => "AND",
+            Self::Or => "OR",
+            Self::Not => "NOT",
+            Self::Is(written) => written,
+            Self::Limit => "LIMIT",
+            Self::Offset => "OFFSET",
+        })
+    }
+}
+
+/// What values are among that are to be of one type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Among {
+    /// What a `CASE` may come to.
+    Case,
+    /// The entries of an `ARRAY[…]`.
+    Array,
+    /// The arguments of `coalesce`.
+    Coalesce,
+    /// Those of `greatest`.
+    Greatest,
+    /// Those of `least`.
+    Least,
+    /// A column of `VALUES`.
+    Values,
+    /// A column of two queries that this operator is between.
+    Queries(&'static str),
+}
+
+impl fmt::Display for Among {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Case => "CASE",
+            Self::Array => "ARRAY",
+            Self::Coalesce => "COALESCE",
+            Self::Greatest => "GREATEST",
+            Self::Least => "LEAST",
+            Self::Values => "VALUES",
+            Self::Queries(operator) => operator,
+        })
     }
 }
 
@@ -696,6 +914,11 @@ fn near(found: &str) -> String {
     } else {
         format!("at or near \"{found}\"")
     }
+}
+
+/// The type `left` and the space after it, where there is one before an operator.
+fn before(left: Option<&str>) -> String {
+    left.map(|left| format!("{left} ")).unwrap_or_default()
 }
 
 /// What is wrong with a row of `values` values for `columns` columns.

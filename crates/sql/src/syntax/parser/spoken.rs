@@ -5,10 +5,10 @@ use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 
 use super::{Level, Parser, SYSTEM, operated};
-use crate::Setting;
 use crate::error::{Construct, SqlError};
 use crate::syntax::ast::{Expr, ExprKind, Function, Negation, Operator, Spelling, Type};
 use crate::syntax::lexer::{Kind, Symbol};
+use crate::{Location, Setting};
 
 /// The name of an argument and what it is where it is not given, if it need not be.
 type Known = (&'static str, Option<fn() -> Value>);
@@ -254,8 +254,11 @@ impl Parser<'_> {
     }
 
     /// `pattern [ESCAPE escape]` after `left [NOT] SIMILAR TO`.
-    pub(super) fn similar(&mut self, left: Expr, negation: Negation) -> Result<ExprKind, SqlError> {
-        let at = left.at;
+    pub(super) fn similar(
+        &mut self,
+        (at, left): (Location, Expr),
+        negation: Negation,
+    ) -> Result<ExprKind, SqlError> {
         self.expect("to")?;
         let mut args = vec![left, self.operation(Level::Other)?];
         if self.eat("escape") {

@@ -368,7 +368,9 @@ fn steps_are_of_what_they_begin_with() {
         columns("SELECT m, m[1] AS one FROM regexp_matches('ab', '(a)(b)') AS m"),
         "m: TypedList(String, one: String"
     );
-    unsupported("generate_series(1)", Construct::Function);
+    let error = leaph_sql::to_gql("SELECT generate_series(1)", &NoSchema).unwrap_err();
+    let said = "function generate_series(integer) does not exist";
+    assert_eq!(error.to_string(), said);
 }
 
 #[test]

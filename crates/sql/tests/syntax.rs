@@ -372,7 +372,11 @@ fn an_array_is_a_list_of_its_entries() {
 #[test]
 fn what_nests_too_deep_is_refused() {
     let nested = |open: &str, close: &str, count: usize| {
-        format!("SELECT {}1{} AS x", open.repeat(count), close.repeat(count))
+        format!(
+            "SELECT {}NULL{} AS x",
+            open.repeat(count),
+            close.repeat(count)
+        )
     };
     for (open, close) in [
         ("(", ")"),
@@ -389,7 +393,7 @@ fn what_nests_too_deep_is_refused() {
         ("", " || 'a'"),
         ("", " IS NULL"),
         #[cfg(feature = "cypher")]
-        ("", " BETWEEN 1 AND 2"),
+        ("", " BETWEEN NULL AND NULL"),
     ] {
         for count in [20, 250] {
             let _read = leaph_sql::plan(&nested(open, close, count), &NoSchema, None);
@@ -467,7 +471,7 @@ fn what_is_computed_and_tested_with_between_is_written_once() {
     {
         let twice = written("SELECT x FROM t WHERE t.\"abs\" + 1 BETWEEN 1 AND 2");
         assert_eq!(twice, 2);
-        let nested = refused("SELECT 1 BETWEEN 1 AND 2 BETWEEN 1 AND 2");
+        let nested = refused("SELECT 1 BETWEEN 1 AND 2 BETWEEN false AND true");
         assert!(matches!(nested, SqlError::Unsupported { .. }), "{nested:?}");
     }
 }

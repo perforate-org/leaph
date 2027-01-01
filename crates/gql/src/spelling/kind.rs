@@ -248,6 +248,12 @@ impl Kind {
                 && matches!(self.many, Many::One)
     }
 
+    /// Whether it is a number that is kept to its last digit.
+    #[must_use]
+    pub const fn is_exact(self) -> bool {
+        self.is_number() && !matches!(self.each, Each::Real | Each::Double)
+    }
+
     /// Whether values of it and of `other` are compared with each other.
     #[must_use]
     pub const fn is_comparable(self, other: Self) -> bool {
@@ -281,6 +287,131 @@ impl Kind {
             return true;
         }
         family(self.each) == family(other.each) && self.is_array() == other.is_array()
+    }
+
+    /// Whether it is a truth value.
+    #[must_use]
+    pub const fn is_truth(self) -> bool {
+        matches!((self.each, self.many), (Each::Boolean, Many::One))
+    }
+
+    /// Whether it is a text.
+    #[must_use]
+    pub const fn is_text(self) -> bool {
+        matches!(
+            (self.each, self.many),
+            (Each::Text | Each::Varying | Each::Character, Many::One)
+        )
+    }
+
+    /// Whether it is a JSON document.
+    #[must_use]
+    pub const fn is_document(self) -> bool {
+        matches!((self.each, self.many), (Each::Json, Many::One))
+    }
+
+    /// Whether values of it and of `other` are of one type together, as those of the branches of a
+    /// `CASE` are.
+    #[must_use]
+    pub const fn is_alike(self, other: Self) -> bool {
+        self.is_comparable(other)
+            && (self.is_document() == other.is_document()
+                || matches!(self.each, Each::Unknown)
+                || matches!(other.each, Each::Unknown))
+    }
+
+    /// Whether it is an IP address, or a network of them.
+    #[must_use]
+    pub const fn is_address(self) -> bool {
+        matches!((self.each, self.many), (Each::Inet | Each::Cidr, Many::One))
+    }
+
+    /// Whether a value of it is kept in a column of the kind `column` without being told to, as
+    /// something of that kind.
+    #[must_use]
+    pub const fn is_assigned_to(self, column: Self) -> bool {
+        if matches!(self.each, Each::Unknown) || column.is_text() {
+            return true;
+        }
+        if self.is_array() != column.is_array() {
+            return false;
+        }
+        match (self.each, column.each) {
+            (one, Each::Oid) => matches!(
+                one,
+                Each::Smallint | Each::Integer | Each::Bigint | Each::Oid
+            ),
+            (Each::Oid, other) => matches!(other, Each::Integer | Each::Bigint),
+            (Each::Date | Each::Timestamp | Each::TimestampWithZone, other) => {
+                let is_part = match other {
+                    Each::Time => !matches!(self.each, Each::Date),
+                    Each::TimeWithZone => matches!(self.each, Each::TimestampWithZone),
+                    _ => false,
+                };
+                is_part || self.entry().is_comparable(column.entry()) && !column.is_document()
+            }
+            (Each::Time, Each::Interval) | (Each::Interval, Each::Time) => true,
+            (Each::Json, other) => matches!(other, Each::Json),
+            (_, Each::Json) => false,
+            _ => self.entry().is_comparable(column.entry()),
+        }
+    }
+
+    /// Whether `CAST` makes something of the kind `target` of a value of it.
+    #[must_use]
+    pub const fn is_cast_to(self, target: Self) -> bool {
+        if self.is_text() || self.is_assigned_to(target) {
+            return true;
+        }
+        if self.is_array() != target.is_array() {
+            return false;
+        }
+        matches!(
+            (self.each, target.each),
+            (Each::Text | Each::Varying | Each::Character, _)
+                | (_, Each::Text | Each::Varying | Each::Character)
+                | (Each::Boolean, Each::Integer)
+                | (Each::Integer, Each::Boolean)
+                | (
+                    Each::Json,
+                    Each::Boolean
+                        | Each::Smallint
+                        | Each::Integer
+                        | Each::Bigint
+                        | Each::Numeric
+                        | Each::Real
+                        | Each::Double
+                )
+                | (Each::Bytea, Each::Smallint | Each::Integer | Each::Bigint)
+                | (Each::Smallint | Each::Integer | Each::Bigint, Each::Bytea)
+        )
+    }
+
+    /// The kind of an entry of it, if it is an array, and itself if not.
+    const fn entry(self) -> Self {
+        Self {
+            each: self.each,
+            many: Many::One,
+        }
+    }
+
+    /// Whether `||` makes one value of it and of `other`.
+    #[must_use]
+    pub const fn is_joined(self, other: Self) -> bool {
+        if self.is_array() || other.is_array() {
+            return self.entry().is_alike(other.entry());
+        }
+        self.is_text()
+            || other.is_text()
+            || matches!(
+                (self.each, other.each),
+                (Each::Json, Each::Json)
+                    | (Each::Bytea, Each::Bytea)
+                    | (Each::Vector, Each::Vector)
+                    | (Each::Query, Each::Query)
+                    | (Each::Unknown, _)
+                    | (_, Each::Unknown)
+            )
     }
 }
 
@@ -334,6 +465,63 @@ mod tests {
         }
         let path = parse_value_type("PATH").expect("a type");
         assert_eq!(Kind::declared(&path), None);
+    }
+
+    /// The names that PostgreSQL has, and what it casts each to (`pg_cast`), besides texts: a `!`
+    /// is before what is kept in a column of that type only once it is told to be.
+    const CASTS: &[(&str, &str)] = &[
+        ("BOOL", "!INT32"),
+        ("INT16", "!BYTES INT32 INT64 UINT32 DECIMAL FLOAT32 FLOAT64"),
+        (
+            "INT32",
+            "!BOOL !BYTES INT16 INT64 UINT32 DECIMAL FLOAT32 FLOAT64",
+        ),
+        ("INT64", "!BYTES INT16 INT32 UINT32 DECIMAL FLOAT32 FLOAT64"),
+        ("UINT32", "INT32 INT64"),
+        ("DECIMAL", "INT16 INT32 INT64 FLOAT32 FLOAT64"),
+        ("FLOAT32", "INT16 INT32 INT64 DECIMAL FLOAT64"),
+        ("FLOAT64", "INT16 INT32 INT64 DECIMAL FLOAT32"),
+        ("BYTES", "!INT16 !INT32 !INT64"),
+        ("UUID", ""),
+        (
+            "JSON",
+            "!BOOL !INT16 !INT32 !INT64 !DECIMAL !FLOAT32 !FLOAT64",
+        ),
+        ("DATE", "TIMESTAMP ZONED_DATETIME"),
+        ("TIMESTAMP", "DATE LOCAL_TIME ZONED_DATETIME"),
+        ("ZONED_DATETIME", "DATE LOCAL_TIME ZONED_TIME TIMESTAMP"),
+        ("LOCAL_TIME", "DURATION ZONED_TIME"),
+        ("ZONED_TIME", "LOCAL_TIME"),
+        ("DURATION", "LOCAL_TIME"),
+    ];
+
+    #[test]
+    fn a_kind_is_cast_to_those_that_postgresql_casts_it_to() {
+        let kind = |declared: &str| {
+            let declared = parse_value_type(&declared.replace('_', " ")).expect("a type");
+            Kind::declared(&declared).expect("a kind")
+        };
+        let text = kind("STRING");
+        for (one, targets) in CASTS {
+            let own = kind(one);
+            assert!(own.is_cast_to(text) && own.is_assigned_to(text), "{one}");
+            assert!(text.is_cast_to(own) && !text.is_assigned_to(own), "{one}");
+            for (other, _) in CASTS {
+                let told = format!("!{other}");
+                let is_there = |sought: &str| targets.split(' ').any(|target| target == sought);
+                let is_assigned = one == other || is_there(other);
+                let other = kind(other);
+                assert_eq!(own.is_assigned_to(other), is_assigned, "{own} to {other}");
+                let is_cast = is_assigned || is_there(&told);
+                assert_eq!(own.is_cast_to(other), is_cast, "{own} to {other}");
+            }
+        }
+        let arrays = ["LIST<INT32>", "LIST<BOOL>", "LIST<STRING>", "LIST<DATE>"].map(kind);
+        let [numbers, truths, texts, days] = arrays;
+        assert!(numbers.is_cast_to(truths) && !numbers.is_assigned_to(truths));
+        assert!(numbers.is_cast_to(texts) && texts.is_cast_to(days));
+        assert!(!numbers.is_cast_to(days) && !numbers.is_cast_to(kind("INT32")));
+        assert!(!kind("INT32").is_cast_to(numbers) && text.is_cast_to(numbers));
     }
 
     #[test]

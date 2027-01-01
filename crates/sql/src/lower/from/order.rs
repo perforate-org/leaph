@@ -346,7 +346,7 @@ impl From<'_> {
         let facts = facts.filter_map(|condition| {
             let over = self.over(&condition.over, self.tables.len());
             let scope = Scope::nested(&over, nest.outer);
-            let lowered = scope.truth(condition.expr()).ok()?;
+            let lowered = condition.lowered(scope).ok()?;
             (!self.is_identity(&lowered)).then(|| self.fact(&lowered, &mut numbers, nest))
         });
         let facts = facts.collect();

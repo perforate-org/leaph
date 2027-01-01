@@ -263,7 +263,6 @@ fn the_rows_of_two_tables_are_compared_by_their_columns() {
             "rank() OVER (ORDER BY (p.age, q.age))",
             "rank() OVER (ORDER BY p.age, q.age)",
         ),
-        ("(p.age)::bool", "(p.age)::bool"),
         ("(p.age::int)::bool", "p.age::int <> 0"),
         ("1::bool", "1 <> 0"),
     ] {

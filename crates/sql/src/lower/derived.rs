@@ -10,6 +10,7 @@ use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 
 use super::expr::Scope;
+use super::fitting::fit_together;
 use super::function::{call, named_columns};
 use super::known::common_type;
 use super::parted::Field;
@@ -22,7 +23,7 @@ use super::{
     Called, Heading, Nest, Queried, linear, merge, query_in, recursive, return_item, returning,
     returning_items, row, variable,
 };
-use crate::error::{Construct, Misrecursion, SqlError};
+use crate::error::{Among, Construct, Location, Misrecursion, SqlError};
 use crate::literal;
 use crate::syntax::ast as sql;
 
@@ -231,7 +232,7 @@ fn of_query(
         let at = Some(selected(query));
         let nest = beside(*operator);
         let Queried {
-            body: query,
+            body,
             headings: others,
             ..
         } = query_in(query, nest, Called::Numbered(prefix.clone()))?;
@@ -241,7 +242,16 @@ fn of_query(
                 at,
             });
         }
-        all.rest.push((*operator, query.left));
+        all.rest.push((*operator, body.left));
+        for (index, (own, other)) in headings.iter().zip(&others).enumerate() {
+            let types = [(own, at), (other, returned_at(query, index))];
+            let types = types.map(|(heading, at)| {
+                let look = &heading.look;
+                let is_told = !look.shown.is_other();
+                (look.value_type.clone().filter(|_| is_told), at)
+            });
+            fit_together(Among::Queries(shown(*operator)), types)?;
+        }
         looks.push(others);
     }
     if !looks.is_empty() {
@@ -287,6 +297,17 @@ fn alike(all: &mut CompositeQueryExpr, headings: &mut [Heading], rest: &[Vec<Hea
     }
 }
 
+/// Where `query` says what its column `index` is.
+pub(super) fn returned_at(query: &sql::Query, index: usize) -> Option<Location> {
+    let mut expressions = query.items.iter().map(|item| match item {
+        sql::SelectItem::Expr { expr, .. } => Some(expr.start()),
+        sql::SelectItem::Star | sql::SelectItem::TableStar(_) => None,
+    });
+    let is_told = expressions.clone().all(|at| at.is_some());
+    let at = expressions.nth(index).filter(|_| is_told).flatten();
+    at.or_else(|| Some(selected(query)))
+}
+
 /// What `query` returns.
 fn returned(query: &mut LinearQueryStatement) -> &mut [ReturnItem] {
     if let Some(ResultStatement::Return(returned)) = &mut query.result
@@ -312,12 +333,13 @@ fn of_values(rows: &[Vec<sql::Expr>], nest: Nest<'_>, n: usize) -> Result<Bound,
     let field = |index: usize| format!("column{}", index.saturating_add(1));
     let looks = (0..width).map(|index| {
         let column = || rows.iter().filter_map(|row| row.get(index));
-        Look {
+        scope.fit_all(Among::Values, column())?;
+        Ok(Look {
             shown: scope.shown_of_rows(column()),
             value_type: scope.common_of(column()),
-        }
+        })
     });
-    let looks: Vec<_> = looks.collect();
+    let looks: Vec<_> = looks.collect::<Result<_, SqlError>>()?;
     let mut entries = Vec::with_capacity(rows.len());
     for values in rows {
         if values.len() != width {

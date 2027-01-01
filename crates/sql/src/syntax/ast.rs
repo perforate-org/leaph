@@ -936,19 +936,52 @@ pub(crate) struct Delete {
     pub(crate) returning: Returned,
 }
 
-/// A value expression and where it begins.
+/// A value expression and where it is.
 #[derive(Debug)]
 pub(crate) struct Expr {
     /// What it is.
     pub(crate) kind: ExprKind,
-    /// Where it begins.
+    /// Where the operator is that is between its parts, or where it begins if there is none.
     pub(crate) at: Location,
 }
 
 impl Expr {
+    /// Where it begins, without the parentheses around it.
+    pub(crate) fn start(&self) -> Location {
+        let mut first = self;
+        loop {
+            match &first.kind {
+                ExprKind::Paren(left)
+                | ExprKind::Binary(left, ..)
+                | ExprKind::IsNull(left, _)
+                | ExprKind::IsTruth(left, ..)
+                | ExprKind::IsDistinct(left, ..)
+                | ExprKind::InList(left, ..)
+                | ExprKind::InQuery(left, ..)
+                | ExprKind::Between { expr: left, .. } => first = left,
+                #[cfg(feature = "cypher")]
+                ExprKind::Quantified { left, .. } | ExprKind::Like { expr: left, .. } => {
+                    first = left;
+                }
+                ExprKind::Cast(inner, _) if inner.at < first.at => first = inner,
+                _ => return first.at,
+            }
+        }
+    }
+
     /// Whether `test` holds for this expression or one inside it, not looking into subqueries.
     pub(crate) fn any(&self, test: &impl Fn(&Self) -> bool) -> bool {
         test(self) || self.children().into_iter().any(|child| child.any(test))
+    }
+
+    /// The first that `test` holds for, of this expression and those inside it, not looking into
+    /// subqueries.
+    pub(crate) fn find(&self, test: &impl Fn(&Self) -> bool) -> Option<&Self> {
+        if test(self) {
+            return Some(self);
+        }
+        let mut children = self.children().into_iter();
+        children.find_map(|child| child.find(test))
     }
 
     /// Whether a subquery is in this expression, or a function that gives each row a value of its
@@ -1564,4 +1597,16 @@ pub(crate) enum GrantOn {
     Tables(Vec<TableRef>, Option<Expr>),
     /// `ALL TABLES IN SCHEMA public`
     All,
+}
+
+/// What holds of two values that are not NULL where `op` does not.
+pub(crate) const fn contrary(op: CmpOp) -> CmpOp {
+    match op {
+        CmpOp::Eq => CmpOp::Ne,
+        CmpOp::Ne => CmpOp::Eq,
+        CmpOp::Lt => CmpOp::Ge,
+        CmpOp::Le => CmpOp::Gt,
+        CmpOp::Gt => CmpOp::Le,
+        CmpOp::Ge => CmpOp::Lt,
+    }
 }

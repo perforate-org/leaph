@@ -143,7 +143,8 @@ pub use copying::{
 };
 pub use domain::Domain;
 pub use error::{
-    Amiss, Clause, Construct, Location, Misrecursion, Missteps, Miswindow, Sought, SqlError,
+    Amiss, Among, Clause, Construct, Flank, Location, Misrecursion, Missteps, Miswindow, Position,
+    Sought, SqlError,
 };
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use lower::type_name::type_name;
