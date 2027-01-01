@@ -5,6 +5,7 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
+use leaph_gql::ast::{ExprKind, ResultStatement, ReturnBody, Statement};
 use leaph_gql::type_check::NoSchema;
 use leaph_sql::{Construct, Parsed, SqlError};
 
@@ -371,6 +372,65 @@ fn steps_are_of_what_they_begin_with() {
     let error = leaph_sql::to_gql("SELECT generate_series(1)", &NoSchema).unwrap_err();
     let said = "function generate_series(integer) does not exist";
     assert_eq!(error.to_string(), said);
+}
+
+#[test]
+fn integers_are_made_to_fit_their_type() {
+    /// What the one that `item` makes is cast as, if it is.
+    fn cast(item: &str) -> Option<String> {
+        let sql = format!("SELECT {item}");
+        let Statement::Query(query) = leaph_sql::to_gql(&sql, &NoSchema).unwrap() else {
+            panic!("{item}: no query")
+        };
+        let Some(ResultStatement::Return(result)) = query.left.result else {
+            panic!("{item}: no result")
+        };
+        let ReturnBody::Items { items, .. } = result.body else {
+            panic!("{item}: no items")
+        };
+        let [item] = items.as_slice() else {
+            panic!("{item}: not one")
+        };
+        let ExprKind::Cast { target, .. } = &item.expr.kind else {
+            return None;
+        };
+        let target = format!("{target:?}");
+        target.split_once(' ').map(|(name, _)| name.to_owned())
+    }
+    for (item, wanted) in [
+        ("1 + 1", "Int32"),
+        ("2147483648 - 1", "Int64"),
+        ("1::smallint * 1::smallint", "Int16"),
+        ("1::smallint * 1::bigint", "Int64"),
+        ("-(1::smallint)", "Int16"),
+        ("-(-2147483648)", "Int64"),
+        ("1::int / (-1)", "Int32"),
+        ("1::int / 1::bigint", "Int64"),
+        ("abs(1::int)", "Int32"),
+        ("gcd(4, 6::bigint)", "Int64"),
+        ("lcm(4, 6)", "Int32"),
+    ] {
+        assert_eq!(cast(item).as_deref(), Some(wanted), "{item}");
+    }
+    // These have room for it, or are of no integers.
+    for item in [
+        "-1",
+        "+(1::int)",
+        "1::int / 2",
+        "1::int % 2",
+        "1 + 1.5",
+        "-(1.5::numeric)",
+        "1::int / 2.0",
+        "1::float8 * 2",
+        "date '2020-01-02' - date '2020-01-01'",
+        "date '2020-01-02' + 1",
+        "interval '1 day' * 2",
+        "abs(1.5)",
+    ] {
+        assert_eq!(cast(item), None, "{item}");
+    }
+    // It is cast once, whoever asks for it.
+    same("(1 + 1)::int", "1 + 1");
 }
 
 #[test]

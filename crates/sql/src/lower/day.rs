@@ -138,9 +138,21 @@ impl Scope<'_> {
             let of_both = known_reckoned((left, known.clone()), op, (right, of_right.clone()));
             let right = (right, of_right, self.expr(right)?);
             made = Expr::new(reckoned((left, known, made), op, right));
+            if matches!(made.kind, ExprKind::BinaryOp { .. }) {
+                made = held(made, &of_both);
+            }
             known = of_both;
         }
         Ok(made.kind)
+    }
+}
+
+/// What an operator makes, `made`, of which this is `known`: an integer that its type has no room
+/// for is refused, where GQL goes on with a wider one.
+pub(super) fn held(made: Expr, known: &Known) -> Expr {
+    match &known.width {
+        Some(width) => literal::cast(made, width.clone()),
+        None => made,
     }
 }
 

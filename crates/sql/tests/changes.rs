@@ -364,7 +364,7 @@ fn a_row_is_given_back_as_it_was_and_as_it_is() {
 
 #[test]
 fn several_columns_are_set_by_one_row() {
-    let by_two = "MATCH (person:person) LET __set_name = 'Ann', __set_age = person.age + 1 \
+    let by_two = "MATCH (person:person) LET __set_name = 'Ann', __set_age = CAST(person.age + 1 AS INT64) \
                   SET person.name = __set_name, person.age = __set_age";
     same("UPDATE person SET (name, age) = ('Ann', age + 1)", by_two);
     same(
@@ -547,7 +547,7 @@ fn a_column_of_integers_takes_the_nearest() {
     for (value, set) in [
         ("1.5", "numeric_nearest(1.5M)"),
         ("2", "2"),
-        ("age + 1", "person.age + 1"),
+        ("age + 1", "CAST(person.age + 1 AS INT64)"),
         ("age * 1.5", "numeric_nearest(person.age * 1.5M)"),
         (
             "(age * 1.5)::int",

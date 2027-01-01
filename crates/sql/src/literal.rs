@@ -61,6 +61,10 @@ pub(crate) fn cast(value: Expr, target: ValueType) -> Expr {
         target
     };
     let Some(of) = within(&target) else {
+        // What an operator makes of integers is cast as it is lowered.
+        if matches!(&value.kind, ExprKind::Cast { target: own, .. } if *own == target) {
+            return value;
+        }
         return Expr::new(ExprKind::Cast {
             expr: Box::new(value),
             target,

@@ -5,15 +5,16 @@ use std::cmp::Reverse;
 use std::iter;
 
 use leaph_gql::Value;
-use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, TruthValue, ValueType, WhenClause};
+use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, TruthValue, UnaryOp, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_string_vt;
 
-use super::day::{is_clock, is_interval, quoted, since_midnight};
+use super::day::{held, is_clock, is_interval, quoted, since_midnight};
 use super::fresh::drawing;
 use super::function::{call, is_aggregate, json, makes_array, text, texts};
+use super::known::known_reckoned;
 use super::merge::MERGE_ACTION;
 use super::search::joining;
 use super::shown::{Shown, is_written};
@@ -544,10 +545,16 @@ impl<'a> Scope<'a> {
             // The tree says it without them, and `GROUP BY (a + 1)` is by `a + 1`.
             sql::ExprKind::Paren(inner) => self.expr(inner)?.kind,
             sql::ExprKind::Not(inner) => ExprKind::Not(Box::new(self.truth(inner, Position::Not)?)),
-            sql::ExprKind::Unary(op, inner) => ExprKind::UnaryOp {
-                op: *op,
-                expr: self.boxed(inner)?,
-            },
+            sql::ExprKind::Unary(op, inner) => {
+                let expr = self.boxed(inner)?;
+                let is_written = matches!(expr.kind, ExprKind::Literal(_));
+                let signed = Expr::new(ExprKind::UnaryOp { op: *op, expr });
+                if is_written || *op == UnaryOp::Pos {
+                    signed.kind
+                } else {
+                    held(signed, &self.known(inner)).kind
+                }
+            }
             sql::ExprKind::IsNull(inner, negation) => self.is_null(inner, *negation)?,
             sql::ExprKind::IsTruth(inner, value, negation) => ExprKind::IsTruth {
                 expr: Box::new(self.truth(inner, tested(*value, *negation))?),
@@ -735,12 +742,21 @@ impl<'a> Scope<'a> {
             sql::Operator::Arithmetic(BinaryOp::Div) => {
                 self.refuse_row(left)?;
                 self.refuse_row(right)?;
-                let is_clock = is_clock(&self.known(left));
+                let (of_left, of_right) = (self.known(left), self.known(right));
+                let is_clock = is_clock(&of_left);
+                let of_both = known_reckoned((left, of_left), BinaryOp::Div, (right, of_right));
                 let (mut left, right) = self.numbers(left, right)?;
                 if is_clock {
                     left = since_midnight(left);
                 }
-                Ok(call(PostgresFunction::Quotient.name(), vec![left, right]))
+                // The least integer has no room for what it is without its sign: only what is
+                // divided by -1 may be too great.
+                let is_smaller = matches!(right.kind, ExprKind::Literal(Value::Int64(0..)));
+                let quotient = call(PostgresFunction::Quotient.name(), vec![left, right]);
+                if is_smaller {
+                    return Ok(quotient);
+                }
+                Ok(held(Expr::new(quotient), &of_both).kind)
             }
             sql::Operator::Arithmetic(op) => self.arithmetic(left, op, right),
             sql::Operator::Compare(op) => self.compared(left, op, right),

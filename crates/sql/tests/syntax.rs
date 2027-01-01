@@ -43,6 +43,14 @@ fn keywords_are_read_in_any_case_and_trailing_semicolons_are_allowed() {
     );
 }
 
+/// What `expr` is a `CAST` of: an integer is made to fit its type.
+fn held(expr: Expr) -> Expr {
+    let ExprKind::Cast { expr, .. } = expr.kind else {
+        panic!("{expr:?}")
+    };
+    *expr
+}
+
 /// The expression of the first item `sql` returns.
 fn returned(sql: &str) -> Expr {
     let Statement::Query(query) = leaph_sql::to_gql(sql, &NoSchema).unwrap() else {
@@ -85,10 +93,11 @@ fn operators_bind_as_in_postgresql() {
         op: BinaryOp::Add,
         right: product,
         ..
-    } = sum.kind
+    } = held(*sum).kind
     else {
-        panic!("{sum:?}")
+        panic!("not a sum")
     };
+    let product = held(*product);
     assert!(
         matches!(
             product.kind,
@@ -105,10 +114,11 @@ fn operators_bind_as_in_postgresql() {
         op: BinaryOp::Sub,
         left,
         ..
-    } = expr.kind
+    } = held(expr).kind
     else {
-        panic!("{expr:?}")
+        panic!("not a difference")
     };
+    let left = held(*left);
     assert!(
         matches!(
             left.kind,

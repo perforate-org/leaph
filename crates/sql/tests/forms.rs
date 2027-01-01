@@ -181,7 +181,7 @@ fn a_named_query_stands_wherever_its_name_does() {
 fn a_lateral_query_reads_the_tables_before_it() {
     same(
         "SELECT x.n FROM person p, LATERAL (SELECT p.age + 1 AS n) x",
-        "MATCH (p:person) CALL { RETURN p.age + 1 AS __d0_0 } RETURN __d0_0 AS n",
+        "MATCH (p:person) CALL { RETURN CAST(p.age + 1 AS INT64) AS __d0_0 } RETURN __d0_0 AS n",
     );
     let error = refused("SELECT x.n FROM person p, (SELECT p.age + 1 AS n) x");
     assert!(matches!(error, SqlError::NoTable { .. }), "{error}");
@@ -694,7 +694,7 @@ fn a_path_gives_rows_of_a_document() {
 fn a_row_is_asked_of_by_its_values() {
     for (row, values) in [
         ("(p).age", "p.age"),
-        ("((p)).age + 1", "p.age + 1"),
+        ("((p)).age + 1", "CAST(p.age + 1 AS INT64)"),
         (
             "p IS NULL",
             ("p.name IS NULL AND p.age IS NULL AND p.tags IS NULL"),
@@ -1255,8 +1255,8 @@ fn aggregates_collect() {
     );
     same(
         "SELECT corr(age, age * 2), regr_count(DISTINCT age, age * 2) FROM person",
-        "MATCH (person:person) RETURN corr(person.age, person.age * 2) AS corr, \
-         regr_count(DISTINCT person.age, person.age * 2) AS regr_count",
+        "MATCH (person:person) RETURN corr(person.age, CAST(person.age * 2 AS INT64)) AS corr, \
+         regr_count(DISTINCT person.age, CAST(person.age * 2 AS INT64)) AS regr_count",
     );
     misapplied("SELECT corr(age) FROM person", "corr(bigint)");
     unsupported("SELECT corr(*) FROM person", Construct::Function);
@@ -1861,13 +1861,14 @@ fn a_whole_number_is_drawn_between_two() {
     same(
         "SELECT random(1, 6) AS die FROM person",
         "MATCH (person:person) CALL random() YIELD value AS __q0 \
-         RETURN CAST(CAST(numeric_nearest(floor(__q0 * 6)) AS INT64) + 1 AS INT32) AS die",
+         RETURN CAST(CAST(CAST(numeric_nearest(floor(__q0 * 6)) AS INT64) + 1 AS INT64) \
+           AS INT32) AS die",
     );
     same(
         "SELECT random(0, 2147483648) AS far, random(5, 5) AS sure",
         "CALL random() YIELD value AS __q0 CALL random() YIELD value AS __q1 \
          RETURN CAST(CAST(numeric_nearest(floor(__q0 * 2147483649)) AS INT64) + 0 AS INT64) AS far, \
-           CAST(CAST(numeric_nearest(floor(__q1 * 1)) AS INT64) + 5 AS INT32) AS sure",
+           CAST(CAST(CAST(numeric_nearest(floor(__q1 * 1)) AS INT64) + 5 AS INT64) AS INT32) AS sure",
     );
     let _below = does("SELECT random(-6, -1)");
     let _widest = does("SELECT random(1, 9007199254740992)");
