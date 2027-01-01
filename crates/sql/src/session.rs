@@ -12,9 +12,9 @@ use leaph_gql::ast::ValueType;
 
 pub(crate) use self::block::Caught;
 pub use self::block::{Block, Handler, Level, Step};
-use crate::SqlError;
 use crate::catalog::ColumnType;
 use crate::syntax;
+use crate::{SqlError, Term};
 
 /// What follows a transaction that ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +69,8 @@ pub enum Session {
         name: String,
         /// Its value; `None` for `DEFAULT`.
         value: Option<String>,
+        /// How long it has it: for the transaction only, as `LOCAL` says.
+        term: Term,
     },
     /// `RESET name`, or all of them without one.
     Reset(Option<String>),

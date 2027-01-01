@@ -4,7 +4,7 @@ use leaph_gql::ast::ValueType;
 use leaph_gql::type_check::{PropertySchema, Type};
 use leaph_sql::{
     Access, Construct, Discarded, Effect, Heeded, Held, Hold, LockAct, Motion, Next, Owned, Parsed,
-    Passed, Session, SetOf, SetTo, SqlError, Tending, Term, Turn, count, split,
+    Passed, Session, SetFor, SetOf, SetTo, SqlError, Tending, Term, Turn, count, split,
 };
 
 /// Declares nothing.
@@ -75,11 +75,19 @@ fn a_session_is_set() {
     let set = |name: &str, value: &str| Session::Set {
         name: name.to_owned(),
         value: Some(value.to_owned()),
+        term: Term::Connection,
     };
     for (sql, expected) in [
         ("SET a.B TO 'It''s'", set("a.b", "It's")),
         ("SET SESSION x = 1", set("x", "1")),
-        ("SET LOCAL x = -1.5", set("x", "-1.5")),
+        (
+            "SET LOCAL x = -1.5",
+            Session::Set {
+                name: "x".to_owned(),
+                value: Some("-1.5".to_owned()),
+                term: Term::Transaction,
+            },
+        ),
         (
             "SET search_path = \"$user\", public",
             set("search_path", "$user, public"),
@@ -103,6 +111,7 @@ fn a_session_is_set() {
     let unset = Session::Set {
         name: name(),
         value: None,
+        term: Term::Connection,
     };
     assert_eq!(read("SET x TO DEFAULT"), unset);
     assert_eq!(read("RESET x"), Session::Reset(Some(name())));
@@ -232,6 +241,33 @@ fn sets(sql: &str) -> Result<Vec<String>, SqlError> {
 }
 
 #[test]
+fn a_query_says_how_long_it_sets_something() {
+    let for_all = SetFor::Said(Term::Connection);
+    let for_one = SetFor::Said(Term::Transaction);
+    let as_said = SetFor::Parameter("1".to_owned());
+    for (last, expected) in [
+        ("false", Some(&for_all)),
+        ("NULL", Some(&for_all)),
+        ("'off'", Some(&for_all)),
+        ("true", Some(&for_one)),
+        ("'t'", Some(&for_one)),
+        ("$1", Some(&as_said)),
+        ("$1::bool", Some(&as_said)),
+        ("'perhaps'", None),
+        ("1 = 1", None),
+    ] {
+        for sql in [
+            format!("SELECT set_config('a.b', 'c', {last})"),
+            format!("SELECT set_config(name, 'c', {last}) FROM pg_settings WHERE name = 'jit'"),
+        ] {
+            let parsed = Parsed::of(&sql).ok();
+            let set = parsed.as_ref().and_then(|parsed| parsed.sets().first());
+            assert_eq!(set.map(|set| &set.term), expected, "{sql}");
+        }
+    }
+}
+
+#[test]
 fn a_query_may_set_what_the_connection_is_set_to() {
     for (sql, expected) in [
         ("SELECT 1", &[][..]),
@@ -247,6 +283,10 @@ fn a_query_may_set_what_the_connection_is_set_to() {
             "SELECT set_config(name, 'view', false) FROM pg_settings WHERE name = 'jit'",
             &["jit?=view"],
         ),
+        (
+            "SELECT set_config('a.b', $1::text, true), set_config('a.c', 'd'::text, true)",
+            &["a.b=$1", "a.c=d"],
+        ),
     ] {
         assert_eq!(sets(sql).unwrap(), expected, "{sql}");
     }
@@ -254,6 +294,7 @@ fn a_query_may_set_what_the_connection_is_set_to() {
         "SELECT set_config('jit', 'off')",
         "SELECT set_config('jit', upper('off'), false)",
         "SELECT set_config($1, 'off', false)",
+        "SELECT set_config('jit', 'off'::varchar(2), false)",
         "SELECT upper(set_config('jit', 'off', false))",
         "SELECT set_config('jit', 'off', false) FROM person",
         "SELECT set_config('jit', 'off', false) WHERE false",

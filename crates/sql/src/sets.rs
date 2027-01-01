@@ -2,12 +2,14 @@
 //! it takes for it.
 
 use leaph_gql::Value;
-use leaph_gql::ast::CmpOp;
+use leaph_gql::ast::{CmpOp, Keyword, ValueType};
+use leaph_gql_eval::store::store;
 
 use crate::syntax::ast::{
-    Argument, Expr, ExprKind, Function, Operator, Query, SelectItem, Statement, TableSource, Whole,
+    Argument, Expr, ExprKind, Function, Operator, Query, SelectItem, Statement, TableSource, Type,
+    Whole,
 };
-use crate::{Construct, Location, Set, SetOf, SetTo, SqlError};
+use crate::{Construct, Location, Set, SetFor, SetOf, SetTo, SqlError, Term};
 
 /// What `whole` sets, where `setters` are all calls of `set_config` in it.
 pub(crate) fn of(whole: &Whole, setters: &[Location]) -> Result<Vec<Set>, SqlError> {
@@ -51,8 +53,11 @@ fn known(whole: &Whole) -> Option<Set> {
     let ExprKind::Literal(Value::Text(name)) = &value.kind else {
         return None;
     };
-    let [Argument::Value(of), Argument::Value(to), Argument::Value(_)] =
-        called(item)?.args.as_slice()
+    let [
+        Argument::Value(of),
+        Argument::Value(to),
+        Argument::Value(term),
+    ] = called(item)?.args.as_slice()
     else {
         return None;
     };
@@ -63,6 +68,7 @@ fn known(whole: &Whole) -> Option<Set> {
         name: name.clone(),
         to: given(to)?,
         of: SetOf::Known,
+        term: lasting(term)?,
     })
 }
 
@@ -117,7 +123,7 @@ fn set(call: &Function) -> Option<Set> {
     let [
         Argument::Value(name),
         Argument::Value(to),
-        Argument::Value(_),
+        Argument::Value(term),
     ] = call.args.as_slice()
     else {
         return None;
@@ -129,11 +135,24 @@ fn set(call: &Function) -> Option<Set> {
         name: name.clone(),
         to: given(to)?,
         of: SetOf::Any,
+        term: lasting(term)?,
     })
+}
+
+/// `expr` without what says that it is a text or a truth value.
+fn bare(expr: &Expr) -> &Expr {
+    if let ExprKind::Cast(inner, Type::Value(ValueType::String { .. } | ValueType::Bool { .. })) =
+        &expr.kind
+    {
+        bare(inner)
+    } else {
+        expr
+    }
 }
 
 /// The value that `expr` gives.
 fn given(expr: &Expr) -> Option<SetTo> {
+    let expr = bare(expr);
     if let ExprKind::Literal(Value::Text(text)) = &expr.kind {
         Some(SetTo::Text(text.clone()))
     } else if let ExprKind::Parameter(name) | ExprKind::Given(name, _) = &expr.kind {
@@ -141,4 +160,26 @@ fn given(expr: &Expr) -> Option<SetTo> {
     } else {
         matches!(expr.kind, ExprKind::Literal(Value::Null)).then_some(SetTo::First)
     }
+}
+
+/// How long a setting is set where `expr` says whether that is for the transaction only.
+fn lasting(expr: &Expr) -> Option<SetFor> {
+    let is_local = match &bare(expr).kind {
+        ExprKind::Parameter(name) | ExprKind::Given(name, _) => {
+            return Some(SetFor::Parameter(name.clone()));
+        }
+        ExprKind::Literal(Value::Null) => false,
+        ExprKind::Literal(value) => {
+            let truth = ValueType::Bool {
+                keyword: Keyword::new("BOOL"),
+            };
+            store(value.clone(), &truth).ok()? == Value::Bool(true)
+        }
+        _ => return None,
+    };
+    Some(SetFor::Said(if is_local {
+        Term::Transaction
+    } else {
+        Term::Connection
+    }))
 }

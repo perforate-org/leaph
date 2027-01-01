@@ -1,6 +1,7 @@
 //! Statements about a session, as [`Session`] has them.
 
 use super::{Kind, Parser, Symbol};
+use crate::Term;
 use crate::error::{Construct, SqlError};
 use crate::session::{Access, Discarded, Next, Passed, Session, Tending};
 
@@ -155,7 +156,12 @@ impl Parser<'_> {
         if self.is_word(0, "constraints") && !is_setting {
             return self.constraints();
         }
-        self.eat_any(&["session", "local"]);
+        let term = if self.eat("local") {
+            Term::Transaction
+        } else {
+            self.eat("session");
+            Term::Connection
+        };
         let name = if self.eat("names") {
             String::from("client_encoding")
         } else if self.eat("time") {
@@ -163,7 +169,7 @@ impl Parser<'_> {
             if self.eat("interval") {
                 let value = Some(self.offset()?);
                 let name = String::from("timezone");
-                return Ok(Session::Set { name, value });
+                return Ok(Session::Set { name, value, term });
             }
             String::from("timezone")
         } else {
@@ -174,7 +180,7 @@ impl Parser<'_> {
             name
         };
         let value = self.values()?;
-        Ok(Session::Set { name, value })
+        Ok(Session::Set { name, value, term })
     }
 
     /// `'hours:minutes' [HOUR TO MINUTE]`, by which a zone is ahead of UTC, as PostgreSQL shows such
