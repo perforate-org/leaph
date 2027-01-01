@@ -1226,7 +1226,9 @@ fn a_type_of_times_says_how_many_digits_of_a_second_it_keeps() {
 fn what_a_name_stands_for_within_an_expression_ends_where_it_did() {
     for text in [
         "LET a = (NOT TRUE), b = (1 < 2 AND FALSE), c = (1 = 2 OR TRUE) IN a OR b AND c END",
-        "LET a = (1 IN (1, 2)), b = ('x' IS NULL) IN a IN (b) END",
+        "LET a = (1 IS NOT NULL), b = ('x' IS NULL) IN a AND b END",
+        #[cfg(feature = "sql-compat")]
+        "LET a = (1 IN (1, 2)), b = TRUE IN a IN (b) END",
         "LET a = 1 + 2 * 3, b = 'x' || 'y', c = CASE WHEN TRUE THEN 1 ELSE 2 END IN a END",
     ] {
         let read = leaph_gql::parser::parse_expr(text).unwrap();

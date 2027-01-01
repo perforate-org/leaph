@@ -142,14 +142,13 @@ pub(super) fn made(value: Expr, target: &ValueType) -> Expr {
 
 /// What the type `of` is called, if its texts have so many letters at most.
 fn bounded(of: &ValueType) -> Option<String> {
-    Some(match of {
-        ValueType::Varchar {
-            max_length: Some(most),
-            ..
-        } => format!("character varying({most})"),
-        ValueType::Char { length, .. } => format!("character({})", length.unwrap_or(1)),
-        _ => return None,
-    })
+    if let ValueType::Varchar { max_length, .. } = of {
+        return max_length.map(|most| format!("character varying({most})"));
+    }
+    let ValueType::Char { length, .. } = of else {
+        return None;
+    };
+    Some(format!("character({})", length.unwrap_or(1)))
 }
 
 /// `CASE WHEN test THEN result … ELSE otherwise END`
