@@ -83,7 +83,7 @@ impl Param {
 
 /// What one row is of those that a function of a host gives.
 #[derive(Clone, Debug, PartialEq)]
-#[expect(clippy::exhaustive_enums, reason = "the standard has these three")]
+#[expect(clippy::exhaustive_enums, reason = "PostgreSQL has these")]
 pub enum Row {
     /// A value of the type.
     Value(ValueType),
@@ -91,6 +91,8 @@ pub enum Row {
     Columns(Vec<(String, ValueType)>),
     /// What a row is of the table that the host calls so.
     Table(String),
+    /// What a trigger makes of the row that it is called for (`trigger`).
+    Trigger,
 }
 
 /// How many of the rows of its query a function of a host gives.
@@ -139,7 +141,7 @@ impl Returns {
                 [(_, value_type)] => Some(value_type),
                 _ => None,
             },
-            Row::Table(_) => None,
+            Row::Table(_) | Row::Trigger => None,
         }
     }
 }

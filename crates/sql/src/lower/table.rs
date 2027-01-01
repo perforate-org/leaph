@@ -276,6 +276,8 @@ pub(crate) enum Row {
     Listed,
     /// None, so that every column is NULL.
     None,
+    /// The same, where only the name of the table reads those.
+    Missing,
 }
 
 /// A declared column that is the key of its label: it, and not the element id, is what `src` and
@@ -517,7 +519,13 @@ impl Table {
 
     /// What is null just where a join has found no row of it, if one may.
     pub(crate) fn found(&self) -> Option<Expr> {
-        if matches!(&self.source, Source::Derived { row: Row::None, .. }) {
+        if matches!(
+            &self.source,
+            Source::Derived {
+                row: Row::None | Row::Missing,
+                ..
+            }
+        ) {
             return Some(Expr::new(ExprKind::Literal(Value::Null)));
         }
         match self.presence {
@@ -557,7 +565,7 @@ impl Table {
         matches!(
             self.source,
             Source::Derived {
-                row: Row::Listed,
+                row: Row::Listed | Row::Missing,
                 ..
             }
         )
@@ -663,6 +671,17 @@ impl Table {
             },
         });
         Self::of_columns(name, columns.collect())
+    }
+
+    /// The same, where only its name reads its columns, or none of it at all if it `is_missing`.
+    pub(crate) fn listed(mut self, is_there: Presence) -> Self {
+        if let Source::Derived { row, .. } = &mut self.source {
+            *row = match is_there {
+                Presence::Required => Row::Listed,
+                Presence::Optional => Row::Missing,
+            };
+        }
+        self
     }
 
     /// The same of these `columns`.
@@ -1654,7 +1673,10 @@ impl Table {
     /// The table as it is read once its rows are gone, of what is `kept` of them.
     pub(crate) fn kept(&self, kept: &mut Kept) -> Result<Self, SqlError> {
         let row = match &self.source {
-            Source::Derived { row: Row::None, .. } => return Ok(self.clone()),
+            Source::Derived {
+                row: Row::None | Row::Missing,
+                ..
+            } => return Ok(self.clone()),
             Source::Derived { row, .. } => *row,
             Source::Label { .. } | Source::Edge { .. } | Source::Graph { .. } => Row::Whole,
         };

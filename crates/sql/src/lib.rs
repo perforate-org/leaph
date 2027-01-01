@@ -109,7 +109,8 @@
 //! the expression that its query comes to, with what the call gives in the place of what the
 //! function takes: nothing is called when the statement runs.
 //! One in PL/pgSQL is the same: each of its steps is a value that what comes after reads, and what
-//! is done only where a condition holds is a `CASE`.
+//! is done only where a condition holds is a `CASE`. What a trigger does to a row before it is
+//! written is one such expression too, a [`schema::Reaction`], for the host to compute of each row.
 //!
 //! Joined tables bind one after another, in the order that seems to read the fewest rows and not
 //! always the one written, by one `MATCH` each (`OPTIONAL MATCH` for a `LEFT JOIN`, an
@@ -151,7 +152,7 @@ pub use copying::{
 pub use domain::Domain;
 pub use error::{
     Amiss, Among, Clause, Construct, Flank, Location, Misrecursion, Misroutine, Misrow, Missteps,
-    Miswindow, Position, Sought, SqlError, Unreadable,
+    Mistrigger, Miswindow, Position, Sought, SqlError, Unreadable,
 };
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use lower::type_name::type_name;
@@ -361,6 +362,10 @@ pub enum Verb {
     CreateFunction,
     /// `DROP FUNCTION`
     DropFunction,
+    /// `CREATE TRIGGER`
+    CreateTrigger,
+    /// `DROP TRIGGER`
+    DropTrigger,
     /// `CREATE SCHEMA`
     CreateSchema,
     /// `ALTER SCHEMA`
@@ -413,6 +418,8 @@ impl fmt::Display for Verb {
             Self::DropDomain => "DROP DOMAIN",
             Self::CreateFunction => "CREATE FUNCTION",
             Self::DropFunction => "DROP FUNCTION",
+            Self::CreateTrigger => "CREATE TRIGGER",
+            Self::DropTrigger => "DROP TRIGGER",
             Self::CreateSchema => "CREATE SCHEMA",
             Self::AlterSchema => "ALTER SCHEMA",
             Self::DropSchema => "DROP SCHEMA",
@@ -534,6 +541,8 @@ impl Parsed {
             syntax::ast::Statement::DropDomain(_) => Verb::DropDomain,
             syntax::ast::Statement::CreateFunction(_) => Verb::CreateFunction,
             syntax::ast::Statement::DropFunction(_) => Verb::DropFunction,
+            syntax::ast::Statement::CreateTrigger(_) => Verb::CreateTrigger,
+            syntax::ast::Statement::DropTrigger(_) => Verb::DropTrigger,
             syntax::ast::Statement::CreateSchema(_) => Verb::CreateSchema,
             syntax::ast::Statement::DropSchema(_) => Verb::DropSchema,
             syntax::ast::Statement::Comment(_) => Verb::Comment,
@@ -642,6 +651,8 @@ impl Parsed {
             | Verb::DropDomain
             | Verb::CreateFunction
             | Verb::DropFunction
+            | Verb::CreateTrigger
+            | Verb::DropTrigger
             | Verb::CreateSchema
             | Verb::AlterSchema
             | Verb::DropSchema
@@ -681,6 +692,8 @@ impl Parsed {
             | syntax::ast::Statement::DropDomain(_)
             | syntax::ast::Statement::CreateFunction(_)
             | syntax::ast::Statement::DropFunction(_)
+            | syntax::ast::Statement::CreateTrigger(_)
+            | syntax::ast::Statement::DropTrigger(_)
             | syntax::ast::Statement::CreateSchema(_)
             | syntax::ast::Statement::DropSchema(_)
             | syntax::ast::Statement::Comment(_)

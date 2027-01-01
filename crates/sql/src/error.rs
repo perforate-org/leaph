@@ -6,6 +6,8 @@ pub use leaph_gql::token::Location;
 use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_planner::PlannerError;
 
+use crate::schema::{TriggerEvent, Version};
+
 use crate::syntax::ast::Qualifier;
 
 /// A SQL statement that could not be lowered or planned.
@@ -263,6 +265,14 @@ pub enum SqlError {
         at: Location,
         /// What is wrong with it.
         why: Misroutine,
+    },
+    /// A trigger that is declared as none can be, or a function that only one may call.
+    #[error("{why}")]
+    Trigger {
+        /// Where that is.
+        at: Location,
+        /// What is wrong with it.
+        why: Mistrigger,
     },
     /// An operator that there is none of for values of these types.
     #[error("operator does not exist: {}{sign} {right}", before(.left.as_deref()))]
@@ -554,6 +564,7 @@ impl SqlError {
         | Self::Overloaded { at, .. }
         | Self::NoParameter { at, .. }
         | Self::Routine { at, .. }
+        | Self::Trigger { at, .. }
         | Self::NoOperator { at, .. }
         | Self::NoArray { at }
         | Self::Unread { at, .. }
@@ -682,6 +693,8 @@ pub enum Position {
     IndexKey,
     /// `WHERE` of an index
     IndexPredicate,
+    /// `WHEN` of a trigger
+    TriggerWhen,
 }
 
 impl Position {
@@ -734,6 +747,7 @@ impl fmt::Display for Position {
             Self::Transform => "transform expressions",
             Self::IndexKey => "index expressions",
             Self::IndexPredicate => "index predicates",
+            Self::TriggerWhen => "trigger WHEN conditions",
         })
     }
 }
@@ -1101,6 +1115,8 @@ pub enum Construct {
     Type,
     /// `CREATE POLICY`, as a `GRANT` says itself which rows it is on.
     Policy,
+    /// A trigger of anything but each row before it is written, or what one cannot do.
+    Trigger,
 }
 
 impl fmt::Display for Construct {
@@ -1125,6 +1141,9 @@ impl fmt::Display for Construct {
             Self::View => "a view that asks for what differs from one client to the next",
             Self::Type => "a type that is no ENUM",
             Self::Policy => "a policy, for which there is GRANT … ON table WHERE condition TO …,",
+            Self::Trigger => {
+                "a trigger that does more than make a row another before it is written"
+            }
         })
     }
 }
@@ -1194,6 +1213,57 @@ pub enum Misroutine {
         /// What they are instead.
         why: Misrow,
     },
+}
+
+/// What is wrong with a trigger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Mistrigger {
+    /// It names an event twice.
+    Twice,
+    /// The function of this name that it calls is not one of triggers.
+    Other(String),
+    /// Something else calls one.
+    Called,
+    /// The function of triggers is a query.
+    Query,
+    /// The function of triggers takes values.
+    Takes,
+    /// Its condition reads the `record` that there is none of on this `event`.
+    Absent {
+        /// What is done to the rows.
+        event: TriggerEvent,
+        /// What there is not then.
+        record: Version,
+    },
+    /// The `record` has no column called `field`.
+    NoField {
+        /// The row.
+        record: Version,
+        /// The name.
+        field: String,
+    },
+}
+
+impl fmt::Display for Mistrigger {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Twice => f.write_str("duplicate trigger events specified"),
+            Self::Other(name) => write!(f, "function {name} must return type trigger"),
+            Self::Called => f.write_str("trigger functions can only be called as triggers"),
+            Self::Query => f.write_str("SQL functions cannot return type trigger"),
+            Self::Takes => f.write_str("trigger functions cannot have declared arguments"),
+            Self::Absent { event, record } => write!(
+                f,
+                "{} trigger's WHEN condition cannot reference {} values",
+                event.name(),
+                record.name().to_ascii_uppercase()
+            ),
+            Self::NoField { record, field } => {
+                write!(f, "record \"{}\" has no field \"{field}\"", record.name())
+            }
+        }
+    }
 }
 
 /// What is wrong with the rows that a function gives.

@@ -37,6 +37,14 @@ pub trait Views {
         Vec::new()
     }
 
+    /// The columns of the table that the host calls `table`, in order, and their types, if it has
+    /// one.
+    ///
+    /// By default it has none that it tells of.
+    fn columns(&self, _table: &str) -> Option<Vec<(String, ValueType)>> {
+        None
+    }
+
     /// Where that is which a statement calls `name`, of the `schema` if it says one. What this
     /// says it is called is what [`Self::view`], [`Self::enumeration`] and everything else of the
     /// host is asked for.

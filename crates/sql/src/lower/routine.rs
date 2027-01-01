@@ -25,7 +25,9 @@ use super::window::reads;
 use super::{Around, Naming, Nest, filter_statement, linear, return_item, returning_items};
 use crate::Source;
 use crate::catalog::ColumnType;
-use crate::error::{Construct, Location, Misroutine, Misrow, Position, SqlError, Unreadable};
+use crate::error::{
+    Construct, Location, Misroutine, Misrow, Mistrigger, Position, SqlError, Unreadable,
+};
 use crate::routine::{NUMBERED, OnNull, Returns, Routine, Row, Rows};
 use crate::schema::CreateFunction;
 use crate::syntax::ast as sql;
@@ -124,6 +126,10 @@ pub(crate) fn create(
     if is_there(Placed::name(declared.routine.name())) {
         // A call by that name is one of the function that there is of it already.
         return Err(SqlError::unsupported(Construct::Function, create.at));
+    }
+    if *declared.routine.returns().row() == Row::Trigger {
+        // What it reads is told when a trigger calls it.
+        return Ok(declared.clone());
     }
     match check(create, (schema, None)) {
         Err(SqlError::MixedSources) => check(create, (schema, Some(Source::Both(Vec::new())))),
@@ -244,6 +250,7 @@ fn check_rows(
             .value_type()
             .map_or_else(|| "record".to_owned(), spelt),
         Row::Table(table) => Placed::name(table).to_owned(),
+        Row::Trigger => "trigger".to_owned(),
     };
     let is_value = returns.value_type().is_some();
     let refused = |why| SqlError::Routine {
@@ -299,6 +306,10 @@ fn columns_of(
     match returns.row() {
         Row::Value(value_type) => Ok(vec![(None, value_type.clone())]),
         Row::Columns(columns) => Ok(columns.iter().map(named).collect()),
+        Row::Trigger => Err(SqlError::Trigger {
+            at,
+            why: Mistrigger::Called,
+        }),
         Row::Table(label) => {
             let name = sql::Name::quoted(label);
             let schema = nest.schema;

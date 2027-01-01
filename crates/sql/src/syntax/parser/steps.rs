@@ -9,17 +9,21 @@
 
 mod writing;
 
+use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
 use leaph_gql::chain::{balanced, height_of};
 
-use self::writing::{Change, Failure, Nulls, Variable, Writing, expr, made, null, text};
+use self::writing::{Change, Failure, Nulls, Records, Variable, Writing, expr, made, null, text};
 use super::query::selected;
+use super::reacting::{Frame, is_argv};
 use super::routine::{first_of, is_lessened};
 use super::{Kind, Parser, Symbol};
-use crate::error::{Construct, Location, Misroutine, SqlError};
+use crate::catalog::ColumnType;
+use crate::error::{Construct, Location, Misroutine, Mistrigger, SqlError};
+use crate::schema::{TriggerEvent, Version};
 use crate::session::Caught;
 use crate::syntax::ast::{
-    Expr, ExprKind, Function, Negation, Operator, Query, SelectItem, Spelling,
+    Expr, ExprKind, Function, Negation, Operator, Program, Query, SelectItem, Spelling,
 };
 
 /// What begins a step that is not read.
@@ -44,6 +48,16 @@ fn call(name: &str, args: Vec<Expr>, at: Location) -> Expr {
     expr(ExprKind::Function(function), at)
 }
 
+/// The query of what `program` comes to, whose text begins `at` this place.
+fn alone(program: Program, at: Location) -> Box<Query> {
+    let program = ExprKind::Program(Box::new(program));
+    let item = SelectItem::Expr {
+        expr: expr(program, at),
+        alias: None,
+    };
+    selected(vec![item], Vec::new(), at)
+}
+
 impl Parser<'_> {
     /// `[DECLARE …] BEGIN …; END [;]`: the text of the function called `name` that `takes` values
     /// of these names and gives one of the type `returns`.
@@ -54,19 +68,53 @@ impl Parser<'_> {
         returns: &ValueType,
     ) -> Result<Box<Query>, SqlError> {
         let begun = self.at();
-        let mut writing = Writing::new((name.to_owned(), begun), takes, returns.clone());
+        let writing = Writing::new((name.to_owned(), begun), takes, returns.clone());
+        self.only_steps(writing)
+            .map(|program| alone(program, begun))
+    }
+
+    /// The query of the same of one that a trigger calls, of which none is known.
+    pub(super) fn unmet_program(&mut self, name: &str) -> Result<Box<Query>, SqlError> {
+        let at = self.at();
+        let program = alone(self.reacting(name, Frame::of_none())?, at);
+        let mut all = program.items.iter().filter_map(SelectItem::expr);
+        match all.find_map(|one| one.find(&Expr::has_call)) {
+            Some(call) => Err(SqlError::unsupported(Construct::Trigger, call.at)),
+            None => Ok(program),
+        }
+    }
+
+    /// The same of one that a trigger calls in this `frame`.
+    pub(super) fn reacting(&mut self, name: &str, frame: Frame) -> Result<Program, SqlError> {
+        let at = self.at();
+        self.from_nothing();
+        let records = Records::new(frame.event, frame.columns);
+        let mut writing = Writing::reacting((name.to_owned(), at), records);
+        for (name, told) in frame.told {
+            writing.begin(name.to_owned(), TEXT, text(&told, at));
+        }
+        let count = i64::try_from(frame.arguments.len()).unwrap_or(i64::MAX);
+        let count = expr(ExprKind::Literal(Value::Int64(count)), at);
+        let number = ColumnType::Int4.value_type();
+        writing.begin("tg_nargs".to_owned(), number.clone(), made(count, &number));
+        if self.tokens.iter().any(|token| is_argv(&token.kind)) {
+            let arguments = frame.arguments.iter().map(|argument| text(argument, at));
+            let arguments = expr(ExprKind::Array(arguments.collect()), at);
+            let texts = ColumnType::Texts.value_type();
+            writing.begin("tg_argv".to_owned(), texts.clone(), made(arguments, &texts));
+        }
+        self.only_steps(writing)
+    }
+
+    /// All of a text, which `writing` is made.
+    fn only_steps(&mut self, mut writing: Writing) -> Result<Program, SqlError> {
         self.steps_of_block(&mut writing)?;
         let at = self.at();
         let _said = self.eat_symbol(Symbol::Semicolon);
         if !matches!(self.kind(0), Kind::End) {
             return Err(self.trailing());
         }
-        let program = ExprKind::Program(Box::new(writing.finish(at)));
-        let item = SelectItem::Expr {
-            expr: expr(program, begun),
-            alias: None,
-        };
-        Ok(selected(vec![item], Vec::new(), begun))
+        Ok(writing.finish(at))
     }
 
     /// `[DECLARE …] BEGIN …; END`
@@ -128,6 +176,7 @@ impl Parser<'_> {
         };
         self.expect_symbol(Symbol::Semicolon, ";")?;
         let variable = Variable {
+            record: None,
             name,
             value_type,
             change,
@@ -177,11 +226,18 @@ impl Parser<'_> {
             if self.is_any(&["next", "query"]) {
                 return Err(self.unsupported(Construct::Clause));
             }
-            let value = made(self.expr()?, writing.returns());
-            writing.end(value);
+            if let Some(event) = writing.event() {
+                let given = self.given_back(event)?;
+                writing.give(given, at);
+            } else {
+                let value = made(self.expr()?, writing.returns());
+                writing.end(value);
+            }
         } else if self.eat("raise") {
             let failure = self.failure(at)?;
             writing.fail(failure, at);
+        } else if writing.is_reacting() && self.is_any(&["select", "with"]) {
+            return Err(self.unsupported(Construct::Trigger));
         } else if self.is_any(&["select", "with"]) {
             self.selected_into(writing)?;
         } else if self.is_any(UNREAD) || self.is_symbol(Symbol::Lt) {
@@ -192,9 +248,57 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// Which row comes next, if one does.
+    fn record(&self) -> Option<Version> {
+        let mut all = Version::ALL.into_iter();
+        all.find(|record| self.is_word(0, record.name()))
+    }
+
+    /// `NEW`, `OLD`, `NULL` or `COALESCE(NEW, OLD)`, after the `RETURN` of a function that a
+    /// trigger calls.
+    fn given_back(&mut self, event: TriggerEvent) -> Result<Option<Version>, SqlError> {
+        let refused = self.unsupported(Construct::Trigger);
+        if self.eat_symbol(Symbol::Open) {
+            let given = self.deeper(|parser| parser.given_back(event))?;
+            self.expect_symbol(Symbol::Close, ")")?;
+            return Ok(given);
+        }
+        if self.eat("null") {
+            return Ok(None);
+        }
+        if let Some(record) = self.record() {
+            self.bump();
+            return Ok(Some(record));
+        }
+        if !self.eat("coalesce") {
+            return Err(refused);
+        }
+        self.expect_symbol(Symbol::Open, "(")?;
+        let records = self.list(|parser| {
+            let record = parser
+                .record()
+                .ok_or_else(|| parser.unsupported(Construct::Trigger))?;
+            parser.bump();
+            Ok(record)
+        })?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        Ok(records.into_iter().find(|record| event.has(*record)))
+    }
+
     /// The name of a variable that may be given another value.
     fn assigned(&mut self, writing: &Writing) -> Result<Variable, SqlError> {
         let at = self.at();
+        if let Some(record) = self.record().filter(|_| writing.is_reacting()) {
+            let refused = self.unsupported(Construct::Trigger);
+            self.bump();
+            if !self.eat_symbol(Symbol::Dot) {
+                return Err(refused);
+            }
+            let field = self.name()?;
+            let found = writing.field(record, &field);
+            let why = Mistrigger::NoField { record, field };
+            return found.ok_or(SqlError::Trigger { at, why });
+        }
         let name = self.name()?;
         let refused = |why| SqlError::Routine { at, why };
         match writing.variable(&name) {

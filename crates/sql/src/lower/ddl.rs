@@ -271,7 +271,7 @@ fn defined(definition: &sql::ColumnDef) -> (String, ValueType) {
 }
 
 /// That the column `name` is named again.
-fn again(name: &sql::Name) -> SqlError {
+pub(super) fn again(name: &sql::Name) -> SqlError {
     SqlError::RedeclaredColumn {
         column: name.written.clone(),
         at: name.at,

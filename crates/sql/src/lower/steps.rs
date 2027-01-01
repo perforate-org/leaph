@@ -1,6 +1,7 @@
 //! What a function in PL/pgSQL comes to: each of its steps reads what those before it gave.
 
-use leaph_gql::ast::{ExprKind, LetBinding};
+use leaph_gql::Value;
+use leaph_gql::ast::{Expr, ExprKind, LetBinding};
 use leaph_gql::token::Span;
 
 use super::expr::{Scope, nullable};
@@ -9,8 +10,10 @@ use super::routine::{is_read, of_literal};
 use super::shown::Look;
 use super::subquery::{Subqueries, is_aggregated};
 use super::table::{Column, Table};
+use super::trigger::either;
 use super::variable;
 use crate::error::{Construct, SqlError};
+use crate::schema::Version;
 use crate::syntax::ast as sql;
 
 /// How many functions may be around each other whose values are told apart: more than an
@@ -60,11 +63,13 @@ impl Scope<'_> {
             let mut free = prefixes.filter(|prefix| !self.reads(&|name| name.starts_with(prefix)));
             (Bound::Here(Vec::new()), free.next().unwrap_or_default())
         };
-        let mut tables = [Table::of_columns(program.name.clone(), Vec::new())];
+        let own = Table::of_columns(program.name.clone(), Vec::new());
+        let mut tables = vec![own];
         for (place, step) in program.steps.iter().enumerate() {
             let inside = Scope::nested(&tables, Some(&self)).asking_as(self);
-            let found = match step {
+            let (of, found) = match step {
                 sql::Step::Bind {
+                    record,
                     name,
                     value_type,
                     value,
@@ -87,7 +92,7 @@ impl Scope<'_> {
                         });
                     }
                     let name = name.clone();
-                    vec![Column { name, read, look }]
+                    (*record, vec![Column { name, read, look }])
                 }
                 sql::Step::Fetch { names, query } => {
                     let row = inside
@@ -95,15 +100,34 @@ impl Scope<'_> {
                         .looked_row(query, names.len(), inside)?;
                     let columns = names.iter().cloned().zip(row);
                     let columns = columns.map(|(name, (read, look))| Column { name, read, look });
-                    columns.collect()
+                    (None, columns.collect())
                 }
             };
-            let [variables] = &mut tables;
-            variables.give(found);
+            let of = of.as_ref().map_or(program.name.as_str(), |of| of.name());
+            match tables.iter_mut().find(|table| table.name() == of) {
+                Some(table) => table.give(found),
+                None => {
+                    // The row that a trigger is for is another from here on.
+                    let record = sql::Qualifier::implied(of);
+                    let mut record = self.table(&record)?.clone();
+                    record.give(found);
+                    tables.push(record);
+                }
+            }
         }
         fit(&program.value)?;
         let inside = Scope::nested(&tables, Some(&self)).asking_as(self);
-        let value = inside.expr(&program.value)?;
+        let mut value = inside.expr(&program.value)?;
+        if let Some(gives) = &program.gives {
+            let record = sql::Qualifier::implied(Version::New.name());
+            let fields = gives.iter().map(|name| {
+                let (read, _) = inside.column(Some(&record), &sql::Name::quoted(name))?;
+                Ok((name.clone(), read))
+            });
+            let fields = ExprKind::RecordLiteral(fields.collect::<Result<_, SqlError>>()?);
+            let nothing = Expr::new(ExprKind::Literal(Value::Null));
+            value = either(value, Expr::new(fields), nothing);
+        }
         Ok(match bound {
             Bound::Here(bindings) if !bindings.is_empty() => ExprKind::LetIn {
                 bindings,

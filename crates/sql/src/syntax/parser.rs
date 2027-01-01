@@ -23,6 +23,7 @@ mod merge;
 mod numbering;
 mod prepared;
 mod query;
+mod reacting;
 mod renaming;
 mod routine;
 mod session;

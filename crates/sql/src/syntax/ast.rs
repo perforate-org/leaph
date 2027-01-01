@@ -17,6 +17,7 @@ use leaph_gql::postgres::Drawn;
 use crate::domain::Ruled;
 use crate::error::{Location, Misrecursion, SqlError};
 use crate::routine::{Routine, Rows};
+use crate::schema::{OnView, TriggerEvent, Version};
 
 /// `[WITH …] statement`
 #[derive(Debug)]
@@ -93,6 +94,10 @@ pub(crate) enum Statement {
     CreateFunction(Box<CreateFunction>),
     /// `DROP FUNCTION`
     DropFunction(crate::schema::DropFunction),
+    /// `CREATE TRIGGER`
+    CreateTrigger(Box<CreateTrigger>),
+    /// `DROP TRIGGER`
+    DropTrigger(crate::schema::DropTrigger),
     /// `CREATE SCHEMA`
     CreateSchema(crate::schema::CreateSchema),
     /// `DROP SCHEMA`
@@ -267,6 +272,40 @@ pub(crate) struct CreateFunction {
     pub(crate) query: Box<Query>,
     /// Where its name is.
     pub(crate) at: Location,
+}
+
+/// `CREATE [OR REPLACE] TRIGGER name BEFORE … ON table FOR EACH ROW …`.
+#[derive(Debug)]
+pub(crate) struct CreateTrigger {
+    /// The name.
+    pub(crate) name: String,
+    /// The table.
+    pub(crate) table: Name,
+    /// The columns of that, if there is one of that name.
+    pub(crate) columns: Option<Vec<(String, ValueType)>>,
+    /// What to do when the table has one of that name.
+    pub(crate) there: OnView,
+    /// What it does on each of its events.
+    pub(crate) fires: Vec<Fires>,
+    /// The condition of the rows that it is about.
+    pub(crate) when: Option<FormulaDef>,
+    /// What the host calls the function.
+    pub(crate) function: String,
+    /// Where that is named.
+    pub(crate) called: Location,
+    /// What that is given.
+    pub(crate) arguments: Vec<String>,
+}
+
+/// What a trigger does on one event.
+#[derive(Debug)]
+pub(crate) struct Fires {
+    /// The event.
+    pub(crate) event: TriggerEvent,
+    /// The columns that it is about, if not all.
+    pub(crate) of: Vec<Name>,
+    /// What is done, if the table and the function are there.
+    pub(crate) program: Option<Expr>,
 }
 
 /// `[CONSTRAINT name] CHECK (…)` of a domain.
@@ -1532,6 +1571,9 @@ pub(crate) struct Program {
     pub(crate) steps: Vec<Step>,
     /// What it comes to.
     pub(crate) value: Expr,
+    /// The columns of `NEW` that it gives a value, if it is what a trigger calls: what it comes to
+    /// is whether that goes on with the row.
+    pub(crate) gives: Option<Vec<String>>,
 }
 
 /// What gives names to values. From there on a name is what the last gives that gives it.
@@ -1539,6 +1581,8 @@ pub(crate) struct Program {
 pub(crate) enum Step {
     /// `name` is `value`.
     Bind {
+        /// The row of which it is a column, if it is one.
+        record: Option<Version>,
         /// The name.
         name: String,
         /// The type of the value, unless it is for that to say.
