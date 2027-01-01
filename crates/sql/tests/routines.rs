@@ -71,8 +71,11 @@ impl Views for Host {
         all.filter(|one| one.name() == name).cloned().collect()
     }
 
-    fn placed(&self, schema: Option<&str>, name: &str, _: Naming) -> Place {
+    fn placed(&self, schema: Option<&str>, name: &str, naming: Naming) -> Place {
         match schema {
+            None if naming == Naming::Called && name == "only_in_s" => {
+                Place::Host(Placed::within("s", name))
+            }
             None | Some("public") => Place::Host(Placed::own(name)),
             Some("s") => Place::Host(Placed::within("s", name)),
             Some(_) => Place::Nowhere,
@@ -271,6 +274,11 @@ fn what_is_given_says_which_of_several_functions_is_called() {
         ),
         ("h(a => 1, 3)", "syntax error at or near \"3\""),
         ("i(1)", "function i(integer) does not exist"),
+        ("i(a => 1)", "function i(integer) does not exist"),
+        (
+            "s.i(1, b => 'a')",
+            "function s.i(integer, unknown) does not exist",
+        ),
     ] {
         assert_eq!(host.refused(&format!("SELECT {sql}")), why, "{sql}");
     }
@@ -357,6 +365,31 @@ fn a_statement_says_which_functions_it_calls() {
     assert_eq!(
         parsed.mentions().qualified(sql),
         "SELECT public.named(1), 'twice(1)'"
+    );
+
+    // Whoever knows of none hears of all that it may have to ask for.
+    let other = "SELECT lower(named(a => 1)), s.named(2), make_interval(days => 2), x FROM named";
+    let unheard = Parsed::with_views(other, &Host::default()).expect("a query");
+    let called: Vec<_> = unheard.mentions().routines().collect();
+    assert_eq!(called, ["lower", "make_interval", "named", "s.named"]);
+}
+
+#[test]
+fn a_function_is_looked_for_among_functions() {
+    let host = Host::of(&["CREATE FUNCTION s.only_in_s() RETURNS int RETURN 1"]);
+    let sql = "SELECT only_in_s() FROM only_in_s";
+    let parsed = Parsed::with_views(sql, &host).expect("a query");
+    assert_eq!(
+        parsed.mentions().routines().collect::<Vec<_>>(),
+        ["s.only_in_s"]
+    );
+    assert_eq!(
+        parsed.mentions().tables().collect::<Vec<_>>(),
+        ["only_in_s"]
+    );
+    assert_eq!(
+        parsed.mentions().qualified(sql),
+        "SELECT s.only_in_s() FROM public.only_in_s"
     );
 }
 

@@ -246,7 +246,9 @@ fn words_between_are_functions() {
     unread("make_interval(weeks => 1, weeks => 2)");
     unread("make_interval(1, years => 2)");
     unread("jsonb_set('{}', '{a}', create_if_missing => false)");
-    unread("upper(string => 'a')");
+    // None of ours has names for what it takes but those.
+    let error = leaph_sql::to_gql("SELECT upper(string => 'a')", &NoSchema).unwrap_err();
+    assert!(matches!(error, SqlError::Misapplied { .. }), "{error}");
     unsupported("(1, 2) OVERLAPS 3", Construct::Expression);
 }
 

@@ -5,6 +5,7 @@ use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
 
 use super::query::selected;
+use super::spoken::is_by_name;
 use super::{Kind, Parser, Symbol, Token};
 use crate::error::{Construct, Location, Misroutine, SqlError};
 use crate::routine::{NUMBERED, OnNull, Param, Routine};
@@ -185,7 +186,7 @@ impl Parser<'_> {
     pub(super) fn drop_function(&mut self) -> Result<DropFunction, SqlError> {
         let missing = self.if_exists();
         let functions = self.list(|parser| {
-            let name = parser.own_name()?.folded;
+            let name = parser.host_name(Naming::Called)?.folded;
             let takes = if parser.is_symbol(Symbol::Open) {
                 let (params, _) = parser.params()?;
                 let types = params.iter().map(|param| param.value_type().clone());
@@ -481,15 +482,17 @@ impl Parser<'_> {
         (schema, name): (Option<&str>, &Name),
         (at, begun): (Location, usize),
     ) -> Result<Option<Expr>, SqlError> {
-        let Some((label, own)) = self.placed(schema, name, Naming::There) else {
+        let Some((label, own)) = self.placed(schema, name, Naming::Called) else {
             return Ok(None);
         };
         let routines = self.views.routines(&label.folded);
-        if routines.is_empty() {
+        let _new = self.mentions.routines.insert(label.folded);
+        let is_ours =
+            || schema.is_none() && (!self.is_called_by_names() || is_by_name(&name.folded));
+        if routines.is_empty() && is_ours() {
             return Ok(None);
         }
-        let _new = self.mentions.routines.insert(label.folded);
-        if schema.is_none() {
+        if schema.is_none() && !routines.is_empty() {
             self.is_bare(begun, own);
         }
         self.expect_symbol(Symbol::Open, "(")?;
@@ -517,13 +520,28 @@ impl Parser<'_> {
                 ways.push(self.way(routine, given)?);
             }
         }
-        let function = Function::plain(at, Spelling::Call, &name.folded, args);
-        let kind = if ways.is_empty() {
-            ExprKind::Function(function)
-        } else {
-            ExprKind::Routine(Box::new(Called { function, ways }))
+        let said = match schema.filter(|_| ways.is_empty()) {
+            Some(schema) => format!("{schema}.{}", name.folded),
+            None => name.folded.clone(),
         };
+        let function = Function::plain(at, Spelling::Call, &said, args);
+        let kind = ExprKind::Routine(Box::new(Called { function, ways }));
         Ok(Some(Expr { kind, at }))
+    }
+
+    /// Whether an argument of the call whose `(` comes next is given by its name.
+    fn is_called_by_names(&self) -> bool {
+        let mut depth = 0_usize;
+        let tokens = self.tokens.iter().skip(self.next);
+        let mut within = tokens.map_while(|token| {
+            if matches!(token.kind, Kind::Symbol(Symbol::Open)) {
+                depth = depth.saturating_add(1);
+            } else if matches!(token.kind, Kind::Symbol(Symbol::Close)) {
+                depth = depth.saturating_sub(1);
+            }
+            (depth > 0).then_some((depth, &token.kind))
+        });
+        within.any(|(depth, kind)| depth == 1 && matches!(kind, Kind::Symbol(Symbol::Arrow)))
     }
 
     /// `routine`, each of whose values is given by the argument at one of the places in `given`.

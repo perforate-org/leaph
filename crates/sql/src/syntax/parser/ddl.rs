@@ -283,11 +283,11 @@ impl Parser<'_> {
             (_, Some(schema)) if Namespace::named(&schema).is_some() => Err(refused),
             (Naming::New, schema) => Err(SqlError::NoSchema(schema)),
             // Nothing is there, which may be as well.
-            (Naming::There, Some(schema)) => {
+            (Naming::There | Naming::Called, Some(schema)) => {
                 let (_, label) = Placed::within(&schema, &name.folded).into_parts();
                 Ok(Name::quoted(&label))
             }
-            (Naming::There, None) => Err(SqlError::UnknownTable(name.folded)),
+            (Naming::There | Naming::Called, None) => Err(SqlError::UnknownTable(name.folded)),
         }
     }
 

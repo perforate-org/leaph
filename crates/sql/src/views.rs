@@ -77,6 +77,9 @@ pub enum Place {
 pub enum Naming {
     /// What is there already, if anything is.
     There,
+    /// The functions that it calls so, if there are any: nothing else is called what they are, and
+    /// they are not called what anything else is.
+    Called,
     /// What it makes.
     New,
     /// What it makes for the connection only that it comes by.
@@ -178,7 +181,7 @@ pub struct Mentions {
     pub(crate) tables: BTreeSet<String>,
     /// The enumerated types and the domains of the host that it names.
     pub(crate) types: BTreeSet<String>,
-    /// The names of the functions of the host that it calls.
+    /// The names that it calls functions by.
     pub(crate) routines: BTreeSet<String>,
     /// Where the name of one of either begins that does not say which schema it is of, and that.
     pub(crate) bare: BTreeMap<usize, String>,
@@ -202,7 +205,8 @@ impl Mentions {
         self.types.iter().map(String::as_str)
     }
 
-    /// The names of the functions of the host that it calls, also of those that these do.
+    /// The names that it calls functions by, also in the functions of the host that it calls. Which
+    /// of them are the host's is for that to know: the others are ours, or there is none.
     pub fn routines(&self) -> impl Iterator<Item = &str> {
         self.routines.iter().map(String::as_str)
     }
