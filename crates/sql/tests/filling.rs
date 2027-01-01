@@ -136,6 +136,13 @@ fn a_table_is_made_of_a_whole_query_alone() {
 }
 
 #[test]
+fn a_view_says_its_query_before_anything_is_known() {
+    let parsed = Parsed::of("CREATE VIEW v AS SELECT nope FROM none;").unwrap();
+    assert_eq!(parsed.fills(), None);
+    assert_eq!(parsed.shows().unwrap().query(), "SELECT nope FROM none");
+}
+
+#[test]
 fn a_table_is_made_like_others() {
     let sql = "CREATE TABLE IF NOT EXISTS \"Big\" (id INT PRIMARY KEY, LIKE public.t INCLUDING ALL \
                EXCLUDING Indexes EXCLUDING storage, CHECK (id > 0), LIKE u) STRICT";
@@ -143,6 +150,7 @@ fn a_table_is_made_like_others() {
     assert_eq!(parsed.verb(), Verb::CreateTable);
     assert_eq!(parsed.effect(), Effect::Defines);
     assert_eq!(parsed.fills(), None);
+    assert_eq!(parsed.shows(), None);
     let like = parsed.likens().unwrap();
     assert_eq!(
         (like.name(), like.written(), like.existing()),

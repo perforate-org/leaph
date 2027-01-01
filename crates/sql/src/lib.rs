@@ -556,6 +556,15 @@ impl Parsed {
         Some(fill)
     }
 
+    /// The view that it makes, before anything is known of what that reads.
+    #[must_use]
+    pub const fn shows(&self) -> Option<&schema::CreateView> {
+        let syntax::ast::Statement::CreateView(view) = &self.whole.statement else {
+            return None;
+        };
+        Some(view)
+    }
+
     /// The table that it makes like others, which a host does in steps.
     #[must_use]
     pub const fn likens(&self) -> Option<&schema::LikeTable> {

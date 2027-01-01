@@ -208,6 +208,8 @@ fn rows_of_other_lengths_are_shown() {
     let few = "INSERT has more target columns than expressions";
     say(&[
         ("INSERT INTO person (name) VALUES ('a', ^1)", many),
+        // How many there are is before what they are.
+        ("INSERT INTO person (age) VALUES (TRUE, ^1)", many),
         ("INSERT INTO person VALUES ('a', 1, ^2)", many),
         ("INSERT INTO person (name, ^age) VALUES ('a')", few),
         (
