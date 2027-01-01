@@ -129,10 +129,11 @@ impl ListQuantifier {
     }
 }
 
-/// A string or list function taken from Cypher (Cypher extension), named by an unqualified
-/// [`ExprKind::FunctionCall`]. The host evaluates it; leaph checks its argument count.
+/// A function taken from Cypher (Cypher extension), named by a [`ExprKind::FunctionCall`]. The host
+/// evaluates it; leaph checks its argument count.
 #[cfg(feature = "cypher")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CypherFunction {
     /// `replace(original, search, replacement)`: every `search` in `original` replaced.
     Replace,
@@ -154,11 +155,45 @@ pub enum CypherFunction {
     Last,
     /// `tail(list)`: every element but the first.
     Tail,
+    /// `isEmpty(string_or_list_or_record)`: whether nothing is in it.
+    IsEmpty,
+    /// `toBoolean(value)`: the truth value it says, or null.
+    ToBoolean,
+    /// `toFloat(value)`: the floating-point number it says, or null.
+    ToFloat,
+    /// `toInteger(value)`: the integer it says, without a fraction, or null.
+    ToInteger,
+    /// `toString(value)`: the text of it.
+    ToString,
+    /// `sign(number)`: -1, 0 or 1 for a number below, at or above 0.
+    Sign,
+    /// `date.truncate(unit [, when [, fields]])`: the first day of the `unit` that `when` is in.
+    TruncateDate,
+    /// `datetime.truncate(unit [, when [, fields]])`: when the `unit` that `when` is in began.
+    TruncateDatetime,
+    /// `localdatetime.truncate(unit [, when [, fields]])`: the same without a zone.
+    TruncateLocalDatetime,
+    /// `time.truncate(unit [, when [, fields]])`: the same of a time of day.
+    TruncateTime,
+    /// `localtime.truncate(unit [, when [, fields]])`: the same of a time of day without a zone.
+    TruncateLocalTime,
+    /// `datetime.fromepoch(seconds, nanoseconds)`: the moment so long after 1970 began.
+    FromEpoch,
+    /// `datetime.fromepochmillis(milliseconds)`: the same.
+    FromEpochMillis,
+    /// `duration.between(from, to)`: how long it is in months, and the rest in days and less.
+    Between,
+    /// `duration.inMonths(from, to)`: how many whole months it is.
+    InMonths,
+    /// `duration.inDays(from, to)`: how many whole days it is.
+    InDays,
+    /// `duration.inSeconds(from, to)`: how many days, hours, minutes and seconds it is.
+    InSeconds,
 }
 
 #[cfg(feature = "cypher")]
 impl CypherFunction {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 27] = [
         Self::Replace,
         Self::Split,
         Self::Substring,
@@ -169,9 +204,26 @@ impl CypherFunction {
         Self::Head,
         Self::Last,
         Self::Tail,
+        Self::IsEmpty,
+        Self::ToBoolean,
+        Self::ToFloat,
+        Self::ToInteger,
+        Self::ToString,
+        Self::Sign,
+        Self::TruncateDate,
+        Self::TruncateDatetime,
+        Self::TruncateLocalDatetime,
+        Self::TruncateTime,
+        Self::TruncateLocalTime,
+        Self::FromEpoch,
+        Self::FromEpochMillis,
+        Self::Between,
+        Self::InMonths,
+        Self::InDays,
+        Self::InSeconds,
     ];
 
-    /// The function a name spells (any case).
+    /// The function a name spells (any case), with its namespace if it has one.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
@@ -179,18 +231,19 @@ impl CypherFunction {
             .find(|function| name.eq_ignore_ascii_case(function.name()))
     }
 
-    /// The function a call names: an unqualified name without `DISTINCT`.
+    /// The function a call names, without `DISTINCT`.
     #[must_use]
     pub fn of_call(name: &ObjectName, distinct: bool) -> Option<Self> {
         match (name.parts.as_slice(), distinct) {
             ([single], false) => Self::from_name(single),
+            ([space, own], false) => Self::from_name(&format!("{space}.{own}")),
             _ => None,
         }
     }
 
-    /// The function name, lower case.
+    /// The function name as Cypher writes it.
     #[must_use]
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Replace => "replace",
             Self::Split => "split",
@@ -202,22 +255,56 @@ impl CypherFunction {
             Self::Head => "head",
             Self::Last => "last",
             Self::Tail => "tail",
+            Self::IsEmpty => "isEmpty",
+            Self::ToBoolean => "toBoolean",
+            Self::ToFloat => "toFloat",
+            Self::ToInteger => "toInteger",
+            Self::ToString => "toString",
+            Self::Sign => "sign",
+            Self::TruncateDate => "date.truncate",
+            Self::TruncateDatetime => "datetime.truncate",
+            Self::TruncateLocalDatetime => "localdatetime.truncate",
+            Self::TruncateTime => "time.truncate",
+            Self::TruncateLocalTime => "localtime.truncate",
+            Self::FromEpoch => "datetime.fromepoch",
+            Self::FromEpochMillis => "datetime.fromepochmillis",
+            Self::Between => "duration.between",
+            Self::InMonths => "duration.inMonths",
+            Self::InDays => "duration.inDays",
+            Self::InSeconds => "duration.inSeconds",
         }
     }
 
     /// The fewest and the most arguments the function takes.
     #[must_use]
-    pub fn arity(self) -> RangeInclusive<usize> {
+    pub const fn arity(self) -> RangeInclusive<usize> {
         match self {
             Self::Reverse
             | Self::Keys
             | Self::Properties
             | Self::Head
             | Self::Last
-            | Self::Tail => 1..=1,
-            Self::Split => 2..=2,
-            Self::Replace => 3..=3,
+            | Self::Tail
+            | Self::IsEmpty
+            | Self::ToBoolean
+            | Self::ToFloat
+            | Self::ToInteger
+            | Self::ToString
+            | Self::Sign
+            | Self::FromEpochMillis => 1..=1,
+            Self::TruncateDate
+            | Self::TruncateDatetime
+            | Self::TruncateLocalDatetime
+            | Self::TruncateTime
+            | Self::TruncateLocalTime => 1..=3,
+            Self::Split
+            | Self::FromEpoch
+            | Self::Between
+            | Self::InMonths
+            | Self::InDays
+            | Self::InSeconds => 2..=2,
             Self::Substring | Self::Range => 2..=3,
+            Self::Replace => 3..=3,
         }
     }
 }

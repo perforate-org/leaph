@@ -376,11 +376,13 @@ fn parse_tz_offset(s: &str) -> Option<i32> {
         Some(_) => return None,
     };
     let (hours, minutes) = rest.split_once(':')?;
+    let (minutes, seconds) = minutes.split_once(':').unwrap_or((minutes, "00"));
     let (hours, minutes) = (number(hours, 2)?, number(minutes, 2)?);
-    if hours >= 24 || minutes >= 60 {
+    let seconds = number(seconds, 2)?;
+    if hours >= 24 || minutes >= 60 || seconds >= 60 {
         return None;
     }
-    Some(sign * i32::try_from(hours * 3600 + minutes * 60).ok()?)
+    Some(sign * i32::try_from(hours * 3600 + minutes * 60 + seconds).ok()?)
 }
 
 // ---- jiff interop helpers ----
@@ -1042,6 +1044,10 @@ mod tests {
         assert_eq!(parse_tz_offset(""), Some(0));
         // Invalid character
         assert_eq!(parse_tz_offset("X"), None);
+        // Seconds
+        assert_eq!(parse_tz_offset("-07:52:58"), Some(-28_378));
+        assert_eq!(parse_tz_offset("+07:52:60"), None);
+        assert_eq!(parse_tz_offset("+07:52:"), None);
         // Too short after sign
         assert_eq!(parse_tz_offset("+01"), None);
         // Missing colon

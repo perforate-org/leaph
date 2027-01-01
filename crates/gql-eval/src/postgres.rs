@@ -22,7 +22,7 @@ mod template;
 mod text;
 mod vector;
 mod when;
-mod zone;
+pub(crate) mod zone;
 
 use std::cmp::Ordering;
 

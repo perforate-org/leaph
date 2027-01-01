@@ -234,6 +234,8 @@ pub enum Token {
     Slash,
     /// `%`
     Percent,
+    /// `^`, in openCypher alone: a power.
+    Caret,
     /// `|` — only when not part of `||` or `|+|`.
     Pipe,
     /// `&`

@@ -140,6 +140,18 @@ fn validate_property_settings(
         .try_for_each(|setting| validate_expr(&setting.value, scope, graph_scope))
 }
 
+/// Whether `value` is sure to be a map.
+fn is_map(value: &Expr) -> bool {
+    #[cfg(feature = "cypher")]
+    if let ExprKind::FunctionCall { name, distinct, .. } = &value.kind {
+        return CypherFunction::of_call(name, *distinct) == Some(CypherFunction::Properties);
+    }
+    matches!(
+        value.kind,
+        ExprKind::RecordLiteral(_) | ExprKind::RecordConstructor(_)
+    )
+}
+
 pub(super) fn validate_set_items(items: &[SetItem]) -> VResult {
     if items.is_empty() {
         return Err(verr("SET must have at least one item"));
@@ -174,13 +186,8 @@ pub(super) fn validate_set_vars(
                 // ISO/IEC 39075:2024 13.3: a `<set all properties item>` is
                 // `= <left brace> [ <property key value pair list> ] <right brace>`, i.e. a property
                 // map literal, not an arbitrary value expression. The Cypher `+=` merge takes any
-                // map value, such as a parameter.
-                if *write == PropertyMapWrite::Replace
-                    && !matches!(
-                        value.kind,
-                        ExprKind::RecordLiteral(_) | ExprKind::RecordConstructor(_)
-                    )
-                {
+                // map value, such as a parameter, and a replacement what Cypher's `properties` gives.
+                if *write == PropertyMapWrite::Replace && !is_map(value) {
                     return Err(verr(
                         "SET: replacing all properties requires a property map '{ … }' after '='",
                     ));

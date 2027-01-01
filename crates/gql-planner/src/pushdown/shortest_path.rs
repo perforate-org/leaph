@@ -1,13 +1,72 @@
+use std::sync::Arc;
+
 use rapidhash::RapidHashSet;
 
-use crate::plan::{NameUse, PlanAnnotations, PlanOp, SearchedName, SearchedPart};
+use crate::binding_layout::derive_binding_layout;
+use crate::plan::{NameUse, PlanAnnotations, PlanOp, SearchedName, SearchedPart, Str};
 
 use super::vars::collect_variables_ref;
 
 /// Prune unnecessary `ShortestPath` output bindings when downstream ops don't read them.
 pub fn apply_shortest_path_binding_pruning(ops: &mut [PlanOp], _annotations: &mut PlanAnnotations) {
-    let mut live = LiveBindings::default();
+    prune_bindings_after(std::iter::empty(), ops);
+}
+
+/// Prunes them in `ops`, whose rows begin with what the names `before` bind.
+pub(crate) fn prune_bindings_after<'n>(
+    before: impl Iterator<Item = &'n String>,
+    ops: &mut [PlanOp],
+) {
+    let mut bound = Bound {
+        names: before.map(|name| Str::from(name.as_str())).collect(),
+        met: RapidHashSet::default(),
+    };
+    bound.visit(ops);
+    let mut live = LiveBindings {
+        met: Arc::new(bound.met),
+        ..LiveBindings::default()
+    };
     prune_shortest_path_bindings_in_ops(ops, &mut live);
+}
+
+/// The names that operators bind, and those of edges that were bound before: a hop takes such an
+/// edge and no other, so it reads it, and whoever binds it first has to.
+struct Bound {
+    names: RapidHashSet<Str>,
+    met: RapidHashSet<Str>,
+}
+
+impl Bound {
+    /// Adds what `ops` bind. What one branch binds counts as bound before another, at the cost of
+    /// an edge that is kept for nothing.
+    fn visit(&mut self, ops: &[PlanOp]) {
+        for op in ops {
+            match op {
+                PlanOp::UseGraph {
+                    sub_plan: Some(within),
+                    ..
+                }
+                | PlanOp::OptionalMatch { sub_plan: within } => self.visit(within),
+                PlanOp::HashJoin { left, right, .. } | PlanOp::CartesianProduct { left, right } => {
+                    self.visit(left);
+                    self.visit(right);
+                }
+                PlanOp::SetOperation { right, .. } => self.visit(&right.ops),
+                PlanOp::InlineProcedureCall { sub_plan, .. } => self.visit(&sub_plan.ops),
+                PlanOp::Expand { edge, .. }
+                | PlanOp::ExpandFilter { edge, .. }
+                | PlanOp::ShortestPath { edge, .. } => {
+                    if !self.names.insert(edge.clone()) {
+                        self.met.insert(edge.clone());
+                    }
+                }
+                op => {
+                    let layout = derive_binding_layout(std::slice::from_ref(op));
+                    self.names.extend(layout.names().iter().cloned());
+                }
+            }
+        }
+    }
 }
 
 /// The variables that `part` binds.
@@ -21,18 +80,26 @@ fn searched_names(part: &mut SearchedPart) -> impl Iterator<Item = &mut Searched
 struct LiveBindings {
     all: bool,
     vars: RapidHashSet<String>,
+    /// The edges that are always live, as a hop meets them.
+    met: Arc<RapidHashSet<Str>>,
 }
 
 impl LiveBindings {
     fn all() -> Self {
         Self {
             all: true,
-            vars: RapidHashSet::default(),
+            ..Self::default()
         }
     }
 
+    /// Everything is live from here on.
+    fn keep_all(&mut self) {
+        self.all = true;
+        self.vars.clear();
+    }
+
     fn contains(&self, var: &str) -> bool {
-        self.all || self.vars.contains(var)
+        self.all || self.vars.contains(var) || self.met.contains(var)
     }
 
     fn insert(&mut self, var: impl Into<String>) {
@@ -49,7 +116,7 @@ impl LiveBindings {
 
     fn union(&mut self, other: Self) {
         if self.all || other.all {
-            *self = Self::all();
+            self.keep_all();
         } else {
             self.vars.extend(other.vars);
         }
@@ -67,7 +134,7 @@ fn prune_shortest_path_bindings_in_ops(ops: &mut [PlanOp], live: &mut LiveBindin
             // matcher emits every binding, and what it reads before it stays live.
             PlanOp::Merge { matcher, .. } => {
                 prune_shortest_path_bindings_in_ops(matcher, &mut LiveBindings::all());
-                *live = LiveBindings::all();
+                live.keep_all();
             }
             PlanOp::OptionalMatch { sub_plan } => {
                 let after_optional = live.clone();
@@ -191,7 +258,7 @@ fn update_live_before_op(op: &PlanOp, live: &mut LiveBindings) {
     match op {
         PlanOp::Project { columns, .. } | PlanOp::Materialize { columns, .. } => {
             if columns.is_empty() {
-                *live = LiveBindings::all();
+                live.keep_all();
             } else {
                 live.all = false;
                 live.vars.clear();

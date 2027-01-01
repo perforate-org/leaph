@@ -29,7 +29,8 @@ zones = ["jiff/tzdb-bundle-always"]
 # The stems and the stop words of 29 languages, about 1 MB: without them a text is searched only for
 # words that are given as they are found, and `to_tsvector` knows no configuration.
 languages = ["leaph-tsearch/languages"]
-# String predicates (`STARTS WITH`, `LIKE`, ...), which only the Cypher and SQL dialects write.
+# String predicates (`STARTS WITH`, `LIKE`, ...) and the functions of texts and lists, which only
+# the Cypher and SQL dialects write.
 cypher = ["leaph-gql/cypher", "leaph-gql-planner/cypher"]
 
 [dev-dependencies]

@@ -96,8 +96,8 @@ impl Parser<'_> {
         begins
     }
 
-    /// Parses an optional match mode.
-    fn parse_match_mode(&mut self) -> Result<Option<MatchMode>, GqlError> {
+    /// Parses an optional match mode, or gives the one that the language has without.
+    pub(super) fn parse_match_mode(&mut self) -> Result<Option<MatchMode>, GqlError> {
         if self.eat_keyword("REPEATABLE") {
             // REPEATABLE ELEMENT [BINDINGS] | REPEATABLE ELEMENTS
             let keyword = if self.eat_keyword("ELEMENT") {
@@ -136,7 +136,10 @@ impl Parser<'_> {
             };
             Ok(Some(MatchMode::DifferentEdges { keyword }))
         } else {
-            Ok(None)
+            // A Cypher pattern never binds one relationship twice unless it says otherwise.
+            Ok(self.is_cypher().then_some(MatchMode::DifferentEdges {
+                keyword: MatchModeEdgeKeyword::Relationships,
+            }))
         }
     }
 
@@ -292,9 +295,15 @@ impl Parser<'_> {
     /// Tries to parse `identifier =` as a path variable declaration.
     /// Uses backtracking: if the next two tokens are not `ident =`, restores
     /// position and returns None.
-    fn try_parse_path_variable_decl(&mut self) -> Option<String> {
+    pub(super) fn try_parse_path_variable_decl(&mut self) -> Option<String> {
         let save = self.save();
-        if let Some(name) = self.eat_ident_non_reserved() {
+        // Cypher has names that are words of GQL, such as `path`.
+        let name = if self.is_cypher() {
+            self.expect_ident().ok()
+        } else {
+            self.eat_ident_non_reserved()
+        };
+        if let Some(name) = name {
             if self.eat_token(&Token::Eq) {
                 return Some(name);
             }
@@ -510,7 +519,7 @@ impl Parser<'_> {
     }
 
     /// Parses a path term: one or more path factors concatenated.
-    fn parse_path_term(&mut self) -> Result<PathTerm, GqlError> {
+    pub(super) fn parse_path_term(&mut self) -> Result<PathTerm, GqlError> {
         let start = self.save();
         let mut factors = vec![self.parse_path_factor()?];
         while self.at_path_primary_start() {
@@ -1068,6 +1077,8 @@ impl Parser<'_> {
             self.expect_token(&Token::RParen)?;
             return Ok(expr);
         }
+        // Cypher may say the colon again: `[:A|:B]`.
+        let _again = self.is_cypher() && self.eat_token(&Token::Colon);
         // Label name — an identifier.
         let name = self.expect_ident()?;
         Ok(LabelExpr::Name(name))
@@ -1184,7 +1195,7 @@ impl Parser<'_> {
         let start = self.save();
         self.expect_token(&Token::LParen)?;
 
-        let variable = self.try_parse_element_variable();
+        let mut variable = self.try_parse_element_variable();
 
         let mut labels = vec![];
         let is_or_colon = if self.eat_token(&Token::Colon) {
@@ -1198,11 +1209,7 @@ impl Parser<'_> {
             labels = self.parse_insert_label_list()?;
         }
 
-        let properties = if self.at_token(&Token::LBrace) {
-            self.parse_property_map()?
-        } else {
-            vec![]
-        };
+        let properties = self.parse_insert_properties(&mut variable)?;
 
         self.expect_token(&Token::RParen)?;
 
@@ -1213,6 +1220,36 @@ impl Parser<'_> {
             labels,
             properties,
         })
+    }
+
+    /// Parses the properties of what is new, which goes by `variable`. Cypher takes a parameter
+    /// for them, which is set once it is there.
+    fn parse_insert_properties(
+        &mut self,
+        #[cfg_attr(
+            not(feature = "opencypher"),
+            expect(unused_variables, reason = "only Cypher takes a parameter here")
+        )]
+        variable: &mut Option<String>,
+    ) -> Result<Vec<PropertySetting>, GqlError> {
+        #[cfg(feature = "opencypher")]
+        if self.is_cypher() && matches!(self.peek(), Some(Token::Param(_))) {
+            let start = self.save();
+            let value = self.parse_expr()?;
+            let name = variable.get_or_insert_with(|| super::cypher::given_a_map(start));
+            self.maps.push(crate::ast::SetItem::AllProperties {
+                span: self.span_since(start),
+                variable: name.clone(),
+                value,
+                write: crate::ast::PropertyMapWrite::Merge,
+            });
+            return Ok(Vec::new());
+        }
+        if self.at_token(&Token::LBrace) {
+            self.parse_property_map()
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     /// Parses a comma-separated or `&`-separated label list for INSERT.
@@ -1228,7 +1265,7 @@ impl Parser<'_> {
     fn parse_insert_edge_pattern(&mut self) -> Result<InsertEdgePattern, GqlError> {
         let start = self.save();
         let opening = self.advance().clone();
-        let variable = self.try_parse_element_variable();
+        let mut variable = self.try_parse_element_variable();
 
         let mut labels = vec![];
         let is_or_colon = if self.eat_token(&Token::Colon) {
@@ -1242,11 +1279,7 @@ impl Parser<'_> {
             labels = self.parse_insert_label_list()?;
         }
 
-        let properties = if self.at_token(&Token::LBrace) {
-            self.parse_property_map()?
-        } else {
-            vec![]
-        };
+        let properties = self.parse_insert_properties(&mut variable)?;
 
         let closing = self.advance().clone();
         let direction = match (&opening, &closing) {
