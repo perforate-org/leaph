@@ -5,12 +5,14 @@ use std::fmt;
 pub use leaph_gql::token::Location;
 use leaph_gql_planner::PlannerError;
 
+use crate::syntax::ast::Qualifier;
+
 /// A SQL statement that could not be lowered or planned.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SqlError {
     /// The text is not SQL.
-    #[error("SQL syntax error at {at}: expected {expected}, found {found}")]
+    #[error("syntax error {}: expected {expected} (at {at})", near(.found))]
     Syntax {
         /// Where the text stops being SQL.
         at: Location,
@@ -91,21 +93,30 @@ pub enum SqlError {
     #[error("window \"{0}\" does not exist")]
     NoWindow(String),
     /// A column the table's label does not declare.
-    #[error("table {table} has no column {column}")]
+    #[error("column {} does not exist", .sought.column(.table.as_deref(), .column))]
     UnknownColumn {
-        /// The table, as the query names it.
-        table: String,
+        /// The table, as the query names it; `None` when several could have had it.
+        table: Option<String>,
         /// The column, as the query names it.
         column: String,
+        /// How the query says which it means.
+        sought: Sought,
+        /// Where it does.
+        at: Option<Location>,
     },
     /// An unqualified column that more than one table in scope can have.
-    #[error("column {0} is ambiguous: qualify it with its table")]
-    AmbiguousColumn(String),
+    #[error("column reference \"{column}\" is ambiguous")]
+    AmbiguousColumn {
+        /// The column, as the query names it.
+        column: String,
+        /// Where it does.
+        at: Option<Location>,
+    },
     /// A name the catalog holds in more than one spelling that differ only in case.
     #[error("{0} names more than one label or column that differ only in case: quote it")]
     AmbiguousName(String),
     /// Two tables in `FROM` read by the same name.
-    #[error("table name {0} is given more than once in FROM: give one an alias")]
+    #[error("table name \"{0}\" specified more than once")]
     DuplicateTable(String),
     /// A derived table that names more columns than it has.
     #[error("the table has {columns} columns but {names} are named")]
@@ -116,7 +127,11 @@ pub enum SqlError {
         names: usize,
     },
     /// An `ON CONFLICT` that goes by columns that rows may have all alike.
-    #[error("there is no unique constraint on ({}) of {table}", .columns.join(", "))]
+    #[error(
+        "there is no unique or exclusion constraint matching the ON CONFLICT specification: \
+         {table} has none on ({})",
+        .columns.join(", ")
+    )]
     NotUnique {
         /// The table.
         table: String,
@@ -132,12 +147,73 @@ pub enum SqlError {
         name: String,
     },
     /// A row with a different number of values than the columns that it is for.
-    #[error("a row for {columns} columns has {values} values")]
+    #[error("{}", arity(*.columns, *.values))]
     InsertArity {
         /// How many columns are named, or the label declares.
         columns: usize,
         /// How many values the row holds.
         values: usize,
+        /// Where the first value without a column is, or the first column without a value.
+        at: Option<Location>,
+    },
+    /// An `UPDATE` that sets a list of columns to a row with a different number of values.
+    #[error("number of columns does not match number of values")]
+    AssignedArity {
+        /// How many columns there are.
+        columns: usize,
+        /// How many values there are.
+        values: usize,
+        /// Where they are.
+        at: Location,
+    },
+    /// Queries of a `UNION`, `INTERSECT` or `EXCEPT` with a different number of columns.
+    #[error("each {operator} query must have the same number of columns")]
+    SetArity {
+        /// What is between them.
+        operator: &'static str,
+        /// Where the one that differs begins.
+        at: Option<Location>,
+    },
+    /// Rows of `VALUES` with a different number of values.
+    #[error("VALUES lists must all be the same length")]
+    ValuesArity {
+        /// Where the first that differs begins.
+        at: Option<Location>,
+    },
+    /// A subquery with another number of columns than its place has it return.
+    #[error("subquery {amiss}")]
+    SubqueryArity {
+        /// How it differs.
+        amiss: Amiss,
+        /// Where it is.
+        at: Location,
+    },
+    /// A column that an `UPDATE` sets more than once.
+    #[error("multiple assignments to same column \"{0}\"")]
+    AssignedTwice(String),
+    /// Two queries of one `WITH` by the same name.
+    #[error("WITH query name \"{name}\" specified more than once")]
+    NamedTwice {
+        /// The name.
+        name: String,
+        /// Where it is given again.
+        at: Location,
+    },
+    /// A `DISTINCT ON` of something that the rows are not sorted by first.
+    #[error("SELECT DISTINCT ON expressions must match initial ORDER BY expressions")]
+    Unsorted {
+        /// Where that is.
+        at: Location,
+    },
+    /// A function of a value that it cannot be of.
+    #[error("function {name}({of}) does not exist")]
+    Misapplied {
+        /// The function.
+        name: &'static str,
+        /// The type of the value.
+        of: String,
+        /// Where it is called.
+        at: Location,
     },
     /// A statement that changes the schema, given where a query or a change to data is read.
     #[error("this statement changes the schema: read it with leaph_sql::lower")]
@@ -151,9 +227,15 @@ pub enum SqlError {
     /// A declared column with the name of a column every table of its kind has.
     #[error("column {0} is part of every table of this kind and cannot be declared")]
     ImplicitColumn(String),
-    /// Two declared columns of one table whose names differ at most in case.
-    #[error("column {0} is declared more than once")]
-    RedeclaredColumn(String),
+    /// Two columns that are declared of one table, or given in one row, whose names differ at most in
+    /// case.
+    #[error("column \"{column}\" specified more than once")]
+    RedeclaredColumn {
+        /// The column, as it is named again.
+        column: String,
+        /// Where it is.
+        at: Option<Location>,
+    },
     /// A schema change aimed at a table the graph type does not declare.
     #[error("no table {0} is declared")]
     UnknownTable(String),
@@ -178,23 +260,32 @@ pub enum SqlError {
     /// A change aimed at a table that is not a vertex label.
     #[error("{0} is a graph table; only a vertex label can be changed")]
     NotLabel(String),
-    /// A column or table qualifier with no table to read it from.
-    #[error("no table in scope provides {name}")]
+    /// A table that a column is said to be of and that is not in `FROM`.
+    #[error("{}", no_table(.name, .alias.as_deref()))]
     NoTable {
-        /// The name that needed a table.
+        /// The name of it.
         name: String,
+        /// What `FROM` calls it instead, if it is there by another name.
+        alias: Option<String>,
+        /// Where it is named.
+        at: Option<Location>,
     },
+    /// `SELECT *` without a `FROM`.
+    #[error("SELECT * with no tables specified is not valid")]
+    Nothing,
     /// A change aimed at a table in which PostgreSQL tells of its own.
     #[error("{0} is a system table, which no statement changes")]
     SystemTable(String),
     /// A statement that reads tables of the graph and asks the system, where only the graph is.
     #[error("the system tables are not asked beside other tables, as here")]
     MixedSources,
-    /// `*` over a table whose label declares no columns.
-    #[error("table {table} declares no columns, so {table}.* has nothing to expand to")]
+    /// All the columns of a table whose label declares none.
+    #[error("relation \"{table}\" does not exist: no table of that name declares its columns")]
     NoColumns {
         /// The table, as the query names it.
         table: String,
+        /// Where it does.
+        at: Option<Location>,
     },
     /// A number literal no GQL numeric value holds.
     #[error("number literal {0} is out of range")]
@@ -209,14 +300,28 @@ pub enum SqlError {
     #[error("WITH TIES cannot be specified without ORDER BY clause")]
     Ties,
     /// A column that may differ from row to row of a group, returned or sorted by for the group.
-    #[error("{0} must appear in GROUP BY or be used in an aggregate function")]
-    UngroupedColumn(String),
+    #[error(
+        "column \"{column}\" must appear in the GROUP BY clause or be used in an aggregate function"
+    )]
+    UngroupedColumn {
+        /// The column, with its table.
+        column: String,
+        /// Where it is.
+        at: Option<Location>,
+    },
     /// `GROUPING` of what the rows are not grouped by.
     #[error("the arguments of GROUPING must be what GROUP BY of the same query names")]
     Grouping,
     /// An `ORDER BY` or `GROUP BY` position past the end of the select list.
-    #[error("position {0} is not in the select list")]
-    Position(String),
+    #[error("{clause} position {position} is not in select list")]
+    Position {
+        /// Which of these it is.
+        clause: Clause,
+        /// The position.
+        position: i64,
+        /// Where it is.
+        at: Location,
+    },
     /// The operand of a `GRAPH_TABLE ( … )` is not a graph pattern with columns.
     #[error("GRAPH_TABLE operand: {0}")]
     GraphTable(#[from] leaph_gql::GqlError),
@@ -247,6 +352,114 @@ impl SqlError {
     /// An [`SqlError::Unsupported`] for the construct beginning at `at`.
     pub(crate) fn unsupported(construct: Construct, at: Location) -> Self {
         Self::Unsupported { construct, at }
+    }
+
+    /// Where in the statement it is, if that is known.
+    #[must_use]
+    pub fn at(&self) -> Option<Location> {
+        if let Self::Syntax { at, .. }
+        | Self::Unsupported { at, .. }
+        | Self::TooDeep { at }
+        | Self::Recursion { at, .. }
+        | Self::Window { at, .. }
+        | Self::Position { at, .. }
+        | Self::Unsorted { at }
+        | Self::NamedTwice { at, .. }
+        | Self::Misapplied { at, .. }
+        | Self::AssignedArity { at, .. }
+        | Self::SubqueryArity { at, .. }
+        | Self::Type { at, .. } = self
+        {
+            return Some(*at);
+        }
+        if let Self::UnknownColumn { at, .. }
+        | Self::AmbiguousColumn { at, .. }
+        | Self::RedeclaredColumn { at, .. }
+        | Self::NoTable { at, .. }
+        | Self::NoColumns { at, .. }
+        | Self::UngroupedColumn { at, .. }
+        | Self::SetArity { at, .. }
+        | Self::InsertArity { at, .. }
+        | Self::ValuesArity { at } = self
+        {
+            return *at;
+        }
+        None
+    }
+
+    /// It, where a column is sought as `qualifier` has it read.
+    pub(crate) fn read_of(mut self, qualifier: Option<&Qualifier>) -> Self {
+        if let Self::UnknownColumn { sought, .. } = &mut self {
+            *sought = qualifier.map_or(Sought::Alone, |_| Sought::Qualified);
+        }
+        self
+    }
+}
+
+/// How many columns a subquery returns that its place has no use for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Amiss {
+    /// Not one, where it stands for a value.
+    Several,
+    /// More than are compared with them.
+    Many,
+    /// Fewer than are compared with them.
+    Few,
+}
+
+impl fmt::Display for Amiss {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Several => "must return only one column",
+            Self::Many => "has too many columns",
+            Self::Few => "has too few columns",
+        })
+    }
+}
+
+/// How a statement says which column it means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Sought {
+    /// By its name alone.
+    Alone,
+    /// By the names of its table and its own.
+    Qualified,
+    /// By its name, where the table is known: what is written to, or declared.
+    Within,
+}
+
+impl Sought {
+    /// `column` of `table` as people are told of it.
+    fn column(self, table: Option<&str>, column: &str) -> String {
+        match (self, table) {
+            (Self::Qualified, Some(table)) => format!("{table}.{column}"),
+            (Self::Within, Some(table)) => format!("\"{column}\" of relation \"{table}\""),
+            (Self::Alone, _) | (_, None) => format!("\"{column}\""),
+        }
+    }
+}
+
+/// A clause that may name what is selected by its position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Clause {
+    /// `ORDER BY`
+    OrderBy,
+    /// `GROUP BY`
+    GroupBy,
+    /// `DISTINCT ON`
+    DistinctOn,
+}
+
+impl fmt::Display for Clause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::OrderBy => "ORDER BY",
+            Self::GroupBy => "GROUP BY",
+            Self::DistinctOn => "DISTINCT ON",
+        })
     }
 }
 
@@ -470,6 +683,36 @@ impl fmt::Display for Construct {
             Self::Type => "a type that is no ENUM",
             Self::Policy => "a policy, for which there is GRANT … ON table WHERE condition TO …,",
         })
+    }
+}
+
+/// What stands for the end of a text, where something else was expected.
+pub(crate) const END: &str = "the end";
+
+/// Where in the text something else was `found`.
+fn near(found: &str) -> String {
+    if found == END {
+        "at end of input".to_owned()
+    } else {
+        format!("at or near \"{found}\"")
+    }
+}
+
+/// What is wrong with a row of `values` values for `columns` columns.
+const fn arity(columns: usize, values: usize) -> &'static str {
+    if values > columns {
+        "INSERT has more expressions than target columns"
+    } else {
+        "INSERT has more target columns than expressions"
+    }
+}
+
+/// What is wrong where `FROM` has no table called `name`, but maybe one that it calls `alias`.
+fn no_table(name: &str, alias: Option<&str>) -> String {
+    if alias.is_some() {
+        format!("invalid reference to FROM-clause entry for table \"{name}\"")
+    } else {
+        format!("missing FROM-clause entry for table \"{name}\"")
     }
 }
 

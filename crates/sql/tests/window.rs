@@ -129,7 +129,8 @@ fn groups_are_made_before_the_windows_over_them() {
     );
     let ungrouped = |sql: &str, column: &str| {
         let refused = refused(sql);
-        let is_so = matches!(&refused, SqlError::UngroupedColumn(own) if own == column);
+        let is_so =
+            matches!(&refused, SqlError::UngroupedColumn { column: own, .. } if own == column);
         assert!(is_so, "{sql}: {refused}");
     };
     ungrouped(
@@ -321,5 +322,5 @@ fn a_frame_begins_before_it_ends() {
         assert_eq!(miswindow(&of(frame)), why, "{frame}");
     }
     let column = refused(&of("ROWS pay PRECEDING"));
-    assert!(matches!(column, SqlError::NoTable { .. }), "{column}");
+    assert!(matches!(column, SqlError::UnknownColumn { .. }), "{column}");
 }

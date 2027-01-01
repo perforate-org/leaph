@@ -677,7 +677,10 @@ mod tests {
             ("0o8", "0o"),
         ] {
             let refused = read(junk).unwrap_err().to_string();
-            assert!(refused.ends_with(&format!("found {found}")), "{refused}");
+            assert!(
+                refused.contains(&format!("at or near \"{found}\"")),
+                "{refused}"
+            );
         }
         assert!(read(&format!("0x{}", "f".repeat(33))).is_err());
         let two = |text: &str| Kind::Number(text.to_owned());

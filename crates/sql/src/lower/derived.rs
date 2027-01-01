@@ -13,6 +13,7 @@ use super::expr::Scope;
 use super::function::{call, named_columns};
 use super::known::common_type;
 use super::parted::Field;
+use super::placing::selected;
 use super::recursive::Around;
 use super::shown::Look;
 use super::subquery::Subqueries;
@@ -227,6 +228,7 @@ fn of_query(
     };
     let mut looks = Vec::with_capacity(rest.len());
     for (operator, query) in rest {
+        let at = Some(selected(query));
         let nest = beside(*operator);
         let Queried {
             body: query,
@@ -234,9 +236,9 @@ fn of_query(
             ..
         } = query_in(query, nest, Called::Numbered(prefix.clone()))?;
         if others.len() != headings.len() {
-            return Err(SqlError::InsertArity {
-                columns: headings.len(),
-                values: others.len(),
+            return Err(SqlError::SetArity {
+                operator: shown(*operator),
+                at,
             });
         }
         all.rest.push((*operator, query.left));
@@ -319,9 +321,8 @@ fn of_values(rows: &[Vec<sql::Expr>], nest: Nest<'_>, n: usize) -> Result<Bound,
     let mut entries = Vec::with_capacity(rows.len());
     for values in rows {
         if values.len() != width {
-            return Err(SqlError::InsertArity {
-                columns: width,
-                values: values.len(),
+            return Err(SqlError::ValuesArity {
+                at: values.first().map(|value| value.at),
             });
         }
         let values = values.iter().zip(&looks).enumerate();
@@ -492,4 +493,14 @@ pub(super) fn bound(n: usize, arrays: Vec<Expr>) -> [SimpleQueryStatement; 2] {
 /// The variable of the entry of the array at `place`, from 0, in a row of number `n`.
 pub(super) fn bound_as(n: usize, place: usize) -> String {
     format!("__d{n}_{place}")
+}
+
+/// How PostgreSQL calls `operator`.
+const fn shown(operator: SetOp) -> &'static str {
+    match operator {
+        SetOp::Union | SetOp::UnionAll | SetOp::UnionDistinct => "UNION",
+        SetOp::Except | SetOp::ExceptAll | SetOp::ExceptDistinct => "EXCEPT",
+        SetOp::Intersect | SetOp::IntersectAll | SetOp::IntersectDistinct => "INTERSECT",
+        SetOp::Otherwise => "OTHERWISE",
+    }
 }

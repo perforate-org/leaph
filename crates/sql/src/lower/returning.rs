@@ -242,10 +242,7 @@ fn sides(
     fate: impl FnOnce(&Table) -> Result<[Table; 2], SqlError>,
 ) -> Result<Vec<Table>, SqlError> {
     let is_taken = |name: &String| {
-        let name = sql::Qualifier {
-            schema: None,
-            table: name.clone(),
-        };
+        let name = sql::Qualifier::implied(name);
         tables.iter().any(|table| table.is_named(&name))
     };
     let [old, new] = [&returned.old, &returned.new];

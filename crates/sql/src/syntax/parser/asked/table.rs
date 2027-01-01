@@ -54,7 +54,7 @@ enum Made {
     /// `type EXISTS PATH path … ON ERROR`
     Found(Type, Expr, Instead),
     /// `type PATH path …`
-    Asked(Answer, Expr),
+    Asked(Box<Answer>, Expr),
 }
 
 impl Column {
@@ -325,7 +325,7 @@ impl Parser<'_> {
             let format = self.format()?;
             let path = self.path_of(&name, at)?;
             let shape = self.shape()?.or(format).or_else(|| target.shape());
-            Made::Asked(self.answer(target, shape)?, path)
+            Made::Asked(Box::new(self.answer(target, shape)?), path)
         };
         Ok(Column { name, at, made })
     }

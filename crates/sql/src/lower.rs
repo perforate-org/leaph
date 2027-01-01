@@ -24,6 +24,7 @@ mod merge;
 mod network;
 mod part;
 mod parted;
+mod placing;
 mod recursive;
 pub(crate) mod returning;
 mod row;
@@ -62,6 +63,7 @@ use self::from::From;
 use self::function::text;
 use self::grouping::{Told, add_settled};
 use self::parted::Field;
+use self::placing::placed;
 use self::recursive::Around;
 use self::returning::Rows;
 use self::shown::{Look, Shown};
@@ -69,7 +71,7 @@ use self::subquery::Subqueries;
 use self::table::{Naming, Presence};
 use self::tally::Tally;
 use self::window::{Carried, Carrying, Windows};
-use crate::error::{Construct, Location, Misrecursion, SqlError};
+use crate::error::{Amiss, Clause, Construct, Location, Misrecursion, SqlError};
 use crate::label::ranked;
 use crate::schema::SchemaChange;
 use crate::syntax::ast as sql;
@@ -336,12 +338,20 @@ enum Called {
 /// begun anew: once at most, as it is known from then on.
 fn query_in(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried, SqlError> {
     let was_whole = is_whole(query, nest);
-    let tried = queried(query, nest, called.clone());
+    let tried = queried(query, nest, called.clone()).map_err(|why| placed(why, query));
     if tried.is_ok() || was_whole || !is_whole(query, nest) {
         return tried;
     }
     nest.tally.look_anew();
-    queried(query, nest, called)
+    queried(query, nest, called).map_err(|why| placed(why, query))
+}
+
+/// That `column` may be any of several.
+fn ambiguous(column: &sql::Name) -> SqlError {
+    SqlError::AmbiguousColumn {
+        column: column.written.clone(),
+        at: column.at,
+    }
 }
 
 /// Whether a subquery is known to make a value of all rows of `query`.
@@ -412,11 +422,8 @@ fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried
     if calls.saturating_add(usize::from(asked.has_rows())) > most {
         return Err(SqlError::unsupported(Construct::Function, query.at));
     }
-    let keys = query
-        .distinct_on
-        .iter()
-        .map(|key| selected.key(key, computed));
-    let mut chosen = Chosen::new(keys.collect::<Result<_, _>>()?, part);
+    let keys = selected.distinct_on(query, computed)?;
+    let mut chosen = Chosen::new(keys, part);
     let mut parts = if is_grouped {
         let read = Read {
             selected: &mut selected,
@@ -767,10 +774,11 @@ impl Grouped<'_> {
         if let ExprKind::Variable(name) = of
             && self.scope.tables().iter().any(|table| table.binds(name))
         {
-            return Err(SqlError::UngroupedColumn(match column {
+            let column = match column {
                 "" => name.clone(),
                 column => format!("{name}.{column}"),
-            }));
+            };
+            return Err(SqlError::UngroupedColumn { column, at: None });
         }
         let mut checked = Ok(());
         for_each_immediate_child_expr(expr, |child| {
@@ -883,9 +891,7 @@ impl Selected {
                 }
                 sql::SelectItem::Star => {
                     if scope.tables().is_empty() {
-                        return Err(SqlError::NoTable {
-                            name: String::from("*"),
-                        });
+                        return Err(SqlError::Nothing);
                     }
                     for column in scope.all_columns()? {
                         part(names.len(), scope, (None, &column.read))?;
@@ -989,7 +995,10 @@ impl Selected {
                 }
                 Ok(())
             }
-            _ => Err(SqlError::unsupported(Construct::Subquery, at)),
+            _ => Err(SqlError::SubqueryArity {
+                amiss: Amiss::Several,
+                at,
+            }),
         }
     }
 
@@ -1005,7 +1014,7 @@ impl Selected {
         if called.all(|(other, _)| other.expr == item.expr) {
             Ok(Some(item))
         } else {
-            Err(SqlError::AmbiguousColumn(column.written.clone()))
+            Err(ambiguous(column))
         }
     }
 
@@ -1016,7 +1025,7 @@ impl Selected {
     /// other expression matches a returned item that computes the same.
     fn sorted_by(&self, key: &sql::Expr, scope: Scope<'_>) -> Result<Expr, SqlError> {
         if let sql::ExprKind::Literal(Value::Int64(position)) = &key.kind {
-            return Ok(returned(self.item_at(*position)?));
+            return Ok(returned(self.item_at((Clause::OrderBy, key), *position)?));
         }
         if let sql::ExprKind::Column {
             table: None,
@@ -1027,6 +1036,43 @@ impl Selected {
             return Ok(returned(item));
         }
         self.computed(key, scope)
+    }
+
+    /// What `DISTINCT ON` of `query` keeps the first row of each of.
+    fn distinct_on(&self, query: &sql::Query, scope: Scope<'_>) -> Result<Vec<Expr>, SqlError> {
+        let keys = query.distinct_on.iter();
+        let keys = keys.map(|key| self.key((Clause::DistinctOn, key), scope));
+        let keys = keys.collect::<Result<Vec<_>, _>>()?;
+        self.is_sorted_by(&keys, query, scope)?;
+        Ok(keys)
+    }
+
+    /// Refuses `query` when its rows are sorted by anything else before all of `distinct`, which
+    /// its `DISTINCT ON` keeps the first row of each of: which row is first would be by chance.
+    fn is_sorted_by(
+        &self,
+        distinct: &[Expr],
+        query: &sql::Query,
+        scope: Scope<'_>,
+    ) -> Result<(), SqlError> {
+        let mut left: Vec<_> = distinct.iter().zip(&query.distinct_on).collect();
+        for key in &query.order_by {
+            if left.is_empty() || self.row(&key.expr, scope)?.is_some() {
+                break;
+            }
+            let sorted = self.sorted_by(&key.expr, scope)?;
+            let mut items = self.items.iter();
+            let item = items.find(|item| returned(item) == sorted);
+            let sorted = item.map_or(sorted, |item| item.expr.clone());
+            if !distinct.contains(&sorted) {
+                let [(_, first), ..] = left.as_slice() else {
+                    break;
+                };
+                return Err(SqlError::Unsorted { at: first.at });
+            }
+            left.retain(|(one, _)| **one != sorted);
+        }
+        Ok(())
     }
 
     /// The type of what the `ORDER BY` key `key` [reads](Self::sorted_by).
@@ -1056,13 +1102,13 @@ impl Selected {
         Ok(same.map_or(lowered, returned))
     }
 
-    /// What the `GROUP BY` key `key` groups by.
+    /// What the `key` of `clause`, a `GROUP BY` or `DISTINCT ON`, stands for.
     ///
     /// A bare name is a column of a table first, as PostgreSQL reads it here, and an output
     /// column when no table declares it; a number is the output column at that position.
-    fn key(&self, key: &sql::Expr, scope: Scope<'_>) -> Result<Expr, SqlError> {
+    fn key(&self, (clause, key): (Clause, &sql::Expr), scope: Scope<'_>) -> Result<Expr, SqlError> {
         if let sql::ExprKind::Literal(Value::Int64(position)) = &key.kind {
-            return Ok(self.item_at(*position)?.expr.clone());
+            return Ok(self.item_at((clause, key), *position)?.expr.clone());
         }
         if let sql::ExprKind::Column {
             table: None,
@@ -1076,14 +1122,22 @@ impl Selected {
         scope.expr(key)
     }
 
-    /// The item at the 1-based `position`.
-    fn item_at(&self, position: i64) -> Result<&ReturnItem, SqlError> {
+    /// The item at the 1-based `position`, which the `key` of `clause` is.
+    fn item_at(
+        &self,
+        (clause, key): (Clause, &sql::Expr),
+        position: i64,
+    ) -> Result<&ReturnItem, SqlError> {
         usize::try_from(position)
             .ok()
             .and_then(|position| position.checked_sub(1))
             .filter(|index| *index < self.names.len())
             .and_then(|index| self.items.get(index))
-            .ok_or_else(|| SqlError::Position(position.to_string()))
+            .ok_or(SqlError::Position {
+                clause,
+                position,
+                at: key.at,
+            })
     }
 
     /// The values of the row that the `ORDER BY` key `key` is, if it is one.
@@ -1095,7 +1149,7 @@ impl Selected {
         let refused = || SqlError::unsupported(Construct::Expression, key.at);
         let mut items = self.items.iter().zip(&self.names);
         let item = if let sql::ExprKind::Literal(Value::Int64(position)) = &key.kind {
-            let item = self.item_at(*position)?;
+            let item = self.item_at((Clause::OrderBy, key), *position)?;
             items.find(|(other, _)| std::ptr::eq(*other, item))
         } else if let sql::ExprKind::Column {
             table: None,
@@ -1157,7 +1211,7 @@ impl Selected {
             return Ok(None);
         };
         let items = group_by.keys.iter().map(|key| {
-            let read = self.key(key, scope)?;
+            let read = self.key((Clause::GroupBy, key), scope)?;
             window::refuse(&read, key.at)?;
             Ok::<_, SqlError>(read)
         });

@@ -304,7 +304,7 @@ fn a_part_of_a_column_is_set() {
         );
     }
     let twice = refused("tags[1] = 5, tags = NULL");
-    assert!(matches!(twice, SqlError::DuplicateColumn(column) if column == "tags"));
+    assert!(matches!(twice, SqlError::AssignedTwice(column) if column == "tags"));
 }
 
 #[cfg(feature = "cypher")]
@@ -359,7 +359,7 @@ fn a_row_is_given_back_as_it_was_and_as_it_is() {
         assert!(matches!(refused(&sql), SqlError::Syntax { .. }), "{with}");
     }
     let renamed = "UPDATE person SET age = 1 RETURNING WITH (OLD AS o) old.age";
-    assert!(matches!(refused(renamed), SqlError::NoTable { name } if name == "old"));
+    assert!(matches!(refused(renamed), SqlError::NoTable { name, .. } if name == "old"));
 }
 
 #[test]
@@ -419,8 +419,14 @@ fn what_sets_no_row_is_refused() {
     for (sql, why) in [
         ("UPDATE person SET (name, age) = ('Ann')", "not supported"),
         ("UPDATE person SET (age) = (1)", "not supported"),
-        ("UPDATE person SET (name, age) = ('Ann', 1, 2)", "2"),
-        ("UPDATE person SET (name, age) = (SELECT 1)", "2"),
+        (
+            "UPDATE person SET (name, age) = ('Ann', 1, 2)",
+            "number of values",
+        ),
+        (
+            "UPDATE person SET (name, age) = (SELECT 1)",
+            "number of values",
+        ),
         ("UPDATE person SET (age, age) = (1, 2)", "age"),
         ("UPDATE person SET age = 1 FROM person", "person"),
         ("DELETE FROM person USING city, person", "person"),

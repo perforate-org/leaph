@@ -21,7 +21,7 @@ use super::merge::MERGE_ACTION;
 use super::network::of_addresses;
 use super::search::of_search;
 use super::shown::Shown;
-use super::type_name::TYPE_OF;
+use super::type_name::{TYPE_OF, type_name};
 use super::window::Ranked;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, Miswindow, SqlError};
@@ -122,6 +122,7 @@ impl Scope<'_> {
                     let [value, second] = inside.arguments(function, call)?;
                     return inside.aggregate(function, func, Folded::Two(value, second));
                 }
+                inside.refuse_sum(func, function, call)?;
                 let value = if let Some(row) = inside.counted(func, function)? {
                     row
                 } else {
@@ -560,6 +561,37 @@ impl Scope<'_> {
         Ok(super::function::call(ordered.name(), values))
     }
 
+    /// Refuses `func` of what `function`, which `call` is of, has when that is known to be nothing
+    /// that can be added.
+    fn refuse_sum(
+        self,
+        func: AggregateFunc,
+        function: &sql::Function,
+        call: &sql::Expr,
+    ) -> Result<(), SqlError> {
+        let name = if func == AggregateFunc::Sum {
+            "sum"
+        } else if func == AggregateFunc::Avg {
+            "avg"
+        } else {
+            return Ok(());
+        };
+        let Some(arg) = function.exprs().next() else {
+            return Ok(());
+        };
+        // A quoted literal is of no type of its own.
+        let of = if let sql::ExprKind::Literal(Value::Text(_)) = arg.kind {
+            None
+        } else {
+            let known = self.known(arg).beside().filter(is_no_number);
+            let Some(known) = known else { return Ok(()) };
+            type_name(&known)
+        };
+        let of = of.unwrap_or_else(|| "unknown".to_owned());
+        let at = call.at;
+        Err(SqlError::Misapplied { name, of, at })
+    }
+
     /// `func` of `value`, over the rows and the values and in the order that `function` says.
     fn aggregate(
         self,
@@ -809,6 +841,25 @@ pub(super) fn type_given(name: &str) -> Option<ValueType> {
         Called::Aggregate(AggregateFunc::OfPairs(_)) => Some(float()),
         _ => None,
     }
+}
+
+/// Whether what is of `value_type` cannot be added to another.
+const fn is_no_number(value_type: &ValueType) -> bool {
+    matches!(
+        value_type,
+        ValueType::String { .. }
+            | ValueType::Varchar { .. }
+            | ValueType::Char { .. }
+            | ValueType::Bool { .. }
+            | ValueType::Bytes { .. }
+            | ValueType::Uuid
+            | ValueType::Json
+            | ValueType::Date
+            | ValueType::LocalDateTime { .. }
+            | ValueType::ZonedDateTime { .. }
+            | ValueType::Enumerated(_)
+            | ValueType::List { .. }
+    )
 }
 
 /// The name of what tells by which of its arguments the rows of a group were grouped.

@@ -72,10 +72,10 @@ impl<'a> Scope<'a> {
         name: &sql::Name,
     ) -> Option<(&'a Table, sql::Name)> {
         let row = row.filter(|row| self.table(row).is_err())?;
-        let table = row.schema.clone().map(|table| sql::Qualifier {
-            schema: None,
-            table,
-        });
+        let table = row
+            .schema
+            .clone()
+            .map(|table| sql::Qualifier::implied(&table));
         let field = sql::Name::quoted(&format!("{}{WITHIN}{}", row.table, name.folded));
         let owner = self.owner(table.as_ref(), &field).ok()?;
         let mut hidden = owner.hidden().iter();

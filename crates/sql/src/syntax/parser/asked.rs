@@ -419,10 +419,7 @@ fn called(name: &str, args: Vec<Expr>, at: Location) -> Expr {
 
 /// The column called `name` of `table`.
 fn column(table: &str, name: &str, at: Location) -> Expr {
-    let table = Some(Qualifier {
-        schema: None,
-        table: table.to_owned(),
-    });
+    let table = Some(Qualifier::implied(table));
     let column = Name::quoted(name);
     let kind = ExprKind::Column { table, column };
     Expr { kind, at }

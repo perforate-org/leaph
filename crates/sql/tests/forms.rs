@@ -160,7 +160,10 @@ fn queries_are_put_together() {
     );
     assert!(matches!(
         refused("SELECT 1 UNION SELECT 1, 2"),
-        SqlError::InsertArity { .. }
+        SqlError::SetArity {
+            operator: "UNION",
+            at: Some(_)
+        }
     ));
 }
 
@@ -1192,7 +1195,7 @@ fn aggregates_of_an_order_collect_their_values_in_it() {
     let grouped = leaph_sql::plan(&format!("{of_age} GROUP BY age"), &People, None);
     assert!(grouped.is_ok(), "{grouped:?}");
     let why = leaph_sql::plan(of_age, &People, None).unwrap_err();
-    assert!(matches!(why, SqlError::UngroupedColumn(_)), "{why}");
+    assert!(matches!(why, SqlError::UngroupedColumn { .. }), "{why}");
     for call in [
         "mode()",
         "mode(name)",

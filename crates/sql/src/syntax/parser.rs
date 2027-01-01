@@ -647,6 +647,7 @@ impl Parser<'_> {
 
     /// A name the catalog resolves, which must come next, with its spelling as written.
     fn catalog_name(&mut self) -> Result<Name, SqlError> {
+        let at = Some(self.at());
         let start = match self.tokens.get(self.next) {
             Some(Token {
                 kind: Kind::Word(_),
@@ -661,7 +662,11 @@ impl Parser<'_> {
             .and_then(|start| Some((start, start.checked_add(folded.len())?)))
             .and_then(|(start, end)| self.sql.get(start..end))
             .map_or_else(|| folded.clone(), str::to_owned);
-        Ok(Name { folded, written })
+        Ok(Name {
+            folded,
+            written,
+            at,
+        })
     }
 
     /// `item, item, …`, at least one.
@@ -1748,6 +1753,7 @@ impl Parser<'_> {
                 let kind = ExprKind::Row(Qualifier {
                     schema: None,
                     table: first.folded,
+                    at: first.at,
                 });
                 return Ok(Expr { kind, at });
             }
@@ -1769,8 +1775,16 @@ impl Parser<'_> {
                 return Err(SqlError::unsupported(Construct::Expression, at));
             }
             ExprKind::Column {
-                table: Some(Qualifier { schema, table }),
-                column,
+                table: Some(Qualifier {
+                    schema,
+                    table,
+                    at: Some(at),
+                }),
+                // The whole of it is what names the column.
+                column: Name {
+                    at: Some(at),
+                    ..column
+                },
             }
         } else {
             ExprKind::Column {
@@ -2152,22 +2166,26 @@ fn row_in_parentheses(expr: &Expr) -> Option<Qualifier> {
         return Some(Qualifier {
             schema: None,
             table,
+            at: column.at,
         });
     }
     if let ExprKind::Row(table) = &inner.kind {
         return Some(table.clone());
     }
     if let ExprKind::Column {
-        table: Some(Qualifier {
-            schema: None,
-            table,
-        }),
+        table:
+            Some(Qualifier {
+                schema: None,
+                table,
+                at,
+            }),
         column,
     } = &inner.kind
     {
         return Some(Qualifier {
             schema: Some(table.clone()),
             table: column.folded.clone(),
+            at: *at,
         });
     }
     row_in_parentheses(inner)

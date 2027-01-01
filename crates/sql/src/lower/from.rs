@@ -457,6 +457,7 @@ impl<'q> From<'q> {
         let named = left.into_iter().map(|column| sql::Name {
             folded: column.name.clone(),
             written: column.name,
+            at: None,
         });
         Ok(named.collect())
     }

@@ -448,7 +448,7 @@ fn what_a_join_may_not_read_is_refused() {
     assert!(matches!(refused(sql), SqlError::Syntax { .. }), "{sql}");
     let sql = "SELECT name FROM person p RIGHT JOIN city c ON p.name = c.name";
     assert!(
-        matches!(refused(sql), SqlError::AmbiguousColumn(_)),
+        matches!(refused(sql), SqlError::AmbiguousColumn { .. }),
         "{sql}"
     );
 }

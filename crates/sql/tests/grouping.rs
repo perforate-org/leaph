@@ -77,7 +77,7 @@ fn grouped(sql: &str) -> Result<String, String> {
             // The aggregates come after.
             Ok(of.split_once("], [").map_or(of, |(of, _)| of).to_owned())
         }
-        Err(SqlError::UngroupedColumn(column)) => Err(column),
+        Err(SqlError::UngroupedColumn { column, .. }) => Err(column),
         Err(why) => panic!("{sql}: {why}"),
     }
 }
@@ -310,7 +310,7 @@ fn what_is_no_key_is_refused_of_several_groupings_too() {
     for select in ["b", "a + b", "sum(c) + b"] {
         let why = refused(select, "ROLLUP (a)");
         assert!(
-            matches!(&why, SqlError::UngroupedColumn(b) if b == "t.b"),
+            matches!(&why, SqlError::UngroupedColumn { column: b, .. } if b == "t.b"),
             "{select}: {why}"
         );
     }

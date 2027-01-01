@@ -82,10 +82,7 @@ impl Sides {
     /// The `column` of what is called `table`.
     fn column(&self, table: &str, column: &str) -> Expr {
         self.expr(ExprKind::Column {
-            table: Some(Qualifier {
-                schema: None,
-                table: table.to_owned(),
-            }),
+            table: Some(Qualifier::implied(table)),
             column: Name::quoted(column),
         })
     }
@@ -175,10 +172,7 @@ impl Sides {
             otherwise: None,
         });
         let items = vec![
-            SelectItem::TableStar(Qualifier {
-                schema: None,
-                table: self.source.clone(),
-            }),
+            SelectItem::TableStar(Qualifier::implied(&self.source)),
             named(self.id(), MERGED_ROW),
             named(arm, MERGED_ARM),
         ];
@@ -387,12 +381,7 @@ impl Sides {
         if !matches!(item, SelectItem::Star) {
             return vec![item];
         }
-        let of = |table: &String| {
-            SelectItem::TableStar(Qualifier {
-                schema: None,
-                table: table.clone(),
-            })
-        };
+        let of = |table: &String| SelectItem::TableStar(Qualifier::implied(table));
         vec![of(&self.source), of(&self.table)]
     }
 
