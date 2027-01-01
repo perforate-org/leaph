@@ -46,11 +46,11 @@ pub enum Hold {
     Shared,
 }
 
-/// How long a lock is held.
+/// How long a lock is held, or a setting has the value that it is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Term {
-    /// Until it is given back, or the connection ends.
+    /// Until it is given back or set again, or the connection ends.
     Connection,
     /// Until the transaction ends, however it does.
     Transaction,

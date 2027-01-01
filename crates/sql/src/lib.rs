@@ -240,6 +240,18 @@ pub struct Set {
     pub to: SetTo,
     /// Which settings it is about.
     pub of: SetOf,
+    /// How long it is set to that.
+    pub term: SetFor,
+}
+
+/// How long a setting has the value that `set_config` gives it, as its last argument says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum SetFor {
+    /// So long.
+    Said(Term),
+    /// For the transaction if the parameter of this name is true, and for the connection if not.
+    Parameter(String),
 }
 
 /// Whether a setting that there is not makes the statement that sets it an error.
