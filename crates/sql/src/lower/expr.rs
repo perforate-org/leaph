@@ -14,7 +14,7 @@ use leaph_gql::type_check::types::is_string_vt;
 use super::day::{held, is_clock, is_interval, quoted, since_midnight};
 use super::fresh::drawing;
 use super::function::{call, is_aggregate, json, makes_array, text, texts};
-use super::known::known_reckoned;
+use super::known::{Known, known_reckoned};
 use super::merge::MERGE_ACTION;
 use super::search::joining;
 use super::shown::{Shown, is_written};
@@ -941,13 +941,8 @@ impl<'a> Scope<'a> {
     }
 
     /// Whether `sql` says that it is an array.
-    pub(super) fn is_array(self, sql: &sql::Expr) -> bool {
-        if let sql::ExprKind::Paren(inner) = &sql.kind {
-            return self.is_array(inner);
-        }
-        matches!(&sql.kind, sql::ExprKind::Array(_) | sql::ExprKind::Rows(_))
-            || matches!(&sql.kind, sql::ExprKind::Function(made) if makes_array(&made.name))
-            || matches!(self.type_of(sql), Some(ValueType::List { .. }))
+    fn is_array(self, sql: &sql::Expr) -> bool {
+        is_array(sql, &self.known(sql))
     }
 
     /// `sql`, which is put together with `other`: a quoted literal is a document, bytes or an
@@ -1201,6 +1196,14 @@ pub(super) fn is_whole(declared: &ValueType) -> bool {
             | ValueType::TsQuery
             | ValueType::Vector { .. }
     )
+}
+
+/// Whether `sql`, of which this is `known`, says that it is an array.
+pub(super) fn is_array(sql: &sql::Expr, known: &Known) -> bool {
+    let sql = sql.bare();
+    matches!(&sql.kind, sql::ExprKind::Array(_) | sql::ExprKind::Rows(_))
+        || matches!(&sql.kind, sql::ExprKind::Function(made) if makes_array(&made.name))
+        || matches!(known.declared, Some(ValueType::List { .. }))
 }
 
 /// Whether `sql`, of no type of its own, is an array where it is put together with one.
