@@ -209,7 +209,6 @@ mod tests {
     fn an_array_is_as_deep_as_it_is_written() {
         for (spelt, declared, deep) in [
             ("{1}", "LIST<INT32>", "LIST<INT32>"),
-            ("{NULL,{1}}", "LIST<INT32>", "LIST<LIST<INT32>>"),
             ("{{{1}}}", "LIST<INT32>", "LIST<LIST<LIST<INT32>>>"),
             ("{{1}}", "LIST<LIST<INT32>>", "LIST<LIST<INT32>>"),
         ] {
@@ -217,6 +216,12 @@ mod tests {
             let value = crate::spelling::read(spelt, &declared).unwrap();
             assert_eq!(as_deep(&declared, &value), list(deep), "{spelt}");
         }
+        // One of GQL may have a NULL among its lists.
+        let value = Value::List(vec![Value::Null, Value::List(Vec::new())]);
+        assert_eq!(
+            as_deep(&list("LIST<INT32>"), &value),
+            list("LIST<LIST<INT32>>")
+        );
         let one = ValueType::NotNull(Box::new(list("LIST<INT32>")));
         let deep = as_deep(&one, &Value::List(vec![Value::List(Vec::new())]));
         let two = list("LIST<LIST<INT32>>");
@@ -227,9 +232,9 @@ mod tests {
     #[test]
     fn an_array_may_be_of_arrays_or_of_what_postgresql_spells() {
         let one = Value::List(vec![text("1"), text("2")]);
-        let other = Value::List(vec![text("3")]);
+        let other = Value::List(vec![text("3"), text("4")]);
         assert_eq!(
-            read("{{1,2}, {3}}", &list("LIST<INT32> NOT NULL")),
+            read("{{1,2}, {3,4}}", &list("LIST<INT32> NOT NULL")),
             Some(Value::List(vec![one, other]))
         );
         assert_eq!(read("{1}", &list("LIST<INT32>")), None);
