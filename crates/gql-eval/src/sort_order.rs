@@ -6,7 +6,7 @@ use std::fmt;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{NullOrder, SortDirection, SortItem};
-use leaph_gql::value::cmp::compare_values;
+use leaph_gql::value::cmp::order_values;
 
 /// Two sort key values `ORDER BY` cannot order.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,7 +65,8 @@ impl SortKey {
     }
 
     /// The order of two values of this key: `NULL` sorts last ascending and first descending
-    /// unless the query says otherwise.
+    /// unless the query says otherwise, and NaN after all other numbers, which a descending key
+    /// reverses.
     ///
     /// # Errors
     ///
@@ -86,7 +87,7 @@ impl SortKey {
             (false, true) => return Ok(null_side(nulls_first).reverse()),
             (false, false) => {}
         }
-        let ordering = compare_values(left, right).ok_or_else(|| Incomparable {
+        let ordering = order_values(left, right).ok_or_else(|| Incomparable {
             left: left.clone(),
             right: right.clone(),
         })?;
@@ -215,6 +216,17 @@ mod tests {
             SortKey::new(None, Some(NullOrder::First)).compare(&one, &null),
             Ok(Ordering::Greater)
         );
+    }
+
+    #[test]
+    fn what_is_no_number_goes_after_all_numbers() {
+        let nan = Value::Float64(f64::NAN);
+        let one = Value::Float64(1.0);
+        let down = SortKey::new(Some(SortDirection::Desc), None);
+        assert_eq!(down.compare(&nan, &one), Ok(Ordering::Less));
+        let up = SortKey::new(None, None);
+        assert_eq!(up.compare(&nan, &one), Ok(Ordering::Greater));
+        assert_eq!(up.compare(&nan, &Value::Null), Ok(Ordering::Less));
     }
 
     #[test]

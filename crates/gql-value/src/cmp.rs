@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 
 use crate::Value;
-use crate::numeric_order::compare_normalized_numeric;
+use crate::numeric_order::{Endless, compare_normalized_numeric};
 use crate::temporal::zoned_time_to_utc_nanos;
 
 fn compare_value_slices(left: &[Value], right: &[Value]) -> Option<Ordering> {
@@ -118,10 +118,39 @@ pub fn compare_values(left: &Value, right: &Value) -> Option<Ordering> {
     }
 }
 
+/// The order that `ORDER BY` puts two values in: that of [`compare_values`], but where a number is
+/// NaN. That is equal to itself and more than all other numbers, as in PostgreSQL, so that there is
+/// an order of all numbers.
+#[must_use]
+pub fn order_values(left: &Value, right: &Value) -> Option<Ordering> {
+    let is_nan = |value| Endless::of(value) == Some(Endless::Nan);
+    match (is_nan(left), is_nan(right)) {
+        (false, false) => compare_values(left, right),
+        (left_is, right_is) => {
+            (left.is_numeric() && right.is_numeric()).then(|| left_is.cmp(&right_is))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::{Decimal, Int256, Uint256};
+
+    #[test]
+    fn what_is_no_number_is_ordered_after_all_numbers() {
+        let nan = Value::Float64(f64::NAN);
+        let single = Value::Float32(f32::NAN);
+        for number in [Value::Float64(f64::INFINITY), Value::Int64(3)] {
+            assert_eq!(order_values(&nan, &number), Some(Ordering::Greater));
+            assert_eq!(order_values(&number, &single), Some(Ordering::Less));
+            assert_eq!(compare_values(&nan, &number), None);
+        }
+        assert_eq!(order_values(&nan, &single), Some(Ordering::Equal));
+        assert_eq!(order_values(&nan, &Value::Text("a".into())), None);
+        let [one, two] = [1, 2].map(Value::Int64);
+        assert_eq!(order_values(&one, &two), Some(Ordering::Less));
+    }
 
     #[test]
     fn compares_mixed_numeric_values() {
