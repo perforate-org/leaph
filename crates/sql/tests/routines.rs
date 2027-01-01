@@ -14,8 +14,8 @@ use leaph_sql::schema::{
     Volatility,
 };
 use leaph_sql::{
-    Effect, Location, Lowered, Naming, OnNull, Parsed, Place, Placed, Routine, SqlError, Verb,
-    View, Views,
+    Effect, Location, Lowered, Naming, OnNull, Parsed, Place, Placed, Routine, Row, Rows, SqlError,
+    Verb, View, Views,
 };
 
 fn int() -> ValueType {
@@ -315,7 +315,7 @@ fn a_declaration_says_what_the_host_is_to_keep() {
     );
     let routine = create.routine();
     assert_eq!(routine.name(), "s.f");
-    assert_eq!(routine.returns(), &TEXT);
+    assert_eq!(routine.returns(), &TEXT.into());
     assert_eq!(routine.query(), "SELECT s.one()::text FROM s.u, t");
     assert_eq!(create.written(), " SELECT s.one()::text FROM s.u, t ");
     assert_eq!(create.volatility(), Volatility::Stable);
@@ -501,6 +501,10 @@ fn what_no_function_can_be_is_refused() {
             "column \"b\" does not exist",
         ),
         (
+            "() RETURNS SETOF int LANGUAGE sql AS 'SELECT * FROM nothing(1)'",
+            "function nothing(integer) does not exist",
+        ),
+        (
             "(a int) RETURNS int LANGUAGE sql AS 'SELECT 1, 2'",
             &format!("{mismatch} integer"),
         ),
@@ -526,7 +530,7 @@ fn what_no_function_can_be_is_refused() {
     for rest in [
         "f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN END'",
         "f() RETURNS int LANGUAGE plpgsql AS 'BEGIN RETURN 1; END'",
-        "f() RETURNS SETOF int LANGUAGE sql AS 'SELECT 1'",
+        "f() RETURNS SETOF record LANGUAGE sql AS 'SELECT 1'",
         "f(OUT a int) RETURNS int LANGUAGE sql AS 'SELECT 1'",
         "f() RETURNS int SECURITY DEFINER LANGUAGE sql AS 'SELECT 1'",
         "f() RETURNS int LANGUAGE sql AS 'INSERT INTO t VALUES (1)'",
@@ -606,4 +610,223 @@ fn a_rule_of_a_table_may_call_a_function() {
             .unwrap_or_else(|why| panic!("{sql}: {why}"));
         assert!(matches!(lowered, Lowered::Schema(_)), "{sql}");
     }
+}
+
+/// What gives rows: the rows of a table, rows of columns of its own, and values.
+const ROWS: &[&str] = &[
+    "CREATE FUNCTION above(low int) RETURNS SETOF t STABLE LANGUAGE sql \
+     AS 'SELECT * FROM t WHERE id > low ORDER BY id'",
+    "CREATE FUNCTION pairs(a int, b text = 'x') RETURNS TABLE (n bigint, said text) \
+     LANGUAGE sql AS 'SELECT id, name || b FROM t WHERE id = a'",
+    "CREATE FUNCTION ids() RETURNS SETOF int LANGUAGE sql AS 'SELECT id FROM t'",
+    "CREATE FUNCTION upto(n int) RETURNS TABLE (m int) STRICT LANGUAGE sql \
+     AS 'SELECT generate_series(1, n)'",
+    "CREATE FUNCTION first(a int) RETURNS t LANGUAGE sql AS 'SELECT * FROM t WHERE id = a'",
+    "CREATE FUNCTION twice(a int) RETURNS int LANGUAGE sql AS 'SELECT a + a'",
+    "CREATE FUNCTION two(a int) RETURNS SETOF int LANGUAGE sql AS 'VALUES (a), (2)'",
+];
+
+#[test]
+fn a_function_that_gives_rows_is_read_as_a_table() {
+    let host = Host::of(ROWS);
+    for (sql, expected) in [
+        (
+            "SELECT name FROM above(3) WHERE id = 4",
+            "CALL { MATCH (__t0_t:t) WHERE __t0_t.id > CAST(3 AS INT32) \
+             RETURN __t0_t.id AS __d0_0, __t0_t.name AS __d0_1 ORDER BY __d0_0 } \
+             FILTER WHERE __d0_0 = 4 RETURN __d0_1 AS name",
+        ),
+        // It may be given what the tables before it hold.
+        (
+            "SELECT a.name, b.id FROM t a, above(a.id) b",
+            "MATCH (a:t) CALL { MATCH (__t0_t:t) WHERE __t0_t.id > a.id \
+             RETURN __t0_t.id AS __d0_0, __t0_t.name AS __d0_1 ORDER BY __d0_0 } \
+             RETURN a.name AS name, __d0_0 AS id",
+        ),
+        // A column is of the type that is declared, and is called as is asked.
+        (
+            "SELECT * FROM pairs(1)",
+            "CALL { MATCH (__t0_t:t) WHERE __t0_t.id = CAST(1 AS INT32) \
+             RETURN __t0_t.id AS __d0_0, __t0_t.name || CAST('x' AS STRING) AS __d0_1 } \
+             RETURN CAST(__d0_0 AS INT64) AS n, __d0_1 AS said",
+        ),
+        (
+            "SELECT p.y FROM pairs(1, 'z') AS p(x, y)",
+            "CALL { MATCH (__t0_t:t) WHERE __t0_t.id = CAST(1 AS INT32) \
+             RETURN __t0_t.id AS __d0_0, __t0_t.name || CAST('z' AS STRING) AS __d0_1 } \
+             RETURN __d0_1 AS y",
+        ),
+        // A column of values goes by the name of the function, or by what it is called.
+        (
+            "SELECT ids.ids FROM public.ids()",
+            "CALL { MATCH (__t0_t:t) RETURN CAST(__t0_t.id AS INT32) AS __d0_0 } \
+             RETURN __d0_0 AS ids",
+        ),
+        (
+            "SELECT i FROM ids() i",
+            "CALL { MATCH (__t0_t:t) RETURN CAST(__t0_t.id AS INT32) AS __d0_0 } \
+             RETURN __d0_0 AS i",
+        ),
+        // One that is strict gives no rows for what is null.
+        (
+            "SELECT * FROM upto($1)",
+            "CALL { FILTER WHERE NOT CAST($1 AS INT32) IS NULL \
+             CALL { FOR __d1 IN generate_series(1, CAST($1 AS INT32)) LET __d1_0 = __d1 \
+             RETURN CAST(__d1_0 AS INT32) AS __d0_0 } RETURN __d0_0 AS __d0_0 } \
+             RETURN __d0_0 AS m",
+        ),
+        // One that gives a row gives one in any case, and no more than one.
+        (
+            "SELECT * FROM first(3)",
+            "OPTIONAL CALL { CALL { MATCH (__t0_t:t) WHERE __t0_t.id = CAST(3 AS INT32) \
+             RETURN __t0_t.id AS __d0_0, __t0_t.name AS __d0_1 LIMIT 1 } \
+             RETURN __d0_0 AS __d0_0, __d0_1 AS __d0_1 } RETURN __d0_0 AS id, __d0_1 AS name",
+        ),
+        (
+            "SELECT * FROM twice(3)",
+            "OPTIONAL CALL { CALL { \
+             RETURN CAST(CAST(3 AS INT32) + CAST(3 AS INT32) AS INT32) AS __d0_0 } \
+             RETURN __d0_0 AS __d0_0 } RETURN __d0_0 AS twice",
+        ),
+        (
+            "SELECT * FROM two(1)",
+            "CALL { FOR __d1 IN [{column1: CAST(1 AS INT32)}, {column1: 2}] \
+             RETURN __d1.column1 AS __d0_0 } RETURN __d0_0 AS two",
+        ),
+    ] {
+        assert_eq!(host.gql(sql), expected, "{sql}");
+    }
+}
+
+#[test]
+fn what_is_given_to_rows_is_worked_out_once() {
+    let host = Host::of(ROWS);
+    let told = host.gql("SELECT b.id FROM t a LEFT JOIN LATERAL above(a.id + 1) b ON true");
+    let once = "LET __d0_f0 = CAST(a.id + 1 AS INT32)";
+    assert_eq!(told.matches("a.id + 1").count(), 1, "{told}");
+    assert!(told.contains(once) && told.contains("> __d0_f0"), "{told}");
+    let told = host.gql("SELECT * FROM twice((SELECT max(id) FROM t))");
+    assert_eq!(told.matches("MAX(").count(), 1, "{told}");
+}
+
+#[test]
+fn a_set_of_values_may_be_selected() {
+    let host = Host::of(ROWS);
+    assert_eq!(
+        host.gql("SELECT ids()"),
+        "CALL { CALL { MATCH (__t0_t:t) RETURN CAST(__t0_t.id AS INT32) AS __q0_0 } \
+         RETURN array_agg_finalfn(COLLECT_LIST([__q0_0])) AS __q0 } \
+         FOR __d1 IN COALESCE(__q0, []) LET __d1_0 = __d1 RETURN __d1_0 AS ids"
+    );
+    let told = host.gql("SELECT id, upto(id) FROM t");
+    let strict = "IN CASE WHEN t.id IS NULL THEN NULL ELSE COALESCE(__q0, []) END";
+    assert!(told.contains(strict), "{told}");
+    // Rows of several columns are read as a table alone, and no set is a value.
+    for sql in ["SELECT above(1)", "SELECT 1 WHERE ids() = 1"] {
+        let refused = host.refused(sql);
+        assert!(refused.contains("not supported yet"), "{sql}: {refused}");
+    }
+    for (sql, said) in [
+        (
+            "SELECT * FROM above(1, 2)",
+            "function above(integer, integer) does not exist",
+        ),
+        (
+            "SELECT * FROM s.above(1)",
+            "function s.above(integer) does not exist",
+        ),
+    ] {
+        assert_eq!(host.refused(sql), said, "{sql}");
+    }
+}
+
+#[test]
+fn what_gives_rows_says_which() {
+    let host = Host::of(&[]);
+    let declared = |sql: &str| {
+        let returns = host.declared(sql).routine().returns().clone();
+        (returns.row().clone(), returns.rows())
+    };
+    let big = ValueType::Int64 {
+        keyword: Keyword::new("INT64"),
+    };
+    let columns = vec![("n".to_owned(), big), ("said".to_owned(), TEXT)];
+    assert_eq!(declared(ROWS[0]), (Row::Table("t".to_owned()), Rows::All));
+    assert_eq!(declared(ROWS[1]), (Row::Columns(columns), Rows::All));
+    assert_eq!(declared(ROWS[2]), (Row::Value(int()), Rows::All));
+    assert_eq!(declared(ROWS[4]), (Row::Table("t".to_owned()), Rows::First));
+}
+
+#[test]
+fn a_body_gives_the_rows_that_are_declared() {
+    let host = Host::of(&[]);
+    for (rest, said) in [
+        ("TABLE (a int, b text) LANGUAGE sql AS 'SELECT 1'", "record"),
+        (
+            "TABLE (a int, b text) LANGUAGE sql AS 'SELECT 1, name, 2 FROM t'",
+            "record",
+        ),
+        ("SETOF t LANGUAGE sql AS 'SELECT name, id FROM t'", "t"),
+        ("t LANGUAGE sql AS 'SELECT id FROM t'", "t"),
+        ("SETOF int LANGUAGE sql AS 'SELECT name FROM t'", "integer"),
+        (
+            "SETOF int LANGUAGE sql AS 'SELECT id, id FROM t'",
+            "integer",
+        ),
+    ] {
+        let sql = format!("CREATE FUNCTION f() RETURNS {rest}");
+        let refused = host.refused(&sql);
+        let expected = format!("return type mismatch in function declared to return {said}");
+        assert_eq!(refused, expected, "{sql}");
+    }
+    let refused = host.refused("CREATE FUNCTION f() RETURNS SETOF nope LANGUAGE sql AS 'SELECT 1'");
+    assert_eq!(refused, "type \"nope\" does not exist");
+}
+
+#[test]
+fn the_rows_of_a_function_may_be_numbered() {
+    let host = Host::of(ROWS);
+    for (sql, same) in [
+        (
+            "SELECT * FROM ids() WITH ORDINALITY",
+            "SELECT ids, ordinality FROM \
+             (SELECT *, row_number() OVER () AS ordinality FROM ids()) AS ids",
+        ),
+        (
+            "SELECT i, ordinality FROM ids() WITH ORDINALITY i",
+            "SELECT i, ordinality FROM \
+             (SELECT *, row_number() OVER () AS ordinality FROM ids() AS i) AS i",
+        ),
+        (
+            "SELECT t.id, p.b FROM t, pairs(t.id) WITH ORDINALITY AS p(a, b, n) WHERE n = 1",
+            "SELECT t.id, p.b FROM t, LATERAL \
+             (SELECT *, row_number() OVER () AS ordinality FROM pairs(t.id) AS p) \
+             AS p(a, b, n) WHERE n = 1",
+        ),
+    ] {
+        let [sql, same] = [sql, same].map(|sql| match host.lowered(sql) {
+            Ok(Lowered::Gql { statement, .. }) => format!("{statement:?}"),
+            other => panic!("{sql}: {other:?}"),
+        });
+        assert_eq!(sql, same);
+    }
+}
+
+/// What reads a statement to know what it names, and takes any type for an enumerated one.
+struct Any;
+
+impl Views for Any {
+    fn view(&self, _: &str) -> Option<View> {
+        None
+    }
+
+    fn enumeration(&self, name: &str) -> Option<Enumeration> {
+        Some(Enumeration::new(name.to_owned(), Vec::new()))
+    }
+}
+
+#[test]
+fn what_gives_a_row_is_read_by_who_does_not_know_its_type() {
+    let sql = "CREATE FUNCTION f() RETURNS t LANGUAGE sql AS 'SELECT * FROM t'";
+    assert!(Parsed::with_views(sql, &Any).is_ok());
 }

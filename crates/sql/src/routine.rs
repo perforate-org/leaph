@@ -67,24 +67,94 @@ impl Param {
     }
 }
 
-/// A function of a host that is a query, whose first row it gives.
+/// What one row is of those that a function of a host gives.
+#[derive(Clone, Debug, PartialEq)]
+#[expect(clippy::exhaustive_enums, reason = "the standard has these three")]
+pub enum Row {
+    /// A value of the type.
+    Value(ValueType),
+    /// These columns, by their names (`TABLE (name type, …)`).
+    Columns(Vec<(String, ValueType)>),
+    /// What a row is of the table that the host calls so.
+    Table(String),
+}
+
+/// How many of the rows of its query a function of a host gives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum Rows {
+    /// The first.
+    #[default]
+    First,
+    /// All (`SETOF type` and `TABLE (…)`).
+    All,
+}
+
+/// What a function of a host gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Returns {
+    row: Row,
+    rows: Rows,
+}
+
+impl Returns {
+    /// So many `rows`, each of which is a `row`.
+    #[must_use]
+    pub const fn new(row: Row, rows: Rows) -> Self {
+        Self { row, rows }
+    }
+
+    /// What each row is.
+    #[must_use]
+    pub const fn row(&self) -> &Row {
+        &self.row
+    }
+
+    /// How many rows there are.
+    #[must_use]
+    pub const fn rows(&self) -> Rows {
+        self.rows
+    }
+
+    /// The type of the only value of a row, if it is no more than that.
+    #[must_use]
+    pub fn value_type(&self) -> Option<&ValueType> {
+        match &self.row {
+            Row::Value(value_type) => Some(value_type),
+            Row::Columns(columns) => match columns.as_slice() {
+                [(_, value_type)] => Some(value_type),
+                _ => None,
+            },
+            Row::Table(_) => None,
+        }
+    }
+}
+
+impl From<ValueType> for Returns {
+    /// One value of the type.
+    fn from(value_type: ValueType) -> Self {
+        Self::new(Row::Value(value_type), Rows::First)
+    }
+}
+
+/// A function of a host that is a query, some of whose rows it gives.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Routine {
     name: String,
     params: Vec<Param>,
-    returns: ValueType,
+    returns: Returns,
     on_null: OnNull,
     query: String,
 }
 
 impl Routine {
-    /// The one that the host calls `name`, which makes the only value of the first row of `query`,
-    /// as a value of the type `returns`, of `params`.
+    /// The one that the host calls `name`, which gives of `params` what `returns` says of the rows
+    /// of `query`.
     #[must_use]
     pub const fn new(
         name: String,
         params: Vec<Param>,
-        returns: ValueType,
+        returns: Returns,
         on_null: OnNull,
         query: String,
     ) -> Self {
@@ -109,9 +179,9 @@ impl Routine {
         &self.params
     }
 
-    /// The type of what it gives.
+    /// What it gives.
     #[must_use]
-    pub const fn returns(&self) -> &ValueType {
+    pub const fn returns(&self) -> &Returns {
         &self.returns
     }
 

@@ -228,7 +228,8 @@ fn functions_give_rows() {
         "FOR __d0 IN [upper('a')] RETURN __d0 AS upper",
     );
     unsupported("SELECT * FROM max(1)", Construct::Function);
-    unsupported("SELECT * FROM nothing(1)", Construct::Function);
+    let missed = refused("SELECT * FROM nothing(1)").to_string();
+    assert_eq!(missed, "function nothing(integer) does not exist");
 }
 
 #[test]
@@ -2113,7 +2114,11 @@ fn a_table_may_call_its_columns_otherwise() {
         });
         assert_eq!(named, spelt, "{from}");
     }
-    unsupported("SELECT 1 FROM public.person (a)", Construct::TableFactor);
+    // Without a name of its own it is a call.
+    assert_eq!(
+        refused("SELECT 1 FROM public.person (1)").to_string(),
+        "function public.person(integer) does not exist"
+    );
 }
 
 #[test]

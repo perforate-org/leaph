@@ -148,13 +148,13 @@ pub use copying::{
 };
 pub use domain::Domain;
 pub use error::{
-    Amiss, Among, Clause, Construct, Flank, Location, Misrecursion, Misroutine, Missteps,
+    Amiss, Among, Clause, Construct, Flank, Location, Misrecursion, Misroutine, Misrow, Missteps,
     Miswindow, Position, Sought, SqlError, Unreadable,
 };
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use lower::type_name::type_name;
 pub use numbering::Recall;
-pub use routine::{OnNull, Param, Routine};
+pub use routine::{OnNull, Param, Returns, Routine, Row, Rows};
 pub use session::{
     Access, Block, Discarded, Handler, Heeded, Held, Level, Motion, Next, Outcome, Owned, Passed,
     PlanFormat, Session, Setting, Step, Tending, count, split,

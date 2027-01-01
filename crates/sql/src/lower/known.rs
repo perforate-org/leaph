@@ -217,7 +217,8 @@ impl Scope<'_> {
             sql::ExprKind::Function(function) => self.known_given_by(function),
             sql::ExprKind::Routine(call) => {
                 let way = self.way(call).ok();
-                Known::said(way.map(|way| nullable(way.routine.returns())))
+                let given = way.and_then(|way| way.routine.returns().value_type());
+                Known::said(given.map(nullable))
             }
             sql::ExprKind::Over(over) => match Ranked::named(&over.function.name) {
                 Some(ranked) => match ranked.given() {

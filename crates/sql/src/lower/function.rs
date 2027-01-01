@@ -32,6 +32,7 @@ use crate::label::{self, ranked};
 use crate::literal;
 use crate::locks::LockAct;
 use crate::numbering::Asked;
+use crate::routine::Rows;
 use crate::session::Setting;
 use crate::syntax::ast as sql;
 
@@ -285,8 +286,10 @@ impl Scope<'_> {
     /// The one value of `function`, which gives no more, and how SQL shows it.
     pub(super) fn alone(self, function: &sql::Function) -> Result<(Expr, Shown), SqlError> {
         let refused = || SqlError::unsupported(Construct::Function, function.at);
-        let Some(Called::Scalar(scalar)) = Called::named(&function.name) else {
-            return Err(refused());
+        let scalar = match Called::named(&function.name) {
+            Some(Called::Scalar(scalar)) => scalar,
+            None if !is_there(&function.name) => return Err(self.misapplied(function)),
+            Some(_) | None => return Err(refused()),
         };
         if !is_simple(function) {
             return Err(refused());
@@ -845,6 +848,10 @@ pub(crate) fn gives_rows(expr: &sql::Expr) -> bool {
         &expr.kind,
         sql::ExprKind::Function(function)
             if matches!(Called::named(&function.name), Some(Called::Several(_)))
+    ) || matches!(
+        &expr.kind,
+        sql::ExprKind::Routine(call)
+            if call.ways.iter().any(|way| way.routine.returns().rows() == Rows::All)
     )
 }
 

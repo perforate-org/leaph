@@ -953,9 +953,17 @@ impl Parser<'_> {
             if is_of_records {
                 return self.records(label, at);
             }
+            if let Some(table) = self.routine_table((graph.as_deref(), &label), (at, begun))? {
+                return Ok(table);
+            }
             let rows = self.function_rows(label.folded, at)?;
             let mut table = self.derived_table(at, rows, Reach::Lateral)?;
             table.alias = table.alias.or(Some(label.written));
+            return Ok(table);
+        }
+        if self.is_symbol(Symbol::Open)
+            && let Some(table) = self.routine_table((graph.as_deref(), &label), (at, begun))?
+        {
             return Ok(table);
         }
         if is_lateral || self.is_symbol(Symbol::Dot) || self.is_symbol(Symbol::Open) {
@@ -1129,7 +1137,7 @@ impl Parser<'_> {
     }
 
     /// `[WITH ORDINALITY]`
-    fn ordinality(&mut self) -> Ordinality {
+    pub(super) fn ordinality(&mut self) -> Ordinality {
         if self.is_word(0, "with") && self.is_word(1, "ordinality") {
             self.bump();
             self.bump();
@@ -1275,7 +1283,7 @@ impl Parser<'_> {
     }
 
     /// `[[AS] alias [(column, …)]]` after `rows`, which begin `at`.
-    fn derived_table(
+    pub(super) fn derived_table(
         &mut self,
         at: Location,
         rows: DerivedRows,

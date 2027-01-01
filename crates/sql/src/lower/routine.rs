@@ -1,26 +1,32 @@
 //! Functions of the host's: what declares one, and what a call of one is.
 
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
+use std::iter;
 
 use leaph_gql::Value;
-use leaph_gql::ast::{Expr, ExprKind, LetBinding, ValueType, WhenClause};
+use leaph_gql::ast::{
+    Expr, ExprKind, LetBinding, LetStatement, SimpleQueryStatement, ValueType, WhenClause,
+};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql::type_check::types::is_string_vt;
 
 use super::ddl::fit_kept;
+use super::derived::{Bound, of_one};
 use super::expr::{Scope, nullable};
 use super::fitting::{fit_quoted, is_kept_as};
 use super::function::{gives_rows, is_there};
+use super::shown::Look;
 use super::subquery::{Given, Subqueries, is_aggregated};
-use super::table::Table;
+use super::table::{Column, Presence, Table};
 use super::tally::Tally;
 use super::type_name::type_name;
 use super::window::reads;
-use super::{Around, Naming, Nest};
+use super::{Around, Naming, Nest, filter_statement, linear, return_item, returning_items};
 use crate::Source;
-use crate::error::{Construct, Misroutine, Position, SqlError, Unreadable};
-use crate::routine::{NUMBERED, OnNull, Routine};
+use crate::catalog::ColumnType;
+use crate::error::{Construct, Location, Misroutine, Misrow, Position, SqlError, Unreadable};
+use crate::routine::{NUMBERED, OnNull, Returns, Routine, Row, Rows};
 use crate::schema::CreateFunction;
 use crate::syntax::ast as sql;
 use crate::views::Placed;
@@ -169,43 +175,272 @@ fn check(
             }
         }
     }
+    let read = (0..params.len()).map(|place| variable(0, place));
+    let tables = tables(routine, &read.collect::<Vec<_>>());
+    let asking = Subqueries::new(nest);
+    let scope = Scope::new(&tables).lowering(&asking);
+    let (Row::Value(returns), Rows::First) = (routine.returns().row(), routine.returns().rows())
+    else {
+        return check_rows(create, scope, nest);
+    };
     let why = |of| SqlError::Routine {
         at: create.at,
         why: Misroutine::Returned {
-            declared: spelt(routine.returns()),
+            declared: spelt(returns),
             of,
         },
     };
     let [item] = query.items.as_slice() else {
         return Err(why(None));
     };
-    if let Some(expr) = item.expr().filter(|_| query.value().is_some())
+    let Some(expr) = item.expr() else {
+        return Err(SqlError::unsupported(Construct::Function, query.at));
+    };
+    if query.value().is_some()
         && expr.any(&|one| {
             is_aggregated(one) || gives_rows(one) || matches!(one.kind, sql::ExprKind::Over(_))
         })
     {
         return Err(SqlError::unsupported(Construct::Function, expr.at));
     }
-    let read = (0..params.len()).map(|place| variable(0, place));
-    let tables = tables(routine, &read.collect::<Vec<_>>());
-    let asking = Subqueries::new(nest);
-    let scope = Scope::new(&tables).lowering(&asking);
     let _value = asking.scalar(query, scope, Given::Values)?;
-    let of_literal = || {
-        let value = &query.value()?.bare().kind;
-        matches!(value, sql::ExprKind::Literal(Value::Text(_) | Value::Null)).then_some(
-            ValueType::String {
-                min_length: None,
-                max_length: None,
-            },
-        )
-    };
     let own = asking.look(query, scope).value_type;
-    let own = own.or_else(of_literal);
-    match own.filter(|own| !is_kept_as(own, routine.returns())) {
+    let own = own.or_else(|| query.value().and_then(of_literal));
+    match own.filter(|own| !is_kept_as(own, returns)) {
         Some(own) => Err(why(Some(spelt(&own)))),
         None => Ok(()),
     }
+}
+
+/// The type of `value` if it is a literal that says none, which is a text then.
+fn of_literal(value: &sql::Expr) -> Option<ValueType> {
+    let value = &value.bare().kind;
+    matches!(value, sql::ExprKind::Literal(Value::Text(_) | Value::Null)).then_some(
+        ValueType::String {
+            min_length: None,
+            max_length: None,
+        },
+    )
+}
+
+/// The same of one that gives rows, which reads what it is given in `scope`.
+fn check_rows(
+    create: &sql::CreateFunction,
+    scope: Scope<'_>,
+    nest: Nest<'_>,
+) -> Result<(), SqlError> {
+    let returns = create.declared.routine.returns();
+    let n = nest.tally.take();
+    let inside = Nest {
+        outer: Some(&scope),
+        naming: Naming::Fresh(n),
+        ..nest
+    };
+    let columns = columns_of(returns, nest, create.at)?;
+    let (_, given, _) = of_one(&create.query, inside, n)?;
+    let declared = || match returns.row() {
+        Row::Value(value_type) => spelt(value_type),
+        Row::Columns(_) => returns
+            .value_type()
+            .map_or_else(|| "record".to_owned(), spelt),
+        Row::Table(table) => Placed::name(table).to_owned(),
+    };
+    let is_value = returns.value_type().is_some();
+    let refused = |why| SqlError::Routine {
+        at: create.at,
+        why: Misroutine::Row {
+            declared: declared(),
+            why,
+        },
+    };
+    let returned = |of| SqlError::Routine {
+        at: create.at,
+        why: Misroutine::Returned {
+            declared: declared(),
+            of,
+        },
+    };
+    match given.len().cmp(&columns.len()) {
+        Ordering::Equal => {}
+        Ordering::Less | Ordering::Greater if is_value => return Err(returned(None)),
+        Ordering::Less => return Err(refused(Misrow::Few)),
+        Ordering::Greater => return Err(refused(Misrow::Many)),
+    }
+    let items = create.query.items.iter().map(sql::SelectItem::expr);
+    let literals = items.map(|item| item.and_then(of_literal));
+    let literals = literals.chain(iter::repeat(None));
+    for (place, ((own, (_, wanted)), literal)) in
+        (1..).zip(given.iter().zip(&columns).zip(literals))
+    {
+        let own = own.look.value_type.clone().or(literal);
+        if let Some(own) = own.filter(|own| !is_kept_as(own, wanted)) {
+            return Err(if is_value {
+                returned(Some(spelt(&own)))
+            } else {
+                refused(Misrow::Column {
+                    place,
+                    declared: spelt(wanted),
+                    of: spelt(&own),
+                })
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The columns of what `returns` says, by their names where they have one. The function is called
+/// or declared `at` this place.
+fn columns_of(
+    returns: &Returns,
+    nest: Nest<'_>,
+    at: Location,
+) -> Result<Vec<(Option<String>, ValueType)>, SqlError> {
+    let named = |(name, value_type): &(String, ValueType)| (Some(name.clone()), value_type.clone());
+    match returns.row() {
+        Row::Value(value_type) => Ok(vec![(None, value_type.clone())]),
+        Row::Columns(columns) => Ok(columns.iter().map(named).collect()),
+        Row::Table(label) => {
+            let name = sql::Name::quoted(label);
+            let schema = nest.schema;
+            let known = schema.node_labels().into_iter().chain(schema.edge_labels());
+            if !known.into_iter().any(|known| name.names(&known)) {
+                let name = Placed::name(label).to_owned();
+                return Err(SqlError::NoType { name, at });
+            }
+            let source = sql::TableSource::Named {
+                graph: None,
+                label: name,
+                known: None,
+            };
+            let alias = None;
+            let table = sql::TableRef { at, source, alias };
+            let table = Table::from_sql(&table, schema, nest.naming)?;
+            let columns = table.all_columns()?.into_iter().map(|column| {
+                let value_type = column
+                    .look
+                    .value_type
+                    .unwrap_or(ColumnType::Int8.value_type());
+                (Some(column.name), value_type)
+            });
+            Ok(columns.collect())
+        }
+    }
+}
+
+/// The statement that binds the rows that `call` gives, number `n` of the subqueries, and their
+/// columns. The only value of each is called by the `alias` of the table, if it has no name.
+pub(super) fn rows(
+    call: &sql::Called,
+    (nest, alias): (Nest<'_>, Option<&String>),
+    n: usize,
+) -> Result<Bound, SqlError> {
+    let asking = Subqueries::new(nest);
+    let scope = Scope::nested(&[], nest.outer).lowering(&asking);
+    let way = scope.way(call)?;
+    let returns = way.routine.returns();
+    let mut bindings = Vec::new();
+    let given = scope.given(call, way)?.into_iter().enumerate();
+    let reads = given.map(|(place, (value, _))| {
+        if is_read(&value) {
+            return value;
+        }
+        let name = format!("__d{n}_f{place}");
+        bindings.push(LetBinding {
+            span: Span::DUMMY,
+            variable: name.clone(),
+            value,
+        });
+        Expr::new(ExprKind::Variable(name))
+    });
+    let reads: Vec<_> = reads.collect();
+    let tables = tables(&way.routine, &reads);
+    let inside = Scope::new(&tables);
+    let inside = Nest {
+        outer: Some(&inside),
+        ..nest
+    };
+    let (mut bound, given, _) = of_one(&way.query, inside, n)?;
+    let declared = columns_of(returns, nest, call.function.at)?;
+    if declared.len() != given.len() {
+        return Err(SqlError::Routine {
+            at: call.function.at,
+            why: Misroutine::Row {
+                declared: Placed::name(way.routine.name()).to_owned(),
+                why: if given.len() > declared.len() {
+                    Misrow::Many
+                } else {
+                    Misrow::Few
+                },
+            },
+        });
+    }
+    let names: Vec<_> = given.iter().map(|column| column.read.clone()).collect();
+    let within = |parts, presence| {
+        let items = names.iter().filter_map(|read| {
+            let ExprKind::Variable(name) = &read.kind else {
+                return None;
+            };
+            Some(return_item(read.clone(), name.clone()))
+        });
+        super::call(
+            linear(parts, Some(returning_items(items.collect()))),
+            presence,
+        )
+    };
+    if way.routine.on_null() == OnNull::Null && !reads.is_empty() {
+        let given = reads.iter().map(|read| {
+            let missing = Expr::new(ExprKind::IsNull(Box::new(read.clone())));
+            Expr::new(ExprKind::Not(Box::new(missing)))
+        });
+        let all_given = super::all(given.collect());
+        let filter = all_given.map(filter_statement);
+        bound = within(
+            filter.into_iter().chain([bound]).collect(),
+            Presence::Required,
+        );
+    }
+    if returns.rows() == Rows::First {
+        // It gives a row where its query has none.
+        bound = within(vec![bound], Presence::Optional);
+    }
+    let mut parts = asking.into_calls();
+    if !bindings.is_empty() {
+        parts.push(SimpleQueryStatement::Let(LetStatement {
+            span: Span::DUMMY,
+            bindings,
+        }));
+    }
+    if !parts.is_empty() {
+        parts.push(bound);
+        bound = within(parts, Presence::Required);
+    }
+    let columns = given.into_iter().zip(declared);
+    let columns = columns.map(|(own, (name, wanted))| {
+        let name = name
+            .or_else(|| alias.cloned())
+            .unwrap_or_else(|| call.function.name.clone());
+        let wanted = nullable(&wanted);
+        if own.look.value_type.as_ref().map(nullable).as_ref() == Some(&wanted) {
+            return Column { name, ..own };
+        }
+        Column {
+            name,
+            read: made(own.read, wanted.clone()),
+            look: Look {
+                value_type: Some(wanted),
+                ..Look::PLAIN
+            },
+        }
+    });
+    Ok((bound, columns.collect()))
+}
+
+/// `value` as one of the type `target`.
+fn made(value: Expr, target: ValueType) -> Expr {
+    Expr::new(ExprKind::Cast {
+        expr: Box::new(value),
+        target,
+    })
 }
 
 /// What the value at `place` of the function is bound to that is the `nth` of those around it.
@@ -276,6 +511,9 @@ impl Scope<'_> {
     pub(super) fn called(self, call: &sql::Called, sql: &sql::Expr) -> Result<ExprKind, SqlError> {
         let way = self.way(call)?;
         let alone = way.value();
+        let returns = way.routine.returns();
+        let refused = || SqlError::unsupported(Construct::Function, call.function.at);
+        let of = returns.value_type().ok_or_else(refused)?;
         let Values { reads, bindings } = self.routine_values(call, way)?;
         let tables = tables(&way.routine, &reads);
         let inside = Scope::new(&tables);
@@ -285,6 +523,9 @@ impl Scope<'_> {
         };
         let value = if let Some(value) = alone {
             inside.expr(value)?
+        } else if returns.rows() == Rows::All {
+            let asking = self.subqueries(sql)?;
+            Expr::new(asking.array(&way.query, inside, Given::Values)?)
         } else {
             let asking = self.subqueries(sql)?;
             Expr::new(asking.scalar(&way.query, inside, Given::Values)?)
@@ -293,6 +534,14 @@ impl Scope<'_> {
             OnNull::Null if !reads.is_empty() => unless_null(reads, value),
             OnNull::Null | OnNull::Called => value,
         };
+        if returns.rows() == Rows::All {
+            let row = self.subqueries(sql)?.row(value, sql.at)?;
+            let mut items = way.query.items.iter();
+            if items.all(|item| item.expr().is_some()) {
+                return Ok(row);
+            }
+            return Ok(made(Expr::new(row), nullable(of)).kind);
+        }
         if bindings.is_empty() {
             return Ok(value.kind);
         }
@@ -302,10 +551,12 @@ impl Scope<'_> {
         })
     }
 
-    /// The values that `call` gives to `way`. Each is computed once, unless something of that is
-    /// asked before the row is there that they are of.
-    fn routine_values(self, call: &sql::Called, way: &sql::Way) -> Result<Values, SqlError> {
-        let is_asked = way.value().is_none_or(sql::Expr::has_call);
+    /// The values that `call` gives to `way`, and where those stand that are written in the call.
+    fn given(
+        self,
+        call: &sql::Called,
+        way: &sql::Way,
+    ) -> Result<Vec<(Expr, Option<Location>)>, SqlError> {
         let args: Vec<_> = call.function.exprs().collect();
         let given = way.given.iter().zip(way.routine.params());
         let given = given.map(|(given, param)| {
@@ -323,11 +574,7 @@ impl Scope<'_> {
                     } else {
                         Expr::new(self.cast(arg, &wanted, arg.at)?)
                     };
-                    if is_asked {
-                        self.carried(value, arg.at)
-                    } else {
-                        Ok(value)
-                    }
+                    Ok((value, Some(arg.at)))
                 }
                 sql::Giving::Default(value) => {
                     let apart = Scope::new(&[]);
@@ -335,9 +582,22 @@ impl Scope<'_> {
                         Some(asking) => apart.lowering(asking),
                         None => apart,
                     };
-                    apart.cast(value, &wanted, value.at).map(Expr::new)
+                    let value = apart.cast(value, &wanted, value.at)?;
+                    Ok((Expr::new(value), None))
                 }
             }
+        });
+        given.collect()
+    }
+
+    /// The values that `call` gives to `way`. Each is computed once, unless something of that is
+    /// asked before the row is there that they are of.
+    fn routine_values(self, call: &sql::Called, way: &sql::Way) -> Result<Values, SqlError> {
+        let is_asked = way.value().is_none_or(sql::Expr::has_call);
+        let given = self.given(call, way)?.into_iter();
+        let given = given.map(|(value, at)| match at.filter(|_| is_asked) {
+            Some(at) => self.carried(value, at),
+            None => Ok(value),
         });
         let given: Vec<_> = given.collect::<Result<_, _>>()?;
         // What is bound is read in this function alone, but for what is given to those that it
