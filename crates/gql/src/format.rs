@@ -2087,7 +2087,8 @@ impl Formatter<'_> {
                         Ok(format!(
                             "{} = {}",
                             self.ident(&b.variable),
-                            self.expr(&b.value)?
+                            // `IN` ends it, so what reads on past one is within parentheses.
+                            self.expr_prec(&b.value, Self::prec(Prec::Concat))?
                         ))
                     })
                     .collect::<Result<Vec<_>, FormatError>>()?
