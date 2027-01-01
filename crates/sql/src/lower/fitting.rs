@@ -15,7 +15,9 @@ use leaph_gql_eval::scalar::ExprEvaluationError;
 use super::arguments::Arguments;
 use super::day::quoted;
 use super::expr::{Scope, innermost, is_quoted, nullable};
-use super::function::{Takes, array_of, is_aggregate};
+#[cfg(feature = "cypher")]
+use super::function::array_of;
+use super::function::{Takes, is_aggregate};
 use super::known::{Known, common_type, is_open, known_reckoned, value};
 use super::network::of_addresses;
 use super::search::of_search;

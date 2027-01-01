@@ -2023,6 +2023,7 @@ impl PostgresFunction {
         Some(match (self, place, count) {
             (
                 Self::Element
+                | Self::DaysLater
                 | Self::ArrayLength
                 | Self::ArrayUpper
                 | Self::ArrayLower
@@ -2051,8 +2052,7 @@ impl PostgresFunction {
             | (Self::DateOf, 0..=2, _)
             | (Self::MomentOf, 0..=4, _)
             | (Self::TimeOf, 0 | 1, _)
-            | (Self::IntervalOf, 0..=5, _)
-            | (Self::DaysLater, 1, _) => PostgresResult::Count,
+            | (Self::IntervalOf, 0..=5, _) => PostgresResult::Count,
             (Self::Filled, 1, _) => PostgresResult::Counts,
             (Self::Factorial, 0, _) | (Self::LongHash, 1, _) => PostgresResult::Integer,
             (Self::MomentOf, 5, _)

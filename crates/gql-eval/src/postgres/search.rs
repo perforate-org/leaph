@@ -232,11 +232,13 @@ fn worth(factors: &[Value]) -> Result<Factors, ExprEvaluationError> {
 #[cfg(test)]
 mod tests {
     use leaph_gql::Value;
+    #[cfg(feature = "languages")]
     use leaph_gql::ast::ValueType;
     use leaph_gql::postgres::PostgresFunction as F;
 
     use super::{INVALID, NotSearched, made};
     use crate::scalar::ExprEvaluationError::{self, Search};
+    #[cfg(feature = "languages")]
     use crate::wrong::Misspelt;
 
     fn text(text: &str) -> Value {
