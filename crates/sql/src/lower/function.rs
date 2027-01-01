@@ -875,6 +875,8 @@ pub(super) enum Takes {
     Measured,
     /// A number.
     Number,
+    /// A number, or an array of some.
+    Numbers,
     /// A number that is kept to its last digit.
     Exact,
     /// A time, or how long something lasts.
@@ -927,7 +929,8 @@ impl Takes {
             ("bool_and" | "bool_or" | "every", _) => Self::Truth,
             ("min" | "max", _) => Self::Ordered,
             ("mod", _) | ("ntile", 0) | ("lag" | "lead" | "nth_value", 1) => Self::Exact,
-            ("gcd" | "lcm" | "power" | "pow", _) | ("percentile_cont", 0) => Self::Number,
+            ("gcd" | "lcm" | "power" | "pow", _) => Self::Number,
+            ("percentile_cont", 0) => Self::Numbers,
             (
                 "array_length" | "array_lower" | "array_ndims" | "array_to_string" | "array_upper"
                 | "cardinality",
@@ -1011,6 +1014,7 @@ impl Takes {
                 kind.is_text() || matches!(own, ValueType::Bytes { .. } | ValueType::TsVector)
             }
             Self::Number => kind.is_number(),
+            Self::Numbers => kind.is_number() || kind.is_array(),
             Self::Exact => kind.is_exact(),
             Self::When => kind.is_time() || *own == ValueType::Duration,
             Self::Written => kind.is_number() || kind.is_time() || *own == ValueType::Duration,

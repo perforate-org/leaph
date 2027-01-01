@@ -902,7 +902,7 @@ impl<'a> Scope<'a> {
     }
 
     /// Whether `sql` says that it is an array.
-    fn is_array(self, sql: &sql::Expr) -> bool {
+    pub(super) fn is_array(self, sql: &sql::Expr) -> bool {
         if let sql::ExprKind::Paren(inner) = &sql.kind {
             return self.is_array(inner);
         }
