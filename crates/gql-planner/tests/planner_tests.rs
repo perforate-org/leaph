@@ -856,7 +856,7 @@ fn test_search_where_same_property_heterogeneous_disjunction_accepted_by_planner
 }
 
 #[test]
-fn test_search_where_reads_the_searched_variable_alone() {
+fn test_search_where_is_any_condition() {
     let asked = |condition: &str| {
         format!(
             "MATCH (a:Author)-[:WROTE]->(d:Document) \
@@ -867,13 +867,11 @@ fn test_search_where_reads_the_searched_variable_alone() {
         "d.a = $a OR d.b <> 1 AND d.a > d.b",
         "d.a + 1 > 2 AND d.a < 9 AND d.a < 8",
         "NOT d.hidden",
+        // Of the other variables of a row too: a host searches once for each of their values.
+        "d.author = a.name",
     ] {
         let plan = plan_query(&asked(condition));
         assert!(search_filter_from_plan(&plan).is_some(), "{condition}");
-    }
-    for condition in ["a.name = 'x'", "d.author = a.name"] {
-        let refused = plan_query_err(&asked(condition)).to_string();
-        assert!(refused.contains("variable `d` and no other"), "{refused}");
     }
 }
 

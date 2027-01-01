@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::PlannerError;
 use crate::path_extensions::PlanBuildOptions;
 use crate::plan::*;
-use crate::pushdown::all_variables_eq;
 use crate::semantic::{SemanticAnalysis, SemanticConstraint};
 use crate::stats::GraphStats;
 /// Detect conditional index scan candidates from semantic analysis.
@@ -351,15 +350,6 @@ fn plan_search(
             "SEARCH binding variable `{}` must refer to a node variable",
             s.binding
         )));
-    }
-    if let Some(filter) = s.provider.filter() {
-        // What else it read would differ between rows, and the search is one of all of them.
-        if !all_variables_eq(filter, &s.binding) {
-            return Err(PlannerError::UnsupportedPattern(format!(
-                "SEARCH ... WHERE reads the searched variable `{}` and no other",
-                s.binding
-            )));
-        }
     }
     let provider = match &s.provider {
         SearchProvider::VectorIndex(spec) => SearchProviderPlan::VectorIndex {
