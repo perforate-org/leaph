@@ -238,6 +238,32 @@ pub enum SqlError {
         /// Where it is called.
         at: Location,
     },
+    /// A function that there are several of for values of these types, none of which is nearer.
+    #[error("function {name}({of}) is not unique")]
+    Overloaded {
+        /// The function.
+        name: String,
+        /// The types of the values, with commas between them.
+        of: String,
+        /// Where it is called.
+        at: Location,
+    },
+    /// A value that a function reads by its number, and that it does not take.
+    #[error("there is no parameter ${name}")]
+    NoParameter {
+        /// The number.
+        name: String,
+        /// Where it is read.
+        at: Location,
+    },
+    /// A function that is declared as none can be.
+    #[error("{why}")]
+    Routine {
+        /// Where that is.
+        at: Location,
+        /// What is wrong with it.
+        why: Misroutine,
+    },
     /// An operator that there is none of for values of these types.
     #[error("operator does not exist: {}{sign} {right}", before(.left.as_deref()))]
     NoOperator {
@@ -525,6 +551,9 @@ impl SqlError {
         | Self::Unsorted { at }
         | Self::NamedTwice { at, .. }
         | Self::Misapplied { at, .. }
+        | Self::Overloaded { at, .. }
+        | Self::NoParameter { at, .. }
+        | Self::Routine { at, .. }
         | Self::NoOperator { at, .. }
         | Self::NoArray { at }
         | Self::Unread { at, .. }
@@ -1115,6 +1144,64 @@ fn near(found: &str) -> String {
 /// The type `left` and the space after it, where there is one before an operator.
 fn before(left: Option<&str>) -> String {
     left.map(|left| format!("{left} ")).unwrap_or_default()
+}
+
+/// What is wrong with the declaration of a function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Misroutine {
+    /// It does not say what it does.
+    NoBody,
+    /// It does not say which language that is in.
+    NoLanguage,
+    /// It says something twice.
+    Twice,
+    /// It takes two values of this name.
+    Named(String),
+    /// It needs a value after one that it does not.
+    Needed,
+    /// What it takes of the type `declared` is by default something of the type `of`.
+    Defaulted {
+        /// The name of the type that it takes.
+        declared: String,
+        /// That of the default.
+        of: String,
+    },
+    /// It is written in a language of this name, which there is none of.
+    Language(String),
+    /// What it does gives `of`, or not one column if that is `None`, and it says that it returns
+    /// `declared`.
+    Returned {
+        /// The name of the type that it says.
+        declared: String,
+        /// That of what it gives.
+        of: Option<String>,
+    },
+}
+
+impl fmt::Display for Misroutine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoBody => f.write_str("no function body specified"),
+            Self::NoLanguage => f.write_str("no language specified"),
+            Self::Defaulted { declared, of } => {
+                write!(
+                    f,
+                    "argument of DEFAULT must be type {declared}, not type {of}"
+                )
+            }
+            Self::Twice => f.write_str("conflicting or redundant options"),
+            Self::Named(name) => write!(f, "parameter name \"{name}\" used more than once"),
+            Self::Needed => f.write_str(
+                "input parameters after one with a default value must also have defaults",
+            ),
+            Self::Language(name) => write!(f, "language \"{name}\" does not exist"),
+            Self::Returned { declared, .. } => write!(
+                f,
+                "return type mismatch in function declared to return {declared}"
+            ),
+        }
+    }
 }
 
 /// What is wrong with a row of `values` values for `columns` columns.

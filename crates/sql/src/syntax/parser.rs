@@ -24,6 +24,7 @@ mod numbering;
 mod prepared;
 mod query;
 mod renaming;
+mod routine;
 mod session;
 mod spoken;
 mod storing;
@@ -45,6 +46,7 @@ use leaph_gql_eval::cast::eval_cast_expr;
 use self::enumeration::Spelt;
 use self::listed::is_expanding;
 use self::query::{Common, Size};
+use self::routine::Takes;
 use super::ast::{
     Argument, Branch, Change, Duplicates, Expr, ExprKind, Function, LetterCase, Name, Negation,
     Operator, Ordering, Over, Place, Qualifier, Quantity, Registry, Spelling, Statement, Symmetry,
@@ -356,6 +358,10 @@ struct Parser<'s> {
     known: Known,
     /// Whose the names are that say nothing of their schema.
     names: Names,
+    /// What the function is given whose query is read, if it is one's.
+    takes: Option<Takes>,
+    /// How many texts of the host have been read.
+    texts: u32,
     /// What the statement calls the table that it makes, and what the host does.
     made: Option<(String, Name)>,
     /// The table that the query so far is to make.
@@ -369,6 +375,14 @@ struct Parser<'s> {
     /// The calls of the select list that is read which give rows of several columns, if one is.
     listed: Option<Vec<listed::Listed>>,
 }
+
+/// How many texts of the host a statement may have read: what one names may name others, so that
+/// a short statement could have more of them read than there is time for.
+const MOST_TEXTS: u32 = 1 << 14;
+
+/// How many lines there are, for all that is told of where something is, from one of them to the
+/// next.
+const APART_BY: u32 = 1 << 17;
 
 /// What a name is of that says nothing of its schema.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -405,6 +419,8 @@ impl<'s> Parser<'s> {
             views,
             known: Known::new(),
             names: Names::Asked,
+            takes: None,
+            texts: 0,
             made: None,
             next: 0,
             depth: 0,
@@ -1274,6 +1290,7 @@ impl Parser<'_> {
         Ok(match self.bump() {
             Kind::Number(text) => ExprKind::Literal(number(&text)?),
             Kind::Text(text) => ExprKind::Literal(Value::Text(text)),
+            Kind::Parameter(name) if self.takes.is_some() => self.taken(name)?,
             Kind::Parameter(name) => match self.views.parameter(&name) {
                 Some(said) => ExprKind::Given(name, said),
                 None => ExprKind::Parameter(name),
@@ -1753,6 +1770,50 @@ impl Parser<'_> {
         Err(refused)
     }
 
+    /// What `read` makes of `text`, which the host has for something that the statement names: all
+    /// that it says counts for the whole.
+    fn inside<T>(
+        &mut self,
+        text: &str,
+        read: impl FnOnce(&mut Parser<'_>) -> Result<T, SqlError>,
+    ) -> Result<T, SqlError> {
+        self.deeper(|outside| {
+            let at = outside.at();
+            let mut parser = Parser::new(text, outside.views)?;
+            if outside.texts >= MOST_TEXTS {
+                return Err(SqlError::TooDeep { at });
+            }
+            // What is known of a query is kept by where it is, which is nowhere else then.
+            parser.texts = outside.texts.saturating_add(1);
+            let lines = parser.texts.saturating_mul(APART_BY);
+            for token in &mut parser.tokens {
+                token.at = token.at.below(lines);
+            }
+            parser.depth = outside.depth;
+            parser.names = Names::Kept;
+            parser.size = outside.size;
+            parser.recursions = outside.recursions;
+            let found = read(&mut parser)?;
+            if !matches!(parser.kind(0), Kind::End) {
+                return Err(parser.trailing());
+            }
+            outside.source = outside.source.take().or(parser.source);
+            outside.size = parser.size;
+            outside.recursions = parser.recursions;
+            outside.texts = parser.texts;
+            outside.drawn = outside.drawn.saturating_add(parser.drawn);
+            if parser.effect == Effect::Writes {
+                outside.effect = Effect::Writes;
+            }
+            outside.mentions.tables.append(&mut parser.mentions.tables);
+            outside.mentions.types.append(&mut parser.mentions.types);
+            let routines = &mut outside.mentions.routines;
+            routines.append(&mut parser.mentions.routines);
+            outside.mentions.fields.append(&mut parser.mentions.fields);
+            Ok(found)
+        })
+    }
+
     /// Notes that the token of index `first` is a name of the host that says nothing of its
     /// `schema`.
     fn is_bare(&mut self, first: usize, schema: String) {
@@ -1803,12 +1864,16 @@ impl Parser<'_> {
     /// A column `[[schema.]table.]column` or a call `name(…)`, beginning at `at`.
     fn named(&mut self, at: Location) -> Result<Expr, SqlError> {
         let is_quoted = matches!(self.kind(0), Kind::Quoted(_));
+        let begun = self.next;
         let first = self.catalog_name()?;
         let timed = CLOCKS.iter().find(|(name, _)| *name == first.folded);
         if let Some((_, timed)) = timed.filter(|_| !is_quoted && self.is_symbol(Symbol::Open)) {
             return self.clock(&first.folded, timed, at);
         }
         if self.is_symbol(Symbol::Open) {
+            if let Some(called) = self.routine((None, &first), (at, begun))? {
+                return Ok(called);
+            }
             return self.call(first.folded, at);
         }
         let is_called = !is_quoted && CALLED.contains(&first.folded.as_str());
@@ -1826,6 +1891,9 @@ impl Parser<'_> {
             }
             let column = self.catalog_name()?;
             if self.is_symbol(Symbol::Open) {
+                if let Some(called) = self.routine((Some(&first.folded), &column), (at, begun))? {
+                    return Ok(called);
+                }
                 // Where PostgreSQL has the functions of its own.
                 return if first.folded == SYSTEM || is_expanding(&first.folded, &column.folded) {
                     self.call(column.folded, at)

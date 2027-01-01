@@ -28,6 +28,7 @@ mod parted;
 mod placing;
 mod recursive;
 pub(crate) mod returning;
+mod routine;
 mod row;
 mod search;
 mod shown;
@@ -181,6 +182,8 @@ fn stated(
         | sql::Statement::CreateDomain(_)
         | sql::Statement::AlterDomain(_)
         | sql::Statement::DropDomain(_)
+        | sql::Statement::CreateFunction(_)
+        | sql::Statement::DropFunction(_)
         | sql::Statement::CreateSchema(_)
         | sql::Statement::DropSchema(_)
         | sql::Statement::Comment(_)
@@ -245,6 +248,10 @@ fn schema_change(
             .map(SchemaChange::AlterDomain)
             .map(Some),
         sql::Statement::DropDomain(drop) => Ok(Some(SchemaChange::DropDomain(ddl::dropped(drop)))),
+        sql::Statement::CreateFunction(create) => routine::create(create, schema)
+            .map(SchemaChange::CreateFunction)
+            .map(Some),
+        sql::Statement::DropFunction(drop) => Ok(Some(SchemaChange::DropFunction(drop.clone()))),
         sql::Statement::CreateSchema(create) => {
             Ok(Some(SchemaChange::CreateSchema(create.clone())))
         }
@@ -1358,6 +1365,7 @@ fn own_name(expr: &sql::Expr) -> Option<String> {
             (sql::Spelling::Call | sql::Spelling::Slice, _) => function.name.clone(),
         },
         sql::ExprKind::Over(over) => over.function.name.clone(),
+        sql::ExprKind::Routine(call) => call.function.name.clone(),
         sql::ExprKind::Case { otherwise, .. } => return own_name(otherwise.as_deref()?),
         sql::ExprKind::Array(_) | sql::ExprKind::Rows(_) => String::from("array"),
         sql::ExprKind::Paren(inner)

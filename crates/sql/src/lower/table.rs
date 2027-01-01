@@ -623,9 +623,18 @@ impl Table {
     /// The table `name` as one row of it is read, with the variable of its name for each of
     /// `columns`, which have these types.
     pub(crate) fn of_row(name: String, columns: Vec<(String, ValueType)>) -> Self {
-        let columns = columns.into_iter().map(|(name, value_type)| Column {
-            read: Expr::new(ExprKind::Variable(name.clone())),
+        let columns = columns.into_iter().map(|(name, value_type)| {
+            let read = Expr::new(ExprKind::Variable(name.clone()));
+            (name, value_type, read)
+        });
+        Self::of_values(name, columns.collect())
+    }
+
+    /// The table read by `name` of one row, with the type of each of `columns` and what reads it.
+    pub(crate) fn of_values(name: String, columns: Vec<(String, ValueType, Expr)>) -> Self {
+        let columns = columns.into_iter().map(|(name, value_type, read)| Column {
             name,
+            read,
             look: Look {
                 value_type: Some(value_type),
                 ..Look::PLAIN

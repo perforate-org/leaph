@@ -368,7 +368,18 @@ fn fit_part(sql: &sql::Expr, op: BinaryOp, other: &Known) -> Result<(), SqlError
     target.map_or(Ok(()), |target| fit_quoted(sql, &target))
 }
 
+/// Whether a value of the type `own` is kept as one of the type `wanted` without being told to be.
+pub(super) fn is_kept_as(own: &ValueType, wanted: &ValueType) -> bool {
+    let both = Said::of(own.clone()).zip(Said::of(nullable(wanted)));
+    both.is_none_or(|(own, wanted)| own.kind.is_assigned_to(wanted.kind))
+}
+
 impl Scope<'_> {
+    /// The type that `sql` says it is of, unless it goes by what it is used with.
+    pub(super) fn said_type(self, sql: &sql::Expr) -> Option<ValueType> {
+        self.said(sql).map(|said| said.value_type)
+    }
+
     /// What `sql` says that it is, if it says so and is shown as what it is.
     fn said(self, sql: &sql::Expr) -> Option<Said> {
         let sql = sql.bare();

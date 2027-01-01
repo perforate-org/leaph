@@ -105,6 +105,10 @@
 //! which is less reads the place of that among the labels, and no more is known of the type in
 //! what a statement lowers to.
 //!
+//! A call of a function that `CREATE FUNCTION … LANGUAGE sql` has declared ([`Views::routines`]) is
+//! the expression that its query comes to, with what the call gives in the place of what the
+//! function takes: nothing is called when the statement runs.
+//!
 //! Joined tables bind one after another, in the order that seems to read the fewest rows and not
 //! always the one written, by one `MATCH` each (`OPTIONAL MATCH` for a `LEFT JOIN`, an
 //! `OPTIONAL CALL` where it adds several tables, and a `CALL` for a `FULL JOIN`), and each
@@ -131,6 +135,7 @@ mod literal;
 mod locks;
 mod lower;
 mod numbering;
+mod routine;
 pub mod schema;
 mod session;
 mod sets;
@@ -143,12 +148,13 @@ pub use copying::{
 };
 pub use domain::Domain;
 pub use error::{
-    Amiss, Among, Clause, Construct, Flank, Location, Misrecursion, Missteps, Miswindow, Position,
-    Sought, SqlError, Unreadable,
+    Amiss, Among, Clause, Construct, Flank, Location, Misrecursion, Misroutine, Missteps,
+    Miswindow, Position, Sought, SqlError, Unreadable,
 };
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use lower::type_name::type_name;
 pub use numbering::Recall;
+pub use routine::{OnNull, Param, Routine};
 pub use session::{
     Access, Block, Discarded, Handler, Heeded, Held, Level, Motion, Next, Outcome, Owned, Passed,
     PlanFormat, Session, Setting, Step, Tending, count, split,
@@ -349,6 +355,10 @@ pub enum Verb {
     AlterDomain,
     /// `DROP DOMAIN`
     DropDomain,
+    /// `CREATE FUNCTION`
+    CreateFunction,
+    /// `DROP FUNCTION`
+    DropFunction,
     /// `CREATE SCHEMA`
     CreateSchema,
     /// `ALTER SCHEMA`
@@ -399,6 +409,8 @@ impl fmt::Display for Verb {
             Self::CreateDomain => "CREATE DOMAIN",
             Self::AlterDomain => "ALTER DOMAIN",
             Self::DropDomain => "DROP DOMAIN",
+            Self::CreateFunction => "CREATE FUNCTION",
+            Self::DropFunction => "DROP FUNCTION",
             Self::CreateSchema => "CREATE SCHEMA",
             Self::AlterSchema => "ALTER SCHEMA",
             Self::DropSchema => "DROP SCHEMA",
@@ -518,6 +530,8 @@ impl Parsed {
             syntax::ast::Statement::CreateDomain(_) => Verb::CreateDomain,
             syntax::ast::Statement::AlterDomain(_) => Verb::AlterDomain,
             syntax::ast::Statement::DropDomain(_) => Verb::DropDomain,
+            syntax::ast::Statement::CreateFunction(_) => Verb::CreateFunction,
+            syntax::ast::Statement::DropFunction(_) => Verb::DropFunction,
             syntax::ast::Statement::CreateSchema(_) => Verb::CreateSchema,
             syntax::ast::Statement::DropSchema(_) => Verb::DropSchema,
             syntax::ast::Statement::Comment(_) => Verb::Comment,
@@ -624,6 +638,8 @@ impl Parsed {
             | Verb::CreateDomain
             | Verb::AlterDomain
             | Verb::DropDomain
+            | Verb::CreateFunction
+            | Verb::DropFunction
             | Verb::CreateSchema
             | Verb::AlterSchema
             | Verb::DropSchema
@@ -661,6 +677,8 @@ impl Parsed {
             | syntax::ast::Statement::CreateDomain(_)
             | syntax::ast::Statement::AlterDomain(_)
             | syntax::ast::Statement::DropDomain(_)
+            | syntax::ast::Statement::CreateFunction(_)
+            | syntax::ast::Statement::DropFunction(_)
             | syntax::ast::Statement::CreateSchema(_)
             | syntax::ast::Statement::DropSchema(_)
             | syntax::ast::Statement::Comment(_)

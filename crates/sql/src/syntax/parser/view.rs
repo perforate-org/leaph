@@ -6,7 +6,7 @@ use super::super::ast::{
     DerivedRows, Expr, ExprKind, FromItem, Name, Reach, SelectItem, TableRef, TableSource,
 };
 use super::query::selected;
-use super::{Kind, Names, Parser, Symbol};
+use super::{Parser, Symbol};
 use crate::Effect;
 use crate::error::{Construct, Location, SqlError};
 use crate::schema::{CreateView, FillTable, Filling, OnView, RefreshView};
@@ -175,28 +175,9 @@ impl Parser<'_> {
             return Ok(None);
         };
         let (text, columns, known) = view.into_parts();
-        let query = self.deeper(|outside| {
-            let mut parser = Parser::new(&text, outside.views)?;
-            // What it reads counts for the whole, so that views that read each other come to an
-            // end.
-            parser.depth = outside.depth;
+        let query = self.inside(&text, |parser| {
             parser.known = known;
-            parser.names = Names::Kept;
-            parser.size = outside.size;
-            parser.recursions = outside.recursions;
-            let query = parser.query()?;
-            if !matches!(parser.kind(0), Kind::End) {
-                return Err(parser.trailing());
-            }
-            outside.source = outside.source.take().or(parser.source);
-            outside.size = parser.size;
-            outside.recursions = parser.recursions;
-            outside.drawn = outside.drawn.saturating_add(parser.drawn);
-            outside.mentions.tables.append(&mut parser.mentions.tables);
-            outside.mentions.types.append(&mut parser.mentions.types);
-            let fields = &mut outside.mentions.fields;
-            fields.append(&mut parser.mentions.fields);
-            Ok(query)
+            parser.query()
         })?;
         let known = self.known.get(&name.folded);
         // One that was made anew since may have more columns.

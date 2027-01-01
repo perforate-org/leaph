@@ -150,6 +150,10 @@ impl Parser<'_> {
             Ok(Statement::CreateType(self.create_type()?))
         } else if self.eat("domain") {
             Ok(Statement::CreateDomain(Box::new(self.create_domain()?)))
+        } else if self.at_function() {
+            self.create_function()
+                .map(Box::new)
+                .map(Statement::CreateFunction)
         } else if self.eat("cast") {
             Ok(Statement::AlterType(self.create_cast()?))
         } else if self.eat("schema") {
@@ -182,6 +186,8 @@ impl Parser<'_> {
             self.dropped().map(Statement::DropType)
         } else if self.eat("domain") {
             self.dropped().map(Statement::DropDomain)
+        } else if self.eat("function") {
+            self.drop_function().map(Statement::DropFunction)
         } else if self.eat("schema") {
             let missing = self.if_exists();
             Ok(Statement::DropSchema(Dropped {
