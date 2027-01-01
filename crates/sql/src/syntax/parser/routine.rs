@@ -182,9 +182,7 @@ impl Parser<'_> {
             Does::Here(body) => body,
             Does::Text(token) => self.body_of(&token)?,
         };
-        let is_of_values = body.query.items.iter().all(|item| item.expr().is_some());
-        let is_of_values = is_of_values || !matches!(returns.row(), Row::Value(_));
-        if returns.rows() == Rows::First && !(is_of_values && is_lessened(&body.query)) {
+        if returns.rows() == Rows::First && !is_lessened(&body.query) {
             return Err(SqlError::unsupported(Construct::Function, body.query.at));
         }
         let on_null = options.on_null.unwrap_or_default();

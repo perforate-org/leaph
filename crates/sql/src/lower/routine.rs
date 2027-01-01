@@ -193,7 +193,10 @@ fn check(
     let [item] = query.items.as_slice() else {
         return Err(why(None));
     };
-    if let Some(expr) = item.expr().filter(|_| query.value().is_some())
+    let Some(expr) = item.expr() else {
+        return Err(SqlError::unsupported(Construct::Function, query.at));
+    };
+    if query.value().is_some()
         && expr.any(&|one| {
             is_aggregated(one) || gives_rows(one) || matches!(one.kind, sql::ExprKind::Over(_))
         })

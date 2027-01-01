@@ -807,3 +807,22 @@ fn the_rows_of_a_function_may_be_numbered() {
         assert_eq!(sql, same);
     }
 }
+
+/// What reads a statement to know what it names, and takes any type for an enumerated one.
+struct Any;
+
+impl Views for Any {
+    fn view(&self, _: &str) -> Option<View> {
+        None
+    }
+
+    fn enumeration(&self, name: &str) -> Option<Enumeration> {
+        Some(Enumeration::new(name.to_owned(), Vec::new()))
+    }
+}
+
+#[test]
+fn what_gives_a_row_is_read_by_who_does_not_know_its_type() {
+    let sql = "CREATE FUNCTION f() RETURNS t LANGUAGE sql AS 'SELECT * FROM t'";
+    assert!(Parsed::with_views(sql, &Any).is_ok());
+}
