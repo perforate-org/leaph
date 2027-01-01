@@ -1,12 +1,14 @@
 //! What takes the words of a language.
 
 use leaph_gql::Value;
+use leaph_gql::ast::ValueType;
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::value::json::{Json, JsonRef, Node};
-use leaph_tsearch::{Headline, Language, Lexed, Reading};
+use leaph_tsearch::{Headline, Language, Lexed, Malformed, Reading};
 
-use super::{INVALID, Made, NotSearched, TOO_LONG, malformed};
+use super::{INVALID, Made, NotSearched, TOO_LONG};
 use crate::scalar::ExprEvaluationError;
+use crate::wrong::Misspelt;
 
 const UNKNOWN: ExprEvaluationError = ExprEvaluationError::Search(NotSearched::Configuration);
 
@@ -59,7 +61,13 @@ fn of_language(function: PostgresFunction, language: Language, rest: &[Value]) -
         }
         (PostgresFunction::QueryRead, [Value::Text(text)]) => {
             let query = language.query(text);
-            let query = query.map_err(|why| malformed(&why, NotSearched::Query));
+            let query = query.map_err(|why| match why {
+                Malformed::TooLong(_) | Malformed::TooDeep(_) => TOO_LONG,
+                _ => {
+                    let why = Misspelt::malformed(text.clone(), &ValueType::TsQuery);
+                    ExprEvaluationError::Misspelt(Box::new(why))
+                }
+            });
             return query.map(Value::TsQuery);
         }
         (PostgresFunction::QueryOfWords, [Value::Text(text)]) => language.query_of_words(text),

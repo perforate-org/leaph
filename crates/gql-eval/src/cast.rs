@@ -14,7 +14,7 @@ use leaph_gql::spelling::{self, Kind};
 
 use leaph_gql::value::json::{Json, JsonRef, Node};
 
-use crate::postgres::NotSearched;
+use crate::postgres::of_digits;
 use crate::scalar::{ExprEvaluationError, convert_number};
 use crate::store::{NotStored, store};
 use crate::temporal::{self, Clock, Moment};
@@ -161,8 +161,13 @@ fn misspelt(why: NotStored, text: String, target: &ValueType) -> ExprEvaluationE
         (NotStored::OutOfRange, _) => {
             ExprEvaluationError::Misspelt(Box::new(Misspelt::beyond(text, target)))
         }
-        (_, ValueType::TsVector) => ExprEvaluationError::Search(NotSearched::Vector),
-        (_, ValueType::TsQuery) => ExprEvaluationError::Search(NotSearched::Query),
+        (_, ValueType::Bytes { .. } | ValueType::Binary { .. } | ValueType::Varbinary { .. })
+            if let Some(why) = text
+                .strip_prefix("\\x")
+                .and_then(|digits| of_digits(digits).err()) =>
+        {
+            why
+        }
         _ => ExprEvaluationError::Misspelt(Box::new(Misspelt::malformed(text, target))),
     }
 }
@@ -293,6 +298,22 @@ mod tests {
         for (value, target, whole) in [
             (text("{"), "JSON", "invalid input syntax for type json"),
             (text("a\\1"), "BYTES", "invalid input syntax for type bytea"),
+            (text("\\x1g"), "BYTES", "invalid hexadecimal digit: \"g\""),
+            (
+                text("\\x01f"),
+                "BYTES",
+                "invalid hexadecimal data: odd number of digits",
+            ),
+            (
+                text("{1,{2}}"),
+                "LIST<INT64>",
+                "malformed array literal: \"{1,{2}}\"",
+            ),
+            (
+                text("{{1,2},{3}}"),
+                "LIST<INT64>",
+                "malformed array literal: \"{{1,2},{3}}\"",
+            ),
             (
                 text("{1,2"),
                 "LIST<INT64>",

@@ -1,5 +1,7 @@
 //! The tables that a statement makes for itself: queries, `VALUES` and functions in its `FROM`.
 
+use std::iter;
+
 use leaph_gql::Value;
 use leaph_gql::ast::{
     CompositeQueryExpr, Expr, ExprKind, ForOrdinality, ForStatement, LetBinding, LetStatement,
@@ -10,7 +12,7 @@ use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 
 use super::expr::Scope;
-use super::fitting::fit_together;
+use super::fitting::{fit_together, unread};
 use super::function::{call, named_columns};
 use super::known::common_type;
 use super::parted::Field;
@@ -24,7 +26,7 @@ use super::{
     returning_items, row, variable,
 };
 use crate::error::{Among, Construct, Location, Misrecursion, SqlError};
-use crate::literal;
+use crate::literal::{self, unbounded};
 use crate::syntax::ast as sql;
 
 /// The rows of a table, by the statement that binds each, and what reads its columns.
@@ -218,13 +220,11 @@ fn of_query(
         _ => nest,
     };
     let Queried {
-        body: first,
-        mut headings,
-        ..
+        body, mut headings, ..
     } = query_in(first, of_first, Called::Numbered(prefix.clone()))?;
     let mut all = CompositeQueryExpr {
         span: Span::DUMMY,
-        left: first.left,
+        left: body.left,
         rest: Vec::with_capacity(rest.len()),
     };
     let mut looks = Vec::with_capacity(rest.len());
@@ -255,7 +255,10 @@ fn of_query(
         looks.push(others);
     }
     if !looks.is_empty() {
-        alike(&mut all, &mut headings, &looks);
+        let queries: Vec<_> = iter::once(first)
+            .chain(rest.iter().map(|(_, other)| other))
+            .collect();
+        alike(&mut all, &mut headings, (&looks, &queries))?;
     }
     let columns = bound_to(&prefix, headings);
     Ok((super::call(all, Presence::Required), columns))
@@ -263,25 +266,29 @@ fn of_query(
 
 /// Has each column of the queries of `all` be of one type: that which those of them that say one
 /// have in common, which the quoted literals and the other numbers in it are of too. The columns of the first are
-/// `headings`, and those of the others `rest`.
-fn alike(all: &mut CompositeQueryExpr, headings: &mut [Heading], rest: &[Vec<Heading>]) {
+/// `headings`, those of the others `rest`, and the queries are written as `written`.
+fn alike(
+    all: &mut CompositeQueryExpr,
+    headings: &mut [Heading],
+    (rest, written): (&[Vec<Heading>], &[&sql::Query]),
+) -> Result<(), SqlError> {
     let others = all.rest.iter_mut().map(|(_, query)| query);
-    let queries = std::iter::once(&mut all.left).chain(others);
+    let queries = iter::once(&mut all.left).chain(others);
     let mut returned: Vec<_> = queries.map(returned).collect();
     for (index, heading) in headings.iter_mut().enumerate() {
         let others = rest.iter().map(|others| others.get(index));
         let looks = others.map(|other| other.and_then(|other| other.look.value_type.clone()));
-        let types = std::iter::once(heading.look.value_type.clone()).chain(looks);
+        let types = iter::once(heading.look.value_type.clone()).chain(looks);
         let values = returned.iter_mut().map(|items| items.get_mut(index));
         let mut items = Vec::new();
         let mut said = Vec::new();
-        for (value, own) in values.zip(types) {
+        for ((value, own), query) in values.zip(types).zip(written) {
             match value {
                 Some(item) => {
                     if !is_open(&item.expr) {
                         said.push(own.clone());
                     }
-                    items.push((&mut item.expr, own));
+                    items.push((&mut item.expr, own, *query));
                 }
                 None => said.push(own),
             }
@@ -290,11 +297,18 @@ fn alike(all: &mut CompositeQueryExpr, headings: &mut [Heading], rest: &[Vec<Hea
         let Some(common) = &heading.look.value_type else {
             continue;
         };
-        for (item, own) in items {
+        for (item, own, query) in items {
+            if let ExprKind::Literal(Value::Text(spelt)) = &item.kind
+                && let Some(why) = unread(spelt, &unbounded(common))
+                && let Some(at) = returned_at(query, index)
+            {
+                return Err(SqlError::Unread { why, at });
+            }
             let value = std::mem::replace(item, Expr::new(ExprKind::Literal(Value::Null)));
             *item = literal::alike(value, own.as_ref(), common);
         }
     }
+    Ok(())
 }
 
 /// Where `query` says what its column `index` is.

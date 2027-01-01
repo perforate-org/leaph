@@ -11,6 +11,8 @@ rust-version.workspace = true
 [dependencies]
 leaph-decimal.workspace = true
 leaph-gql = { workspace = true, features = ["gleaph", "sql-pgq"] }
+# Reads the quoted literals of a statement as the types that they are to be of.
+leaph-gql-eval.workspace = true
 leaph-gql-planner.workspace = true
 thiserror.workspace = true
 
@@ -20,7 +22,7 @@ default = ["plan-wire"]
 plan-wire = ["leaph-gql-planner/plan-wire"]
 # Lowers `LIKE` and `ILIKE` to GQL's string predicate, which leaph-gql defines in its `cypher`
 # dialect; without it they are refused as unsupported.
-cypher = ["leaph-gql/cypher", "leaph-gql-planner/cypher"]
+cypher = ["leaph-gql/cypher", "leaph-gql-eval/cypher", "leaph-gql-planner/cypher"]
 
 [dev-dependencies]
 leaph-gql = { workspace = true, features = ["format"] }

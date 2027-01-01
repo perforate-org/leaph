@@ -1,4 +1,4 @@
-//! Arrays as PostgreSQL writes them: `{a,"b c",NULL}` and `{{1,2},{3}}`.
+//! Arrays as PostgreSQL writes them: `{a,"b c",NULL}` and `{{1,2},{3,4}}`.
 
 use std::iter::Peekable;
 use std::str::Chars;
@@ -14,7 +14,31 @@ type Letters<'a> = Peekable<Chars<'a>>;
 pub(super) fn read(spelt: &str, element: &ValueType) -> Option<Value> {
     let mut letters = spelt.trim().chars().peekable();
     let all = array(&mut letters, element)?;
-    letters.next().is_none().then_some(all)
+    letters.next().is_none().then_some(())?;
+    // An array of arrays is a list of lists where that is declared, which may be of any length.
+    let is_of_lists = matches!(nullable(element), ValueType::List { .. });
+    (is_of_lists || sides(&all).is_some()).then_some(all)
+}
+
+const fn nullable(mut declared: &ValueType) -> &ValueType {
+    while let ValueType::NotNull(inner) = declared {
+        declared = inner;
+    }
+    declared
+}
+
+/// How many entries `value` has in each of its dimensions, the innermost first, unless those within
+/// one are not all of the same.
+fn sides(value: &Value) -> Option<Vec<usize>> {
+    let Value::List(entries) = value else {
+        return Some(Vec::new());
+    };
+    let mut each = entries.iter().map(sides);
+    let mut all = each.next().unwrap_or_else(|| Some(Vec::new()))?;
+    each.all(|other| other.as_ref() == Some(&all))
+        .then_some(())?;
+    all.push(entries.len());
+    Some(all)
 }
 
 /// The type of `value` where it is `declared` as an array: PostgreSQL says the same type of those of
@@ -134,6 +158,21 @@ mod tests {
 
     fn list(element: &str) -> ValueType {
         parse_value_type(element).unwrap()
+    }
+
+    #[test]
+    fn arrays_in_an_array_are_of_one_length() {
+        for (spelt, is_one) in [
+            ("{{1,2},{3,4}}", true),
+            ("{{},{}}", true),
+            ("{{1,2},{3}}", false),
+            ("{1,{2}}", false),
+            ("{{1},2}", false),
+            ("{{{1},{2}},{{1,2},{3,4}}}", false),
+        ] {
+            assert_eq!(read(spelt, &list("INT32")).is_some(), is_one, "{spelt}");
+        }
+        assert!(read("{{1,2},{3}}", &list("LIST<INT32>")).is_some());
     }
 
     #[test]

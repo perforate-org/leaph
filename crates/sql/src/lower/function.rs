@@ -219,6 +219,7 @@ impl Scope<'_> {
         if !is_simple(function) {
             return Err(refused());
         }
+        self.fit_given(function)?;
         let mut values = Vec::with_capacity(function.args.len());
         // The steps from one time to another are of the time that they begin with.
         let when = function.args.first().and_then(|first| match first {
@@ -384,6 +385,28 @@ impl Scope<'_> {
             }
         });
         values.collect()
+    }
+
+    /// What a quoted literal at the `place` among the arguments of `function` is taken for, if that
+    /// is no text.
+    pub(super) fn of_argument(self, function: &sql::Function, place: usize) -> Option<ValueType> {
+        let argument = |place: usize| function.args.get(place).and_then(value);
+        let beside = |place: usize| self.known(argument(place)?).beside();
+        let when = || beside(0).filter(is_temporal_vt);
+        match (function.name.as_str(), place) {
+            ("generate_series", 1) if when().is_some() => when(),
+            ("generate_series", 2) if when().is_some() => Some(ValueType::Duration),
+            ("generate_series", _) => {
+                let all = function.args.iter().filter_map(value);
+                self.known_of_any(all).number_type()
+            }
+            ("lag" | "lead", 2) => beside(0),
+            ("round" | "trunc", 0) if function.args.len() == 2 => given(PostgresResult::Decimal),
+            _ => match of_addresses(function, &Arguments::of(self, function)) {
+                Some(own) => given(own.argument(place, function.args.len())?),
+                None => self.common(function).or_else(|| wanted(function, place)),
+            },
+        }
     }
 
     /// The type of the arguments of a function that gives one of them, which a quoted literal

@@ -4,23 +4,33 @@
 //! What says no type of its own, such as a column that nothing declares, fits anywhere: it is told
 //! of once it is there.
 
+use std::iter;
+
+use leaph_gql::Value;
 use leaph_gql::ast::{BinaryOp, CmpOp, UnaryOp, ValueType};
 use leaph_gql::spelling::Kind;
+use leaph_gql_eval::cast::eval_cast_expr;
+use leaph_gql_eval::scalar::ExprEvaluationError;
 
 use super::arguments::Arguments;
-use super::expr::{Scope, innermost, nullable};
-use super::function::{Takes, is_aggregate};
+use super::day::quoted;
+use super::expr::{Scope, innermost, is_quoted, nullable};
+use super::function::{Takes, array_of, is_aggregate};
 use super::known::{Known, common_type, is_open, known_reckoned, value};
 use super::network::of_addresses;
 use super::search::of_search;
 use super::table::Table;
 use super::type_name::type_name;
 use crate::Location;
+use crate::catalog::ColumnType;
 use crate::error::{Among, Position, SqlError};
+use crate::label::within;
+use crate::literal::unbounded;
 use crate::syntax::ast as sql;
 use crate::syntax::{called, operator};
 
 /// What a value says that it is.
+#[derive(Clone)]
 struct Said {
     /// Its type.
     value_type: ValueType,
@@ -262,6 +272,50 @@ fn fit_infix([left, right]: [Option<Said>; 2], sign: (&str, Location)) -> Result
     }
 }
 
+/// Why `spelt`, a quoted literal, says no `target`, if it does not.
+pub(super) fn unread(spelt: &str, target: &ValueType) -> Option<ExprEvaluationError> {
+    if within(target).is_some() || Said::of(target.clone()).is_none_or(|of| of.kind.is_text()) {
+        return None;
+    }
+    let read = eval_cast_expr(Value::Text(spelt.to_owned()), target);
+    // Whether it fits is another matter, and seen when it is computed.
+    read.err().filter(|why| {
+        matches!(
+            why,
+            ExprEvaluationError::Misspelt(_)
+                | ExprEvaluationError::Unknown(_)
+                | ExprEvaluationError::Undefined(_)
+        )
+    })
+}
+
+/// Refuses `sql` if it is a quoted literal that says no `target`.
+fn fit_quoted(sql: &sql::Expr, target: &ValueType) -> Result<(), SqlError> {
+    let sql = sql.bare();
+    let sql::ExprKind::Literal(Value::Text(spelt)) = &sql.kind else {
+        return Ok(());
+    };
+    unread(spelt, target).map_or(Ok(()), |why| Err(SqlError::Unread { why, at: sql.at }))
+}
+
+/// The same of `sql` beside what says that it is `other`.
+fn fit_beside(sql: &sql::Expr, other: Option<&Said>) -> Result<(), SqlError> {
+    other.map_or(Ok(()), |other| {
+        fit_quoted(sql, &unbounded(&other.value_type))
+    })
+}
+
+/// Refuses `sql` if it is a quoted literal that says nothing of the type which it has as it is
+/// reckoned with by `op` and what this is known of, the `other`.
+fn fit_part(sql: &sql::Expr, op: BinaryOp, other: &Known) -> Result<(), SqlError> {
+    let target = if op == BinaryOp::Sub && other.is_date() {
+        Some(ValueType::Date)
+    } else {
+        quoted(sql, op, other)
+    };
+    target.map_or(Ok(()), |target| fit_quoted(sql, &target))
+}
+
 impl Scope<'_> {
     /// What `sql` says that it is, if it says so and is shown as what it is.
     fn said(self, sql: &sql::Expr) -> Option<Said> {
@@ -285,7 +339,7 @@ impl Scope<'_> {
                 at: sql.start(),
             });
         }
-        Ok(())
+        fit_quoted(sql, &ColumnType::Truth.value_type())
     }
 
     /// Refuses an aggregate of the rows here in `sql`, which is of the clause `place`.
@@ -308,7 +362,7 @@ impl Scope<'_> {
                 at: sql.start(),
             });
         }
-        Ok(())
+        fit_quoted(sql, &ColumnType::Int8.value_type())
     }
 
     /// Refuses `sql` where what it is made of, without going deeper than that, does not go
@@ -324,27 +378,18 @@ impl Scope<'_> {
                     sql::Negation::Plain => "=",
                     sql::Negation::Negated => "<>",
                 };
-                let mut list = list.iter();
+                let mut all = list.iter();
                 if let sql::ExprKind::Tuple(_) = inner.bare().kind {
-                    return list.try_for_each(|one| self.fit_pair(inner, (sign, sql.at), one));
+                    return all.try_for_each(|one| self.fit_pair(inner, (sign, sql.at), one));
                 }
-                let inner = self.said(inner);
-                list.try_for_each(|one| {
-                    fit_compared(inner.as_ref(), (sign, sql.at), self.said(one).as_ref())
-                })
+                let said = self.said(inner);
+                all.try_for_each(|one| {
+                    fit_compared(said.as_ref(), (sign, sql.at), self.said(one).as_ref())
+                })?;
+                self.fit_common(iter::once(&**inner).chain(list))
             }
-            sql::ExprKind::InQuery(value, op, query, negation) => {
-                let value = self.said(value);
-                let found = value.is_some().then(|| self.look_in(query)).and_then(|of| {
-                    let of_type = of.value_type.filter(|_| !of.shown.is_other());
-                    Said::of(of_type?)
-                });
-                // `op ALL (…)` is kept as no contrary of it.
-                let op = match negation {
-                    sql::Negation::Negated if *op != CmpOp::Eq => sql::contrary(*op),
-                    sql::Negation::Plain | sql::Negation::Negated => *op,
-                };
-                fit_compared(value.as_ref(), (compared_by(op), sql.at), found.as_ref())
+            sql::ExprKind::InQuery(left, op, query, negation) => {
+                self.fit_in_query(left, (*op, *negation, sql.at), query)
             }
             sql::ExprKind::Between {
                 expr,
@@ -360,7 +405,10 @@ impl Scope<'_> {
                 let one = self.said(expr);
                 let mut ends = signs.into_iter().zip([low, high]);
                 ends.try_for_each(|(sign, end)| {
-                    fit_compared(one.as_ref(), (sign, sql.at), self.said(end).as_ref())
+                    let said = self.said(end);
+                    fit_compared(one.as_ref(), (sign, sql.at), said.as_ref())?;
+                    fit_beside(end, one.as_ref())?;
+                    fit_beside(expr, said.as_ref())
                 })
             }
             sql::ExprKind::Case {
@@ -377,22 +425,7 @@ impl Scope<'_> {
             #[cfg(feature = "cypher")]
             sql::ExprKind::Quantified {
                 left, test, array, ..
-            } => {
-                let Some(array) = self.said(array) else {
-                    return Ok(());
-                };
-                if !array.kind.is_array() {
-                    return Err(SqlError::NoArray { at: sql.at });
-                }
-                let (left, entry) = (self.said(left), array.entry());
-                let (left, entry) = (left.as_ref(), entry.as_ref());
-                match test {
-                    sql::Test::Compare(op) => fit_compared(left, (compared_by(*op), sql.at), entry),
-                    sql::Test::Like(case, negation) => {
-                        fit_texts(left, (liked_by(*case, *negation), sql.at), entry)
-                    }
-                }
-            }
+            } => self.fit_quantified((left, *test), array, sql.at),
             #[cfg(feature = "cypher")]
             sql::ExprKind::Like {
                 expr,
@@ -409,6 +442,61 @@ impl Scope<'_> {
         }
     }
 
+    /// Refuses the `test` at `at` of `left` and each entry of `array` where there is none of it.
+    #[cfg(feature = "cypher")]
+    fn fit_quantified(
+        self,
+        (left, test): (&sql::Expr, sql::Test),
+        array: &sql::Expr,
+        at: Location,
+    ) -> Result<(), SqlError> {
+        if let sql::Test::Compare(_) = test
+            && let Some(one) = self.said(left)
+        {
+            fit_quoted(array, &array_of(unbounded(&one.value_type)))?;
+        }
+        let Some(array) = self.said(array) else {
+            return Ok(());
+        };
+        if !array.kind.is_array() {
+            return Err(SqlError::NoArray { at });
+        }
+        let (said, entry) = (self.said(left), array.entry());
+        if let sql::Test::Compare(_) = test {
+            fit_beside(left, entry.as_ref())?;
+        }
+        let (left, entry) = (said.as_ref(), entry.as_ref());
+        match test {
+            sql::Test::Compare(op) => fit_compared(left, (compared_by(op), at), entry),
+            sql::Test::Like(case, negation) => {
+                fit_texts(left, (liked_by(case, negation), at), entry)
+            }
+        }
+    }
+
+    /// Refuses the comparison `op` at `at` of `left` and each value of `query`, or the contrary of
+    /// it, where they do not compare.
+    fn fit_in_query(
+        self,
+        left: &sql::Expr,
+        (op, negation, at): (CmpOp, sql::Negation, Location),
+        query: &sql::Query,
+    ) -> Result<(), SqlError> {
+        let value = self.said(left);
+        let is_told = value.is_some() || is_quoted(left);
+        let found = is_told.then(|| self.look_in(query)).and_then(|of| {
+            let of_type = of.value_type.filter(|_| !of.shown.is_other());
+            Said::of(of_type?)
+        });
+        fit_beside(left, found.as_ref())?;
+        // `op ALL (…)` is kept as no contrary of it.
+        let op = match negation {
+            sql::Negation::Negated if op != CmpOp::Eq => sql::contrary(op),
+            sql::Negation::Plain | sql::Negation::Negated => op,
+        };
+        fit_compared(value.as_ref(), (compared_by(op), at), found.as_ref())
+    }
+
     /// Refuses a `CASE` whose tests do not compare with its `operand`, or whose results are not of
     /// one type.
     fn fit_case(
@@ -421,6 +509,7 @@ impl Scope<'_> {
             for (when, _) in whens {
                 let sign = ("=", when.start());
                 fit_compared(Some(&operand), sign, self.said(when).as_ref())?;
+                fit_beside(when, Some(&operand))?;
             }
         }
         let results = whens.iter().map(|(_, result)| result);
@@ -440,24 +529,42 @@ impl Scope<'_> {
             let mut all = ours.iter().zip(theirs);
             return all.try_for_each(|(ours, theirs)| self.fit_pair(ours, sign, theirs));
         }
-        let left = self.said(left);
-        if left.is_none() {
-            return Ok(());
-        }
-        fit_compared(left.as_ref(), sign, self.said(right).as_ref())
+        let (ours, theirs) = (self.said(left), self.said(right));
+        fit_compared(ours.as_ref(), sign, theirs.as_ref())?;
+        fit_beside(left, theirs.as_ref())?;
+        fit_beside(right, ours.as_ref())
     }
 
     /// Refuses `all`, which are `among` what is to be of one type, where they have none.
     pub(super) fn fit_all<'e>(
         self,
         among: Among,
-        all: impl IntoIterator<Item = &'e sql::Expr>,
+        all: impl IntoIterator<Item = &'e sql::Expr, IntoIter: Clone>,
     ) -> Result<(), SqlError> {
-        let types = all.into_iter().map(|one| {
+        let all = all.into_iter();
+        let types = all.clone().map(|one| {
             let own = self.said(one).map(|said| said.value_type);
             (own, Some(one.start()))
         });
-        fit_together(among, types)
+        fit_together(among, types)?;
+        self.fit_common(all)
+    }
+
+    /// Refuses a quoted literal among `all` that says nothing of the type which they have in
+    /// common.
+    fn fit_common<'e>(
+        self,
+        all: impl Iterator<Item = &'e sql::Expr> + Clone,
+    ) -> Result<(), SqlError> {
+        if !all.clone().any(is_quoted) {
+            return Ok(());
+        }
+        let Some(common) = self.common_of(all.clone()) else {
+            return Ok(());
+        };
+        let common = unbounded(&common);
+        let mut all = all;
+        all.try_for_each(|one| fit_quoted(one, &common))
     }
 
     /// The same of `NOT inner`, which `sql` is: one that the operator itself says, as `!~` does.
@@ -515,7 +622,10 @@ impl Scope<'_> {
                     (Some(one), Some(other)) if !one.kind.is_exact() || !other.kind.is_exact() => {
                         Err(no_operator(Some(one), ("%", sql.at), Some(other)))
                     }
-                    _ => Ok(()),
+                    (one, other) => {
+                        fit_beside(right, one.as_ref())?;
+                        fit_beside(left, other.as_ref())
+                    }
                 }
             }
             sql::Operator::Matches(case) => {
@@ -527,6 +637,8 @@ impl Scope<'_> {
                 (Some(one), Some(other)) if !one.kind.is_joined(other.kind) => {
                     Err(no_operator(Some(&one), ("||", sql.at), Some(&other)))
                 }
+                (Some(array), None) if array.kind.is_array() => fit_beside(right, Some(&array)),
+                (None, Some(array)) if array.kind.is_array() => fit_beside(left, Some(&array)),
                 _ => Ok(()),
             },
             sql::Operator::Json(function) => {
@@ -553,10 +665,14 @@ impl Scope<'_> {
         let mut known = self.known(first);
         for (left, op, right, at) in links.into_iter().rev() {
             let of_right = self.known(right);
+            fit_part(left, op, &of_right)?;
+            fit_part(right, op, &known)?;
             let both = known_reckoned((left, known.clone()), op, (right, of_right.clone()));
             let is_known = |known: &Known| known.declared.is_some() || known.width.is_some();
-            if let Some(one) = self.reckoned_of(left, known)
-                && let Some(other) = self.reckoned_of(right, of_right)
+            let one = self.reckoned_of(left, known);
+            let other = self.reckoned_of(right, of_right);
+            if let Some(one) = one
+                && let Some(other) = other
                 && !is_left_out(&one, op, &other)
                 && !(is_known(&both) && is_scaled(&one, op, &other))
             {
@@ -602,7 +718,8 @@ impl Scope<'_> {
                 function.args.as_slice()
         {
             let sign = (called(&function.name), function.at);
-            return fit_infix([self.said(left), self.said(right)], sign);
+            fit_infix([self.said(left), self.said(right)], sign)?;
+            return self.fit_literals(function);
         }
         if is_aggregate(&function.name) {
             let inside = self.inside();
@@ -622,7 +739,7 @@ impl Scope<'_> {
 
     /// Refuses `function` where it takes no value of the type of one of its arguments, whatever
     /// else is made of them.
-    fn fit_given(self, function: &sql::Function) -> Result<(), SqlError> {
+    pub(super) fn fit_given(self, function: &sql::Function) -> Result<(), SqlError> {
         if !self.is_searched(function) || !self.is_ordered(function) {
             return Err(self.misapplied(function));
         }
@@ -643,10 +760,21 @@ impl Scope<'_> {
             }
         }
         if self.goes_together(function) {
-            Ok(())
+            self.fit_literals(function)
         } else {
             Err(self.misapplied(function))
         }
+    }
+
+    /// Refuses a quoted literal among the arguments of `function` that says nothing of the type
+    /// which is taken there.
+    fn fit_literals(self, function: &sql::Function) -> Result<(), SqlError> {
+        let args = function.args.iter().enumerate();
+        let mut quoted = args.filter_map(|(place, argument)| {
+            let argument = value(argument).filter(|argument| is_quoted(argument))?;
+            Some((argument, self.of_argument(function, place)?))
+        });
+        quoted.try_for_each(|(argument, target)| fit_quoted(argument, &unbounded(&target)))
     }
 
     /// Whether what `function` makes the words of a search of, if it does, may have any.
@@ -708,6 +836,7 @@ impl Scope<'_> {
         inner: &sql::Expr,
         (target, at): (&ValueType, Location),
     ) -> Result<(), SqlError> {
+        fit_quoted(inner, target)?;
         let Some((said, target)) = self.said(inner).zip(Said::of(target.clone())) else {
             return Ok(());
         };
@@ -728,7 +857,9 @@ impl Scope<'_> {
         value: &sql::Expr,
     ) -> Result<(), SqlError> {
         let own = self.said(value).map(|said| said.value_type);
-        fit_column((table, column), own, Some(value.start()))
+        fit_column((table, column), own, Some(value.start()))?;
+        let declared = table.type_of_property(column).map(nullable);
+        declared.map_or(Ok(()), |declared| fit_quoted(value, &declared))
     }
 
     /// That there is no `function` of what it is given.

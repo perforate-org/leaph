@@ -104,24 +104,29 @@ fn escaped(byte: u8) -> String {
     }
 }
 
-fn decoded(text: &str, format: &str) -> Result<Value, ExprEvaluationError> {
-    let without_space = || {
-        text.chars()
-            .filter(|c| !matches!(c, ' ' | '\n' | '\r' | '\t'))
+/// The letters of `text` but those between words and lines.
+fn without_space(text: &str) -> impl Iterator<Item = char> {
+    let is_space = |letter: &char| matches!(letter, ' ' | '\n' | '\r' | '\t');
+    text.chars().filter(move |letter| !is_space(letter))
+}
+
+/// The bytes that the hexadecimal digits of `text` are.
+pub(crate) fn of_digits(text: &str) -> Result<Vec<u8>, ExprEvaluationError> {
+    let halves =
+        without_space(text).map(|c| c.to_digit(16).ok_or_else(|| Unknown::Digit(c).error()));
+    let halves = halves.collect::<Result<Vec<_>, _>>()?;
+    let (pairs, []) = halves.as_chunks::<2>() else {
+        return Err(Undefined::HalfByte.error());
     };
+    let byte = |[high, low]: &[u32; 2]| u8::try_from(high * 16 + low).ok();
+    Ok(pairs.iter().filter_map(byte).collect())
+}
+
+fn decoded(text: &str, format: &str) -> Result<Value, ExprEvaluationError> {
     let bytes = match Format::named(format)? {
-        Format::Hex => {
-            let halves =
-                without_space().map(|c| c.to_digit(16).ok_or_else(|| Unknown::Digit(c).error()));
-            let halves = halves.collect::<Result<Vec<_>, _>>()?;
-            let (pairs, []) = halves.as_chunks::<2>() else {
-                return Err(Undefined::HalfByte.error());
-            };
-            let byte = |[high, low]: &[u32; 2]| u8::try_from(high * 16 + low).ok();
-            pairs.iter().filter_map(byte).collect()
-        }
+        Format::Hex => of_digits(text)?,
         Format::Base64 => {
-            let letters: String = without_space().collect();
+            let letters: String = without_space(text).collect();
             let bytes = STANDARD.decode(letters);
             bytes.map_err(|_| Undefined::BrokenBase64.error())?
         }

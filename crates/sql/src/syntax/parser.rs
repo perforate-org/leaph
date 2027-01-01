@@ -40,6 +40,7 @@ use leaph_gql::ast::{BinaryOp, CmpOp, Keyword, TruthValue, UnaryOp, ValueType};
 use leaph_gql::chain::{MAX_HEIGHT, balanced, height_of};
 use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction};
 use leaph_gql::{GqlError, Value};
+use leaph_gql_eval::cast::eval_cast_expr;
 
 use self::enumeration::Spelt;
 use self::listed::is_expanding;
@@ -1122,7 +1123,7 @@ impl Parser<'_> {
             let mut at = begun;
             let place = self.at();
             let kind = if self.eat_symbol(Symbol::Cast) {
-                if !matches!(primary.kind, ExprKind::Literal(_)) {
+                if !matches!(primary.kind, ExprKind::Literal(Value::Text(_))) {
                     at = place;
                 }
                 let target = self.postfix_type()?;
@@ -2194,12 +2195,14 @@ fn row_in_parentheses(expr: &Expr) -> Option<Qualifier> {
 }
 
 /// `inner` as a `target`. PostgreSQL has words of its own for some types, which GQL does not read:
-/// a literal is taken for what it says at once.
+/// a literal is taken for what it says at once, if it says a value. Another stays as it is spelt, to
+/// be told of.
 fn cast(inner: Expr, target: Type) -> ExprKind {
     if let ExprKind::Literal(literal) = &inner.kind
         && let Type::Value(value_type) = &target
         && let Value::Text(spelt) = literal
         && let Some(said) = leaph_gql::spelling::read(spelt, value_type)
+        && eval_cast_expr(Value::Text(spelt.clone()), value_type).is_ok()
     {
         let is_whole = matches!(said, Value::Duration(..));
         let kind = ExprKind::Literal(said);

@@ -3,6 +3,7 @@
 use std::fmt;
 
 pub use leaph_gql::token::Location;
+use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_planner::PlannerError;
 
 use crate::syntax::ast::Qualifier;
@@ -243,6 +244,14 @@ pub enum SqlError {
         /// Where it is.
         at: Location,
     },
+    /// A quoted literal that says no value of the type which it is to be of.
+    #[error("{why}")]
+    Unread {
+        /// What is wrong with it.
+        why: ExprEvaluationError,
+        /// Where it is.
+        at: Location,
+    },
     /// An `ANY` or `ALL` of what is no array.
     #[error("op ANY/ALL (array) requires array on right side")]
     NoArray {
@@ -460,6 +469,7 @@ impl SqlError {
         | Self::Misapplied { at, .. }
         | Self::NoOperator { at, .. }
         | Self::NoArray { at }
+        | Self::Unread { at, .. }
         | Self::Mistyped { at, .. }
         | Self::EarlyAggregate { at, .. }
         | Self::Uncastable { at, .. }

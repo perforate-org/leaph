@@ -36,6 +36,7 @@ use number::Cut;
 use pattern::Case;
 use zone::Zone;
 
+pub(crate) use bytes::of_digits;
 pub use search::NotSearched;
 pub use session::SessionZone;
 pub(crate) use session::each;

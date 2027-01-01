@@ -841,6 +841,442 @@ const AGGREGATES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Quoted literals that say no value of the type which they are of where they are.
+const UNREAD: &[(&str, &str)] = &[
+    (
+        "select ^'x'::int",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select cast(^'x' as int)",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select int ^'x'",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select (^'x')::int",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select ^'x'::timestamp",
+        "invalid input syntax for type timestamp: \"x\"",
+    ),
+    (
+        "select ^'25:00'::time",
+        "date/time field value out of range: \"25:00\"",
+    ),
+    (
+        "select ^'2020-02-30 01:02'::timestamp",
+        "date/time field value out of range: \"2020-02-30 01:02\"",
+    ),
+    ("select ^'a'::int[]", "malformed array literal: \"a\""),
+    (
+        "select ^'{a}'::int[]",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    ("select ^'{'::jsonb", "invalid input syntax for type json"),
+    ("select ^'{1,2'::int[]", "malformed array literal: \"{1,2\""),
+    (
+        "select ^'maybe'::bool",
+        "invalid input syntax for type boolean: \"maybe\"",
+    ),
+    (
+        "select ^'x'::numeric(5,2)",
+        "invalid input syntax for type numeric: \"x\"",
+    ),
+    (
+        "select ^'99999999999'::int",
+        "value \"99999999999\" is out of range for type integer",
+    ),
+    (
+        "select interval ^'zz'",
+        "invalid input syntax for type interval: \"zz\"",
+    ),
+    ("select 1^::uuid", "cannot cast type integer to uuid"),
+    (
+        "select 1 = ^'x'",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select ^'x' = 1",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select ^'x' <> a from w",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select a = ^'x' from w",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select * from w where d > ^'zz'",
+        "invalid input syntax for type date: \"zz\"",
+    ),
+    (
+        "select * from w where ts < ^'2020-13-01'",
+        "date/time field value out of range: \"2020-13-01\"",
+    ),
+    (
+        "select * from w where u = ^'zz'",
+        "invalid input syntax for type uuid: \"zz\"",
+    ),
+    (
+        "select * from w where b = ^'maybe'",
+        "invalid input syntax for type boolean: \"maybe\"",
+    ),
+    (
+        "select * from w where ia = ^'x'",
+        "malformed array literal: \"x\"",
+    ),
+    (
+        "select * from w where (a, d) = (1, ^'x')",
+        "invalid input syntax for type date: \"x\"",
+    ),
+    (
+        "select * from w where a is distinct from ^'x'",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select 1 in (^'a')",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "select 1 in (2, ^'a')",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "select ^'a' in (1, 2)",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "select a from w where a not in ('1', ^'b')",
+        "invalid input syntax for type integer: \"b\"",
+    ),
+    (
+        "select * from w where ^'x' in (select a from w)",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select 1 between ^'a' and 2",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "select 1 between 0 and ^'b'",
+        "invalid input syntax for type integer: \"b\"",
+    ),
+    (
+        "select ^'x' between 0 and 1",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select ^'x' = any(array[1,2])",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select ^'x' = any(ia) from w",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select case a when ^'x' then 1 end from w",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select case when true then 1 else ^'a' end",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "select case when true then ^'a' else 1 end",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "select coalesce(a, ^'') from w",
+        "invalid input syntax for type integer: \"\"",
+    ),
+    (
+        "select coalesce(1, ^'a')",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "select greatest(1,^'a')",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "select nullif(1,^'a')",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "select array[1,^'a']",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "values (1),(^'a')",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "select 1 where ^'a'",
+        "invalid input syntax for type boolean: \"a\"",
+    ),
+    (
+        "select 1 where ^'a' and true",
+        "invalid input syntax for type boolean: \"a\"",
+    ),
+    (
+        "select not ^'a'",
+        "invalid input syntax for type boolean: \"a\"",
+    ),
+    (
+        "select case when ^'x' then 1 end",
+        "invalid input syntax for type boolean: \"x\"",
+    ),
+    (
+        "select 1 limit ^'a'",
+        "invalid input syntax for type bigint: \"a\"",
+    ),
+    (
+        "select 1 offset ^'a'",
+        "invalid input syntax for type bigint: \"a\"",
+    ),
+    (
+        "select 1 + ^'a'",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "select a * ^'1.5' from w",
+        "invalid input syntax for type integer: \"1.5\"",
+    ),
+    (
+        "select ^'a' - a from w",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "select 2 * ^'1 day'",
+        "invalid input syntax for type integer: \"1 day\"",
+    ),
+    ("select array[1] || ^'x'", "malformed array literal: \"x\""),
+    ("select ^'x' || ia from w", "malformed array literal: \"x\""),
+    (
+        "insert into w (a) values (^'x')",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "insert into w (a, d) values (1, ^'zz')",
+        "invalid input syntax for type date: \"zz\"",
+    ),
+    (
+        "insert into w (a, d) values (1, '2020-01-01'), (2, ^'zz')",
+        "invalid input syntax for type date: \"zz\"",
+    ),
+    (
+        "update w set a = ^'x'",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "update w set a = 1, d = ^'zz' where a = 2",
+        "invalid input syntax for type date: \"zz\"",
+    ),
+    (
+        "insert into w (a) select 1 from w where d = ^'q'",
+        "invalid input syntax for type date: \"q\"",
+    ),
+    (
+        "delete from w where tz = ^'zz'",
+        "invalid input syntax for type timestamp with time zone: \"zz\"",
+    ),
+    (
+        "select * from w x join w y on x.a = ^'q'",
+        "invalid input syntax for type integer: \"q\"",
+    ),
+    (
+        "select count(*) from w having count(*) > ^'x'",
+        "invalid input syntax for type bigint: \"x\"",
+    ),
+    (
+        "select * from w order by a = ^'x'",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select cast(^'{a}' as int[])",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "select time ^'25:00'",
+        "date/time field value out of range: \"25:00\"",
+    ),
+    (
+        "select d from w where ts > timestamp ^'2020-01-01 24:30'",
+        "date/time field value out of range: \"2020-01-01 24:30\"",
+    ),
+    (
+        "select ^'{2020-01-01,zz}'::date[]",
+        "invalid input syntax for type date: \"zz\"",
+    ),
+    (
+        "select ^'{1,{2}}'::int[]",
+        "malformed array literal: \"{1,{2}}\"",
+    ),
+    ("select ^'\\xzz'::bytea", "invalid hexadecimal digit: \"z\""),
+    (
+        "select ^'\\x1'::bytea",
+        "invalid hexadecimal data: odd number of digits",
+    ),
+    (
+        "select ^'{t,f,x}'::bool[]",
+        "invalid input syntax for type boolean: \"x\"",
+    ),
+    (
+        "select ^'[1,2'::jsonb",
+        "invalid input syntax for type json",
+    ),
+    ("select ^'a b'::tsquery", "syntax error in tsquery: \"a b\""),
+    (
+        "select ^'a'':'::tsvector",
+        "syntax error in tsvector: \"a':\"",
+    ),
+    (
+        "select ^'99999'::smallint",
+        "value \"99999\" is out of range for type smallint",
+    ),
+    (
+        "select ^'1e400'::float8",
+        "\"1e400\" is out of range for type double precision",
+    ),
+    (
+        "select ^'12x'::numeric(3,1)",
+        "invalid input syntax for type numeric: \"12x\"",
+    ),
+    (
+        "select substring('abc', ^'x'::int)",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select ^'zz'::oid",
+        "invalid input syntax for type oid: \"zz\"",
+    ),
+    (
+        "select * from generate_series(1, ^'x')",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select * from generate_series(^'a', 3)",
+        "invalid input syntax for type integer: \"a\"",
+    ),
+    (
+        "select lag(a, 1, ^'x') over () from w",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select least(d, ^'zz') from w",
+        "invalid input syntax for type date: \"zz\"",
+    ),
+    (
+        "select date_trunc('day', ^'zz'::timestamp)",
+        "invalid input syntax for type timestamp: \"zz\"",
+    ),
+    (
+        "select extract(year from ^'x'::date)",
+        "invalid input syntax for type date: \"x\"",
+    ),
+    (
+        "select ts at time zone 'UTC' > ^'x' from w",
+        "invalid input syntax for type timestamp with time zone: \"x\"",
+    ),
+    (
+        "select a from w union select ^'x'",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select ^'x' union select 1",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select (select a from w) = ^'x'",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select a from w group by a having a > ^'x'",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select e = ^'x' from w",
+        "invalid input syntax for type oid: \"x\"",
+    ),
+    (
+        "select count(*) filter (where ^'x') from w",
+        "invalid input syntax for type boolean: \"x\"",
+    ),
+    (
+        "select a from w where a = (case when b then 1 else ^'x' end)",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "merge into w using (values (1)) s(x) on w.a = s.x when matched then update set a = ^'x'",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "insert into w (a) values (1) on conflict do nothing returning a = ^'x'",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "with q as (select a from w where a = ^'x') select * from q",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select round(^'x', 2)",
+        "invalid input syntax for type numeric: \"x\"",
+    ),
+    (
+        "select abs(^'x')",
+        "invalid input syntax for type double precision: \"x\"",
+    ),
+    (
+        "select sqrt(^'x')",
+        "invalid input syntax for type double precision: \"x\"",
+    ),
+    (
+        "select sum(^'x'::int) from w",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select i = ^'zz' from w",
+        "invalid input syntax for type interval: \"zz\"",
+    ),
+    (
+        "select ip << ^'zz' from w",
+        "invalid input syntax for type inet: \"zz\"",
+    ),
+    (
+        "select j -> 'a' = ^'x' from w",
+        "invalid input syntax for type json",
+    ),
+    (
+        "select a % ^'x' from w",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select ts - ^'x' from w",
+        "invalid input syntax for type timestamp: \"x\"",
+    ),
+    (
+        "select d - ^'x' from w",
+        "invalid input syntax for type date: \"x\"",
+    ),
+    (
+        "select a = any(^'x') from w",
+        "malformed array literal: \"x\"",
+    ),
+    (
+        "select a = any(^'{x}') from w",
+        "invalid input syntax for type integer: \"x\"",
+    ),
+    (
+        "select f = ^'x' and a = 1 from w",
+        "invalid input syntax for type double precision: \"x\"",
+    ),
+];
+
 /// What PostgreSQL has all of.
 const FINE: &[&str] = &[
     "select time '01:02' < interval '1 hour'",
@@ -925,6 +1361,51 @@ const FINE: &[&str] = &[
     "select a + '1' from w",
     "select d - ts, ts - d, tz - d, d + ti, ti - ti from w",
     "select @ a, |/ f, a # s from w",
+    "select '{{1,2},{3,4}}'::int[]",
+    "select a = '1', d = '2020-01-01', ts > '2020-01-01 01:02', tz <= '2020-01-01 01:02+09', u = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' from w",
+    "select 1 in ('1', 2), 1 in ('1.5', 2.5), '2' in (1, 2), n in ('1.25') from w",
+    "select 1 between '0' and 2.5",
+    "select b = 't', b = 'yes', b = ' off ' from w",
+    "select ia = '{1,2}', ta = '{a}', ia || '{3}', '{}' || ia from w",
+    "select i > '1 day', ti < '01:02', by = '\\x00', ip = '10.0.0.1' from w",
+    "select coalesce(a, '0'), coalesce(t, ''), coalesce(f, '1e3'), coalesce(j, '{}'), coalesce(d, '2020-01-01') from w",
+    "select case a when '1' then 'x' end, case when b then '1' else 2 end from w",
+    "select 1 where 't'",
+    "select 1 limit '1' offset '0'",
+    "select a + '1', f * '1.5', n - '2.5' from w",
+    "select ts + '1 day', d + '1 day'::interval, ts - '2020-01-01' from w",
+    "insert into w (a, d, t, j, ia, ts, by) values ('1', '2020-01-01', 'x', '{\"a\": 1}', '{1}', '2020-01-01', '\\x00')",
+    "update w set a = '1', n = '1.255', v = 'abc', s = ' 7 '",
+    "select e = '5', r > '1.5', f = '1', s = '1' from w",
+    "select 'x' = any(ta), '1' = any(ia), t = any('{a,b}'), a = any('{1,2}') from w",
+    "select a from w union select '1'",
+    "select a from w union select null union select '2'",
+    "select '1' union select 2",
+    "select 'x' union select t from w",
+    "select 'x' union select 'y'",
+    "select a % '2', n % '1.5' from w",
+    "select * from generate_series(1, '3')",
+    "select * from generate_series('2020-01-01'::timestamp, '2020-01-03', '1 day')",
+    "select * from unnest('{1,2}'::int[])",
+    "select round('1.5', 1), abs('-1'), sqrt('4')",
+    "select lag(a, 1, '0') over () from w",
+    "select d - '2020-01-01', '2020-01-01' - d from w",
+    "select ip << '10.0.0.0/8' from w",
+    "select ta || '{x}', array_append(ta, 'x'), array_position(ia, '1') from w",
+    "select i * '2', '1.5' * i, i + '1 day' from w",
+    "select date_part('year', d), date_trunc('day', ts), to_char(a, '999') from w",
+    "select concat('a', 1, 'b'), format('%s', 'x'), left('abc', '2') from w",
+    "select j || '{\"a\": 1}', j @> '{\"a\": 1}' from w",
+    "select json_build_object('a', 'b'), jsonb_build_array('x', 1) from w",
+    "select width_bucket('5', 1, 10, '3')",
+    "select make_date('2020', 1, 1)",
+    "select string_agg(t, ',') from w",
+    "select replace('abc', 'a', 'x'), split_part('a,b', ',', '1') from w",
+    "select overlay('abc' placing 'x' from '1')",
+    "select '{\"a\": 1}'::jsonb -> 'a', '[1]'::jsonb -> '0' from w",
+    "select to_tsvector('x') @@ 'x', 'a b'::tsvector @@ 'a & b'::tsquery",
+    "select age('2020-01-01', '2019-01-01'::timestamp)",
+    "select (d, d) overlaps (d, '2 days'::interval) from w",
 ];
 
 /// Checks that each statement, which has a `^` before what is wrong with it, is refused with these
@@ -973,6 +1454,11 @@ fn a_value_is_made_into_few_others() {
 #[test]
 fn an_aggregate_is_of_rows_that_are_there() {
     say(AGGREGATES);
+}
+
+#[test]
+fn a_quoted_literal_says_a_value() {
+    say(UNREAD);
 }
 
 #[test]

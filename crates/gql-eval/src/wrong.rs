@@ -65,6 +65,8 @@ pub enum Misreading {
     Malformed,
     /// It is not written as a date, a time or an interval.
     MalformedTime,
+    /// It is not written as what is searched, or as what is searched for.
+    MalformedSearch,
     /// It is written as a number that the type has no room for.
     TooGreat,
     /// It is written as a date or a time that there is none of, such as a day of a thirteenth
@@ -85,6 +87,8 @@ impl Misspelt {
             Misreading::TooLong
         } else if is_time || *target == ValueType::Duration {
             Misreading::MalformedTime
+        } else if matches!(target, ValueType::TsVector | ValueType::TsQuery) {
+            Misreading::MalformedSearch
         } else {
             Misreading::Malformed
         };
@@ -160,6 +164,7 @@ impl fmt::Display for Misspelt {
             Misreading::NoSuchTime => {
                 write!(f, "date/time field value out of range: \"{text}\"")
             }
+            Misreading::MalformedSearch => write!(f, "syntax error in {name}: \"{text}\""),
             Misreading::TooLong => write!(f, "interval field value out of range: \"{text}\""),
             Misreading::TooGreat if kind.is_integer() => {
                 write!(f, "value \"{text}\" is out of range for type {name}")

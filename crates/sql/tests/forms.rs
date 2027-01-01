@@ -247,8 +247,8 @@ fn documents_give_rows() {
         "FOR __d0 IN jsonb_object_keys('{}') RETURN __d0 AS k",
     );
     same(
-        "SELECT * FROM person p, json_each(p.name) WITH ORDINALITY",
-        "MATCH (p:person) FOR __d0 IN jsonb_each(p.name) WITH ORDINALITY __o0 \
+        "SELECT * FROM person p, json_each(p.name::json) WITH ORDINALITY",
+        "MATCH (p:person) FOR __d0 IN jsonb_each(CAST(p.name AS JSON)) WITH ORDINALITY __o0 \
          RETURN p.name AS name, p.age AS age, p.tags AS tags, \
          __d0.key AS key, __d0.value AS value, __o0 AS ordinality",
     );
@@ -573,7 +573,7 @@ fn a_path_is_asked_of_a_document() {
             "json_query(name, '$.a' RETURNING int[] WITH CONDITIONAL ARRAY WRAPPER KEEP QUOTES \
              ON SCALAR STRING EMPTY OBJECT ON EMPTY EMPTY ON ERROR)",
             "CAST(json_query(p.name, '$.a', '{}', 'LIST<INT32>', [CAST('{}' AS LIST<INT32>)], \
-             [CAST('[]' AS LIST<INT32>)], 'several', 'keep') AS LIST<INT32>)"
+             [CAST('{}' AS LIST<INT32>)], 'several', 'keep') AS LIST<INT32>)"
                 .to_owned(),
         ),
         (

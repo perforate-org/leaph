@@ -20,10 +20,6 @@ use crate::scalar::ExprEvaluationError;
     reason = "a host says each of them by a code of its own"
 )]
 pub enum NotSearched {
-    /// A text spells no `tsvector`.
-    Vector,
-    /// A text spells no `tsquery`.
-    Query,
     /// Nothing is known of a language by that name.
     Configuration,
     /// A vector has too many words, or a query too many operators.
@@ -41,8 +37,6 @@ pub enum NotSearched {
 impl std::fmt::Display for NotSearched {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Vector => "syntax error in tsvector",
-            Self::Query => "syntax error in tsquery",
             Self::Configuration => "text search configuration does not exist",
             Self::TooLong => "string is too long for tsvector or tsquery",
             Self::Word => "lexeme array may not contain nulls or empty strings",
@@ -238,10 +232,12 @@ fn worth(factors: &[Value]) -> Result<Factors, ExprEvaluationError> {
 #[cfg(test)]
 mod tests {
     use leaph_gql::Value;
+    use leaph_gql::ast::ValueType;
     use leaph_gql::postgres::PostgresFunction as F;
 
     use super::{INVALID, NotSearched, made};
     use crate::scalar::ExprEvaluationError::{self, Search};
+    use crate::wrong::Misspelt;
 
     fn text(text: &str) -> Value {
         Value::Text(text.to_owned())
@@ -480,7 +476,9 @@ mod tests {
             (
                 F::QueryRead,
                 english(vec![text("a b")]),
-                Err(Search(NotSearched::Query)),
+                Err(ExprEvaluationError::Misspelt(Box::new(
+                    Misspelt::malformed("a b".to_owned(), &ValueType::TsQuery),
+                ))),
             ),
             (
                 F::QueryOfWords,
