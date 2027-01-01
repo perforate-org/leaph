@@ -62,6 +62,7 @@ use self::aside::Held;
 use self::distinct::{Chosen, Part};
 use self::expr::Scope;
 use self::from::From;
+pub(crate) use self::function::is_there;
 use self::function::text;
 use self::grouping::{Told, add_settled};
 use self::parted::Field;

@@ -369,11 +369,11 @@ fn a_statement_says_which_functions_it_calls() {
         "SELECT public.named(1), 'twice(1)'"
     );
 
-    // Whoever knows of none hears of all that it may have to ask for.
+    // Whoever knows of none hears of all that may be its own.
     let other = "SELECT lower(named(a => 1)), s.named(2), make_interval(days => 2), x FROM named";
     let unheard = Parsed::with_views(other, &Host::default()).expect("a query");
     let called: Vec<_> = unheard.mentions().routines().collect();
-    assert_eq!(called, ["lower", "make_interval", "named", "s.named"]);
+    assert_eq!(called, ["named", "s.named"]);
 }
 
 #[test]

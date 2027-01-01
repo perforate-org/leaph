@@ -678,7 +678,7 @@ fn is_simple(function: &sql::Function) -> bool {
 }
 
 /// Whether there is a function called `name` that is none of the host's.
-pub(super) fn is_there(name: &str) -> bool {
+pub(crate) fn is_there(name: &str) -> bool {
     Called::named(name).is_some()
         || [GROUPING, MERGE_ACTION, TYPE_OF].contains(&name)
         || Ranked::named(name).is_some()
