@@ -20,6 +20,20 @@ pub enum OnNull {
     Null,
 }
 
+/// The language in which a function of a host says what it does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a function says so in one of these"
+)]
+pub enum Language {
+    /// A query.
+    #[default]
+    Sql,
+    /// Steps in PL/pgSQL.
+    Plpgsql,
+}
+
 /// A value that a function of a host takes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Param {
@@ -144,6 +158,7 @@ pub struct Routine {
     params: Vec<Param>,
     returns: Returns,
     on_null: OnNull,
+    language: Language,
     query: String,
 }
 
@@ -163,8 +178,21 @@ impl Routine {
             params,
             returns,
             on_null,
+            language: Language::Sql,
             query,
         }
+    }
+
+    /// The same, where the text that is taken for a query is in this `language`.
+    #[must_use]
+    pub fn written_in(self, language: Language) -> Self {
+        Self { language, ..self }
+    }
+
+    /// The language of what [`Routine::query`] gives.
+    #[must_use]
+    pub const fn language(&self) -> Language {
+        self.language
     }
 
     /// What the host calls it.
@@ -191,7 +219,7 @@ impl Routine {
         self.on_null
     }
 
-    /// Its query, each name of a table, a type or a function in which says its schema unless that
+    /// Its query, or the steps that it takes, each name of a table, a type or a function in which says its schema unless that
     /// is the first.
     #[must_use]
     pub fn query(&self) -> &str {

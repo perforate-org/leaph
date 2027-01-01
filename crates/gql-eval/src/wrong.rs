@@ -48,6 +48,59 @@ impl fmt::Display for Operation {
     }
 }
 
+/// What a function of a host says itself is wrong: `RAISE EXCEPTION`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Raised {
+    state: String,
+    message: String,
+    detail: Option<String>,
+    hint: Option<String>,
+}
+
+impl Raised {
+    /// What the state, the message, the detail and the hint say, each of which is a text. All but
+    /// the state may be NULL.
+    pub(crate) fn of([state, message, detail, hint]: [&Value; 4]) -> Option<Self> {
+        let text = |value: &Value| {
+            if let Value::Text(text) = value {
+                Some(Some(text.clone()))
+            } else {
+                matches!(value, Value::Null).then_some(None)
+            }
+        };
+        Some(Self {
+            state: text(state)??,
+            message: text(message)?.unwrap_or_default(),
+            detail: text(detail)?,
+            hint: text(hint)?,
+        })
+    }
+
+    /// Five letters that tell a client what kind of error it is, as PostgreSQL has them.
+    #[must_use]
+    pub fn state(&self) -> &str {
+        &self.state
+    }
+
+    /// What there is to say beside the message.
+    #[must_use]
+    pub fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
+
+    /// What may be done about it.
+    #[must_use]
+    pub fn hint(&self) -> Option<&str> {
+        self.hint.as_deref()
+    }
+}
+
+impl fmt::Display for Raised {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 /// A text that says no value of the type that it is read as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Misspelt {

@@ -27,6 +27,7 @@ mod renaming;
 mod routine;
 mod session;
 mod spoken;
+mod steps;
 mod storing;
 mod tending;
 mod view;

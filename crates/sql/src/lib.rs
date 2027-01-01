@@ -108,6 +108,8 @@
 //! A call of a function that `CREATE FUNCTION … LANGUAGE sql` has declared ([`Views::routines`]) is
 //! the expression that its query comes to, with what the call gives in the place of what the
 //! function takes: nothing is called when the statement runs.
+//! One in PL/pgSQL is the same: each of its steps is a value that what comes after reads, and what
+//! is done only where a condition holds is a `CASE`.
 //!
 //! Joined tables bind one after another, in the order that seems to read the fewest rows and not
 //! always the one written, by one `MATCH` each (`OPTIONAL MATCH` for a `LEFT JOIN`, an
@@ -154,7 +156,7 @@ pub use error::{
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use lower::type_name::type_name;
 pub use numbering::Recall;
-pub use routine::{OnNull, Param, Returns, Routine, Row, Rows};
+pub use routine::{Language, OnNull, Param, Returns, Routine, Row, Rows};
 pub use session::{
     Access, Block, Discarded, Handler, Heeded, Held, Level, Motion, Next, Outcome, Owned, Passed,
     PlanFormat, Session, Setting, Step, Tending, count, split,

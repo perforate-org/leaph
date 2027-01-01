@@ -32,7 +32,7 @@ use leaph_gql::spelling::Kind;
 
 use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, cast_to_decimal, eval_quotient_expr};
-use crate::wrong::Unknown;
+use crate::wrong::{Raised, Unknown};
 use number::Cut;
 use pattern::Case;
 use zone::Zone;
@@ -225,6 +225,10 @@ fn of_null(
         }
         (PostgresFunction::Split, [Value::Text(text), Value::Text(between), Value::Null]) => {
             Ok(text::split(text, Some(between), None))
+        }
+        (PostgresFunction::Raised, [state, message, detail, hint]) => {
+            Err(Raised::of([state, message, detail, hint])
+                .map_or(INVALID, |why| ExprEvaluationError::Raised(Box::new(why))))
         }
         (PostgresFunction::Present, [value, _]) => domain::present(value),
         (PostgresFunction::Keeping, [value, _, _, Value::List(kept)]) => {
@@ -593,6 +597,25 @@ mod tests {
 
     fn refuse(function: PostgresFunction, arguments: &[Value]) -> ExprEvaluationError {
         eval_postgres_function(function, arguments).expect_err("no value")
+    }
+
+    #[test]
+    fn what_is_raised_is_no_value() {
+        let raise = |said: [Value; 4]| refuse(PostgresFunction::Raised, &said);
+        let all = [text("22012"), text("bad"), text("more"), text("do")];
+        let ExprEvaluationError::Raised(why) = raise(all) else {
+            panic!("something else is wrong");
+        };
+        assert_eq!((why.state(), why.to_string().as_str()), ("22012", "bad"));
+        assert_eq!((why.detail(), why.hint()), (Some("more"), Some("do")));
+        let bare = raise([text("P0001"), Value::Null, Value::Null, Value::Null]);
+        assert_eq!(bare.to_string(), "");
+        let ExprEvaluationError::Raised(why) = bare else {
+            panic!("something else is wrong");
+        };
+        assert_eq!((why.detail(), why.hint()), (None, None));
+        let none = raise([Value::Null, text("x"), Value::Null, Value::Null]);
+        assert!(!matches!(none, ExprEvaluationError::Raised(_)), "{none:?}");
     }
 
     #[test]

@@ -1177,6 +1177,16 @@ pub enum Misroutine {
         /// That of what it gives.
         of: Option<String>,
     },
+    /// Its steps are not in a text (`AS '…'`).
+    Inline,
+    /// It gives a value to a variable of this name, which there is none of.
+    NoVariable(String),
+    /// It gives one to this variable, which is `CONSTANT`.
+    Constant(String),
+    /// A block declares two variables of this name.
+    Redeclared(String),
+    /// It does not say what this variable is at first, which is `NOT NULL`.
+    Unset(String),
     /// The rows that it gives are not those of `declared`.
     Row {
         /// The name of the type that it says.
@@ -1222,6 +1232,14 @@ impl fmt::Display for Misroutine {
                 "input parameters after one with a default value must also have defaults",
             ),
             Self::Language(name) => write!(f, "language \"{name}\" does not exist"),
+            Self::Inline => f.write_str("inline SQL function body only valid for language SQL"),
+            Self::NoVariable(name) => write!(f, "\"{name}\" is not a known variable"),
+            Self::Constant(name) => write!(f, "variable \"{name}\" is declared CONSTANT"),
+            Self::Redeclared(name) => write!(f, "duplicate declaration at or near \"{name}\""),
+            Self::Unset(name) => write!(
+                f,
+                "variable \"{name}\" must have a default value, since it's declared NOT NULL"
+            ),
             Self::Returned { declared, .. } | Self::Row { declared, .. } => write!(
                 f,
                 "return type mismatch in function declared to return {declared}"

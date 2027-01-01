@@ -5,6 +5,8 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
+mod steps;
+
 use leaph_gql::ast::{Enumeration, Keyword, ValueType};
 use leaph_gql::format::{FormatOptions, format_program};
 use leaph_gql::parser::parse;
@@ -529,7 +531,6 @@ fn what_no_function_can_be_is_refused() {
     }
     for rest in [
         "f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN END'",
-        "f() RETURNS int LANGUAGE plpgsql AS 'BEGIN RETURN 1; END'",
         "f() RETURNS SETOF record LANGUAGE sql AS 'SELECT 1'",
         "f(OUT a int) RETURNS int LANGUAGE sql AS 'SELECT 1'",
         "f() RETURNS int SECURITY DEFINER LANGUAGE sql AS 'SELECT 1'",

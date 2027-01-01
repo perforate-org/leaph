@@ -32,7 +32,7 @@ use std::fmt;
 use crate::json::eval_json_function;
 use crate::postgres::NotSearched;
 use crate::temporal::{combined, is_temporal, negated};
-use crate::wrong::{Beyond, Misspelt, Operation, Undefined, Unknown};
+use crate::wrong::{Beyond, Misspelt, Operation, Raised, Undefined, Unknown};
 
 /// Why an operator, function or cast has no value for its operands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +77,8 @@ pub enum ExprEvaluationError {
     NullInDomain,
     /// A text is not searched as it is to be.
     Search(NotSearched),
+    /// What a function of a host says itself is wrong.
+    Raised(Box<Raised>),
     /// Something is no vector, or nothing is made of two of them.
     Vector(VectorError),
 }
@@ -86,6 +88,7 @@ impl fmt::Display for ExprEvaluationError {
         f.write_str(match self {
             Self::Search(why) => return why.fmt(f),
             Self::Vector(why) => return why.fmt(f),
+            Self::Raised(why) => return why.fmt(f),
             Self::InvalidValue => "invalid operand",
             Self::Misspelt(why) => return why.fmt(f),
             Self::NoOperator(why) => return why.fmt(f),

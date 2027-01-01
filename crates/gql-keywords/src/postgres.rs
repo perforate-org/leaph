@@ -35,6 +35,9 @@ pub enum PostgresFunction {
     /// The only element of an array, NULL where there is none, and an error where there are more:
     /// what a query in the place of a value gives.
     Only,
+    /// A state of five letters, a text, and more of it, and a hint, which may be NULL: no value,
+    /// but the error that says that. It is what `RAISE EXCEPTION` comes to.
+    Raised,
     /// How many elements an array has, and an error where two are alike: `MERGE` changes no row
     /// twice.
     Unrepeated,
@@ -512,6 +515,12 @@ const FUNCTIONS: &[(
         "array_only",
         1..=1,
         PostgresResult::Element,
+    ),
+    (
+        PostgresFunction::Raised,
+        "raise_exception",
+        4..=4,
+        PostgresResult::Text,
     ),
     (
         PostgresFunction::Unrepeated,

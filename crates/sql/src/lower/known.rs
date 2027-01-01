@@ -220,6 +220,7 @@ impl Scope<'_> {
                 let given = way.and_then(|way| way.routine.returns().value_type());
                 Known::said(given.map(nullable))
             }
+            sql::ExprKind::Program(program) => Known::said(Some(nullable(&program.returns))),
             sql::ExprKind::Over(over) => match Ranked::named(&over.function.name) {
                 Some(ranked) => match ranked.given() {
                     Some(given) => Known::of(given),
@@ -246,7 +247,9 @@ impl Scope<'_> {
             #[cfg(feature = "cypher")]
             sql::ExprKind::Quantified { .. } | sql::ExprKind::Like { .. } => Known::truth(),
             sql::ExprKind::Row(_) | sql::ExprKind::Tuple(_) => Known::of(text()),
-            sql::ExprKind::Literal(_) | sql::ExprKind::Parameter(_) => Known::default(),
+            sql::ExprKind::Literal(_) | sql::ExprKind::Parameter(_) | sql::ExprKind::Raise(_) => {
+                Known::default()
+            }
             sql::ExprKind::Given(_, said) => Known::of(said.clone()),
         }
     }
