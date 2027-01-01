@@ -85,6 +85,34 @@ impl Constructor {
         })
     }
 
+    /// What it is called in a query.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Date => "DATE",
+            Self::Time => "TIME",
+            Self::LocalTime => "LOCAL_TIME",
+            Self::ZonedTime => "ZONED_TIME",
+            Self::Datetime => "DATETIME",
+            Self::LocalDatetime => "LOCAL_DATETIME",
+            Self::ZonedDatetime => "ZONED_DATETIME",
+            Self::Duration => "DURATION",
+        }
+    }
+
+    /// What says the same as it does of nothing, which is what it is now. There is no duration now.
+    #[must_use]
+    pub const fn now(self) -> Option<ExprKind> {
+        Some(match self {
+            Self::Date => ExprKind::CurrentDate,
+            Self::Time | Self::ZonedTime => ExprKind::CurrentTime,
+            Self::LocalTime => ExprKind::CurrentLocalTime,
+            Self::Datetime | Self::ZonedDatetime => ExprKind::CurrentTimestamp,
+            Self::LocalDatetime => ExprKind::CurrentLocalTimestamp,
+            Self::Duration => return None,
+        })
+    }
+
     /// What it makes of `value`: a text, a record of its fields, or another date or time that has
     /// what it is to have. A field that a record leaves out is the least that it may be, but a year
     /// must be there. `NULL` of `NULL`.
@@ -276,6 +304,7 @@ fn zoned_datetime() -> ValueType {
 mod tests {
     use leaph_gql::Value;
     use leaph_gql::ast::DurationQualifier::{DayToSecond, YearToMonth};
+    use leaph_gql::ast::ExprKind;
 
     use super::{Constructor, duration_between};
 
@@ -284,6 +313,26 @@ mod tests {
     fn made(by: Constructor, text: &str) -> Value {
         let made = by.make(Value::Text(text.to_owned()));
         made.unwrap_or_else(|error| panic!("{text}: {error}"))
+    }
+
+    #[test]
+    fn it_is_called_as_it_is_written_and_is_now_what_it_makes() {
+        let every = [
+            (Constructor::Date, ExprKind::CurrentDate),
+            (Constructor::Time, ExprKind::CurrentTime),
+            (Constructor::ZonedTime, ExprKind::CurrentTime),
+            (Constructor::LocalTime, ExprKind::CurrentLocalTime),
+            (Constructor::Datetime, ExprKind::CurrentTimestamp),
+            (Constructor::ZonedDatetime, ExprKind::CurrentTimestamp),
+            (Constructor::LocalDatetime, ExprKind::CurrentLocalTimestamp),
+        ];
+        for (constructor, now) in every {
+            let name = constructor.name();
+            assert_eq!(constructor.now(), Some(now), "{name}");
+            let read = leaph_gql::parser::parse(&format!("RETURN {name}()"));
+            assert!(read.is_ok(), "{name}: {read:?}");
+        }
+        assert_eq!(Constructor::Duration.now(), None);
     }
 
     fn record(fields: &[(&str, i64)]) -> Value {
