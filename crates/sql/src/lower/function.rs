@@ -5,6 +5,7 @@ use leaph_gql::ast::{
     AggregateFunc, BinaryOp, Expr, ExprKind, Keyword, ObjectName, OrderByClause, PairFunc,
     SortItem, StringFoldKind, ValueType,
 };
+use leaph_gql::dialect::TextShown;
 use leaph_gql::json::{JsonFunction, JsonResult};
 use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction, PostgresResult};
 use leaph_gql::spelling;
@@ -738,6 +739,8 @@ fn wanted(function: &sql::Function, place: usize) -> Option<ValueType> {
     match Called::named(&function.name) {
         Some(Called::Scalar(Scalar::Unary(make))) if is_of_number(make) => Some(float()),
         Some(Called::Scalar(Scalar::Log)) if function.args.len() == 1 => Some(float()),
+        // How long it may be.
+        Some(Called::Scalar(Scalar::Shown(_))) if place == 2 => Some(ColumnType::Int4.value_type()),
         _ => None,
     }
 }
@@ -853,6 +856,7 @@ pub(super) fn type_given(name: &str) -> Option<ValueType> {
         Called::Scalar(Scalar::Locked(act)) => Some(come(act)),
         Called::Scalar(Scalar::Recalled) => Some(ColumnType::Int8.value_type()),
         Called::Scalar(Scalar::Fit) => given(PostgresResult::Float),
+        Called::Scalar(Scalar::Shown(_)) => result(JsonFunction::ToJson),
         Called::Scalar(Scalar::Json(function)) | Called::Several(Several::Json(function)) => {
             result(function)
         }
@@ -1154,6 +1158,8 @@ enum Scalar {
     /// How well the text of a column goes with some words, `text_score(column, words)`, which a
     /// host has an index for.
     Fit,
+    /// Where a text has some words, which a host tells, as a document.
+    Shown(TextShown),
     /// A function of two numbers.
     Binary(fn(Box<Expr>, Box<Expr>) -> ExprKind),
     /// A function of JSON documents.
@@ -1280,6 +1286,9 @@ impl Called {
         if matches!(Asked::named(name), Some(Asked::Current | Asked::Last)) {
             return Some(Self::Scalar(Scalar::Recalled));
         }
+        if let Some(shown) = TextShown::named(name) {
+            return Some(Self::Scalar(Scalar::Shown(shown)));
+        }
         if let Some(func) = PairFunc::named(name) {
             return Some(Self::Aggregate(AggregateFunc::OfPairs(func)));
         }
@@ -1329,6 +1338,10 @@ impl Scalar {
             Self::Fit => {
                 (values.len() == 2).then(|| call(TextMatch::Terms.function_name(), values))
             }
+            Self::Shown(shown) => shown.takes(values.len()).then(|| {
+                let told = Expr::new(call(shown.name(), values));
+                json(JsonFunction::ToJson, vec![told])
+            }),
             Self::Json(function) => Some(json(function, values)),
             Self::Postgres(PostgresFunction::Age) if values.len() == 1 => {
                 // How long ago it was when the day began.
