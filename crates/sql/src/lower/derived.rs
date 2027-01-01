@@ -23,7 +23,7 @@ use super::subquery::Subqueries;
 use super::table::{Column, Naming, Presence, Row, Table};
 use super::{
     Called, Heading, Nest, Queried, linear, merge, query_in, recursive, return_item, returning,
-    returning_items, row, variable,
+    returning_items, routine, row, variable,
 };
 use crate::error::{Among, Construct, Location, Misrecursion, SqlError};
 use crate::literal::{self, unbounded};
@@ -90,6 +90,11 @@ pub(super) fn table(
             name = name.or(called);
             rows
         }
+        sql::DerivedRows::Routine(call) => {
+            let rows = routine::rows(call, (nest, name.as_ref()), n)?;
+            name = name.or_else(|| Some(call.function.name.clone()));
+            rows
+        }
         sql::DerivedRows::Records(function, columns) => {
             name = name.or_else(|| Some(function.name.clone()));
             of_records(function, columns, nest, n)?
@@ -109,10 +114,9 @@ pub(super) fn table(
     let fields = fields.into_iter();
     hidden.extend(fields.filter_map(|(name, field)| field.bound(name, &reads)));
     let name = name.unwrap_or_else(|| format!("__d{n}"));
-    let is_value = matches!(
-        (rows, reads.as_slice()),
-        (sql::DerivedRows::Functions(..), [_])
-    );
+    let gives_values = matches!(rows, sql::DerivedRows::Functions(..))
+        || matches!(rows, sql::DerivedRows::Routine(call) if call.gives_values());
+    let is_value = gives_values && matches!(reads.as_slice(), [_]);
     let row = match reach {
         sql::Reach::Listed => Row::Listed,
         sql::Reach::Alone | sql::Reach::Lateral if is_value => Row::Itself,
@@ -145,7 +149,9 @@ fn only_table(rows: &sql::DerivedRows) -> Option<(&sql::DerivedRows, &[sql::Name
     };
     let is_function = matches!(
         rows,
-        sql::DerivedRows::Functions(..) | sql::DerivedRows::Records(..)
+        sql::DerivedRows::Functions(..)
+            | sql::DerivedRows::Routine(_)
+            | sql::DerivedRows::Records(..)
     );
     (is_whole && !is_function).then_some((rows, columns.as_slice()))
 }
@@ -159,7 +165,7 @@ pub(super) fn of_insert(query: &sql::Query, nest: Nest<'_>) -> Result<Bound, Sql
 
 /// The call that binds the rows of `query`, number `n` of the subqueries, its columns, and the fields
 /// that are read of those of them that are rows.
-fn of_one(
+pub(super) fn of_one(
     query: &sql::Query,
     nest: Nest<'_>,
     n: usize,

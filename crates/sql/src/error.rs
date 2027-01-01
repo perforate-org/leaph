@@ -1177,6 +1177,32 @@ pub enum Misroutine {
         /// That of what it gives.
         of: Option<String>,
     },
+    /// The rows that it gives are not those of `declared`.
+    Row {
+        /// The name of the type that it says.
+        declared: String,
+        /// What they are instead.
+        why: Misrow,
+    },
+}
+
+/// What is wrong with the rows that a function gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Misrow {
+    /// They have too many columns.
+    Many,
+    /// They have too few.
+    Few,
+    /// A column has values of another type.
+    Column {
+        /// Its place, from 1.
+        place: usize,
+        /// The name of the type that it is to be of.
+        declared: String,
+        /// That of the type that it is of.
+        of: String,
+    },
 }
 
 impl fmt::Display for Misroutine {
@@ -1196,7 +1222,7 @@ impl fmt::Display for Misroutine {
                 "input parameters after one with a default value must also have defaults",
             ),
             Self::Language(name) => write!(f, "language \"{name}\" does not exist"),
-            Self::Returned { declared, .. } => write!(
+            Self::Returned { declared, .. } | Self::Row { declared, .. } => write!(
                 f,
                 "return type mismatch in function declared to return {declared}"
             ),

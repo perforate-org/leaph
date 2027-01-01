@@ -1,26 +1,29 @@
 //! Functions that are queries: how they are declared, and the queries that calls of them stand
 //! for.
 
+use std::sync::Arc;
+
 use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
 
-use super::query::selected;
+use super::query::{every_row_of, selected};
 use super::spoken::is_by_name;
 use super::{Kind, Parser, Symbol, Token};
 use crate::error::{Construct, Location, Misroutine, SqlError};
-use crate::routine::{NUMBERED, OnNull, Param, Routine};
+use crate::routine::{NUMBERED, OnNull, Param, Returns, Routine, Row, Rows};
 use crate::schema::{self, DropFunction, OnView, Signature, Volatility};
 use crate::syntax::ast::{
-    Called, CreateFunction, Expr, ExprKind, FormulaDef, Function, Giving, Limit, Name, Qualifier,
-    Query, SelectItem, Spelling, Ties, Type, Way,
+    Called, CreateFunction, DerivedRows, Expr, ExprKind, FormulaDef, Function, Giving, Limit, Name,
+    Ordinality, Over, Qualifier, Query, Reach, SelectItem, Spelling, TableRef, TableSource, Ties,
+    Type, Way, Window, WindowSpec,
 };
 use crate::views::Naming;
 
 /// What begins the words that say more of a value than its type.
 const AFTER_TYPE: &[&str] = &["default"];
 
-/// What is returned that is no value of a type.
-const NO_VALUE: &[&str] = &["record", "setof", "table", "trigger", "void"];
+/// What is returned that is no row that the function says itself.
+const NO_ROW: &[&str] = &["record", "trigger", "void"];
 
 /// What the function is given whose query is read.
 pub(super) struct Takes {
@@ -90,8 +93,22 @@ fn first_of(mut query: Box<Query>) -> Box<Query> {
     query
 }
 
+/// `query`, which gives what `returns` says.
+fn returning(query: Box<Query>, returns: &Returns) -> Result<Box<Query>, SqlError> {
+    let is_told = query.items.iter().all(|item| item.expr().is_some());
+    let query = match returns.value_type().filter(|_| is_told) {
+        Some(value_type) => valued(query, value_type)?,
+        // What each column is made is told where it is known what they are.
+        None => query,
+    };
+    Ok(match returns.rows() {
+        Rows::First => first_of(query),
+        Rows::All => query,
+    })
+}
+
 /// `query`, whose only value is made one of the type `returns`.
-fn returning(mut query: Box<Query>, returns: &ValueType) -> Result<Box<Query>, SqlError> {
+fn valued(mut query: Box<Query>, returns: &ValueType) -> Result<Box<Query>, SqlError> {
     let refused = SqlError::unsupported(Construct::Function, query.at);
     let Some(SelectItem::Expr { expr, .. }) = query.items.pop() else {
         return Err(refused);
@@ -102,7 +119,7 @@ fn returning(mut query: Box<Query>, returns: &ValueType) -> Result<Box<Query>, S
         expr: Expr { kind, at },
         alias: None,
     });
-    Ok(first_of(query))
+    Ok(query)
 }
 
 /// What gives each of the values that `routine` takes, where a call gives so many and calls them
@@ -143,10 +160,7 @@ impl Parser<'_> {
         let name = self.new_name()?.folded;
         let (params, defaults) = self.params()?;
         self.expect("returns")?;
-        if self.is_any(NO_VALUE) {
-            return Err(self.unsupported(Construct::Function));
-        }
-        let returns = self.type_of_value()?;
+        let returns = self.returns()?;
         self.takes = Some(Takes {
             count: params.len(),
         });
@@ -168,6 +182,11 @@ impl Parser<'_> {
             Does::Here(body) => body,
             Does::Text(token) => self.body_of(&token)?,
         };
+        let is_of_values = body.query.items.iter().all(|item| item.expr().is_some());
+        let is_of_values = is_of_values || !matches!(returns.row(), Row::Value(_));
+        if returns.rows() == Rows::First && !(is_of_values && is_lessened(&body.query)) {
+            return Err(SqlError::unsupported(Construct::Function, body.query.at));
+        }
         let on_null = options.on_null.unwrap_or_default();
         Ok(CreateFunction {
             declared: schema::CreateFunction {
@@ -250,6 +269,82 @@ impl Parser<'_> {
         }
         self.expect_symbol(Symbol::Close, ")")?;
         Ok((params, defaults))
+    }
+
+    /// `type`, `SETOF type` or `TABLE ( name type, … )`: what a function gives.
+    fn returns(&mut self) -> Result<Returns, SqlError> {
+        if self.is_word(0, "table") && matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
+            self.bump();
+            self.bump();
+            let mut columns: Vec<(String, ValueType)> = Vec::new();
+            loop {
+                let at = self.at();
+                let name = self.catalog_name()?.folded;
+                if columns.iter().any(|(column, _)| *column == name) {
+                    let why = Misroutine::Named(name);
+                    return Err(SqlError::Routine { at, why });
+                }
+                columns.push((name, self.type_of_value()?));
+                if !self.eat_symbol(Symbol::Comma) {
+                    break;
+                }
+            }
+            self.expect_symbol(Symbol::Close, ")")?;
+            return Ok(Returns::new(Row::Columns(columns), Rows::All));
+        }
+        let rows = if self.eat("setof") {
+            Rows::All
+        } else {
+            Rows::First
+        };
+        if self.is_any(NO_ROW) {
+            return Err(self.unsupported(Construct::Function));
+        }
+        let first = self.next;
+        // A token is taken by whoever reads it, and this may be read as a table.
+        let name: Vec<_> = self.tokens.iter().skip(first).take(3).cloned().collect();
+        let row = match self.type_of_value() {
+            Ok(value_type) => Row::Value(value_type),
+            Err(why @ SqlError::NoType { .. }) => {
+                let after = std::mem::replace(&mut self.next, first);
+                for (token, own) in self.tokens.iter_mut().skip(first).zip(name) {
+                    *token = own;
+                }
+                let named = self.graph_and_label()?;
+                if self.next != after {
+                    return Err(why);
+                }
+                let table = self.placed_table(named).map_err(|_| why)?;
+                let _new = self.mentions.tables.insert(table.label.folded.clone());
+                Row::Table(table.label.folded)
+            }
+            Err(why) => return Err(why),
+        };
+        Ok(Returns::new(row, rows))
+    }
+
+    /// The rows of the function that is called `name`, as a table, of the `schema` if that is said, whose `(`
+    /// comes next, if the host has one of that name. The call begins at `at`, with the token of
+    /// index `begun`.
+    pub(super) fn routine_table(
+        &mut self,
+        named: (Option<&str>, &Name),
+        begun: (Location, usize),
+    ) -> Result<Option<TableRef>, SqlError> {
+        let Some(call) = self.routine(named, begun)? else {
+            return Ok(None);
+        };
+        let ExprKind::Routine(called) = call.kind else {
+            return Ok(None);
+        };
+        let numbers = self.ordinality();
+        let rows = DerivedRows::Routine(called);
+        let mut table = self.derived_table(begun.0, rows, Reach::Lateral)?;
+        table.alias = table.alias.or_else(|| Some(named.1.folded.clone()));
+        Ok(Some(match numbers {
+            Ordinality::Numbered => numbered(table),
+            Ordinality::Plain => table,
+        }))
     }
 
     /// Whether a type comes next and not the name of a value before its type.
@@ -456,8 +551,7 @@ impl Parser<'_> {
         }
         let is_of_session =
             !self.setters.is_empty() || !self.locks.is_empty() || !self.recalls.is_empty();
-        let is_of_values = query.items.iter().all(|item| item.expr().is_some());
-        if is_of_session || !is_of_values || !is_lessened(&query) {
+        if is_of_session {
             return Err(refused);
         }
         Ok((query, kept))
@@ -561,6 +655,9 @@ impl Parser<'_> {
         });
         let given = given.collect::<Result<_, _>>()?;
         let count = routine.params().len();
+        if let Row::Table(table) = routine.returns().row() {
+            let _new = self.mentions.tables.insert(table.clone());
+        }
         let (query, mut words) = self.inside(routine.query(), |parser| {
             parser.takes = Some(Takes { count });
             let query = parser.query()?;
@@ -572,5 +669,52 @@ impl Parser<'_> {
             routine,
             given,
         })
+    }
+}
+
+/// The rows of `table` and the number of each:
+/// `(SELECT *, row_number() OVER () AS ordinality FROM table) AS table`
+fn numbered(table: TableRef) -> TableRef {
+    let TableRef { at, source, alias } = table;
+    let TableSource::Derived {
+        rows,
+        reach,
+        columns,
+    } = source
+    else {
+        return TableRef { at, source, alias };
+    };
+    let first = TableRef {
+        at,
+        source: TableSource::Derived {
+            rows,
+            reach,
+            columns: Vec::new(),
+        },
+        alias: alias.clone(),
+    };
+    let mut query = every_row_of(first, at);
+    let number = ExprKind::Over(Box::new(Over {
+        function: Function::plain(at, Spelling::Call, "row_number", Vec::new()),
+        window: Window::Written(Box::new(WindowSpec {
+            at,
+            like: None,
+            partition_by: Vec::new(),
+            order_by: Vec::new(),
+            frame: None,
+        })),
+    }));
+    query.items.push(SelectItem::Expr {
+        expr: Expr { kind: number, at },
+        alias: Some("ordinality".to_owned()),
+    });
+    TableRef {
+        at,
+        source: TableSource::Derived {
+            rows: DerivedRows::Query(Arc::from(query)),
+            reach,
+            columns,
+        },
+        alias,
     }
 }

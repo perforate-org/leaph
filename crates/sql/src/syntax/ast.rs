@@ -16,7 +16,7 @@ use leaph_gql::postgres::Drawn;
 
 use crate::domain::Ruled;
 use crate::error::{Location, Misrecursion, SqlError};
-use crate::routine::Routine;
+use crate::routine::{Routine, Rows};
 
 /// `[WITH …] statement`
 #[derive(Debug)]
@@ -1465,6 +1465,14 @@ pub(crate) struct Called {
     pub(crate) ways: Vec<Way>,
 }
 
+impl Called {
+    /// Whether what it gives is a value, or several, and no row of columns.
+    pub(crate) fn gives_values(&self) -> bool {
+        let mut ways = self.ways.iter();
+        ways.all(|way| way.routine.returns().value_type().is_some())
+    }
+}
+
 /// A function of the host's, as it is called.
 #[derive(Debug)]
 pub(crate) struct Way {
@@ -1472,7 +1480,7 @@ pub(crate) struct Way {
     pub(crate) routine: Routine,
     /// What each of its values is given by.
     pub(crate) given: Vec<Giving>,
-    /// Its query, which gives one row at most and in it a value of the type that the function does.
+    /// Its query, which gives no more rows than the function does.
     pub(crate) query: Box<Query>,
 }
 
@@ -1486,9 +1494,12 @@ pub(crate) enum Giving {
 }
 
 impl Way {
-    /// The value that its query computes, if that reads no table.
+    /// The value that its query computes, if that reads no table and it gives no more.
     pub(crate) fn value(&self) -> Option<&Expr> {
-        self.query.value()
+        match self.routine.returns().rows() {
+            Rows::First => self.query.value(),
+            Rows::All => None,
+        }
     }
 
     /// Whether what it gives is asked for before the row that reads it is.
@@ -1571,6 +1582,8 @@ pub(crate) enum DerivedRows {
     Merged(MergeAction),
     /// What functions give, side by side: `unnest(…) [WITH ORDINALITY]`.
     Functions(Vec<Function>, Ordinality),
+    /// What a function of the host's gives.
+    Routine(Box<Called>),
     /// The objects of a document, whose fields are these columns:
     /// `jsonb_to_recordset(…) AS alias (column type, …)`.
     Records(Function, Vec<(Name, ValueType)>),

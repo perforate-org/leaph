@@ -32,6 +32,7 @@ use crate::label::{self, ranked};
 use crate::literal;
 use crate::locks::LockAct;
 use crate::numbering::Asked;
+use crate::routine::Rows;
 use crate::session::Setting;
 use crate::syntax::ast as sql;
 
@@ -845,6 +846,10 @@ pub(crate) fn gives_rows(expr: &sql::Expr) -> bool {
         &expr.kind,
         sql::ExprKind::Function(function)
             if matches!(Called::named(&function.name), Some(Called::Several(_)))
+    ) || matches!(
+        &expr.kind,
+        sql::ExprKind::Routine(call)
+            if call.ways.iter().any(|way| way.routine.returns().rows() == Rows::All)
     )
 }
 
