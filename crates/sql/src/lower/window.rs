@@ -10,8 +10,8 @@ mod carried;
 use std::cell::RefCell;
 
 use leaph_gql::ast::{
-    Expr, ExprKind, FrameBound, FrameUnit, OrderByClause, SimpleQueryStatement, ValueType,
-    WindowFrame, WindowFunction, WindowItem, WindowStatement,
+    Expr, ExprKind, FrameUnit, OrderByClause, SimpleQueryStatement, ValueType, WindowFrame,
+    WindowFunction, WindowItem, WindowStatement,
 };
 use leaph_gql::token::Span;
 use leaph_gql_planner::for_each_immediate_child_expr;
@@ -23,7 +23,7 @@ use super::function::{float, is_aggregate};
 use super::tally::Tally;
 use super::{has_aggregate, variable};
 use crate::catalog::ColumnType;
-use crate::error::{Construct, Location, Miswindow, SqlError};
+use crate::error::{Construct, Location, Miswindow, Position, SqlError};
 use crate::literal;
 use crate::syntax::ast as sql;
 
@@ -121,9 +121,9 @@ impl<'a> Windows<'a> {
             order_by: &spec.order_by,
             frame: spec.frame.as_ref(),
         };
-        if let Some(name) = &spec.like {
+        if let Some((name, at)) = &spec.like {
             let like = self.named(name);
-            let like = like.ok_or_else(|| SqlError::NoWindow(name.clone()))?;
+            let like = like.ok_or_else(|| no_window(name, *at))?;
             if !spec.partition_by.is_empty() {
                 return Err(refused(Miswindow::Partition(name.clone())));
             }
@@ -241,10 +241,18 @@ fn is_own(name: &str) -> bool {
     number.is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// That there is no window called `name`, as `at` has it.
+fn no_window(name: &str, at: Location) -> SqlError {
+    SqlError::NoWindow {
+        name: name.to_owned(),
+        at,
+    }
+}
+
 /// Refuses `expr` when a window function is in it, which `at` cannot have.
 pub(super) fn refuse(expr: &Expr, at: Location) -> Result<(), SqlError> {
     if reads(expr, &is_own) {
-        let why = Miswindow::Place;
+        let why = Miswindow::Place(Some(Position::GroupBy));
         return Err(SqlError::Window { at, why });
     }
     Ok(())
@@ -259,14 +267,6 @@ pub(super) fn reads(expr: &Expr, is_it: &dyn Fn(&str) -> bool) -> bool {
 
 /// Refuses a `frame` of rows in the order of `order_by` that has no meaning.
 fn check(frame: &WindowFrame<sql::Expr>, order_by: &[sql::OrderKey]) -> Result<(), Miswindow> {
-    use FrameBound::{CurrentRow, Following, Preceding, UnboundedFollowing, UnboundedPreceding};
-    match (&frame.start, &frame.end) {
-        (UnboundedFollowing, _) | (_, UnboundedPreceding) => return Err(Miswindow::Unbounded),
-        (CurrentRow | Following(_), Preceding(_)) | (Following(_), CurrentRow) => {
-            return Err(Miswindow::Backwards);
-        }
-        _ => {}
-    }
     match frame.unit {
         FrameUnit::Groups if order_by.is_empty() => Err(Miswindow::Groups),
         FrameUnit::Range if has_offset(frame) && order_by.len() != 1 => Err(Miswindow::Range),
@@ -284,6 +284,9 @@ fn has_offset(frame: &WindowFrame<sql::Expr>) -> bool {
 impl Scope<'_> {
     /// `written` in GQL.
     fn window(self, written: &Written<'_>) -> Result<Window, SqlError> {
+        let keys = written.order_by.iter().map(|key| &key.expr);
+        let mut all = written.partition_by.iter().chain(keys);
+        all.try_for_each(|key| Self::fit_groups(key, Position::Window))?;
         let partition_by = written.partition_by.iter().map(|key| self.expr(key));
         let partition_by = partition_by.collect::<Result<_, _>>()?;
         let by_distance = written
@@ -331,7 +334,7 @@ impl Scope<'_> {
     pub(super) fn over(self, over: &sql::Over, call: &sql::Expr) -> Result<ExprKind, SqlError> {
         let refused = |why| SqlError::Window { at: call.at, why };
         let windows = match self.windowing() {
-            Windowing::Nowhere => return Err(refused(Miswindow::Place)),
+            Windowing::Nowhere => return Err(refused(Miswindow::Place(None))),
             Windowing::Within => return Err(refused(Miswindow::Nested)),
             Windowing::Here(windows) => windows,
         };
@@ -342,9 +345,9 @@ impl Scope<'_> {
             return Err(SqlError::unsupported(Construct::Window, call.at));
         }
         let written = match window {
-            sql::Window::Named(name) => {
+            sql::Window::Named(name, at) => {
                 let named = windows.named(name);
-                named.ok_or_else(|| SqlError::NoWindow(name.clone()))?
+                named.ok_or_else(|| no_window(name, *at))?
             }
             sql::Window::Written(spec) => windows.written(spec)?,
         };

@@ -92,6 +92,18 @@ fn joiner(op: sql::Operator) -> Option<(Joiner, Position)> {
     }
 }
 
+/// `why` the expression `sql` is refused: if it is for how many columns a query in it returns, it is
+/// told of where the query is put to use.
+fn counted(mut why: SqlError, sql: &sql::Expr) -> SqlError {
+    if let SqlError::SubqueryArity { at, .. } = &mut why
+        && let sql::ExprKind::Subquery(query) | sql::ExprKind::InQuery(_, _, query, _) = &sql.kind
+        && *at == query.at
+    {
+        *at = sql.at;
+    }
+    why
+}
+
 /// The test that `IS value` is, or the contrary.
 const fn tested(value: TruthValue, negation: sql::Negation) -> Position {
     Position::Is(match (value, negation) {
@@ -122,6 +134,11 @@ impl<'a> Scope<'a> {
             rows: Kind::Rows,
             whole: Whole::Never,
         }
+    }
+
+    /// The scope of its own tables alone.
+    pub(super) fn of_own(self) -> Self {
+        Self::new(self.tables)
     }
 
     /// This scope, of the rows that the query written `at` selects: all of them are one group if a
@@ -480,7 +497,8 @@ impl<'a> Scope<'a> {
             self.fit(sql)?;
             let sought = self.sought(value, *op)?;
             let asking = self.subqueries(sql)?;
-            return asking.semi_join(sought, query, self).map(Expr::new);
+            let met = asking.semi_join(sought, query, self);
+            return met.map(Expr::new).map_err(|why| counted(why, sql));
         }
         self.truth(sql, place)
     }
@@ -528,7 +546,8 @@ impl<'a> Scope<'a> {
         if let Some(kind) = self.listed(sql)? {
             return Ok(Expr::new(kind));
         }
-        self.made(sql).map(Expr::new)
+        let made = self.made(sql).map_err(|why| counted(why, sql));
+        made.map(Expr::new)
     }
 
     /// `sql` if it is a value that is given, or what an operator makes of one or two.
@@ -850,20 +869,20 @@ impl<'a> Scope<'a> {
     pub(super) fn case(
         self,
         operand: Option<&sql::Expr>,
-        whens: &[(sql::Expr, sql::Expr)],
+        whens: &[sql::Branch],
         otherwise: Option<&sql::Expr>,
         lowered: impl Fn(&sql::Expr) -> Result<Expr, SqlError>,
     ) -> Result<ExprKind, SqlError> {
         let when_clauses = whens
             .iter()
-            .map(|(condition, result)| {
+            .map(|when| {
                 Ok(WhenClause {
                     span: Span::DUMMY,
                     condition: match operand {
-                        Some(operand) => self.beside(condition, operand)?,
-                        None => self.truth(condition, Position::When)?,
+                        Some(operand) => self.beside(&when.test, operand)?,
+                        None => self.truth(&when.test, Position::When)?,
                     },
-                    result: lowered(result)?,
+                    result: lowered(&when.result)?,
                 })
             })
             .collect::<Result<_, SqlError>>()?;

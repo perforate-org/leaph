@@ -320,6 +320,13 @@ impl Kind {
                 || matches!(other.each, Each::Unknown))
     }
 
+    /// Whether it and `other`, which may have no type in common, are both arrays or both tell a
+    /// time.
+    #[must_use]
+    pub const fn is_related(self, other: Self) -> bool {
+        self.is_array() && other.is_array() || self.is_time() && other.is_time()
+    }
+
     /// Whether it is an IP address, or a network of them.
     #[must_use]
     pub const fn is_address(self) -> bool {

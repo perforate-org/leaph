@@ -144,7 +144,7 @@ pub use copying::{
 pub use domain::Domain;
 pub use error::{
     Amiss, Among, Clause, Construct, Flank, Location, Misrecursion, Missteps, Miswindow, Position,
-    Sought, SqlError,
+    Sought, SqlError, Unreadable,
 };
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use lower::type_name::type_name;

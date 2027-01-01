@@ -149,7 +149,8 @@ impl Parser<'_> {
         let is_row = self.eat("row");
         self.expect_symbol(Symbol::Open, "(")?;
         if !is_row && self.at_query() {
-            let query = self.deeper(Self::subquery)?;
+            let mut query = self.deeper(Self::subquery)?;
+            query.at = at;
             return Ok(Assignment::Row(columns, query));
         }
         let values = self.list(Self::or_default)?;

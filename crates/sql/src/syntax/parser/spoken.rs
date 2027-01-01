@@ -6,7 +6,7 @@ use leaph_gql::postgres::PostgresFunction;
 
 use super::{Level, Parser, SYSTEM, operated};
 use crate::error::{Construct, SqlError};
-use crate::syntax::ast::{Expr, ExprKind, Function, Negation, Operator, Spelling, Type};
+use crate::syntax::ast::{Branch, Expr, ExprKind, Function, Negation, Operator, Spelling, Type};
 use crate::syntax::lexer::{Kind, Symbol};
 use crate::{Location, Setting};
 
@@ -101,7 +101,11 @@ impl Parser<'_> {
         let system = of(ExprKind::Literal(Value::Text(SYSTEM.to_owned())));
         let system = ExprKind::Case {
             operand: None,
-            whens: vec![(with, system)],
+            whens: vec![Branch {
+                at,
+                test: with,
+                result: system,
+            }],
             otherwise: None,
         };
         let own = ExprKind::Parameter(Setting::Schemas.parameter().to_owned());

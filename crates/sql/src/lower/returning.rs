@@ -20,7 +20,7 @@ use super::subquery::Subqueries;
 use super::table::{Kept, Table};
 use super::window::reads;
 use super::{Called, Heading, Nest, Selected, linear, return_item, returning_items, variable};
-use crate::error::{Construct, SqlError};
+use crate::error::{Construct, Position, SqlError};
 use crate::syntax::ast as sql;
 
 /// The rows that a change ends in.
@@ -118,6 +118,9 @@ impl Returning {
         if items.is_empty() {
             return Ok(Self::nothing(rows));
         }
+        let around = Scope::new(tables);
+        let mut exprs = items.iter().filter_map(sql::SelectItem::expr);
+        exprs.try_for_each(|expr| around.fit_rows(expr, Position::Returning))?;
         let mut before = Kept::by(WAS.to_owned());
         let sides = sides(returned, tables, |table| fate.sides(table, &mut before))?;
         let mut given = if items.iter().any(sql::SelectItem::has_call) {

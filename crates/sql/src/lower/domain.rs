@@ -8,7 +8,7 @@ use super::ddl::{self, Own};
 use super::expr::Scope;
 use super::table::Table;
 use crate::domain::{Ruled, VALUE};
-use crate::error::{Location, SqlError};
+use crate::error::{Location, Position, SqlError};
 use crate::schema::{AlterDomain, CreateDomain, DomainChange, DomainCheck};
 use crate::syntax::ast as sql;
 
@@ -20,7 +20,8 @@ pub(crate) fn create(
     let own = Own::of_domain(&create.name, &create.value_type, schema);
     let checks = create.checks.iter().map(|stated| check(stated, &own));
     let default = create.default.as_ref();
-    let default = default.map(|stated| ddl::default(stated, Some(&create.value_type), &own));
+    let default =
+        default.map(|stated| ddl::default(stated, (&create.name, Some(&create.value_type)), &own));
     Ok(CreateDomain {
         name: create.name.clone(),
         value_type: create.value_type.clone(),
@@ -40,7 +41,8 @@ pub(crate) fn alter(
     let change = match &alter.action {
         sql::DomainAction::Default(stated) => {
             let stated = stated.as_ref();
-            let stated = stated.map(|stated| ddl::default(stated, Some(&alter.value_type), &own));
+            let of = (alter.name.as_str(), Some(&alter.value_type));
+            let stated = stated.map(|stated| ddl::default(stated, of, &own));
             DomainChange::Default(stated.transpose()?)
         }
         sql::DomainAction::Nullability(nullability) => DomainChange::Nullability(*nullability),
@@ -57,7 +59,7 @@ pub(crate) fn alter(
 fn check(stated: &sql::DomainCheck, own: &Own<'_>) -> Result<DomainCheck, SqlError> {
     Ok(DomainCheck {
         name: stated.name.clone(),
-        holds: own.formula(&stated.holds, stated.at)?,
+        holds: own.formula(&stated.holds, (Position::Check, stated.at))?,
     })
 }
 

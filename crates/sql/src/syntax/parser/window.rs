@@ -4,7 +4,7 @@ use leaph_gql::ast::{FrameBound, FrameExclusion, FrameUnit, WindowFrame};
 
 use super::super::ast::{Expr, Window, WindowSpec};
 use super::{Parser, Symbol};
-use crate::error::SqlError;
+use crate::error::{Miswindow, SqlError};
 
 /// What may begin a window that names no other.
 const BEGINNINGS: &[&str] = &["groups", "order", "partition", "range", "rows"];
@@ -15,7 +15,8 @@ impl Parser<'_> {
         if self.is_symbol(Symbol::Open) {
             return self.window_spec().map(Box::new).map(Window::Written);
         }
-        Ok(Window::Named(self.name()?))
+        let at = self.at();
+        Ok(Window::Named(self.name()?, at))
     }
 
     /// `name AS ( … )`, after `WINDOW`.
@@ -32,7 +33,8 @@ impl Parser<'_> {
         let like = if self.is_symbol(Symbol::Close) || self.is_any(BEGINNINGS) {
             None
         } else {
-            Some(self.name()?)
+            let at = self.at();
+            Some((self.name()?, at))
         };
         let partition_by = if self.eat("partition") {
             self.expect("by")?;
@@ -63,12 +65,33 @@ impl Parser<'_> {
         } else {
             return Ok(None);
         };
-        let (start, end) = if self.eat("between") {
-            let start = self.frame_bound()?;
+        let is_whole = self.eat("between");
+        let start_at = self.at();
+        let start = self.frame_bound()?;
+        let refused = |at, why| Err(SqlError::Window { at, why });
+        if matches!(start, FrameBound::UnboundedFollowing) {
+            return refused(start_at, Miswindow::Endless);
+        }
+        let end = if is_whole {
             self.expect("and")?;
-            (start, self.frame_bound()?)
+            let at = self.at();
+            let end = self.frame_bound()?;
+            match (&start, &end) {
+                (_, FrameBound::UnboundedPreceding) => {
+                    return refused(at, Miswindow::Beginningless);
+                }
+                (FrameBound::CurrentRow, FrameBound::Preceding(_)) => {
+                    return refused(at, Miswindow::Before);
+                }
+                (FrameBound::Following(_), FrameBound::Preceding(_) | FrameBound::CurrentRow) => {
+                    return refused(at, Miswindow::Backwards);
+                }
+                _ => end,
+            }
+        } else if matches!(start, FrameBound::Following(_)) {
+            return refused(start_at, Miswindow::Passed);
         } else {
-            (self.frame_bound()?, FrameBound::CurrentRow)
+            FrameBound::CurrentRow
         };
         Ok(Some(WindowFrame {
             unit,

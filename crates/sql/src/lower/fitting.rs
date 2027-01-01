@@ -25,7 +25,7 @@ use super::table::Table;
 use super::type_name::type_name;
 use crate::Location;
 use crate::catalog::ColumnType;
-use crate::error::{Among, Position, SqlError};
+use crate::error::{Among, Miswindow, Position, SqlError};
 use crate::label::within;
 use crate::literal::unbounded;
 use crate::syntax::ast as sql;
@@ -86,6 +86,11 @@ fn unknown() -> String {
 /// The name of the type of what says that it is `said`, or of what says nothing.
 fn name_of(said: Option<&Said>) -> String {
     said.map_or_else(unknown, Said::name)
+}
+
+/// Whether `expr` calls a window function.
+const fn is_windowed(expr: &sql::Expr) -> bool {
+    matches!(expr.kind, sql::ExprKind::Over(_))
 }
 
 /// How a comparison is written.
@@ -192,23 +197,36 @@ pub(super) fn fit_together(
     all: impl IntoIterator<Item = (Option<ValueType>, Option<Location>)>,
 ) -> Result<(), SqlError> {
     let all = all.into_iter();
-    let mut said = all.filter_map(|(own, at)| Some((Said::of(own?)?, at)));
-    let Some((mut one, _)) = said.next() else {
+    let said = all.filter_map(|(own, at)| Some((Said::of(own?)?, at)));
+    let said: Vec<_> = said.collect();
+    let mut rest = said.iter();
+    let Some((mut one, _)) = rest.next().cloned() else {
         return Ok(());
     };
-    for (other, at) in said {
-        if !one.kind.is_alike(other.kind) {
+    for (other, at) in rest {
+        if one.kind.is_alike(other.kind) {
+            let both = [&one, other].map(|said| Some(said.value_type.clone()));
+            one = common_type(both).and_then(Said::of).unwrap_or(one);
+        } else if !one.kind.is_related(other.kind) {
             return Err(SqlError::Unmatched {
                 among,
                 one: one.name(),
                 other: other.name(),
-                at,
+                at: *at,
             });
         }
-        let both = [Some(one.value_type.clone()), Some(other.value_type)];
-        one = common_type(both).and_then(Said::of).unwrap_or(one);
     }
-    Ok(())
+    let other = said
+        .iter()
+        .find(|(other, _)| !one.kind.is_alike(other.kind));
+    other.map_or(Ok(()), |(other, at)| {
+        Err(SqlError::Unmade {
+            among,
+            of: other.name(),
+            target: one.name(),
+            at: *at,
+        })
+    })
 }
 
 /// Refuses a value of the type `own`, which begins at `at`, for the `column` of `table`, which
@@ -231,6 +249,28 @@ pub(super) fn fit_column(
         of: said.name(),
         at,
     })
+}
+
+/// Refuses `value`, the default of the column `name`, which is of the type `value_type` and keeps
+/// nothing of that.
+pub(super) fn fit_default(
+    name: &str,
+    value: &sql::Expr,
+    value_type: &ValueType,
+) -> Result<(), SqlError> {
+    let scope = Scope::new(&[]);
+    let value_type = nullable(value_type);
+    let declared = Said::of(value_type.clone());
+    if let Some((said, declared)) = scope.said(value).zip(declared)
+        && !said.kind.is_assigned_to(declared.kind)
+    {
+        return Err(SqlError::Misdefaulted {
+            column: name.to_owned(),
+            declared: declared.name(),
+            of: said.name(),
+        });
+    }
+    fit_quoted(value, &value_type)
 }
 
 /// Refuses the operator `sign` between two of which one says that it is nothing that it is of.
@@ -344,12 +384,27 @@ impl Scope<'_> {
         fit_quoted(sql, &ColumnType::Truth.value_type())
     }
 
-    /// Refuses an aggregate of the rows here in `sql`, which is of the clause `place`.
+    /// Refuses an aggregate of the rows here, or a window function of them, in `sql`, which is of
+    /// the clause `place`.
     pub(super) fn fit_rows(self, sql: &sql::Expr, place: Position) -> Result<(), SqlError> {
-        let found = sql.find(&|expr| self.is_aggregated(expr));
+        let found = sql.find(&|expr| is_windowed(expr) || self.is_aggregated(expr));
         found.map_or(Ok(()), |found| {
             let at = found.at;
-            Err(SqlError::EarlyAggregate { place, at })
+            Err(if is_windowed(found) {
+                let why = Miswindow::Place(Some(place));
+                SqlError::Window { at, why }
+            } else {
+                SqlError::EarlyAggregate { place, at }
+            })
+        })
+    }
+
+    /// Refuses a window function in `sql`, which is of the clause `place` that is asked of groups.
+    pub(super) fn fit_groups(sql: &sql::Expr, place: Position) -> Result<(), SqlError> {
+        let found = sql.find(&is_windowed);
+        found.map_or(Ok(()), |found| {
+            let (at, why) = (found.at, Miswindow::Place(Some(place)));
+            Err(SqlError::Window { at, why })
         })
     }
 
@@ -363,6 +418,17 @@ impl Scope<'_> {
                 of: said.name(),
                 at: sql.start(),
             });
+        }
+        let own = self.of_own();
+        let varies = sql.find(&|expr| {
+            matches!(
+                expr.kind,
+                sql::ExprKind::Column { .. } | sql::ExprKind::Row(_)
+            ) && own.expr(expr).is_ok()
+        });
+        if let Some(varies) = varies {
+            let at = varies.at;
+            return Err(SqlError::Varying { place, at });
         }
         fit_quoted(sql, &ColumnType::Int8.value_type())
     }
@@ -504,17 +570,17 @@ impl Scope<'_> {
     fn fit_case(
         self,
         operand: Option<&sql::Expr>,
-        whens: &[(sql::Expr, sql::Expr)],
+        whens: &[sql::Branch],
         otherwise: Option<&sql::Expr>,
     ) -> Result<(), SqlError> {
         if let Some(operand) = operand.and_then(|operand| self.said(operand)) {
-            for (when, _) in whens {
-                let sign = ("=", when.start());
-                fit_compared(Some(&operand), sign, self.said(when).as_ref())?;
-                fit_beside(when, Some(&operand))?;
+            for when in whens {
+                let said = self.said(&when.test);
+                fit_compared(Some(&operand), ("=", when.at), said.as_ref())?;
+                fit_beside(&when.test, Some(&operand))?;
             }
         }
-        let results = whens.iter().map(|(_, result)| result);
+        let results = whens.iter().map(|when| &when.result);
         self.fit_all(Among::Case, otherwise.into_iter().chain(results))
     }
 
@@ -728,11 +794,17 @@ impl Scope<'_> {
             if let Some(filter) = &function.filter {
                 inside.fit_rows(filter, Position::Filter)?;
             }
-            let nested = function
-                .exprs()
-                .find_map(|expr| expr.find(&|inner| inside.is_aggregated(inner)));
+            let nested = function.exprs().find_map(|expr| {
+                expr.find(&|inner| is_windowed(inner) || inside.is_aggregated(inner))
+            });
             if let Some(nested) = nested {
-                return Err(SqlError::NestedAggregate { at: nested.at });
+                let at = nested.at;
+                return Err(if is_windowed(nested) {
+                    let why = Miswindow::Summed;
+                    SqlError::Window { at, why }
+                } else {
+                    SqlError::NestedAggregate { at }
+                });
             }
             return inside.fit_given(function);
         }

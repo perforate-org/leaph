@@ -101,7 +101,11 @@ impl Unnamed {
                 let found = sql::ExprKind::IsNull(Box::new(first.expr()), sql::Negation::Negated);
                 sql::ExprKind::Case {
                     operand: None,
-                    whens: vec![(of(found), first.expr())],
+                    whens: vec![sql::Branch {
+                        at: Location::START,
+                        test: of(found),
+                        result: first.expr(),
+                    }],
                     otherwise: Some(Box::new(second.expr())),
                 }
             }

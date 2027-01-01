@@ -10,11 +10,12 @@ use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::type_check::PropertySchema;
 
 use super::expr::Scope;
+use super::fitting::fit_default;
 use super::function::gives_rows;
 use super::subquery::is_aggregated;
 use super::table::{Table as Read, one_of};
 use crate::domain::VALUE;
-use crate::error::{Construct, Location, Sought, SqlError};
+use crate::error::{Construct, Location, Position, Sought, SqlError, Unreadable};
 use crate::literal;
 use crate::schema::{
     AddColumn, Adopted, AlterColumn, AlterSequence, AlterTable, Binding, Column, ColumnChange,
@@ -116,7 +117,10 @@ pub(crate) fn create_table(
             return Err(SqlError::unsupported(Construct::EdgeKey, key.at));
         }
         if let Some(other) = keys.next() {
-            return Err(SqlError::unsupported(Construct::Constraint, other.at));
+            return Err(SqlError::ManyKeys {
+                table: create.name.written.clone(),
+                at: other.at,
+            });
         }
     }
     for constraint in &constraints {
@@ -193,12 +197,15 @@ impl<'a> Own<'a> {
         columns.find_map(|(column, value_type)| name.names(column).then_some(value_type))
     }
 
-    /// What `stated`, which is `at`, says of each of its rows.
+    /// What `stated`, the whole of which is `at`, says of each of its rows in the `place` of it.
     pub(super) fn formula(
         &self,
         stated: &sql::FormulaDef,
-        at: Location,
+        (place, at): (Position, Location),
     ) -> Result<Formula, SqlError> {
+        let scope = Scope::new(&[]);
+        scope.fit_rows(&stated.value, place)?;
+        fit_kept(&stated.value, (Unreadable::Subquery, place))?;
         let of_no_row = |expr: &sql::Expr| {
             matches!(
                 expr.kind,
@@ -223,6 +230,21 @@ impl<'a> Own<'a> {
             written: stated.written.clone(),
         })
     }
+}
+
+/// Refuses `what` in `sql`, which is of `place`.
+fn fit_kept(sql: &sql::Expr, (what, place): (Unreadable, Position)) -> Result<(), SqlError> {
+    let found = sql.find(&|expr| match what {
+        Unreadable::Subquery => matches!(
+            expr.kind,
+            sql::ExprKind::Exists(_) | sql::ExprKind::InQuery(..) | sql::ExprKind::Subquery(_)
+        ),
+        Unreadable::Column => matches!(expr.kind, sql::ExprKind::Column { .. }),
+    });
+    found.map_or(Ok(()), |found| {
+        let at = found.at;
+        Err(SqlError::Unreadable { what, place, at })
+    })
 }
 
 /// The name and the type of the column that `definition` declares.
@@ -288,7 +310,9 @@ fn constraint(
                 on_update: reference.on_update,
             })
         }
-        sql::RuleDef::Check(check) => Rule::Check(own.formula(check, stated.at)?),
+        sql::RuleDef::Check(check) => {
+            Rule::Check(own.formula(check, (Position::Check, stated.at))?)
+        }
     };
     Ok(Constraint {
         name: stated.name.clone(),
@@ -389,7 +413,7 @@ fn table_change(
         }
         sql::AlterAction::AlterColumn(name, action) => {
             let column = own.named(name)?;
-            let said = column_change(action, own.type_of(name), own)?;
+            let said = column_change(action, (&column, own.type_of(name)), own)?;
             if let ColumnChange::Work { by, .. } = &said
                 && let sql::ColumnAction::Work(.., stated) = action
                 && by.columns().iter().any(|read| own.retyped.contains(read))
@@ -419,10 +443,11 @@ fn implicit(table: &str, schema: &dyn PropertySchema) -> &'static [&'static str]
     }
 }
 
-/// What `action` declares of a column of `own`, whose type is `value_type` as far as is known.
+/// What `action` declares of the column `name` of `own`, whose type is `value_type` as far as is
+/// known.
 fn column_change(
     action: &sql::ColumnAction,
-    value_type: Option<&ValueType>,
+    (name, value_type): (&str, Option<&ValueType>),
     own: &Own<'_>,
 ) -> Result<ColumnChange, SqlError> {
     Ok(match action {
@@ -434,12 +459,12 @@ fn column_change(
         sql::ColumnAction::Work(value_type, domain, by) => ColumnChange::Work {
             value_type: value_type.clone(),
             domain: domain.clone(),
-            by: Box::new(own.formula(by, by.value.at)?),
+            by: Box::new(own.formula(by, (Position::Transform, by.value.at))?),
         },
         sql::ColumnAction::Nullability(nullability) => ColumnChange::Nullability(*nullability),
         sql::ColumnAction::Default(stated) => {
             let stated = stated.as_ref();
-            let stated = stated.map(|stated| default(stated, value_type, own));
+            let stated = stated.map(|stated| default(stated, (name, value_type), own));
             ColumnChange::Default(stated.transpose()?)
         }
         sql::ColumnAction::Identity(giving, options, called) => {
@@ -480,13 +505,15 @@ pub(crate) fn create_index(
 ) -> Result<SchemaChange, SqlError> {
     let table = label(&create.table, schema)?;
     let own = Own::of(&table, schema);
-    let formula = |stated: &sql::FormulaDef| own.formula(stated, stated.value.at);
+    let formula = |stated: &sql::FormulaDef, place| own.formula(stated, (place, stated.value.at));
     let mut columns: Vec<IndexColumn> = Vec::with_capacity(create.columns.len());
     for column in &create.columns {
         columns.push(IndexColumn {
             key: match &column.key {
                 sql::IndexKeyDef::Column(name) => IndexKey::Column(own.named(name)?),
-                sql::IndexKeyDef::Computed(stated) => IndexKey::Computed(formula(stated)?),
+                sql::IndexKeyDef::Computed(stated) => {
+                    IndexKey::Computed(formula(stated, Position::IndexKey)?)
+                }
             },
             direction: column.direction,
             nulls: column.nulls,
@@ -496,7 +523,9 @@ pub(crate) fn create_index(
     let included = create.included.iter();
     let included = included.map(|name| own.named(name));
     let included = included.collect::<Result<_, _>>()?;
-    let condition = create.condition.as_ref().map(formula).transpose()?;
+    let condition = create.condition.as_ref();
+    let condition = condition.map(|stated| formula(stated, Position::IndexPredicate));
+    let condition = condition.transpose()?;
     Ok(SchemaChange::CreateIndex(CreateIndex {
         name: create.name.clone(),
         method: create.method,
@@ -511,9 +540,12 @@ pub(crate) fn create_index(
 
 /// The column of `own` that a column definition declares.
 fn column(definition: &sql::ColumnDef, own: &Own<'_>) -> Result<Column, SqlError> {
-    let value_type = Some(&definition.value_type);
+    let of = (
+        definition.name.folded.as_str(),
+        Some(&definition.value_type),
+    );
     let stated = definition.default.as_ref();
-    let default = stated.map(|stated| default(stated, value_type, own));
+    let default = stated.map(|stated| default(stated, of, own));
     Ok(Column {
         name: definition.name.folded.clone(),
         value_type: definition.value_type.clone(),
@@ -528,19 +560,27 @@ fn column(definition: &sql::ColumnDef, own: &Own<'_>) -> Result<Column, SqlError
     })
 }
 
-/// The default that `stated` is of a column of `own`, whose type is `value_type` as far as is
+/// The default that `stated` is of the column `name` of `own`, whose type is `value_type` as far as is
 /// known.
 pub(super) fn default(
     stated: &sql::DefaultDef,
-    value_type: Option<&ValueType>,
+    (name, value_type): (&str, Option<&ValueType>),
     own: &Own<'_>,
 ) -> Result<ColumnDefault, SqlError> {
     Ok(match stated {
         sql::DefaultDef::Value(value, written) => {
-            let value = Scope::new(&[]).expr(value)?;
+            let scope = Scope::new(&[]);
+            scope.fit_rows(value, Position::Default)?;
+            for what in [Unreadable::Subquery, Unreadable::Column] {
+                fit_kept(value, (what, Position::Default))?;
+            }
+            let lowered = scope.expr(value)?;
             let value = match value_type {
-                Some(value_type) => literal::said(value, value_type),
-                None => value,
+                Some(value_type) => {
+                    fit_default(name, value, value_type)?;
+                    literal::said(lowered, value_type)
+                }
+                None => lowered,
             };
             ColumnDefault::Value(Preset::new(value, written.clone()))
         }
@@ -555,7 +595,7 @@ pub(super) fn default(
         }
         sql::DefaultDef::Next(sequence) => ColumnDefault::Next(sequence.clone()),
         sql::DefaultDef::Computed(stated) => {
-            ColumnDefault::Computed(own.formula(stated, stated.value.at)?)
+            ColumnDefault::Computed(own.formula(stated, (Position::Generation, stated.value.at))?)
         }
     })
 }

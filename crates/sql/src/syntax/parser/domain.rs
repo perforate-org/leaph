@@ -67,9 +67,10 @@ impl Parser<'_> {
 
     /// `name …`, after `ALTER DOMAIN`.
     pub(super) fn alter_domain(&mut self) -> Result<AlterDomain, SqlError> {
+        let at = self.at();
         let name = self.own_name()?.folded;
         let Some(domain) = self.views.domain(&name) else {
-            return Err(SqlError::NoType(name));
+            return Err(SqlError::NoType { name, at });
         };
         let refused = self.unsupported(Construct::Clause);
         let action = if self.eat("set") {

@@ -46,15 +46,15 @@ use self::enumeration::Spelt;
 use self::listed::is_expanding;
 use self::query::{Common, Size};
 use super::ast::{
-    Argument, Change, Duplicates, Expr, ExprKind, Function, LetterCase, Name, Negation, Operator,
-    Ordering, Over, Place, Qualifier, Quantity, Registry, Spelling, Statement, Symmetry, Type,
-    Whole, contrary,
+    Argument, Branch, Change, Duplicates, Expr, ExprKind, Function, LetterCase, Name, Negation,
+    Operator, Ordering, Over, Place, Qualifier, Quantity, Registry, Spelling, Statement, Symmetry,
+    Type, Whole, contrary,
 };
 use super::lexer::{self, Kind, Symbol, Token};
 use crate::aims::Aims;
 use crate::catalog::OWN_SCHEMA;
 use crate::copying::CopyStatement;
-use crate::error::{Construct, Location, SqlError};
+use crate::error::{self, Construct, Location, SqlError};
 use crate::locks::{self, Lock, LockAct};
 use crate::session::Session;
 use crate::views::{Known, Mentions, NoViews, Views};
@@ -243,17 +243,28 @@ pub(crate) fn count(sql: &str) -> usize {
     found.count()
 }
 
-/// The statements of `sql` as they are written there.
+/// The statements of `sql` as they are written there, each with the semicolon that ends it.
 pub(crate) fn split(sql: &str) -> Result<Vec<&str>, SqlError> {
     let mut statements = Vec::new();
     let mut first = None;
     for token in lexer::tokens(sql) {
         let token = token?;
-        if matches!(token.kind, Kind::End | Kind::Symbol(Symbol::Semicolon)) {
-            let whole = first.take().and_then(|start| sql.get(start..token.start));
-            statements.extend(whole.map(str::trim_end));
-        } else {
-            first = first.or(Some(token.start));
+        match token.kind {
+            Kind::Symbol(Symbol::Semicolon) => {
+                let whole = first.take().and_then(|start| sql.get(start..token.end));
+                statements.extend(whole);
+            }
+            Kind::End => {
+                let whole = first.take().and_then(|start| sql.get(start..token.start));
+                statements.extend(whole.map(str::trim_end));
+            }
+            Kind::Word(_)
+            | Kind::Quoted(_)
+            | Kind::Text(_)
+            | Kind::Number(_)
+            | Kind::Parameter(_)
+            | Kind::Symbol(_)
+            | Kind::Other(_) => first = first.or(Some(token.start)),
         }
     }
     Ok(statements)
@@ -579,8 +590,18 @@ impl Parser<'_> {
         SqlError::Syntax {
             at: self.at(),
             expected,
-            found: describe(self.kind(0)),
+            found: self.next_text(),
         }
+    }
+
+    /// The next token as it is written.
+    fn next_text(&self) -> String {
+        let written = self
+            .tokens
+            .get(self.next)
+            .filter(|token| token.kind != Kind::End)
+            .and_then(|token| self.sql.get(token.start..token.end));
+        written.unwrap_or(error::END).to_owned()
     }
 
     /// An [`SqlError::Unsupported`] for the construct that begins at the next token.
@@ -1088,8 +1109,16 @@ impl Parser<'_> {
             return self.postfixed(primary);
         };
         let inner = self.deeper(Self::unary)?;
+        let is_least = matches!(
+            &inner.kind,
+            ExprKind::Literal(Value::Decimal(n)) if *n == least_contrary()
+        );
         Ok(Expr {
-            kind: ExprKind::Unary(op, Box::new(inner)),
+            kind: if op == UnaryOp::Neg && is_least {
+                ExprKind::Literal(Value::Int64(i64::MIN))
+            } else {
+                ExprKind::Unary(op, Box::new(inner))
+            },
             at,
         })
     }
@@ -1230,7 +1259,7 @@ impl Parser<'_> {
                     let name = self.label()?;
                     return self.call(name, at);
                 }
-                word if TYPED.contains(&word) && self.is_typed_text() => self.typed_text(),
+                word if TYPED.contains(&word) && self.is_typed_text() => return self.typed_text(),
                 _ => return self.named(at),
             },
             Kind::Quoted(_) => return self.named(at),
@@ -1324,12 +1353,13 @@ impl Parser<'_> {
         Err(self.unsupported(Construct::Expression))
     }
 
-    /// `type 'text'`
-    fn typed_text(&mut self) -> Result<ExprKind, SqlError> {
+    /// `type 'text'`, which is where the text is.
+    fn typed_text(&mut self) -> Result<Expr, SqlError> {
         let target = self.postfix_type()?;
         let at = self.at();
         let kind = ExprKind::Literal(Value::Text(self.quoted()?));
-        Ok(cast(Expr { kind, at }, target))
+        let kind = cast(Expr { kind, at }, target);
+        Ok(Expr { kind, at })
     }
 
     /// `'text'`
@@ -1530,10 +1560,13 @@ impl Parser<'_> {
             Some(Box::new(self.expr()?))
         };
         let mut whens = Vec::new();
-        while self.eat("when") {
-            let condition = self.expr()?;
+        while self.is_word(0, "when") {
+            let at = self.at();
+            self.bump();
+            let test = self.expr()?;
             self.expect("then")?;
-            whens.push((condition, self.expr()?));
+            let result = self.expr()?;
+            whens.push(Branch { at, test, result });
         }
         if whens.is_empty() {
             return Err(self.error("when"));
@@ -1678,7 +1711,7 @@ impl Parser<'_> {
         let text = self.written_since(first).ok_or(SqlError::Syntax {
             at,
             expected: "a type",
-            found: describe(self.kind(0)),
+            found: self.next_text(),
         })?;
         let text = in_brackets(text).unwrap_or_else(|| text.to_owned());
         // GQL reads `public.mood` as a type of a host, whichever schema it is of.
@@ -1687,10 +1720,28 @@ impl Parser<'_> {
         }
         match value_type(&text) {
             Ok(found) => Ok(Type::Value(found)),
-            Err(source) => self
-                .declared_type((&text, first), Spelt::Either)?
-                .ok_or(SqlError::Type { at, source }),
+            Err(source) => {
+                let declared = self.declared_type((&text, first), Spelt::Either)?;
+                declared.ok_or_else(|| self.no_type(&text, at, source))
+            }
         }
+    }
+
+    /// That `text`, which is `at`, is no type: for `source` if it begins with the name of one.
+    fn no_type(&self, text: &str, at: Location, source: GqlError) -> SqlError {
+        let named = Parser::new(text, self.views).and_then(|mut parser| parser.name());
+        // A type that takes no number in parentheses, or that is not written like this.
+        let is_type = |name: &String| {
+            value_type(name).is_ok()
+                || self.views.enumeration(name).is_some()
+                || self.views.domain(name).is_some()
+        };
+        let Some(name) = named.ok().filter(|name| !is_type(name)) else {
+            return SqlError::Type { at, source };
+        };
+        let brackets = if text.ends_with(']') { "[]" } else { "" };
+        let name = name + brackets;
+        SqlError::NoType { name, at }
     }
 
     /// The same, which is to be no domain.
@@ -2281,62 +2332,23 @@ fn timed(text: &str) -> Option<String> {
 
 /// A number literal as a GQL value.
 ///
-/// One with a fraction or an exponent is a decimal, as in PostgreSQL, or a `Float64` where it has
-/// more digits than a decimal.
+/// One with a fraction or an exponent, or that is more than an integer, is a decimal, as in
+/// PostgreSQL. One with a fraction or an exponent and more digits than a decimal is a `Float64`.
 fn number(text: &str) -> Result<Value, SqlError> {
     let refused = || SqlError::Number(text.to_owned());
     if let Ok(integer) = text.parse::<i64>() {
         return Ok(Value::Int64(integer));
     }
-    if !text.contains(['.', 'e', 'E']) {
-        return Err(refused());
-    }
     if let Ok(decimal) = text.parse::<Decimal>() {
         return Ok(Value::Decimal(decimal));
+    }
+    if !text.contains(['.', 'e', 'E']) {
+        return Err(refused());
     }
     text.parse().map(Value::Float64).map_err(|_| refused())
 }
 
-/// How an error shows the token `kind`.
-fn describe(kind: &Kind) -> String {
-    match kind {
-        Kind::Word(word) => word.clone(),
-        Kind::Quoted(name) => format!("\"{name}\""),
-        Kind::Text(text) => format!("'{text}'"),
-        Kind::Number(text) => text.clone(),
-        Kind::Parameter(name) => format!("${name}"),
-        Kind::Symbol(symbol) => String::from(match symbol {
-            Symbol::Open => "(",
-            Symbol::Close => ")",
-            Symbol::Comma => ",",
-            Symbol::Dot => ".",
-            Symbol::Semicolon => ";",
-            Symbol::Star => "*",
-            Symbol::Plus => "+",
-            Symbol::Minus => "-",
-            Symbol::Slash => "/",
-            Symbol::Percent => "%",
-            Symbol::Eq => "=",
-            Symbol::NotEq => "<>",
-            Symbol::Lt => "<",
-            Symbol::LtEq => "<=",
-            Symbol::Gt => ">",
-            Symbol::GtEq => ">=",
-            Symbol::Concat => "||",
-            Symbol::Cast => "::",
-            Symbol::Json(function) => lexer::operator(*function),
-            Symbol::Matches(LetterCase::Sensitive, Negation::Plain) => "~",
-            Symbol::Matches(LetterCase::Insensitive, Negation::Plain) => "~*",
-            Symbol::Matches(LetterCase::Sensitive, Negation::Negated) => "!~",
-            Symbol::Matches(LetterCase::Insensitive, Negation::Negated) => "!~*",
-            Symbol::Infix(name) | Symbol::Prefix(name) => lexer::called(name),
-            Symbol::Power => "^",
-            Symbol::Colon => ":",
-            Symbol::Arrow => "=>",
-            Symbol::OpenArray => "[",
-            Symbol::CloseArray => "]",
-        }),
-        Kind::Other(c) => c.to_string(),
-        Kind::End => String::from("the end"),
-    }
+/// The least integer without its sign, which is more than the greatest one.
+fn least_contrary() -> Decimal {
+    Decimal::from(i64::MIN.unsigned_abs())
 }

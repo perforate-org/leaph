@@ -568,11 +568,7 @@ impl<'a> Subqueries<'a> {
 
 /// The values that `query` selects, unless one of them stands for all columns of a table.
 fn values_of(query: &sql::Query) -> Option<Vec<&sql::Expr>> {
-    let values = query.items.iter().map(|item| match item {
-        sql::SelectItem::Expr { expr, .. } => Some(expr),
-        sql::SelectItem::Star | sql::SelectItem::TableStar(_) => None,
-    });
-    values.collect()
+    query.items.iter().map(sql::SelectItem::expr).collect()
 }
 
 /// Refuses `query`, which returns `given` columns, where `width` are compared with them.

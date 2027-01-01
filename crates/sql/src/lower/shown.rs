@@ -209,7 +209,7 @@ impl Scope<'_> {
             sql::ExprKind::Case {
                 whens, otherwise, ..
             } => {
-                let results = whens.iter().map(|(_, result)| result);
+                let results = whens.iter().map(|when| &when.result);
                 self.shown_of_any(results.chain(otherwise.as_deref()))
             }
             sql::ExprKind::Element(array, _) => self.shown(array).of_each(),

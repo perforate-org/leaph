@@ -148,12 +148,12 @@ fn a_query_reads_itself_once_in_its_step() {
         (
             "SELECT name FROM person UNION ALL \
              (SELECT name FROM u INTERSECT SELECT boss FROM person)",
-            Misrecursion::SetOperation,
+            Misrecursion::Intersect,
         ),
         (
             "SELECT name FROM person UNION ALL \
              (SELECT boss FROM person EXCEPT SELECT name FROM u)",
-            Misrecursion::SetOperation,
+            Misrecursion::Except,
         ),
         (
             "SELECT name FROM person UNION ALL SELECT max(name) FROM u",

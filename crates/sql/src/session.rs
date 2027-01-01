@@ -414,7 +414,7 @@ pub fn count(sql: &str) -> usize {
     syntax::count(sql)
 }
 
-/// The statements of `sql`, each as it is written there, without the semicolons between them.
+/// The statements of `sql`, each as it is written there, with the semicolon that ends it.
 ///
 /// # Errors
 ///

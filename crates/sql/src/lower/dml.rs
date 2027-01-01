@@ -38,7 +38,7 @@ use super::table::{EdgeRow, LabelRow, Sight, Table, Written};
 #[cfg(feature = "cypher")]
 use super::upsert;
 use super::{Nest, Selected, derived};
-use crate::error::{Location, SqlError};
+use crate::error::{Location, Position, SqlError};
 use crate::syntax::ast as sql;
 
 /// The statements that make a change, and what it returns.
@@ -309,6 +309,7 @@ pub(super) fn assigned(
                     let column = table.property(column)?;
                     let value = match value {
                         Some(value) => {
+                            scope.fit_rows(value, Position::Update)?;
                             scope.fit_stored((table, &column), value)?;
                             table.stored(&column, scope.expr(value)?)
                         }
@@ -627,6 +628,20 @@ fn unmatched(insert: &sql::Insert, wanted: usize) -> Option<Location> {
     excess.or_else(|| insert.columns.get(given)?.at)
 }
 
+/// Refuses `rows` of which one has not as many values as the one before it.
+fn even(rows: &[Vec<Option<sql::Expr>>]) -> Result<(), SqlError> {
+    let uneven = rows.windows(2).find_map(|pair| match pair {
+        [one, next] if one.len() != next.len() => Some(next),
+        _ => None,
+    });
+    uneven.map_or(Ok(()), |row| {
+        let first = row.first().and_then(Option::as_ref);
+        Err(SqlError::ValuesArity {
+            at: first.map(|value| value.at),
+        })
+    })
+}
+
 /// The rows of values that `insert` gives `columns`.
 ///
 /// Each row has a value for each of `columns`. Where `insert` names none, those of the table that
@@ -639,6 +654,7 @@ fn given(
     let mut beside = Vec::new();
     let (parts, rows): (_, Vec<Given>) = match &insert.rows {
         sql::InsertRows::Values(rows) => {
+            even(rows)?;
             let asking = Subqueries::new(nest);
             let scope = Scope::new(&[]).lowering(&asking);
             let rows = rows.iter().map(|row| values(scope, (table, columns), row));
@@ -691,6 +707,7 @@ fn values(
 ) -> Result<Given, SqlError> {
     let values = row.iter().enumerate().map(|(index, value)| {
         let value = value.as_ref().map(|value| {
+            scope.fit_rows(value, Position::Values)?;
             if let Some(Written::Property(column)) = columns.get(index) {
                 scope.fit_stored((table, column), value)?;
             }
