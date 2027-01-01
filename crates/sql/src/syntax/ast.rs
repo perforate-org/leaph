@@ -1038,6 +1038,9 @@ impl Expr {
             if let ExprKind::Routine(call) = &expr.kind {
                 return call.ways.iter().any(Way::has_call);
             }
+            if let ExprKind::Program(program) = &expr.kind {
+                return program.has_call();
+            }
             matches!(
                 expr.kind,
                 ExprKind::Exists(_)
@@ -1067,7 +1070,9 @@ impl Expr {
             | ExprKind::Given(..)
             | ExprKind::Exists(_)
             | ExprKind::Subquery(_)
+            | ExprKind::Program(_)
             | ExprKind::Rows(_) => Vec::new(),
+            ExprKind::Raise(said) => said.iter().collect(),
             ExprKind::Paren(inner)
             | ExprKind::Not(inner)
             | ExprKind::Unary(_, inner)
@@ -1256,6 +1261,10 @@ pub(crate) enum ExprKind {
     Over(Box<Over>),
     /// A call of a function of the host's.
     Routine(Box<Called>),
+    /// What a function in PL/pgSQL comes to.
+    Program(Box<Program>),
+    /// What fails with the state, the message, the detail and the hint that these are.
+    Raise(Box<[Expr; 4]>),
     /// `CASE [operand] WHEN … THEN … [ELSE …] END`
     Case {
         /// The operand of a simple `CASE`; `None` for a searched one.
@@ -1508,6 +1517,51 @@ impl Way {
             || self.given.iter().any(|given| match given {
                 Giving::Argument(_) => false,
                 Giving::Default(value) => value.has_call(),
+            })
+    }
+}
+
+/// What a function in PL/pgSQL does: steps that are all taken, and the value that it comes to.
+#[derive(Debug)]
+pub(crate) struct Program {
+    /// The name of the function.
+    pub(crate) name: String,
+    /// The type of what it comes to.
+    pub(crate) returns: ValueType,
+    /// What is computed before, each of what came before it.
+    pub(crate) steps: Vec<Step>,
+    /// What it comes to.
+    pub(crate) value: Expr,
+}
+
+/// What gives names to values. From there on a name is what the last gives that gives it.
+#[derive(Debug)]
+pub(crate) enum Step {
+    /// `name` is `value`.
+    Bind {
+        /// The name.
+        name: String,
+        /// The type of the value, unless it is for that to say.
+        value_type: Option<ValueType>,
+        /// The value.
+        value: Expr,
+    },
+    /// What the only row of a query has, which gives no more, or NULL where it has none.
+    Fetch {
+        /// The names of its values, in order.
+        names: Vec<String>,
+        /// The query.
+        query: Box<Query>,
+    },
+}
+
+impl Program {
+    /// Whether something is asked for before the row is there that reads what it comes to.
+    pub(crate) fn has_call(&self) -> bool {
+        self.value.has_call()
+            || self.steps.iter().any(|step| match step {
+                Step::Bind { value, .. } => value.has_call(),
+                Step::Fetch { .. } => true,
             })
     }
 }

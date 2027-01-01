@@ -72,7 +72,7 @@ fn distance(own: &ValueType, wanted: &ValueType) -> Option<usize> {
 
 /// Whether what `value` computes may be read as often as it is asked for, as there is next to
 /// nothing to compute.
-fn is_read(value: &Expr) -> bool {
+pub(super) fn is_read(value: &Expr) -> bool {
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "of any other something is computed"
@@ -213,7 +213,7 @@ fn check(
 }
 
 /// The type of `value` if it is a literal that says none, which is a text then.
-fn of_literal(value: &sql::Expr) -> Option<ValueType> {
+pub(super) fn of_literal(value: &sql::Expr) -> Option<ValueType> {
     let value = &value.bare().kind;
     matches!(value, sql::ExprKind::Literal(Value::Text(_) | Value::Null)).then_some(
         ValueType::String {

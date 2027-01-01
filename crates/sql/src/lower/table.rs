@@ -605,6 +605,28 @@ impl Table {
         }
     }
 
+    /// Has these columns too, each in the place of the one of its name.
+    pub(crate) fn give(&mut self, more: Vec<Column>) {
+        if let Source::Derived { columns, .. } = &mut self.source {
+            for column in more {
+                match columns.iter_mut().find(|own| own.name == column.name) {
+                    Some(own) => *own = column,
+                    None => columns.push(column),
+                }
+            }
+        }
+    }
+
+    /// Whether what reads one of the columns of rows that are bound already reads a variable that
+    /// `is_it`.
+    pub(super) fn reads(&self, is_it: &dyn Fn(&str) -> bool) -> bool {
+        let Source::Derived { columns, .. } = &self.source else {
+            return false;
+        };
+        let mut columns = columns.iter();
+        columns.any(|one| super::window::reads(&one.read, is_it))
+    }
+
     /// The same table, with these columns that `*` leaves out.
     pub(crate) fn hiding(mut self, more: Vec<Column>) -> Self {
         if let Source::Derived { hidden, .. } = &mut self.source {
@@ -640,7 +662,11 @@ impl Table {
                 ..Look::PLAIN
             },
         });
-        let columns = columns.collect();
+        Self::of_columns(name, columns.collect())
+    }
+
+    /// The same of these `columns`.
+    pub(crate) fn of_columns(name: String, columns: Vec<Column>) -> Self {
         Self {
             variable: name.clone(),
             name,

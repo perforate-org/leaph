@@ -32,6 +32,7 @@ mod routine;
 mod row;
 mod search;
 mod shown;
+mod steps;
 mod subquery;
 mod system;
 mod table;
@@ -1386,6 +1387,8 @@ fn own_name(expr: &sql::Expr) -> Option<String> {
         sql::ExprKind::Literal(_)
         | sql::ExprKind::Parameter(_)
         | sql::ExprKind::Given(..)
+        | sql::ExprKind::Program(_)
+        | sql::ExprKind::Raise(_)
         | sql::ExprKind::Not(_)
         | sql::ExprKind::Unary(..)
         | sql::ExprKind::Binary(..)

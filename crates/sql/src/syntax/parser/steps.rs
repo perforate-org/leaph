@@ -1,0 +1,437 @@
+//! Functions in PL/pgSQL, which are made a list of values to compute, one after the other, and a
+//! last one that the function comes to.
+//!
+//! No step is jumped over. What is done only where a condition holds is computed everywhere, as
+//! `CASE WHEN condition THEN new ELSE old END`, and the condition is a value of its own: the path.
+//! So what comes after an `IF` is there once, however many ways lead to it, and the whole is as
+//! long as the text. `RETURN` and `RAISE EXCEPTION` are both an end of the path with what the
+//! function comes to there: of all ends, one is reached.
+
+mod writing;
+
+use leaph_gql::ast::ValueType;
+use leaph_gql::chain::{balanced, height_of};
+
+use self::writing::{Change, Failure, Nulls, Variable, Writing, expr, made, null, text};
+use super::query::selected;
+use super::routine::{first_of, is_lessened};
+use super::{Kind, Parser, Symbol};
+use crate::error::{Construct, Location, Misroutine, SqlError};
+use crate::session::Caught;
+use crate::syntax::ast::{
+    Expr, ExprKind, Function, Negation, Operator, Query, SelectItem, Spelling,
+};
+
+/// What begins a step that is not read.
+const UNREAD: &[&str] = &[
+    "assert", "call", "close", "commit", "continue", "delete", "execute", "exit", "fetch", "for",
+    "foreach", "get", "insert", "loop", "merge", "move", "open", "perform", "rollback", "update",
+    "while",
+];
+
+/// The state of what `RAISE` says without one.
+const RAISED: &str = "P0001";
+
+/// A text as long as any.
+const TEXT: ValueType = ValueType::String {
+    min_length: None,
+    max_length: None,
+};
+
+/// `function(args)`
+fn call(name: &str, args: Vec<Expr>, at: Location) -> Expr {
+    let function = Function::plain(at, Spelling::Call, name, args);
+    expr(ExprKind::Function(function), at)
+}
+
+impl Parser<'_> {
+    /// `[DECLARE …] BEGIN …; END [;]`: the text of the function called `name` that `takes` values
+    /// of these names and gives one of the type `returns`.
+    pub(super) fn program(
+        &mut self,
+        name: &str,
+        takes: Vec<(String, ValueType)>,
+        returns: &ValueType,
+    ) -> Result<Box<Query>, SqlError> {
+        let begun = self.at();
+        let mut writing = Writing::new((name.to_owned(), begun), takes, returns.clone());
+        self.steps_of_block(&mut writing)?;
+        let at = self.at();
+        let _said = self.eat_symbol(Symbol::Semicolon);
+        if !matches!(self.kind(0), Kind::End) {
+            return Err(self.trailing());
+        }
+        let program = ExprKind::Program(Box::new(writing.finish(at)));
+        let item = SelectItem::Expr {
+            expr: expr(program, begun),
+            alias: None,
+        };
+        Ok(selected(vec![item], Vec::new(), begun))
+    }
+
+    /// `[DECLARE …] BEGIN …; END`
+    fn steps_of_block(&mut self, writing: &mut Writing) -> Result<(), SqlError> {
+        let outside = writing.count();
+        let mut hidden = Vec::new();
+        if self.eat("declare") {
+            while !self.is_word(0, "begin") {
+                if !self.eat("declare") {
+                    hidden.extend(self.declared(writing, outside)?);
+                }
+            }
+        }
+        self.expect("begin")?;
+        self.deeper(|parser| parser.steps_up_to(writing, &["end", "exception"]))?;
+        if self.is_word(0, "exception") {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        let at = self.at();
+        self.expect("end")?;
+        writing.forget(outside, hidden, at);
+        Ok(())
+    }
+
+    /// `name [CONSTANT] type [NOT NULL] [{DEFAULT | := | =} value];` of a block that has the
+    /// variables after the first `outside`, and what it hides.
+    fn declared(
+        &mut self,
+        writing: &mut Writing,
+        outside: usize,
+    ) -> Result<Option<writing::Hidden>, SqlError> {
+        let at = self.at();
+        let name = self.name()?;
+        let refused = |why| SqlError::Routine { at, why };
+        if writing.is_declared_after(outside, &name) {
+            return Err(refused(Misroutine::Redeclared(name)));
+        }
+        if self.is_any(&["alias", "cursor", "no", "scroll"]) {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        let change = if self.eat("constant") {
+            Change::None
+        } else {
+            Change::Any
+        };
+        let value_type = self.type_of_value()?;
+        let nulls = if self.eat("not") {
+            self.expect("null")?;
+            Nulls::None
+        } else {
+            Nulls::Any
+        };
+        let value = if self.eat("default") || self.at_assignment() {
+            self.expr()?
+        } else if nulls == Nulls::None {
+            return Err(refused(Misroutine::Unset(name)));
+        } else {
+            null(at)
+        };
+        self.expect_symbol(Symbol::Semicolon, ";")?;
+        let variable = Variable {
+            name,
+            value_type,
+            change,
+            nulls,
+        };
+        Ok(writing.declare(variable, value))
+    }
+
+    /// Moves past `:=` or `=`, if that comes next.
+    fn at_assignment(&mut self) -> bool {
+        if self.is_symbol(Symbol::Colon) && matches!(self.kind(1), Kind::Symbol(Symbol::Eq)) {
+            self.bump();
+        }
+        self.eat_symbol(Symbol::Eq)
+    }
+
+    /// `step; …` up to one of the words `ends`.
+    fn steps_up_to(&mut self, writing: &mut Writing, ends: &[&str]) -> Result<(), SqlError> {
+        while !self.is_any(ends) {
+            self.written_step(writing)?;
+            self.expect_symbol(Symbol::Semicolon, ";")?;
+        }
+        Ok(())
+    }
+
+    /// One step.
+    fn written_step(&mut self, writing: &mut Writing) -> Result<(), SqlError> {
+        let at = self.at();
+        let after = self.kind(1);
+        if matches!(
+            after,
+            Kind::Symbol(Symbol::Eq | Symbol::Colon | Symbol::Dot | Symbol::OpenArray)
+        ) {
+            let variable = self.assigned(writing)?;
+            if !self.at_assignment() {
+                return Err(self.unsupported(Construct::Clause));
+            }
+            let value = self.expr()?;
+            writing.assign(&variable, value);
+        } else if self.is_any(&["begin", "declare"]) {
+            self.deeper(|parser| parser.steps_of_block(writing))?;
+        } else if self.eat("if") {
+            self.ways_of_if(writing)?;
+        } else if self.eat("case") {
+            self.ways_of_case(writing, at)?;
+        } else if self.eat("return") {
+            if self.is_any(&["next", "query"]) {
+                return Err(self.unsupported(Construct::Clause));
+            }
+            let value = made(self.expr()?, writing.returns());
+            writing.end(value);
+        } else if self.eat("raise") {
+            let failure = self.failure(at)?;
+            writing.fail(failure, at);
+        } else if self.is_any(&["select", "with"]) {
+            self.selected_into(writing)?;
+        } else if self.is_any(UNREAD) || self.is_symbol(Symbol::Lt) {
+            return Err(self.unsupported(Construct::Statement));
+        } else if !self.eat("null") {
+            return Err(self.error("a statement"));
+        }
+        Ok(())
+    }
+
+    /// The name of a variable that may be given another value.
+    fn assigned(&mut self, writing: &Writing) -> Result<Variable, SqlError> {
+        let at = self.at();
+        let name = self.name()?;
+        let refused = |why| SqlError::Routine { at, why };
+        match writing.variable(&name) {
+            None => Err(refused(Misroutine::NoVariable(name))),
+            Some(variable) if variable.change == Change::None => {
+                Err(refused(Misroutine::Constant(name)))
+            }
+            Some(variable) => Ok(variable.clone()),
+        }
+    }
+
+    /// `condition THEN …; [ELSIF condition THEN …;]… [ELSE …;] END IF` after `IF`.
+    fn ways_of_if(&mut self, writing: &mut Writing) -> Result<(), SqlError> {
+        const ENDS: &[&str] = &["elsif", "elseif", "else", "end"];
+        let mut arms = writing.arms();
+        loop {
+            let holds = self.expr()?;
+            self.expect("then")?;
+            let rest = writing.enter(&mut arms, holds);
+            self.deeper(|parser| parser.steps_up_to(writing, ENDS))?;
+            writing.leave(&mut arms, rest);
+            if !self.eat("elsif") && !self.eat("elseif") {
+                break;
+            }
+        }
+        if self.eat("else") {
+            self.deeper(|parser| parser.steps_up_to(writing, &["end"]))?;
+        }
+        let at = self.at();
+        self.expect("end")?;
+        self.expect("if")?;
+        writing.meet(arms, at);
+        Ok(())
+    }
+
+    /// `[value] WHEN … THEN …; … [ELSE …;] END CASE` after `CASE`, which is `at` this place.
+    fn ways_of_case(&mut self, writing: &mut Writing, at: Location) -> Result<(), SqlError> {
+        const ENDS: &[&str] = &["when", "else", "end"];
+        let sought = if self.is_word(0, "when") {
+            None
+        } else {
+            Some(self.expr()?)
+        };
+        let sought = sought.map(|sought| writing.once(sought));
+        let mut arms = writing.arms();
+        self.expect("when")?;
+        loop {
+            let holds = match &sought {
+                None => self.expr()?,
+                Some(sought) => {
+                    let any = self.list(Self::expr)?;
+                    let sought = Box::new(writing::read(sought, at));
+                    expr(ExprKind::InList(sought, any, Negation::Plain), at)
+                }
+            };
+            self.expect("then")?;
+            let rest = writing.enter(&mut arms, holds);
+            self.deeper(|parser| parser.steps_up_to(writing, ENDS))?;
+            writing.leave(&mut arms, rest);
+            if !self.eat("when") {
+                break;
+            }
+        }
+        if self.eat("else") {
+            self.deeper(|parser| parser.steps_up_to(writing, &["end"]))?;
+        } else {
+            let mut failure = Failure::new("20000", "case not found", at);
+            failure.hint = Some(text("CASE statement is missing ELSE part.", at));
+            writing.fail(failure, at);
+        }
+        let at = self.at();
+        self.expect("end")?;
+        self.expect("case")?;
+        writing.meet(arms, at);
+        Ok(())
+    }
+
+    /// `[EXCEPTION] { 'text' [, value]… | name | SQLSTATE 'state' } [USING option = value, …]`
+    /// after `RAISE`, which is `at` this place.
+    fn failure(&mut self, at: Location) -> Result<Failure, SqlError> {
+        if self.is_any(&["warning", "notice", "info", "log", "debug"]) {
+            return Err(self.unsupported(Construct::Statement));
+        }
+        let _said = self.eat("exception");
+        let mut failure = if let Kind::Text(said) = self.kind(0).clone() {
+            self.bump();
+            Failure {
+                message: self.message(&said, at)?,
+                ..Failure::new(RAISED, "", at)
+            }
+        } else if self.is_word(0, "using") {
+            Failure::new(RAISED, RAISED, at)
+        } else if self.is_symbol(Symbol::Semicolon) {
+            return Err(self.unsupported(Construct::Clause));
+        } else if self.eat("sqlstate") {
+            let Kind::Text(state) = self.kind(0).clone() else {
+                return Err(self.error("a state"));
+            };
+            let state = self.state(state)?;
+            Failure::new(&state, &state, at)
+        } else {
+            let name = self.name()?;
+            let Some(state) = state_of(&name) else {
+                return Err(SqlError::NoCondition(name));
+            };
+            Failure::new(&state, &name, at)
+        };
+        if self.eat("using") {
+            loop {
+                self.said_of(&mut failure)?;
+                if !self.eat_symbol(Symbol::Comma) {
+                    break;
+                }
+            }
+        }
+        Ok(failure)
+    }
+
+    /// `option = value` after `USING`, as `failure` has it.
+    fn said_of(&mut self, failure: &mut Failure) -> Result<(), SqlError> {
+        let refused = self.unsupported(Construct::Clause);
+        let Kind::Word(option) = self.kind(0).clone() else {
+            return Err(self.error("an option"));
+        };
+        self.bump();
+        if !self.at_assignment() {
+            return Err(self.error("="));
+        }
+        if option == "errcode" {
+            let Kind::Text(state) = self.kind(0).clone() else {
+                return Err(self.unsupported(Construct::Clause));
+            };
+            failure.state = match state_of(&state) {
+                Some(state) => {
+                    self.bump();
+                    state
+                }
+                None => self.state(state)?,
+            };
+            return Ok(());
+        }
+        let value = made(self.expr()?, &TEXT);
+        match option.as_str() {
+            "message" => failure.message = value,
+            "detail" => failure.detail = Some(value),
+            "hint" => failure.hint = Some(value),
+            _ => return Err(refused),
+        }
+        Ok(())
+    }
+
+    /// Moves past the text that says this `state`, if it is one.
+    fn state(&mut self, state: String) -> Result<String, SqlError> {
+        let is_one = |letter: u8| letter.is_ascii_uppercase() || letter.is_ascii_digit();
+        if state.len() != 5 || !state.bytes().all(is_one) {
+            return Err(self.error("a state"));
+        }
+        self.bump();
+        Ok(state)
+    }
+
+    /// `[, value]…` after `said`, each `%` of which is one of them, and `%%` is one of itself.
+    fn message(&mut self, said: &str, at: Location) -> Result<Expr, SqlError> {
+        let mut parts = Vec::new();
+        let mut own = String::new();
+        let mut letters = said.chars().peekable();
+        while let Some(letter) = letters.next() {
+            if letter != '%' || letters.next_if_eq(&'%').is_some() {
+                own.push(letter);
+                continue;
+            }
+            self.expect_symbol(Symbol::Comma, "a value for each %")?;
+            let value = made(self.expr()?, &TEXT);
+            parts.push(text(&std::mem::take(&mut own), at));
+            parts.push(call("coalesce", vec![value, text("<NULL>", at)], at));
+        }
+        if self.is_symbol(Symbol::Comma) {
+            return Err(self.error("a % for each value"));
+        }
+        if !own.is_empty() || parts.is_empty() {
+            parts.push(text(&own, at));
+        }
+        self.grow(height_of(parts.len()))?;
+        let whole = balanced(parts, |left, right| {
+            let (left, right) = (Box::new(left), Box::new(right));
+            expr(ExprKind::Binary(left, Operator::Concat, right), at)
+        });
+        Ok(whole.unwrap_or_else(|| text("", at)))
+    }
+
+    /// `SELECT … INTO name, …`, whose first row the variables have.
+    fn selected_into(&mut self, writing: &mut Writing) -> Result<(), SqlError> {
+        let begun = self.next;
+        let refused = self.unsupported(Construct::Statement);
+        let mut open = 0_usize;
+        let mut left = self.tokens.iter().enumerate().skip(begun);
+        let into = left.find_map(|(place, token)| match &token.kind {
+            Kind::Symbol(Symbol::Open) => {
+                open = open.saturating_add(1);
+                None
+            }
+            Kind::Symbol(Symbol::Close) => {
+                open = open.saturating_sub(1);
+                None
+            }
+            Kind::End | Kind::Symbol(Symbol::Semicolon) => Some(None),
+            Kind::Word(word) if open == 0 && word == "into" => Some(Some(place)),
+            Kind::Word(_)
+            | Kind::Quoted(_)
+            | Kind::Text(_)
+            | Kind::Number(_)
+            | Kind::Parameter(_)
+            | Kind::Symbol(_)
+            | Kind::Other(_) => None,
+        });
+        let into = into.flatten().ok_or(refused)?;
+        self.next = into;
+        self.bump();
+        if self.is_word(0, "strict") {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        let variables = self.list(|parser| parser.assigned(writing))?;
+        drop(self.tokens.drain(into..self.next));
+        self.next = begun;
+        let query = self.query()?;
+        if !is_lessened(&query) {
+            return Err(SqlError::unsupported(Construct::Clause, query.at));
+        }
+        writing.fetch(first_of(query), &variables);
+        Ok(())
+    }
+}
+
+/// The first state that PostgreSQL calls `name`, if it does.
+fn state_of(name: &str) -> Option<String> {
+    match Caught::named(name)? {
+        Caught::Others => None,
+        Caught::States(states) => states.into_iter().next(),
+    }
+}

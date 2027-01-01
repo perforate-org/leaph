@@ -10,14 +10,14 @@ use super::query::{every_row_of, selected};
 use super::spoken::is_by_name;
 use super::{Kind, Parser, Symbol, Token};
 use crate::error::{Construct, Location, Misroutine, SqlError};
-use crate::routine::{NUMBERED, OnNull, Param, Returns, Routine, Row, Rows};
+use crate::routine::{Language, NUMBERED, OnNull, Param, Returns, Routine, Row, Rows};
 use crate::schema::{self, DropFunction, OnView, Signature, Volatility};
 use crate::syntax::ast::{
     Called, CreateFunction, DerivedRows, Expr, ExprKind, FormulaDef, Function, Giving, Limit, Name,
     Ordinality, Over, Qualifier, Query, Reach, SelectItem, Spelling, TableRef, TableSource, Ties,
     Type, Way, Window, WindowSpec,
 };
-use crate::views::Naming;
+use crate::views::{Naming, Placed};
 
 /// What begins the words that say more of a value than its type.
 const AFTER_TYPE: &[&str] = &["default"];
@@ -29,6 +29,15 @@ const NO_ROW: &[&str] = &["record", "trigger", "void"];
 pub(super) struct Takes {
     /// How many values.
     count: usize,
+}
+
+/// What a function takes, by the names that it has for that.
+fn by_names(params: &[Param]) -> Vec<(String, ValueType)> {
+    let named = params.iter().filter_map(|param| {
+        let name = param.name()?.to_owned();
+        Some((name, param.value_type().clone()))
+    });
+    named.collect()
 }
 
 /// What `CREATE FUNCTION` says of a function beside what it takes and gives.
@@ -51,7 +60,7 @@ enum Does {
 /// What a function does.
 struct Body {
     query: Box<Query>,
-    /// The query as the host keeps it.
+    /// What says so, as the host keeps it.
     kept: String,
     /// It as the statement writes it.
     written: String,
@@ -68,14 +77,14 @@ fn said<T>(option: &mut Option<T>, value: T, at: Location) -> Result<(), SqlErro
 
 /// Whether `query` says itself how many rows it gives in a way that there is less of: it says
 /// nothing, or a number.
-fn is_lessened(query: &Query) -> bool {
+pub(super) fn is_lessened(query: &Query) -> bool {
     query.limit.as_ref().is_none_or(|limit| {
         limit.ties == Ties::Left && matches!(limit.count.kind, ExprKind::Literal(Value::Int64(0..)))
     })
 }
 
 /// `query`, of whose rows only the first is asked for.
-fn first_of(mut query: Box<Query>) -> Box<Query> {
+pub(super) fn first_of(mut query: Box<Query>) -> Box<Query> {
     let asks_none = query
         .limit
         .as_ref()
@@ -167,10 +176,7 @@ impl Parser<'_> {
         let options = self.function_options()?;
         let refused = |why| SqlError::Routine { at, why };
         match &options.language {
-            Some((language, _)) if language == "sql" => {}
-            Some((language, at)) if language == "plpgsql" => {
-                return Err(SqlError::unsupported(Construct::Function, *at));
-            }
+            Some((language, _)) if matches!(language.as_str(), "sql" | "plpgsql") => {}
             Some((language, _)) => return Err(refused(Misroutine::Language(language.clone()))),
             None if !matches!(self.kind(0), Kind::End | Kind::Symbol(Symbol::Semicolon)) => {
                 return Err(self.trailing());
@@ -178,9 +184,19 @@ impl Parser<'_> {
             None if matches!(options.body, Some(Does::Here(_))) => {}
             None => return Err(refused(Misroutine::NoLanguage)),
         }
+        let is_in_steps = matches!(&options.language, Some((said, _)) if said == "plpgsql");
+        let language = if is_in_steps {
+            Language::Plpgsql
+        } else {
+            Language::Sql
+        };
         let body = match options.body.ok_or_else(|| refused(Misroutine::NoBody))? {
+            Does::Here(_) if is_in_steps => return Err(refused(Misroutine::Inline)),
             Does::Here(body) => body,
-            Does::Text(token) => self.body_of(&token)?,
+            Does::Text(token) => self.body_of(&token, |parser| match language {
+                Language::Sql => parser.only_query(),
+                Language::Plpgsql => parser.only_program(Placed::name(&name), (&params, &returns)),
+            })?,
         };
         if returns.rows() == Rows::First && !is_lessened(&body.query) {
             return Err(SqlError::unsupported(Construct::Function, body.query.at));
@@ -188,7 +204,8 @@ impl Parser<'_> {
         let on_null = options.on_null.unwrap_or_default();
         Ok(CreateFunction {
             declared: schema::CreateFunction {
-                routine: Routine::new(name, params, returns, on_null, body.kept),
+                routine: Routine::new(name, params, returns, on_null, body.kept)
+                    .written_in(language),
                 volatility: options.volatility.unwrap_or_default(),
                 written: body.written,
                 there,
@@ -372,7 +389,7 @@ impl Parser<'_> {
     }
 
     /// The type of a value that a function takes or gives.
-    fn type_of_value(&mut self) -> Result<ValueType, SqlError> {
+    pub(super) fn type_of_value(&mut self) -> Result<ValueType, SqlError> {
         let refused = self.unsupported(Construct::Type);
         match self.postfix_type()? {
             Type::Value(value_type) => Ok(value_type),
@@ -493,8 +510,12 @@ impl Parser<'_> {
         Ok(Does::Text(token))
     }
 
-    /// What the function does that says so in the text that `token` is.
-    fn body_of(&mut self, token: &Token) -> Result<Body, SqlError> {
+    /// What the function does that says so in the text that `token` is, which `read` reads.
+    fn body_of(
+        &mut self,
+        token: &Token,
+        read: impl FnOnce(&mut Parser<'_>) -> Result<(Box<Query>, String), SqlError>,
+    ) -> Result<Body, SqlError> {
         let Kind::Text(text) = &token.kind else {
             return Err(self.error("the text of a function"));
         };
@@ -510,9 +531,15 @@ impl Parser<'_> {
             }
             parser.depth = outside.depth;
             parser.takes = Some(Takes { count });
-            let (query, kept) = parser.only_query()?;
+            let (query, kept) = read(&mut parser)?;
             if !matches!(parser.kind(0), Kind::End) {
                 return Err(parser.trailing());
+            }
+            let is_of_session = !parser.setters.is_empty()
+                || !parser.locks.is_empty()
+                || !parser.recalls.is_empty();
+            if is_of_session {
+                return Err(SqlError::unsupported(Construct::Function, start));
             }
             Ok((query, kept, parser.mentions))
         })?;
@@ -553,6 +580,20 @@ impl Parser<'_> {
             return Err(refused);
         }
         Ok((query, kept))
+    }
+
+    /// What the function called `name` does, which says so in PL/pgSQL, and that as the host keeps
+    /// it.
+    fn only_program(
+        &mut self,
+        name: &str,
+        (params, returns): (&[Param], &Returns),
+    ) -> Result<(Box<Query>, String), SqlError> {
+        let (Row::Value(value_type), Rows::First) = (returns.row(), returns.rows()) else {
+            return Err(self.unsupported(Construct::Function));
+        };
+        let query = self.program(name, by_names(params), value_type)?;
+        Ok((query, self.kept_since(0)))
     }
 
     /// What reads the value that is the number `name` of those that the function takes whose query
@@ -656,12 +697,20 @@ impl Parser<'_> {
         if let Row::Table(table) = routine.returns().row() {
             let _new = self.mentions.tables.insert(table.clone());
         }
-        let (query, mut words) = self.inside(routine.query(), |parser| {
+        let (query, mut words, all) = self.inside(routine.query(), |parser| {
             parser.takes = Some(Takes { count });
-            let query = parser.query()?;
-            Ok((query, std::mem::take(&mut parser.mentions.words)))
+            let query = match (routine.language(), routine.returns().row()) {
+                (Language::Plpgsql, Row::Value(value_type)) => {
+                    let name = Placed::name(routine.name());
+                    parser.program(name, by_names(routine.params()), value_type)?
+                }
+                (Language::Sql | Language::Plpgsql, _) => parser.query()?,
+            };
+            let words = std::mem::take(&mut parser.mentions.words);
+            Ok((query, words, parser.mentions.all))
         })?;
         self.mentions.words.append(&mut words);
+        self.mentions.all = self.mentions.all.or(all);
         Ok(Way {
             query: returning(query, routine.returns())?,
             routine,

@@ -5,6 +5,8 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
+mod steps;
+
 use leaph_gql::ast::{Enumeration, Keyword, ValueType};
 use leaph_gql::format::{FormatOptions, format_program};
 use leaph_gql::parser::parse;
@@ -364,6 +366,11 @@ fn a_statement_says_which_functions_it_calls() {
     assert_eq!(routines, ["named", "twice"]);
     assert_eq!(parsed.mentions().tables().collect::<Vec<_>>(), ["t"]);
     assert!(parsed.mentions().has_column("name"));
+    assert!(!parsed.mentions().has_column("other"));
+    let all = "CREATE FUNCTION all_of() RETURNS int LANGUAGE sql \
+               AS 'SELECT 1 FROM (SELECT * FROM t) AS u'";
+    let reads = Parsed::with_views("SELECT all_of()", &Host::of(&[all])).expect("a query");
+    assert!(reads.mentions().has_column("other"));
     assert_eq!(
         parsed.mentions().qualified(sql),
         "SELECT public.named(1), 'twice(1)'"
@@ -529,7 +536,6 @@ fn what_no_function_can_be_is_refused() {
     }
     for rest in [
         "f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN END'",
-        "f() RETURNS int LANGUAGE plpgsql AS 'BEGIN RETURN 1; END'",
         "f() RETURNS SETOF record LANGUAGE sql AS 'SELECT 1'",
         "f(OUT a int) RETURNS int LANGUAGE sql AS 'SELECT 1'",
         "f() RETURNS int SECURITY DEFINER LANGUAGE sql AS 'SELECT 1'",

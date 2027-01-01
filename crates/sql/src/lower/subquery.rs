@@ -24,8 +24,8 @@ use std::cmp::Ordering;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    AggregateFunc, CmpOp, CompositeQueryExpr, Expr, ExprKind, LimitClause, ReturnItem,
-    SimpleQueryStatement, WhenClause,
+    AggregateFunc, CmpOp, CompositeQueryExpr, Expr, ExprKind, LetBinding, LetStatement,
+    LimitClause, ReturnItem, SimpleQueryStatement, WhenClause,
 };
 use leaph_gql::postgres::{Drawn, PostgresFunction};
 use leaph_gql::token::Span;
@@ -41,7 +41,9 @@ use super::shown::Look;
 use super::table::{Naming, Presence};
 use super::tally::Tally;
 use super::tuple::Sought;
-use super::{Called, Kind, Nest, Queried, derived, linear, query_in, return_item, returning_items};
+use super::{
+    Called, Kind, Nest, Queried, derived, linear, query_in, return_item, returning_items, told,
+};
 use crate::error::{Amiss, Construct, Location, Misrecursion, SqlError};
 use crate::syntax::ast as sql;
 
@@ -202,6 +204,21 @@ impl<'a> Subqueries<'a> {
         ExprKind::Variable(value)
     }
 
+    /// What the names begin with of what the next binds.
+    pub(super) fn name(&self) -> String {
+        format!("__q{}_", self.take())
+    }
+
+    /// Adds `binding` to what is there before the row that reads it.
+    pub(super) fn bind(&self, binding: LetBinding) {
+        self.calls
+            .borrow_mut()
+            .push(SimpleQueryStatement::Let(LetStatement {
+                span: Span::DUMMY,
+                bindings: vec![binding],
+            }));
+    }
+
     /// The number of the next.
     fn take(&self) -> usize {
         let n = self.tally.take();
@@ -330,8 +347,20 @@ impl<'a> Subqueries<'a> {
         width: usize,
         outer: Scope<'_>,
     ) -> Result<Vec<Expr>, SqlError> {
+        let row = self.looked_row(query, width, outer)?;
+        Ok(row.into_iter().map(|(value, _)| value).collect())
+    }
+
+    /// The same, with what is known of each.
+    pub(super) fn looked_row(
+        &self,
+        query: &sql::Query,
+        width: usize,
+        outer: Scope<'_>,
+    ) -> Result<Vec<(Expr, Look)>, SqlError> {
         let named = |n| Called::Numbered(format!("__q{n}_"));
-        let (n, bound, values) = self.only(query, &outer, named)?;
+        let (n, bound, looks) = self.only(query, &outer, named)?;
+        let values = looks.len();
         if values != width {
             return Err(SqlError::AssignedArity {
                 columns: width,
@@ -341,7 +370,7 @@ impl<'a> Subqueries<'a> {
         }
         let names = (0..width).map(|place| format!("__q{n}_{place}"));
         let Only::Collected(rows) = bound else {
-            return Ok(names.map(variable).collect());
+            return Ok(names.map(variable).zip(looks).collect());
         };
         let fields = names.clone().map(|name| (name.clone(), variable(name)));
         let row = Expr::new(ExprKind::RecordLiteral(fields.collect()));
@@ -354,11 +383,11 @@ impl<'a> Subqueries<'a> {
                 property,
             })
         });
-        Ok(values.collect())
+        Ok(values.zip(looks).collect())
     }
 
     /// The only row of `query`, inside `outer`, whose columns are `called` by its number: that
-    /// number, how the row is given and how many columns it has.
+    /// number, how the row is given and what is known of its columns.
     ///
     /// Where nothing says that it returns but one at most, all are to be collected, two of them
     /// being enough to tell that it does not.
@@ -367,7 +396,7 @@ impl<'a> Subqueries<'a> {
         query: &sql::Query,
         outer: &Scope<'_>,
         called: impl Fn(usize) -> Called,
-    ) -> Result<(usize, Only, usize), SqlError> {
+    ) -> Result<(usize, Only, Vec<Look>), SqlError> {
         let limit = query.limit.as_ref();
         let is_limited = limit.is_some_and(|limit| {
             limit.ties == sql::Ties::Left
@@ -383,10 +412,11 @@ impl<'a> Subqueries<'a> {
             rows,
             fields: _,
         } = query_in(query, self.nest(outer, n), called(n))?;
+        let (_, looks) = told(headings);
         let is_whole = query.group_by.is_none() && rows == Kind::Groups;
         if is_whole || is_limited || is_of_no_table(query) {
             self.push(body, Rows::AtMostOne);
-            return Ok((n, Only::Bound, headings.len()));
+            return Ok((n, Only::Bound, looks));
         }
         let mut all = vec![super::call(body, Presence::Required)];
         if limit.is_none() {
@@ -395,7 +425,7 @@ impl<'a> Subqueries<'a> {
                 count: literal(Value::Int64(2)),
             }));
         }
-        Ok((n, Only::Collected(all), headings.len()))
+        Ok((n, Only::Collected(all), looks))
     }
 
     /// What is known of the only column of `query`, inside `outer`.

@@ -213,6 +213,19 @@ impl<'a> Scope<'a> {
         self.subqueries
     }
 
+    /// This scope, lowering the subqueries of its expressions where `other` does.
+    pub(super) const fn asking_as(self, other: Scope<'a>) -> Self {
+        Self {
+            subqueries: other.subqueries,
+            ..self
+        }
+    }
+
+    /// Whether a column of one of its own tables reads a variable that `is_it`.
+    pub(super) fn reads(self, is_it: &dyn Fn(&str) -> bool) -> bool {
+        self.tables.iter().any(|table| table.reads(is_it))
+    }
+
     /// What its rows are.
     pub(super) const fn rows(self) -> Kind {
         self.rows
@@ -677,6 +690,12 @@ impl<'a> Scope<'a> {
             sql::ExprKind::Function(function) => self.function(function, sql),
             sql::ExprKind::Over(over) => self.over(over, sql),
             sql::ExprKind::Routine(call) => self.called(call, sql),
+            sql::ExprKind::Program(program) => self.program(program, sql),
+            sql::ExprKind::Raise(said) => {
+                let said = said.iter().map(|one| self.expr(one));
+                let said = said.collect::<Result<_, _>>()?;
+                Ok(call(PostgresFunction::Raised.name(), said))
+            }
             sql::ExprKind::Case {
                 operand,
                 whens,
