@@ -5,13 +5,17 @@
 //! `excluded` to `DO UPDATE`. A default that is drawn for each row, such as the next number of a
 //! sequence, is drawn before the `INSERT` where that reads it, and the row gets the same.
 //!
+//! Where triggers see a row before it is inserted, whether it is there already goes by what they
+//! make of it, and so does `excluded`: the host is called for that before all else, by
+//! [`BEFORE_INSERT`], and the `INSERT` is of what it gave.
+//!
 //! A subquery in `DO UPDATE` is asked before the `INSERT`, as those of an `UPDATE` are, for which
 //! the row that is there already is found by its key first.
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    CmpOp, ConflictAction, ConflictKey, Expr, ExprKind, InsertConflict, Overriding,
-    PropertySetting, SetItem, SimpleQueryStatement, ValueType,
+    CallProcedureStatement, CmpOp, ConflictAction, ConflictKey, Expr, ExprKind, InsertConflict,
+    ObjectName, Overriding, PropertySetting, SetItem, SimpleQueryStatement, ValueType, YieldItem,
 };
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::is_string_vt;
@@ -28,10 +32,14 @@ use super::window::reads;
 use super::{Nest, dml, returning, variable};
 use crate::error::{Construct, Position, SqlError};
 use crate::literal;
+use crate::schema::{BEFORE_INSERT, BEFORE_INSERT_ROW};
 use crate::syntax::ast as sql;
 
 /// The variable that several rows are bound to.
 const ROW: &str = "__row";
+
+/// The variable that what triggers made of a row is bound to.
+const MADE: &str = "__made";
 
 /// The variable that the row which is there already is bound to, where a subquery or `RETURNING old.…`
 /// reads it.
@@ -78,9 +86,27 @@ pub(super) fn upsert(
     let name = label;
     let label = std::slice::from_ref(label);
     let (fresh, defaults) = Fresh::apart(schema.node_property_defaults(label));
+    let new = New {
+        given,
+        fresh,
+        overriding,
+    };
+    let (reacting, new) = if schema.node_reacts_to_insert(name) {
+        let steady = schema.node_steady_defaults(label);
+        let unsaid = defaults.iter().cloned().chain(steady);
+        let unsaid = unsaid.chain(unfilled(schema, name)).collect();
+        new.reacted((&table, name), unsaid).ok_or_else(refused)?
+    } else {
+        (Vec::new(), new)
+    };
+    let New {
+        given,
+        fresh,
+        overriding,
+    } = new;
     let all = with_defaults(&given, defaults);
     let all = Given::new(schema, label, all);
-    let excluded = excluded(&table, all.values(), schema.node_unfilled_properties(name));
+    let excluded = excluded(&table, all.values(), unfilled(schema, name));
     let tables = [table, excluded];
     let mut asked = Vec::new();
     let (action, set) = match &conflict.action {
@@ -154,7 +180,8 @@ pub(super) fn upsert(
         overriding,
     };
     let insert = table.into_upsert(properties.collect(), conflict, set.collect())?;
-    let first = bound.into_iter().chain(draws).chain(asked);
+    let first = bound.into_iter().chain(reacting);
+    let first = first.chain(draws).chain(asked);
     Ok(first.chain([insert]).collect())
 }
 
@@ -332,11 +359,72 @@ fn one_row(
     Some((Some(bound), reads.collect()))
 }
 
+/// The columns of the vertices with `label` that are NULL where nothing is said of them.
+fn unfilled(schema: &dyn PropertySchema, label: &str) -> Vec<(String, Expr)> {
+    let nothing = |name| (name, Expr::new(ExprKind::Literal(Value::Null)));
+    let unfilled = schema.node_unfilled_properties(label).into_iter();
+    unfilled.map(nothing).collect()
+}
+
+/// What a row to insert says.
+struct New {
+    /// Of its columns.
+    given: Vec<(String, Expr)>,
+    /// Of the others, what is drawn.
+    fresh: Vec<Fresh>,
+    overriding: Overriding,
+}
+
+impl New {
+    /// The statements that ask what triggers make of it, a row of `table`, the vertices with
+    /// `label`, that has `unsaid` where it says nothing, and what the row says then: all that they
+    /// saw. `None` if it says itself what may have to be drawn.
+    fn reacted(
+        self,
+        (table, label): (&Table, &str),
+        unsaid: Vec<(String, Expr)>,
+    ) -> Option<(Vec<SimpleQueryStatement>, Self)> {
+        let (fresh, overriding) = Fresh::read(self.fresh, &self.given, self.overriding, |_| true)?;
+        let values = with_defaults(&self.given, unsaid).into_iter();
+        let values = values.map(|(name, value)| {
+            let declared = table.type_of_property(&name);
+            let value = typed(spelt(value, declared), declared);
+            (name, value)
+        });
+        let values: Vec<_> = values.collect();
+        let of_made = |(name, _): &(String, Expr)| {
+            let read = ExprKind::PropertyAccess {
+                expr: Box::new(variable(MADE.to_owned())),
+                property: name.clone(),
+            };
+            (name.clone(), Expr::new(read))
+        };
+        let given = values.iter().map(of_made).collect();
+        let label = Expr::new(ExprKind::Literal(Value::Text(label.to_owned())));
+        let call = SimpleQueryStatement::CallProcedure(CallProcedureStatement {
+            span: Span::DUMMY,
+            optional: false,
+            name: ObjectName::simple(BEFORE_INSERT),
+            args: vec![label, Expr::new(ExprKind::RecordLiteral(values))],
+            yield_items: Some(vec![YieldItem {
+                span: Span::DUMMY,
+                name: BEFORE_INSERT_ROW.to_owned(),
+                alias: Some(MADE.to_owned()),
+            }]),
+        });
+        let draws = fresh.iter().map(Fresh::call);
+        let made = Self {
+            given,
+            fresh: Vec::new(),
+            overriding,
+        };
+        Some((draws.chain([call]).collect(), made))
+    }
+}
+
 /// The row that would have been added to `table`, which has `values` and is NULL where it is
 /// `unfilled`.
-fn excluded(table: &Table, values: &[(String, Expr)], unfilled: Vec<String>) -> Table {
-    let nothing = |name| (name, Expr::new(ExprKind::Literal(Value::Null)));
-    let unfilled = unfilled.into_iter().map(nothing).collect();
+fn excluded(table: &Table, values: &[(String, Expr)], unfilled: Vec<(String, Expr)>) -> Table {
     let values = with_defaults(values, unfilled).into_iter();
     let values = values.map(|(name, value)| {
         let value = spelt(value, table.type_of_property(&name));

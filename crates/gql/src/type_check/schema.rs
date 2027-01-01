@@ -48,6 +48,13 @@ pub trait PropertySchema {
         Vec::new()
     }
 
+    /// Whether the host makes a vertex with `label` another before it is inserted, as the triggers of
+    /// SQL do. An upsert then asks for what it is to be before it looks for what is there already.
+    /// The default does so for none.
+    fn node_reacts_to_insert(&self, _label: &str) -> bool {
+        false
+    }
+
     /// The declared default of each property of an edge with `label`, as for
     /// [`Self::node_property_defaults`].
     fn edge_property_defaults(&self, _label: &str) -> Vec<(String, Expr)> {

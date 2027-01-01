@@ -4,6 +4,17 @@ use leaph_gql::ast::Expr;
 
 use super::{Dependents, OnMissing, OnView};
 
+/// The procedure that an upsert calls for a row that the triggers of a table are to see first, where
+/// [`PropertySchema::node_reacts_to_insert`] says that there are any. It is given the label of the
+/// table and a record of what the row is to have, and gives what they make of that, or no row where
+/// one leaves it out. The `INSERT` that says what it gave is not for them to see again.
+///
+/// [`PropertySchema::node_reacts_to_insert`]: leaph_gql::type_check::PropertySchema::node_reacts_to_insert
+pub const BEFORE_INSERT: &str = "before_insert";
+
+/// The record that [`BEFORE_INSERT`] gives.
+pub const BEFORE_INSERT_ROW: &str = "made";
+
 /// What is done to a row that a trigger sees to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[expect(clippy::exhaustive_enums, reason = "a host must tell every one apart")]
