@@ -2093,7 +2093,8 @@ pub enum SearchProviderPlan {
         text: Option<Box<TextRetrieverPlan>>,
         /// Expression giving the maximum number of hits.
         limit: Expr,
-        /// Optional `WHERE` predicate restricting the hits.
+        /// Optional `WHERE` predicate restricting the hits. Where it reads other variables
+        /// than the searched one, a host searches once for each of their values, or refuses it.
         filter: Option<Expr>,
         /// `RERANK`: the hits are re-scored against a query before `EXPAND` and the output.
         rerank: Option<Box<SearchRerankPlan>>,
