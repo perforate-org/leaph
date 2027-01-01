@@ -187,6 +187,8 @@ pub(crate) enum Commented {
     Domain(Name),
     /// `SCHEMA name`
     Schema(String),
+    /// `FUNCTION name [( type, … )]`
+    Function(crate::schema::Signature),
 }
 
 /// `CREATE [EDGE] TABLE [IF NOT EXISTS] name ( … ) [ON DELETE …] [STRICT]`.
@@ -1197,6 +1199,8 @@ pub(crate) enum Registry {
     Namespace,
     /// `regproc`
     Function,
+    /// `regprocedure`: a function too, whose name says what it takes.
+    Procedure,
 }
 
 /// What a value expression is.

@@ -1809,6 +1809,16 @@ fn an_object_is_shown_by_its_name() {
          WHERE any(__each IN [regtypein('int4'), regtypein('char')] WHERE pg_type.oid = __each) \
          RETURN regprocout(pg_type.typinput) AS typinput",
     );
+    same_system(
+        "SELECT 'f(int)'::regprocedure, 'f'::regproc",
+        "RETURN regprocedureout(regprocedurein('f(int)')) AS regprocedure, \
+         regprocout(regprocin('f')) AS regproc",
+    );
+    same_system(
+        "SELECT to_regproc('f'), to_regprocedure('f(int)')",
+        "RETURN regprocout(to_regproc('f')) AS to_regproc, \
+         regprocedureout(to_regprocedure('f(int)')) AS to_regprocedure",
+    );
 }
 
 #[test]

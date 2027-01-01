@@ -1309,6 +1309,7 @@ fn type_name(target: &sql::Type) -> &str {
             sql::Registry::Type => "regtype",
             sql::Registry::Namespace => "regnamespace",
             sql::Registry::Function => "regproc",
+            sql::Registry::Procedure => "regprocedure",
         },
     }
 }

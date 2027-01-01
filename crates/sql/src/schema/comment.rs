@@ -1,7 +1,9 @@
 //! What is said of what a schema declares, for people to read.
 
+use super::Signature;
+
 /// `COMMENT ON … IS {'text' | NULL}`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Comment {
     pub(crate) on: Commented,
     pub(crate) text: Option<String>,
@@ -23,7 +25,7 @@ impl Comment {
 }
 
 /// What something may be said of.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Commented {
     /// `TABLE name`
@@ -56,4 +58,6 @@ pub enum Commented {
     Domain(String),
     /// `SCHEMA name`
     Schema(String),
+    /// `FUNCTION name [( type, … )]`
+    Function(Signature),
 }

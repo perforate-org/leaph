@@ -132,7 +132,7 @@ fn a_cast_asks_for_the_rules_of_the_domain() {
     assert_eq!(
         value("name::glad"),
         "LET value = domain_present(CAST(t.name AS STRING), 'glad') IN domain_in(value, 'glad', ['is'], \
-         [enum_place(enum_in(CAST(value AS STRING), ['sad', 'ok']), ['sad', 'ok']) > 1]) END"
+         [enum_place(enum_in(CAST(value AS STRING), ['sad', 'ok'], 'mood'), ['sad', 'ok']) > 1]) END"
     );
 }
 

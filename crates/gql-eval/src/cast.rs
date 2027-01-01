@@ -18,7 +18,7 @@ use crate::postgres::of_digits;
 use crate::scalar::{ExprEvaluationError, convert_number};
 use crate::store::{NotStored, store};
 use crate::temporal::{self, Clock, Moment};
-use crate::wrong::{Beyond, Misspelt};
+use crate::wrong::{Beyond, Misspelt, Unknown};
 
 /// `CAST(value AS target)`.
 ///
@@ -154,6 +154,7 @@ fn uncastable(value: &Value, target: &ValueType) -> ExprEvaluationError {
 fn misspelt(why: NotStored, text: String, target: &ValueType) -> ExprEvaluationError {
     match (why, target) {
         (NotStored::Vector(why), _) => ExprEvaluationError::Vector(why),
+        (_, ValueType::Enumerated(of)) => Unknown::Label(text, of.name().to_owned()).error(),
         (
             NotStored::OutOfRange,
             ValueType::Decimal {
