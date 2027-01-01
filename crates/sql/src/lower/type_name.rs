@@ -2,8 +2,8 @@
 
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ExprKind, ValueType, WhenClause};
+use leaph_gql::spelling::Kind;
 use leaph_gql::token::Span;
-use leaph_gql::type_check::types::is_decimal_vt;
 
 use super::expr::Scope;
 use crate::error::{Construct, SqlError};
@@ -51,45 +51,19 @@ impl Scope<'_> {
 }
 
 /// How `PostgreSQL` writes `value_type`, if it has one of its kind.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "PostgreSQL has none of the others"
-)]
 #[must_use]
 pub fn type_name(value_type: &ValueType) -> Option<String> {
-    let name = match value_type {
-        ValueType::Enumerated(of) => of.name(),
-        ValueType::Bool { .. } => "boolean",
-        ValueType::String { .. } => "text",
-        ValueType::Varchar { .. } => "character varying",
-        ValueType::Char { .. } => "character",
-        ValueType::Bytes { .. } => "bytea",
-        ValueType::Uuid => "uuid",
-        ValueType::Inet => "inet",
-        ValueType::Cidr => "cidr",
-        ValueType::TsVector => "tsvector",
-        ValueType::TsQuery => "tsquery",
-        ValueType::Json => "jsonb",
-        ValueType::Int16 { .. } => "smallint",
-        ValueType::Int32 { .. } => "integer",
-        ValueType::Int64 { .. } => "bigint",
-        ValueType::Uint32 { .. } => "oid",
-        ValueType::Float32 { .. } => "real",
-        ValueType::Float64 { .. } => "double precision",
-        ValueType::Date => "date",
-        ValueType::Time | ValueType::LocalTime { .. } => "time without time zone",
-        ValueType::ZonedTime { .. } => "time with time zone",
-        ValueType::Timestamp | ValueType::LocalDateTime { .. } => "timestamp without time zone",
-        ValueType::ZonedDateTime { .. } => "timestamp with time zone",
-        ValueType::Duration => "interval",
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "only these have names of their own, or are of those that have"
+    )]
+    match value_type {
+        ValueType::Enumerated(of) => Some(of.name().to_owned()),
         // An array of arrays is of the type of what is in these.
         ValueType::List { element_type, .. } => {
             let element = type_name(element_type)?;
-            let element = element.trim_end_matches("[]");
-            return Some([element, "[]"].concat());
+            Some([element.trim_end_matches("[]"), "[]"].concat())
         }
-        value_type if is_decimal_vt(value_type) => "numeric",
-        _ => return None,
-    };
-    Some(name.to_owned())
+        value_type => Kind::declared(value_type).map(|kind| kind.to_string()),
+    }
 }

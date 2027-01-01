@@ -313,13 +313,13 @@ impl Parts {
                 zone: None,
             });
         }
-        let overflow = ExprEvaluationError::NumericOverflow;
+        let overflow = || ExprEvaluationError::NumericOverflow;
         if let Value::Time(nanos) | Value::LocalTime(nanos) = value {
-            let nanos = i64::try_from(*nanos).map_err(|_| overflow)?;
+            let nanos = i64::try_from(*nanos).map_err(|_| overflow())?;
             return Self::of(&Value::Duration(0, nanos));
         }
         let moment = Moment::of(value).ok_or(INVALID)?;
-        let (days, nanos) = moment.civil().ok_or(overflow)?;
+        let (days, nanos) = moment.civil().ok_or_else(overflow)?;
         let (year, month, day) = days_to_ymd(days);
         let has_zone = !matches!(value, Value::LocalDateTime(..));
         let zone = has_zone.then(|| Placed {
@@ -330,7 +330,7 @@ impl Parts {
             year: i64::from(year),
             month: i64::from(month),
             day: i64::from(day),
-            nanos: i64::try_from(nanos).map_err(|_| overflow)?,
+            nanos: i64::try_from(nanos).map_err(|_| overflow())?,
             days: Some(days),
             zone,
         })
@@ -486,12 +486,12 @@ pub(super) fn written_in(
     value: &Value,
     template: &str,
 ) -> Result<String, ExprEvaluationError> {
-    let overflow = ExprEvaluationError::NumericOverflow;
+    let overflow = || ExprEvaluationError::NumericOverflow;
     let utc = Moment::of(value).and_then(Moment::utc).ok_or(INVALID)?;
     let ahead = zone.at(utc).and_then(|ahead| i32::try_from(ahead).ok());
     let placed = Placed {
-        ahead: ahead.ok_or(overflow)?,
-        name: zone.abbreviation(value).ok_or(overflow)?,
+        ahead: ahead.ok_or_else(overflow)?,
+        name: zone.abbreviation(value).ok_or_else(overflow)?,
     };
     let parts = Parts {
         zone: Some(placed),

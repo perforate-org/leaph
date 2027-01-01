@@ -22,6 +22,7 @@ use leaph_gql::numeric_ops::{
     NumericOpError, eval_abs_numeric, eval_binary_numeric, eval_ceil_numeric, eval_floor_numeric,
     eval_integer_quotient, eval_mod_numeric, eval_unary_numeric,
 };
+use leaph_gql::spelling::Kind;
 use leaph_gql::types::{narrow_signed, narrow_unsigned};
 use leaph_gql::value::cmp::compare_values;
 use std::cmp::Ordering;
@@ -30,9 +31,10 @@ use std::fmt;
 use crate::json::eval_json_function;
 use crate::postgres::NotSearched;
 use crate::temporal::{combined, is_temporal, negated};
+use crate::wrong::{Beyond, Misspelt, Operation, Undefined, Unknown};
 
 /// Why an operator, function or cast has no value for its operands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
     reason = "every host maps each cause to its own error and must notice a new one"
@@ -41,9 +43,17 @@ pub enum ExprEvaluationError {
     /// An operand is of a kind the operation does not take, or outside its domain.
     InvalidValue,
     /// A text that spells no value of the type that it is cast to.
-    Misspelt,
-    /// A text that spells no date, time or duration, where it is cast to one.
-    MisspeltTime,
+    Misspelt(Box<Misspelt>),
+    /// An operator that there is none of for the kinds of its operands.
+    NoOperator(Operation),
+    /// A value of the first kind, of which a cast makes none of the second.
+    Uncastable(Kind, Kind),
+    /// An operand that a function makes nothing of.
+    Undefined(Undefined),
+    /// A name or a letter that nothing goes by.
+    Unknown(Box<Unknown>),
+    /// The result does not fit the type of this kind.
+    Beyond(Beyond),
     /// Division by zero.
     DivisionByZero,
     /// The result does not fit its numeric type.
@@ -64,8 +74,6 @@ pub enum ExprEvaluationError {
     OutsideDomain,
     /// NULL, where a domain has none.
     NullInDomain,
-    /// Nothing is known of a time zone by that name.
-    UnknownTimeZone,
     /// A text is not searched as it is to be.
     Search(NotSearched),
 }
@@ -75,24 +83,64 @@ impl fmt::Display for ExprEvaluationError {
         f.write_str(match self {
             Self::Search(why) => return why.fmt(f),
             Self::InvalidValue => "invalid operand",
-            Self::Misspelt => "invalid input syntax for its type",
-            Self::MisspeltTime => "invalid input syntax for a date, a time or an interval",
+            Self::Misspelt(why) => return why.fmt(f),
+            Self::NoOperator(why) => return why.fmt(f),
+            Self::Uncastable(from, to) => return write!(f, "cannot cast type {from} to {to}"),
+            Self::Undefined(why) => return why.fmt(f),
+            Self::Unknown(why) => return why.fmt(f),
+            Self::Beyond(why) => return why.fmt(f),
             Self::DivisionByZero => "division by zero",
-            Self::NumericOverflow => "numeric overflow",
-            Self::NumericPrecisionOverflow => "numeric precision overflow",
-            Self::NonFiniteNumeric => "non-finite float result",
+            Self::NumericOverflow => "value out of range",
+            Self::NumericPrecisionOverflow => "numeric field overflow",
+            Self::NonFiniteNumeric => "value out of range: overflow",
             Self::IncomparableValues => "incomparable values",
             Self::UnsupportedNumericConversion => "unsupported numeric conversion",
             Self::MoreThanOne => "more than one row returned by a subquery used as an expression",
             Self::Repeated => "MERGE command cannot affect row a second time",
             Self::OutsideDomain => "value violates a check constraint of its domain",
             Self::NullInDomain => "domain does not allow null values",
-            Self::UnknownTimeZone => "time zone not recognized",
         })
     }
 }
 
 impl std::error::Error for ExprEvaluationError {}
+
+/// That there is no operator `sign` for `left` and `right`.
+pub(crate) fn no_operator(left: &Value, sign: &'static str, right: &Value) -> ExprEvaluationError {
+    let (left, right) = (Kind::of(left), Kind::of(right));
+    ExprEvaluationError::NoOperator(Operation::between(left, sign, right))
+}
+
+/// Why `left` and `right`, between which the comparison `sign` is, do not compare: there is none
+/// for their kinds, or one of them is what compares with nothing.
+pub(crate) fn incomparable(left: &Value, sign: &'static str, right: &Value) -> ExprEvaluationError {
+    if Kind::of(left).is_comparable(Kind::of(right)) {
+        return ExprEvaluationError::IncomparableValues;
+    }
+    no_operator(left, sign, right)
+}
+
+/// How `PostgreSQL` writes a comparison.
+const fn compared_by(op: CmpOp) -> &'static str {
+    match op {
+        CmpOp::Eq => "=",
+        CmpOp::Ne => "<>",
+        CmpOp::Lt => "<",
+        CmpOp::Le => "<=",
+        CmpOp::Gt => ">",
+        CmpOp::Ge => ">=",
+    }
+}
+
+/// How an operator of numbers is written.
+const fn reckoned_by(op: BinaryOp) -> &'static str {
+    match op {
+        BinaryOp::Add => "+",
+        BinaryOp::Sub => "-",
+        BinaryOp::Mul => "*",
+        BinaryOp::Div => "/",
+    }
+}
 
 /// `NOT value`.
 ///
@@ -162,7 +210,8 @@ pub fn truthy(value: Value) -> Result<Option<bool>, ExprEvaluationError> {
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::IncomparableValues`] for kinds that do not compare.
+/// Returns [`ExprEvaluationError::NoOperator`] for kinds that do not compare, and
+/// [`ExprEvaluationError::IncomparableValues`] for a NaN.
 pub fn eval_compare_expr(
     left: Value,
     op: CmpOp,
@@ -181,7 +230,7 @@ pub fn eval_compare_expr(
                 CmpOp::Lt | CmpOp::Le | CmpOp::Gt | CmpOp::Ge => Value::Null,
             });
         }
-        return Err(ExprEvaluationError::IncomparableValues);
+        return Err(incomparable(&left, compared_by(op), &right));
     };
     let matched = match op {
         CmpOp::Eq => ordering == Ordering::Equal,
@@ -198,14 +247,14 @@ pub fn eval_compare_expr(
 ///
 /// Every element is compared eagerly with [`CmpOp::Eq`] semantics so a type
 /// mismatch anywhere in the list fails closed through the same
-/// [`ExprEvaluationError::IncomparableValues`] path as the desugared OR-chain of
+/// [`ExprEvaluationError::NoOperator`] path as the desugared OR-chain of
 /// comparisons. Any match yields `Bool(true)`; otherwise a `Null` operand or
 /// element (unknown comparison) yields `Null`; no match and no unknown yields
 /// `Bool(false)`.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::IncomparableValues`] when any element does not compare with `left`.
+/// Those of [`eval_compare_expr`] when any element does not compare with `left`.
 pub fn eval_in_list_expr(left: Value, elements: &[Value]) -> Result<Value, ExprEvaluationError> {
     let mut matched = false;
     let mut saw_unknown = left == Value::Null;
@@ -232,7 +281,7 @@ pub fn compare_property_values(left: &Value, right: &Value) -> Option<Ordering> 
 /// `left <kind> pattern` for a string predicate under Cypher/GQL three-valued logic.
 ///
 /// A `Null` operand yields `Null`. Non-`Text` operands fail closed through the
-/// same [`ExprEvaluationError::IncomparableValues`] path as comparisons: type
+/// same [`ExprEvaluationError::NoOperator`] path as comparisons: type
 /// inference only warns on non-string operands, so execution must reject what
 /// inference merely flags. `Like` implements SQL wildcard semantics over Unicode
 /// scalars (`%` any run, `_` one scalar, the escape character escapes the next
@@ -246,7 +295,8 @@ pub fn compare_property_values(left: &Value, right: &Value) -> Option<Ordering> 
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::IncomparableValues`] for a non-text operand or a bad escape.
+/// Returns [`ExprEvaluationError::NoOperator`] for a non-text operand, and
+/// [`ExprEvaluationError::Undefined`] for a bad escape.
 #[cfg(feature = "cypher")]
 pub fn eval_string_predicate_expr(
     left: Value,
@@ -261,7 +311,11 @@ pub fn eval_string_predicate_expr(
         return Ok(Value::Null);
     }
     let (Value::Text(left), Value::Text(pattern)) = (&left, &pattern) else {
-        return Err(ExprEvaluationError::IncomparableValues);
+        let sign = match kind {
+            StringPredicateKind::ILike => "~~*",
+            _ => "~~",
+        };
+        return Err(no_operator(&left, sign, &pattern));
     };
     let escape = resolve_like_escape(escape)?;
     let matched = match kind {
@@ -281,7 +335,7 @@ pub fn eval_string_predicate_expr(
                     let mut folded = e.to_lowercase();
                     match (folded.next(), folded.next()) {
                         (Some(single), None) => Some(single),
-                        _ => return Err(ExprEvaluationError::IncomparableValues),
+                        _ => return Err(Undefined::EscapeString.error()),
                     }
                 }
             };
@@ -306,7 +360,7 @@ fn resolve_like_escape(escape: Option<Value>) -> Result<Option<char>, ExprEvalua
     let mut chars = literal.chars();
     match (chars.next(), chars.next()) {
         (single, None) => Ok(single),
-        _ => Err(ExprEvaluationError::IncomparableValues),
+        _ => Err(Undefined::EscapeString.error()),
     }
 }
 
@@ -373,7 +427,7 @@ pub fn eval_concat_expr(left: Value, right: Value) -> Result<Value, ExprEvaluati
         (left, right) if is_json(&left) || is_json(&right) => {
             eval_json_function(JsonFunction::Concat, vec![left, right])
         }
-        _ => invalid_expr_value(),
+        (left, right) => Err(no_operator(&left, "||", &right)),
     }
 }
 
@@ -387,6 +441,15 @@ pub fn eval_unary_expr(op: UnaryOp, value: Value) -> Result<Value, ExprEvaluatio
         (UnaryOp::Pos, value @ Value::Duration(..)) => Ok(value),
         (UnaryOp::Neg, Value::Duration(months, nanos)) => {
             negated((months, nanos)).map(|(months, nanos)| Value::Duration(months, nanos))
+        }
+        (_, Value::Null) => Ok(Value::Null),
+        (op, value) if !value.is_numeric() => {
+            let sign = match op {
+                UnaryOp::Pos => "+",
+                UnaryOp::Neg => "-",
+            };
+            let operation = Operation::before(sign, Kind::of(&value));
+            Err(ExprEvaluationError::NoOperator(operation))
         }
         (op, value) => eval_unary_numeric(op, value).map_err(map_numeric_op_err),
     }
@@ -507,12 +570,32 @@ pub fn eval_ceil_expr(value: Value) -> Result<Value, ExprEvaluationError> {
     eval_ceil_numeric(value).map_err(map_numeric_op_err)
 }
 
+/// Refuses a `value` that has no logarithm.
+fn refuse_logarithm(value: &Value) -> Result<(), ExprEvaluationError> {
+    match value.as_f64() {
+        Some(0.0) => Err(Undefined::LogarithmOfZero.error()),
+        Some(number) if number < 0.0 => Err(Undefined::LogarithmOfNegative.error()),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses a `value` that is no sine and no cosine.
+fn refuse_far(value: &Value) -> Result<(), ExprEvaluationError> {
+    if value.as_f64().is_some_and(|number| number.abs() > 1.0) {
+        return Err(Undefined::OutsideDomain.error());
+    }
+    Ok(())
+}
+
 /// `SQRT(value)` as `FLOAT64`.
 ///
 /// # Errors
 ///
 /// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_sqrt_expr(value: Value) -> Result<Value, ExprEvaluationError> {
+    if value.as_f64().is_some_and(|number| number < 0.0) {
+        return Err(Undefined::NegativeRoot.error());
+    }
     numeric_unary_f64(value, f64::sqrt)
 }
 
@@ -531,6 +614,7 @@ pub fn eval_exp_expr(value: Value) -> Result<Value, ExprEvaluationError> {
 ///
 /// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_ln_expr(value: Value) -> Result<Value, ExprEvaluationError> {
+    refuse_logarithm(&value)?;
     numeric_unary_f64(value, f64::ln)
 }
 
@@ -540,6 +624,7 @@ pub fn eval_ln_expr(value: Value) -> Result<Value, ExprEvaluationError> {
 ///
 /// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_log10_expr(value: Value) -> Result<Value, ExprEvaluationError> {
+    refuse_logarithm(&value)?;
     numeric_unary_f64(value, f64::log10)
 }
 
@@ -576,6 +661,7 @@ pub fn eval_tan_expr(value: Value) -> Result<Value, ExprEvaluationError> {
 ///
 /// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_asin_expr(value: Value) -> Result<Value, ExprEvaluationError> {
+    refuse_far(&value)?;
     numeric_unary_f64(value, f64::asin)
 }
 
@@ -585,6 +671,7 @@ pub fn eval_asin_expr(value: Value) -> Result<Value, ExprEvaluationError> {
 ///
 /// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_acos_expr(value: Value) -> Result<Value, ExprEvaluationError> {
+    refuse_far(&value)?;
     numeric_unary_f64(value, f64::acos)
 }
 
@@ -1019,6 +1106,19 @@ pub(crate) fn convert_number(
     value: Value,
     target: &ValueType,
 ) -> Result<Value, ExprEvaluationError> {
+    let from = Kind::of(&value);
+    converted(value, target).map_err(|why| match (why, Kind::declared(target)) {
+        (ExprEvaluationError::NumericOverflow, Some(to)) => {
+            ExprEvaluationError::Beyond(Beyond::of(to))
+        }
+        (ExprEvaluationError::UnsupportedNumericConversion, Some(to)) => {
+            ExprEvaluationError::Uncastable(from, to)
+        }
+        (why, _) => why,
+    })
+}
+
+fn converted(value: Value, target: &ValueType) -> Result<Value, ExprEvaluationError> {
     match target {
         ValueType::Float32 { .. } => numeric_unary_f32(value, |v| v),
         ValueType::Float64 { .. } => cast_to_float64(value),
@@ -1107,7 +1207,9 @@ pub fn eval_log_expr(left: Value, right: Value) -> Result<Value, ExprEvaluationE
     let (Some(base), Some(x)) = (left.as_f64(), right.as_f64()) else {
         return invalid_expr_value();
     };
-    if base <= 0.0 || x <= 0.0 || !base.is_finite() || !x.is_finite() {
+    refuse_logarithm(&left)?;
+    refuse_logarithm(&right)?;
+    if !base.is_finite() || !x.is_finite() {
         return Err(ExprEvaluationError::InvalidValue);
     }
     let out = x.log(base);
@@ -1148,6 +1250,12 @@ pub fn eval_power_expr(left: Value, right: Value) -> Result<Value, ExprEvaluatio
     let (Some(l), Some(r)) = (left.as_f64(), right.as_f64()) else {
         return invalid_expr_value();
     };
+    if l < 0.0 && r.fract() != 0.0 {
+        return Err(Undefined::ComplexPower.error());
+    }
+    if l == 0.0 && r < 0.0 {
+        return Err(Undefined::ZeroToNegative.error());
+    }
     let out = l.powf(r);
     finite_f64(out)
 }
@@ -1181,10 +1289,34 @@ pub fn eval_binary_expr(
     }
 
     if is_temporal(&left) || is_temporal(&right) {
-        return combined(&left, op, &right);
+        return combined(&left, op, &right).map_err(|why| unlike(why, (&left, op, &right)));
+    }
+    if !left.is_numeric() || !right.is_numeric() {
+        return Err(no_operator(&left, reckoned_by(op), &right));
     }
 
     eval_binary_numeric(left, op, right).map_err(map_numeric_op_err)
+}
+
+/// Why `op` makes nothing of `left` and `right`, one of which is a date, a time or a duration.
+fn unlike(
+    why: ExprEvaluationError,
+    (left, op, right): (&Value, BinaryOp, &Value),
+) -> ExprEvaluationError {
+    let is_moment = |value: &&Value| is_temporal(value) && !matches!(value, Value::Duration(..));
+    match why {
+        ExprEvaluationError::InvalidValue => no_operator(left, reckoned_by(op), right),
+        ExprEvaluationError::NumericOverflow => {
+            let mut moments = [left, right].into_iter().filter(is_moment);
+            let of = match (moments.next(), moments.next()) {
+                (Some(moment), None) => Kind::of(moment),
+                // What is between two of them is an interval too.
+                _ => Kind::of(&Value::Duration(0, 0)),
+            };
+            ExprEvaluationError::Beyond(Beyond::of(of))
+        }
+        why => why,
+    }
 }
 
 const fn is_json(value: &Value) -> bool {
@@ -1209,6 +1341,7 @@ fn invalid_expr_value() -> Result<Value, ExprEvaluationError> {
 mod tests {
     use super::*;
     use crate::cast::eval_cast_expr;
+    use crate::wrong::said;
     use leaph_gql::types::{Int256, Uint256};
 
     #[test]
@@ -1406,8 +1539,12 @@ mod tests {
     #[test]
     fn incomparable_comparison_maps_to_distinct_error() {
         assert_eq!(
-            eval_compare_expr(Value::Text("a".into()), CmpOp::Lt, Value::Int64(1)),
-            Err(ExprEvaluationError::IncomparableValues)
+            said(eval_compare_expr(
+                Value::Text("a".into()),
+                CmpOp::Lt,
+                Value::Int64(1)
+            )),
+            "operator does not exist: text < bigint"
         );
     }
 
@@ -1482,10 +1619,13 @@ mod tests {
     #[test]
     fn in_list_type_mismatch_fails_closed() {
         // Eager evaluation: every element is compared, so a mismatch anywhere errors
-        // through the same IncomparableValues path as the desugared OR-chain.
+        // through the same NoOperator path as the desugared OR-chain.
         assert_eq!(
-            eval_in_list_expr(Value::Int64(1), &[Value::Int64(2), Value::Text("a".into())]),
-            Err(ExprEvaluationError::IncomparableValues)
+            said(eval_in_list_expr(
+                Value::Int64(1),
+                &[Value::Int64(2), Value::Text("a".into())]
+            )),
+            "operator does not exist: bigint = text"
         );
     }
 
@@ -1720,13 +1860,15 @@ mod tests {
         use leaph_gql::ast::StringPredicateKind as K;
         for kind in [K::StartsWith, K::EndsWith, K::Contains, K::ILike, K::Like] {
             assert_eq!(
-                eval_string_predicate_expr(Value::Int64(1), kind, Value::Text("1".into()), None),
-                Err(ExprEvaluationError::IncomparableValues),
+                eval_string_predicate_expr(Value::Int64(1), kind, Value::Text("1".into()), None)
+                    .map_err(|why| matches!(why, ExprEvaluationError::NoOperator(_))),
+                Err(true),
                 "{kind:?} non-text left operand"
             );
             assert_eq!(
-                eval_string_predicate_expr(Value::Text("Ada".into()), kind, Value::Int64(1), None),
-                Err(ExprEvaluationError::IncomparableValues),
+                eval_string_predicate_expr(Value::Text("Ada".into()), kind, Value::Int64(1), None)
+                    .map_err(|why| matches!(why, ExprEvaluationError::NoOperator(_))),
+                Err(true),
                 "{kind:?} non-text pattern"
             );
         }
@@ -1767,10 +1909,13 @@ mod tests {
         use leaph_gql::ast::StringPredicateKind as K;
         let text = |s: &str| Value::Text(s.into());
         // Multi-scalar and non-Text escapes never match — they error.
-        for escape in [Some(Value::Text("##".into())), Some(Value::Int64(1))] {
+        for (escape, why) in [
+            (text("##"), Undefined::EscapeString.error()),
+            (Value::Int64(1), ExprEvaluationError::IncomparableValues),
+        ] {
             assert_eq!(
-                eval_string_predicate_expr(text("100%"), K::Like, text("100%"), escape),
-                Err(ExprEvaluationError::IncomparableValues),
+                eval_string_predicate_expr(text("100%"), K::Like, text("100%"), Some(escape)),
+                Err(why),
                 "bad escape must fail closed"
             );
         }
@@ -1808,7 +1953,7 @@ mod tests {
         // fails closed instead of silently reverting to the default escape.
         assert_eq!(
             eval_string_predicate_expr(text("100%"), K::ILike, text("100%"), Some(text("İ"))),
-            Err(ExprEvaluationError::IncomparableValues),
+            Err(Undefined::EscapeString.error()),
             "fold-collapsed escape must fail closed"
         );
     }
@@ -1978,7 +2123,7 @@ mod tests {
         let refused = eval_sqrt_expr(Value::Bool(true));
         assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
         let refused = eval_ln_expr(Value::Int64(0));
-        assert_eq!(refused, Err(ExprEvaluationError::NonFiniteNumeric));
+        assert_eq!(said(refused), "cannot take logarithm of zero");
     }
 
     #[test]
@@ -2052,7 +2197,7 @@ mod tests {
             },
         )
         .expect_err("int16 width overflow");
-        assert_eq!(width_err, ExprEvaluationError::NumericOverflow);
+        assert_eq!(width_err.to_string(), "smallint out of range");
     }
 
     #[test]
@@ -2088,7 +2233,7 @@ mod tests {
             },
         )
         .expect_err("unrepresentable float to decimal");
-        assert_eq!(err, ExprEvaluationError::NumericOverflow);
+        assert_eq!(err.to_string(), "value overflows numeric format");
     }
 
     #[test]
@@ -2397,7 +2542,7 @@ mod tests {
             },
         )
         .expect_err("decimal overflow");
-        assert_eq!(err, ExprEvaluationError::NumericOverflow);
+        assert_eq!(err.to_string(), "integer out of range");
     }
 
     #[test]

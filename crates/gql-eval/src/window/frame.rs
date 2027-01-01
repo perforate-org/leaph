@@ -267,7 +267,7 @@ impl Part {
         let limit = match eval_binary_expr(key.clone(), op, offset.clone()) {
             Ok(limit) => Some(limit),
             // Further than any value lies.
-            Err(ExprEvaluationError::NumericOverflow) => None,
+            Err(ExprEvaluationError::NumericOverflow | ExprEvaluationError::Beyond(_)) => None,
             Err(_) => return Err(WindowError::Range),
         };
         let is_before = |other: &[Value]| {

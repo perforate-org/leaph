@@ -8,7 +8,8 @@ use leaph_gql::postgres::PostgresFunction;
 
 use super::INVALID;
 use crate::json::integer;
-use crate::scalar::{ExprEvaluationError, cast_to_decimal, compare_property_values};
+use crate::scalar::{ExprEvaluationError, cast_to_decimal, compare_property_values, incomparable};
+use crate::wrong::Undefined;
 
 const OVERFLOW: ExprEvaluationError = ExprEvaluationError::NumericOverflow;
 
@@ -58,7 +59,8 @@ fn area(
 ) -> Result<Value, ExprEvaluationError> {
     let number = float(number)?;
     let is_within = within.contains(&number);
-    is_within.then(|| Value::Float64(of(number))).ok_or(INVALID)
+    let of = is_within.then(|| Value::Float64(of(number)));
+    of.ok_or_else(|| Undefined::OutsideDomain.error())
 }
 
 fn whole(number: &Value) -> Result<i64, ExprEvaluationError> {
@@ -109,7 +111,11 @@ fn narrow(number: u64) -> Result<Value, ExprEvaluationError> {
 }
 
 fn factorial(number: &Value) -> Result<Value, ExprEvaluationError> {
-    let number = u32::try_from(whole(number)?).map_err(|_| INVALID)?;
+    let number = whole(number)?;
+    if number < 0 {
+        return Err(Undefined::NegativeFactorial.error());
+    }
+    let number = u32::try_from(number).map_err(|_| OVERFLOW)?;
     let mut all = 1..=i128::from(number);
     let product = all.try_fold(1_i128, i128::checked_mul);
     let product = product.and_then(|product| Decimal::new(product, 0));
@@ -118,11 +124,9 @@ fn factorial(number: &Value) -> Result<Value, ExprEvaluationError> {
 
 /// How many of `least`, which are in order, are no greater than `value`.
 fn among(value: &Value, least: &[Value]) -> Result<Value, ExprEvaluationError> {
-    if least
-        .iter()
-        .any(|one| compare_property_values(one, value).is_none())
-    {
-        return Err(ExprEvaluationError::IncomparableValues);
+    let mut least_of = least.iter();
+    if let Some(other) = least_of.find(|one| compare_property_values(one, value).is_none()) {
+        return Err(incomparable(value, ">=", other));
     }
     let is_before =
         |one: &Value| compare_property_values(one, value).is_some_and(std::cmp::Ordering::is_le);
@@ -139,16 +143,21 @@ fn share(
 ) -> Result<Value, ExprEvaluationError> {
     let count = whole(count)?;
     let ends = [number, low, high];
-    if count <= 0 || !ends.iter().all(|end| end.is_numeric()) {
+    if !ends.iter().all(|end| end.is_numeric()) {
         return Err(INVALID);
+    }
+    if count <= 0 {
+        return Err(Undefined::NoBuckets.error());
     }
     let is_float = |end: &&Value| matches!(end, Value::Float64(_) | Value::Float32(_));
     let (from_low, width) = if ends.iter().any(is_float) {
         let [number, low, high] = ends.map(float);
         let (number, low, high) = (number?, low?, high?);
-        let is_finite = low.is_finite() && high.is_finite() && !number.is_nan();
-        if !is_finite {
-            return Err(INVALID);
+        if [number, low, high].iter().any(|end| end.is_nan()) {
+            return Err(Undefined::NoNumber.error());
+        }
+        if low.is_infinite() || high.is_infinite() {
+            return Err(Undefined::InfiniteBounds.error());
         }
         (Measure::Float(number - low), Measure::Float(high - low))
     } else {
@@ -176,7 +185,7 @@ impl Measure {
         match (self, width) {
             (Self::Exact(own), Self::Exact(width)) => {
                 if width.is_zero() {
-                    return Err(INVALID);
+                    return Err(Undefined::EqualBounds.error());
                 }
                 if own.is_negative() != width.is_negative() && !own.is_zero() {
                     return Ok(0);
@@ -193,7 +202,10 @@ impl Measure {
             }
             (Self::Float(own), Self::Float(width)) => {
                 let part = own / width;
-                if width == 0.0 || part.is_nan() {
+                if width == 0.0 {
+                    return Err(Undefined::EqualBounds.error());
+                }
+                if part.is_nan() {
                     return Err(INVALID);
                 }
                 if part < 0.0 {
@@ -237,6 +249,7 @@ fn shifted(number: &Value, count: &Value, way: Way) -> Result<Value, ExprEvaluat
 
 #[cfg(test)]
 mod tests {
+    use crate::wrong::said;
     use leaph_decimal::Decimal;
     use leaph_gql::Value;
     use leaph_gql::postgres::PostgresFunction as F;
@@ -283,7 +296,8 @@ mod tests {
         let factorial = |number| eval_postgres_function(F::Factorial, &[INT(number)]);
         assert_eq!(factorial(0), Ok(exact("1")));
         assert_eq!(factorial(25), Ok(exact("15511210043330985984000000")));
-        assert_eq!(factorial(-1), Err(ExprEvaluationError::InvalidValue));
+        let below = said(factorial(-1));
+        assert_eq!(below, "factorial of a negative number is undefined");
         assert_eq!(factorial(40), Err(ExprEvaluationError::NumericOverflow));
     }
 
@@ -313,13 +327,25 @@ mod tests {
             let found = of(&INT(number), &Value::Float64(10.0), &INT(0), 5);
             assert_eq!(found, Ok(Value::Int32(part)), "{number} as a float");
         }
-        for (high, count) in [(INT(0), 5), (Value::Float64(0.0), 5), (INT(10), 0)] {
+        let equal = "lower bound cannot equal upper bound";
+        let none = "count must be greater than zero";
+        for (high, count, why) in [
+            (INT(0), 5, equal),
+            (Value::Float64(0.0), 5, equal),
+            (INT(10), 0, none),
+        ] {
             let refused = of(&INT(1), &INT(0), &high, count);
-            assert_eq!(refused, Err(ExprEvaluationError::InvalidValue), "{high:?}");
+            assert_eq!(said(refused), why, "{high:?}");
         }
-        for odd in [f64::NAN, f64::INFINITY] {
+        for (odd, why) in [
+            (
+                f64::NAN,
+                "operand, lower bound, and upper bound cannot be NaN",
+            ),
+            (f64::INFINITY, "lower and upper bounds must be finite"),
+        ] {
             let refused = of(&INT(1), &INT(0), &Value::Float64(odd), 5);
-            assert_eq!(refused, Err(ExprEvaluationError::InvalidValue), "{odd}");
+            assert_eq!(said(refused), why, "{odd}");
         }
         let least = Value::List(vec![INT(1), INT(3), INT(4), INT(6)]);
         for (value, count) in [(0, 0), (1, 1), (5, 3), (9, 4)] {
@@ -328,7 +354,7 @@ mod tests {
         }
         let text = Value::Text("1".to_owned());
         let refused = eval_postgres_function(F::Bucket, &[text, least]);
-        assert_eq!(refused, Err(ExprEvaluationError::IncomparableValues));
+        assert_eq!(said(refused), "operator does not exist: text >= bigint");
     }
 
     #[test]
@@ -376,11 +402,7 @@ mod tests {
             (F::AreaTangent, -1.5),
         ] {
             let found = eval_postgres_function(function, &[Value::Float64(number)]);
-            assert_eq!(
-                found,
-                Err(ExprEvaluationError::InvalidValue),
-                "{function:?}"
-            );
+            assert_eq!(said(found), "input is out of range", "{function:?}");
         }
         let text = Value::Text("1".to_owned());
         let found = eval_postgres_function(F::AreaSine, &[text]);

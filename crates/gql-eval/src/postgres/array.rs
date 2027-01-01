@@ -11,6 +11,7 @@ use super::{INVALID, LONGEST, put_at};
 use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, compare_property_values};
 use crate::sort_order::{SortKey, try_sort_by};
+use crate::wrong::Undefined;
 
 /// The entries of an array, of which a NULL has none.
 fn entries(array: &Value) -> Result<&[Value], ExprEvaluationError> {
@@ -256,6 +257,9 @@ fn shortened(all: &[Value], count: &Value) -> Result<Value, ExprEvaluationError>
 /// Arrays in each other with so many entries as `lengths` says, of which the innermost are
 /// `value`. Nothing is in one that would have none somewhere.
 pub(super) fn filled(value: &Value, lengths: &[Value]) -> Result<Value, ExprEvaluationError> {
+    if lengths.contains(&Value::Null) {
+        return Err(Undefined::NullLength.error());
+    }
     let lengths = lengths.iter().map(|length| {
         let length = integer(length).and_then(|length| usize::try_from(length).ok());
         length.ok_or(INVALID)
@@ -363,6 +367,7 @@ pub(super) fn sorted(all: &[Value], rest: &[Value]) -> Result<Value, ExprEvaluat
 
 #[cfg(test)]
 mod tests {
+    use crate::wrong::said;
     use leaph_gql::Value;
     use leaph_gql::postgres::PostgresFunction as F;
 
@@ -693,7 +698,8 @@ mod tests {
         let invalid = Err(ExprEvaluationError::InvalidValue);
         assert_eq!(filled(seven.clone(), list(&[-1])), invalid);
         let unknown = Value::List(vec![Value::Null]);
-        assert_eq!(filled(seven.clone(), unknown), invalid);
+        let refused = said(filled(seven.clone(), unknown));
+        assert_eq!(refused, "dimension values cannot be null");
         let whole = filled(Value::Null, list(&[1_000_000]));
         assert!(matches!(whole, Ok(Value::List(all)) if all.len() == 1_000_000));
         for long in [&[1_000_001][..], &[1_001, 1_000], &[i64::MAX, 3]] {

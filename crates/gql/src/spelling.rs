@@ -7,6 +7,7 @@
 mod array;
 mod clock;
 mod interval;
+mod kind;
 mod unescaped;
 mod written;
 
@@ -16,6 +17,7 @@ use crate::ast::ValueType;
 pub use array::as_deep;
 pub use clock::says_zone;
 pub use interval::IntervalStyle;
+pub use kind::Kind;
 pub use unescaped::unescape;
 pub use written::{write, write_offset, write_on_clock};
 

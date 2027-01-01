@@ -11,6 +11,7 @@ use regex_lite::{Captures, Regex, RegexBuilder};
 use super::{INVALID, flags_of, text};
 use crate::json::integer;
 use crate::scalar::ExprEvaluationError;
+use crate::wrong::{Undefined, Unknown};
 
 /// Whether upper and lower case are told apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +48,11 @@ fn with<T>(
                 .case_insensitive(case == Case::Insensitive)
                 .dot_matches_new_line(true)
                 .build();
-            *last = Some((case, pattern.to_owned(), read.map_err(|_| INVALID)?));
+            *last = Some((
+                case,
+                pattern.to_owned(),
+                read.map_err(|why| Unknown::Pattern(why.to_string()).error())?,
+            ));
         }
         let found = last.as_ref().map(|(_, _, read)| of(read));
         found.ok_or(INVALID)
@@ -64,9 +69,7 @@ pub(super) fn made(
         PostgresFunction::MatchedPart => part,
         PostgresFunction::MatchedPlace => place,
         PostgresFunction::IsMatch => |text: &str, pattern: &str, rest: &[Value]| {
-            let (case, Which::First) = told(flags_of(rest)?)? else {
-                return Err(INVALID);
-            };
+            let case = of_one(flags_of(rest)?, "regexp_like")?;
             matches(text, pattern, case).map(Value::Bool)
         },
         PostgresFunction::EveryMatch => {
@@ -111,9 +114,7 @@ fn count(text: &str, pattern: &str, rest: &[Value]) -> Result<Value, ExprEvaluat
         [] => (1, rest),
         [first, flags @ ..] => (integer(first).ok_or(INVALID)?, flags),
     };
-    let (case, Which::First) = told(flags_of(flags)?)? else {
-        return Err(INVALID);
-    };
+    let case = of_one(flags_of(flags)?, "regexp_count")?;
     let Some(start) = start_of(text, first)? else {
         return Ok(Value::Int32(0));
     };
@@ -144,15 +145,14 @@ fn or(rest: &[Value], place: usize, other: i64) -> Result<i64, ExprEvaluationErr
 
 /// Where in `text` is what `pattern` finds, from the letter on that `rest` begins with, for the
 /// time that comes next there. With `more`, what follows that in the call: the flags, and the
-/// number of the parentheses that it is about.
+/// number of the parentheses that it is about. The call is of the function `name`.
 fn nth(
     (text, pattern): (&str, &str),
     rest: &[Value],
     more: &[Value],
+    name: &'static str,
 ) -> Result<Option<Range<usize>>, ExprEvaluationError> {
-    let (case, Which::First) = told(flags_of(more.get(..1).unwrap_or_default())?)? else {
-        return Err(INVALID);
-    };
+    let case = of_one(flags_of(more.get(..1).unwrap_or_default())?, name)?;
     let which = before(or(rest, 1, 1)?)?;
     let parentheses = usize::try_from(or(more, 1, 0)?).map_err(|_| INVALID)?;
     let Some(start) = start_of(text, or(rest, 0, 1)?)? else {
@@ -166,7 +166,12 @@ fn nth(
 
 /// `regexp_substr(text, pattern, …)`: NULL where nothing is found.
 fn part(text: &str, pattern: &str, rest: &[Value]) -> Result<Value, ExprEvaluationError> {
-    let found = nth((text, pattern), rest, rest.get(2..).unwrap_or_default())?;
+    let found = nth(
+        (text, pattern),
+        rest,
+        rest.get(2..).unwrap_or_default(),
+        "regexp_substr",
+    )?;
     let part = found.and_then(|found| text.get(found));
     Ok(part.map_or(Value::Null, |part| Value::Text(part.to_owned())))
 }
@@ -177,7 +182,12 @@ fn place(text: &str, pattern: &str, rest: &[Value]) -> Result<Value, ExprEvaluat
     if !(0..=1).contains(&side) {
         return Err(INVALID);
     }
-    let found = nth((text, pattern), rest, rest.get(3..).unwrap_or_default())?;
+    let found = nth(
+        (text, pattern),
+        rest,
+        rest.get(3..).unwrap_or_default(),
+        "regexp_instr",
+    )?;
     let place = found.and_then(|found| {
         let end = if side == 0 { found.start } else { found.end };
         text.get(..end)
@@ -206,14 +216,17 @@ fn every(text: &str, pattern: &str, flags: &str) -> Result<Value, ExprEvaluation
 fn of_sql(pattern: &str, escape: Option<&str>) -> Result<String, ExprEvaluationError> {
     let mut letters = escape.unwrap_or("\\").chars();
     let (escape, None) = (letters.next(), letters.next()) else {
-        return Err(INVALID);
+        return Err(Undefined::EscapeString.error());
     };
     let mut whole = String::from("^(?:");
     let mut place = Place::Outside;
     let mut rest = pattern.chars();
     while let Some(letter) = rest.next() {
         if Some(letter) == escape {
-            let letter = rest.next().ok_or(INVALID)?;
+            // One at the end is before nothing.
+            let Some(letter) = rest.next() else {
+                break;
+            };
             if letter.is_ascii_alphanumeric() {
                 whole.extend(['\\', letter]);
             } else {
@@ -268,18 +281,24 @@ fn told(flags: &str) -> Result<(Case, Which), ExprEvaluationError> {
             'g' => which = Which::Every,
             'i' => case = Case::Insensitive,
             'c' => case = Case::Sensitive,
-            _ => return Err(INVALID),
+            other => return Err(Unknown::Flag(other).error()),
         }
     }
     Ok((case, which))
 }
 
+/// What `flags` say to the function `name`, which finds one match and never every.
+fn of_one(flags: &str, name: &'static str) -> Result<Case, ExprEvaluationError> {
+    match told(flags)? {
+        (case, Which::First) => Ok(case),
+        (_, Which::Every) => Err(Unknown::Global(name).error()),
+    }
+}
+
 /// What `pattern` finds first in `text`, as an array of what is in each of its parentheses, or of
 /// all of it where there are none; NULL where it finds nothing.
 pub(super) fn parts(text: &str, pattern: &str, flags: &str) -> Result<Value, ExprEvaluationError> {
-    let (case, Which::First) = told(flags)? else {
-        return Err(INVALID);
-    };
+    let case = of_one(flags, "regexp_match")?;
     with(pattern, case, |pattern| {
         let found = pattern.captures(text);
         found.map_or(Value::Null, |found| parts_of(&found))
@@ -298,9 +317,7 @@ fn parts_of(found: &Captures<'_>) -> Value {
 /// The parts of `text` between what `pattern` finds. Nothing that it finds at an end or right
 /// after another cuts it.
 pub(super) fn split(text: &str, pattern: &str, flags: &str) -> Result<Value, ExprEvaluationError> {
-    let (case, Which::First) = told(flags)? else {
-        return Err(INVALID);
-    };
+    let case = of_one(flags, "regexp_split_to_array")?;
     with(pattern, case, |pattern| {
         let mut parts = Vec::new();
         let mut end = 0;
@@ -371,8 +388,12 @@ fn fill(whole: &mut String, by: &str, found: &Captures<'_>) {
 
 #[cfg(test)]
 mod tests {
+    use crate::wrong::said;
     use leaph_gql::Value;
     use leaph_gql::postgres::PostgresFunction;
+
+    /// What is said of a pattern that is not closed.
+    const UNCLOSED: &str = "invalid regular expression: found open group without closing ')'";
 
     use crate::postgres::eval_postgres_function;
     use crate::scalar::ExprEvaluationError;
@@ -403,9 +424,15 @@ mod tests {
             let found = eval_postgres_function(PostgresFunction::ReplaceMatch, &texts(&given));
             assert_eq!(found, Ok(Value::Text(made.to_owned())), "{given:?}");
         }
-        for given in [vec!["a", "(", "b"], vec!["a", "a", "b", "z"]] {
+        for (given, why) in [
+            (vec!["a", "(", "b"], UNCLOSED),
+            (
+                vec!["a", "a", "b", "z"],
+                "invalid regular expression option: \"z\"",
+            ),
+        ] {
             let found = eval_postgres_function(PostgresFunction::ReplaceMatch, &texts(&given));
-            assert_eq!(found, Err(ExprEvaluationError::InvalidValue), "{given:?}");
+            assert_eq!(said(found), why, "{given:?}");
         }
     }
 
@@ -429,7 +456,6 @@ mod tests {
         }
         for given in [
             mixed(&["a", "a"], 0, &[]),
-            mixed(&["a", "a"], 1, &["g"]),
             vec![Value::Int64(1), Value::Int64(1)],
         ] {
             let refused = count(&given);
@@ -439,8 +465,6 @@ mod tests {
             let found = eval_postgres_function(PostgresFunction::IsMatch, &texts(&given));
             assert_eq!(found, Ok(Value::Bool(is)), "{given:?}");
         }
-        let refused = eval_postgres_function(PostgresFunction::IsMatch, &texts(&["a", "a", "g"]));
-        assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
     }
 
     #[test]
@@ -479,14 +503,18 @@ mod tests {
             (vec!["$x", "[$]_"], true),
             (vec!["abab", "(ab)+"], true),
             (vec!["a", "a|b"], true),
+            (vec!["a", "a\\"], true),
             (vec!["ab", "a|b"], false),
         ] {
             let found = eval_postgres_function(PostgresFunction::Similar, &texts(&given));
             assert_eq!(found, Ok(Value::Bool(is)), "{given:?}");
         }
-        for given in [vec!["a", "a\\"], vec!["a", "a", "##"], vec!["a", "("]] {
+        for (given, why) in [
+            (vec!["a", "a", "##"], "invalid escape string"),
+            (vec!["a", "("], UNCLOSED),
+        ] {
             let refused = eval_postgres_function(PostgresFunction::Similar, &texts(&given));
-            assert_eq!(refused, Err(ExprEvaluationError::InvalidValue), "{given:?}");
+            assert_eq!(said(refused), why, "{given:?}");
         }
     }
 
@@ -535,10 +563,33 @@ mod tests {
             assert_eq!(found, Ok(Value::List(texts(&made))), "{given:?}");
         }
         for function in [PostgresFunction::Match, PostgresFunction::SplitByMatch] {
-            for given in [vec!["a", "a", "g"], vec!["a", "("]] {
-                let refused = eval_postgres_function(function, &texts(&given));
-                assert_eq!(refused, Err(ExprEvaluationError::InvalidValue), "{given:?}");
-            }
+            let refused = eval_postgres_function(function, &texts(&["a", "("]));
+            assert_eq!(said(refused), UNCLOSED);
+        }
+    }
+
+    #[test]
+    fn what_finds_one_is_not_asked_for_every_match() {
+        for (function, name) in [
+            (PostgresFunction::Match, "regexp_match"),
+            (PostgresFunction::SplitByMatch, "regexp_split_to_array"),
+            (PostgresFunction::IsMatch, "regexp_like"),
+        ] {
+            let refused = eval_postgres_function(function, &texts(&["a", "a", "g"]));
+            let why = format!("{name}() does not support the \"global\" option");
+            assert_eq!(said(refused), why);
+        }
+        let one = || Value::Int64(1);
+        for (function, places, name) in [
+            (PostgresFunction::MatchCount, 1, "regexp_count"),
+            (PostgresFunction::MatchedPart, 2, "regexp_substr"),
+            (PostgresFunction::MatchedPlace, 3, "regexp_instr"),
+        ] {
+            let mut given = texts(&["a", "a"]);
+            given.extend((0..places).map(|_| one()));
+            given.extend(texts(&["g"]));
+            let why = format!("{name}() does not support the \"global\" option");
+            assert_eq!(said(eval_postgres_function(function, &given)), why);
         }
     }
 
@@ -573,7 +624,6 @@ mod tests {
         for spelt in [
             &["abc", "b", "0"][..],
             &["abc", "b", "1", "0"],
-            &["abc", "b", "1", "1", "g"],
             &["abc", "b", "1", "1", "''", "-1"],
             &["abc", "b", "x"],
             &["abc", "b", "1", "x"],
