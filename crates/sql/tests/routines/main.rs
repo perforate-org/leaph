@@ -366,6 +366,11 @@ fn a_statement_says_which_functions_it_calls() {
     assert_eq!(routines, ["named", "twice"]);
     assert_eq!(parsed.mentions().tables().collect::<Vec<_>>(), ["t"]);
     assert!(parsed.mentions().has_column("name"));
+    assert!(!parsed.mentions().has_column("other"));
+    let all = "CREATE FUNCTION all_of() RETURNS int LANGUAGE sql \
+               AS 'SELECT 1 FROM (SELECT * FROM t) AS u'";
+    let reads = Parsed::with_views("SELECT all_of()", &Host::of(&[all])).expect("a query");
+    assert!(reads.mentions().has_column("other"));
     assert_eq!(
         parsed.mentions().qualified(sql),
         "SELECT public.named(1), 'twice(1)'"

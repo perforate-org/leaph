@@ -697,7 +697,7 @@ impl Parser<'_> {
         if let Row::Table(table) = routine.returns().row() {
             let _new = self.mentions.tables.insert(table.clone());
         }
-        let (query, mut words) = self.inside(routine.query(), |parser| {
+        let (query, mut words, all) = self.inside(routine.query(), |parser| {
             parser.takes = Some(Takes { count });
             let query = match (routine.language(), routine.returns().row()) {
                 (Language::Plpgsql, Row::Value(value_type)) => {
@@ -706,9 +706,11 @@ impl Parser<'_> {
                 }
                 (Language::Sql | Language::Plpgsql, _) => parser.query()?,
             };
-            Ok((query, std::mem::take(&mut parser.mentions.words)))
+            let words = std::mem::take(&mut parser.mentions.words);
+            Ok((query, words, parser.mentions.all))
         })?;
         self.mentions.words.append(&mut words);
+        self.mentions.all = self.mentions.all.or(all);
         Ok(Way {
             query: returning(query, routine.returns())?,
             routine,
