@@ -1226,6 +1226,10 @@ impl Parser<'_> {
     /// for them, which is set once it is there.
     fn parse_insert_properties(
         &mut self,
+        #[cfg_attr(
+            not(feature = "opencypher"),
+            expect(unused_variables, reason = "only Cypher takes a parameter here")
+        )]
         variable: &mut Option<String>,
     ) -> Result<Vec<PropertySetting>, GqlError> {
         #[cfg(feature = "opencypher")]

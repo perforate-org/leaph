@@ -16,6 +16,8 @@ use crate::types::Decimal;
 use super::helpers::Parser;
 #[cfg(feature = "cypher")]
 use crate::ast::{ListQuantifier, StringPredicateKind};
+#[cfg(feature = "opencypher")]
+use crate::postgres::PostgresFunction;
 
 // ════════════════════════════════════════════════════════════════════════════════
 // Precedence levels (lowest → highest)
@@ -87,6 +89,35 @@ fn among(span: Span, of: Expr, list: Expr) -> Expr {
         }
     };
     Expr { span, kind }
+}
+
+/// Whether the whole of the text `of` is as the regular expression `pattern` says. In it a dot is
+/// any letter but the end of a line, unless it begins with `(?s)`.
+#[cfg(feature = "opencypher")]
+fn all_as(span: Span, of: Expr, pattern: Expr) -> Expr {
+    let at = pattern.span;
+    let said = |text: &str| {
+        Box::new(Expr {
+            span: at,
+            kind: ExprKind::Literal(Value::Text(text.to_owned())),
+        })
+    };
+    let from_start = Expr {
+        span: at,
+        kind: ExprKind::Concat(said("^(?-s:"), Box::new(pattern)),
+    };
+    let whole = Expr {
+        span: at,
+        kind: ExprKind::Concat(Box::new(from_start), said(")$")),
+    };
+    Expr {
+        span,
+        kind: ExprKind::FunctionCall {
+            name: ObjectName::simple(PostgresFunction::IsMatch.name()),
+            args: vec![of, whole],
+            distinct: false,
+        },
+    }
 }
 
 // ════════════════════════════════════════════════════════════════════════════════
@@ -473,6 +504,19 @@ impl Parser<'_> {
             // AND
             if self.at_keyword("AND") && min_prec <= Prec::And {
                 lhs = self.parse_chain(lhs, "AND", Prec::Not, ExprKind::And)?;
+                continue;
+            }
+
+            #[cfg(feature = "opencypher")]
+            if self.is_cypher()
+                && self.at_token(&Token::Eq)
+                && self.peek_ahead(1) == Some(&Token::Tilde)
+                && min_prec <= Prec::Is
+            {
+                self.advance(); // =
+                self.advance(); // ~
+                let pattern = self.parse_expr_prec(Prec::Concat)?;
+                lhs = all_as(self.span_since(start), lhs, pattern);
                 continue;
             }
 

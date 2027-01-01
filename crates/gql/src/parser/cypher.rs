@@ -21,9 +21,10 @@
 //! Inside patterns `:A:B` is `:A&B`, `-[r*1..3]->` is `-[r]->{1,3}`, `--` is `-`, and
 //! `shortestPath(…)` is `ANY SHORTEST …`. Cypher function names GQL spells differently are
 //! renamed (`toUpper` is `UPPER`, `collect` is `COLLECT_LIST`, `type` is `LABEL`). `a < b < c` is
-//! `a < b AND b < c`, `a % b` is `MOD(a, b)` and `a ^ b` is `POWER(a, b)`. Words that are keywords
-//! of GQL alone are names. Everything else is refused with an error naming it, rather than read
-//! with a meaning Cypher does not give it.
+//! `a < b AND b < c`, `a % b` is `MOD(a, b)`, `a ^ b` is `POWER(a, b)` and `a =~ b` is
+//! `regexp_like` of the whole of `a`. Words that are keywords of GQL alone are names. Everything
+//! else is refused with an error naming it, rather than read with a
+//! meaning Cypher does not give it.
 
 mod functions;
 mod names;

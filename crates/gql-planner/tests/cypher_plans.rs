@@ -371,6 +371,14 @@ fn operators_bind_as_in_cypher() {
 
 /// What a query calls something is no keyword because GQL has the word.
 #[test]
+fn a_text_is_as_a_regular_expression_says() {
+    same_plan(
+        "MATCH (n:P) WHERE n.a =~ $as AND n.b RETURN n.a",
+        "MATCH (n:P) WHERE regexp_like(n.a, '^(?-s:' || $as || ')$') AND n.b RETURN n.a",
+    );
+}
+
+#[test]
 fn words_of_gql_are_names() {
     same_plan(
         "MATCH (second:P) WITH second.day AS day, second AS list RETURN day, list",
