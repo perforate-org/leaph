@@ -154,7 +154,7 @@ pub(super) fn plan_path_term(
     if let Some(search) = search
         && super::searched::is_of_parts(&elements, path_var)?
     {
-        if shortest_path_cost != ShortestPathCost::HopCount {
+        if search.measure == PathMeasure::Cost || shortest_path_cost != ShortestPathCost::HopCount {
             return Err(PlannerError::UnsupportedPattern(
                 "the least cost of a path of several parts is not implemented".into(),
             ));
@@ -419,7 +419,7 @@ pub(super) fn plan_path_term(
                         let edge_inline_vector_predicate =
                             edge_fusion.edge_inline_vector_predicate.clone();
 
-                        if let Some(PathSearch { chosen, mode }) = search {
+                        if let Some(search) = search {
                             if let Some(dst_node) = dst_node.as_ref() {
                                 Reached {
                                     before: [&entry_bound_node_vars, &entry_optional_node_vars],
@@ -443,13 +443,13 @@ pub(super) fn plan_path_term(
                                 path_var: path_var.map(Into::into),
                                 emit_edge_binding: true,
                                 emit_path_binding: true,
-                                mode: chosen,
+                                mode: search.chosen,
                                 direction: edge.direction,
                                 label: label_str.clone(),
                                 label_expr,
                                 var_len,
-                                cost: shortest_path_cost.clone(),
-                                path_mode: mode,
+                                cost: search.cost(edge, edge_var, &shortest_path_cost)?,
+                                path_mode: search.mode,
                                 near_group_var: None,
                                 far_group_var: None,
                             });
@@ -590,7 +590,7 @@ pub(super) fn plan_path_term(
                 let (path_var_binding, emit_path_binding) =
                     var_len_path_var_fields(path_var, hop_var_len);
 
-                if let Some(PathSearch { chosen, mode }) = search {
+                if let Some(search) = search {
                     if let Some(dst_node) = dst_node {
                         Reached {
                             before: [&entry_bound_node_vars, &entry_optional_node_vars],
@@ -614,13 +614,13 @@ pub(super) fn plan_path_term(
                         path_var: path_var.map(Into::into),
                         emit_edge_binding: true,
                         emit_path_binding: true,
-                        mode: chosen,
+                        mode: search.chosen,
                         direction: hop.edge.direction,
                         label: label_str,
                         label_expr,
                         var_len: Some(hop.var_len),
-                        cost: shortest_path_cost.clone(),
-                        path_mode: mode,
+                        cost: search.cost(&hop.edge, &hop.edge_var, &shortest_path_cost)?,
+                        path_mode: search.mode,
                         near_group_var: Some(near_group_var),
                         far_group_var: Some(far_group_var),
                     });

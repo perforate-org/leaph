@@ -150,6 +150,7 @@ impl MergeStatement {
                         label: label_conjunction(&edge.labels),
                         properties: edge.properties.clone(),
                         where_clause: None,
+                        cost: None,
                     }),
                 },
                 quantifier: None,

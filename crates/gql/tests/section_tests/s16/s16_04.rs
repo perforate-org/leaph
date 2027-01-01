@@ -177,7 +177,8 @@ mod keep_clause {
         let keep = m.pattern.keep.as_ref().expect("expected keep clause");
         assert_eq!(
             keep.prefix,
-            PathPatternPrefix::Search(SearchPrefix::AllShortest {
+            PathPatternPrefix::Search(SearchPrefix::AllBest {
+                measure: PathMeasure::Length,
                 mode: None,
                 path_keyword: None
             }),

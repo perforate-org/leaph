@@ -81,7 +81,10 @@ fn may_turn(factor: &PathFactor, is_known: &dyn Fn(&str) -> bool) -> bool {
     };
     let mut read = BTreeSet::new();
     let given = edge.properties.iter().map(|property| &property.value);
-    for expr in given.chain(edge.where_clause.as_deref()) {
+    for expr in given
+        .chain(edge.where_clause.as_deref())
+        .chain(edge.cost.as_deref())
+    {
         collect_variables_ref(expr, &mut |name| {
             let _is_new = read.insert(name.to_owned());
         });

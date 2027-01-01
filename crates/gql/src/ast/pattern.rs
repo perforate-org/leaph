@@ -216,6 +216,20 @@ pub enum PathCount {
     Parameter(String),
 }
 
+/// What makes one path better than another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "ast-rkyv-no-span",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub enum PathMeasure {
+    /// `SHORTEST`: the fewer edges the better.
+    Length,
+    /// `CHEAPEST`: the less the [`EdgePattern::cost`] of its edges comes to, the better. The
+    /// standard has none; this is as Spanner and Ultipa write it.
+    Cost,
+}
+
 /// Search prefix for path patterns.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
@@ -234,24 +248,28 @@ pub enum SearchPrefix {
         mode: Option<PathMode>,
         path_keyword: Option<PathOrPaths>,
     },
-    /// ALL SHORTEST — all shortest paths.
-    AllShortest {
+    /// ALL SHORTEST, ALL CHEAPEST — all of the best paths.
+    AllBest {
+        measure: PathMeasure,
         mode: Option<PathMode>,
         path_keyword: Option<PathOrPaths>,
     },
-    /// ANY SHORTEST — any one shortest path.
-    AnyShortest {
+    /// ANY SHORTEST, ANY CHEAPEST — any one of the best paths.
+    AnyBest {
+        measure: PathMeasure,
         mode: Option<PathMode>,
         path_keyword: Option<PathOrPaths>,
     },
-    /// `SHORTEST <k>` — up to k shortest paths.
-    ShortestK {
+    /// `SHORTEST <k>`, `CHEAPEST <k>` — up to k of the best paths.
+    BestK {
+        measure: PathMeasure,
         k: PathCount,
         mode: Option<PathMode>,
         path_keyword: Option<PathOrPaths>,
     },
-    /// `SHORTEST <k> GROUP` — shortest paths grouped.
-    ShortestKGroup {
+    /// `SHORTEST <k> GROUP`, `CHEAPEST <k> GROUP` — the best paths, grouped by how good they are.
+    BestKGroup {
+        measure: PathMeasure,
         k: PathCount,
         mode: Option<PathMode>,
         path_keyword: Option<PathOrPaths>,
@@ -263,6 +281,69 @@ pub enum SearchPrefix {
         mode: Option<PathMode>,
         path_keyword: Option<PathOrPaths>,
     },
+}
+
+impl SearchPrefix {
+    /// What the paths that it chooses are better by; `None` where it chooses none.
+    #[must_use]
+    pub const fn measure(&self) -> Option<PathMeasure> {
+        match self {
+            Self::AllBest { measure, .. }
+            | Self::AnyBest { measure, .. }
+            | Self::BestK { measure, .. }
+            | Self::BestKGroup { measure, .. } => Some(*measure),
+            Self::All { .. } | Self::Any { .. } => None,
+            #[cfg(feature = "cypher")]
+            Self::CountPaths { .. } => None,
+        }
+    }
+}
+
+/// Which edges of a path say what they cost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EdgeCosts {
+    /// None of them.
+    None,
+    /// Some, but not each that is repeated.
+    NotOfRepeated,
+    /// Each that is repeated, or one that is not where none is.
+    Told,
+}
+
+impl PathPatternExpr {
+    /// Which of its edges say what they cost.
+    pub(crate) fn edge_costs(&self) -> EdgeCosts {
+        let mut told = Vec::new();
+        self.tell_costs(false, &mut told);
+        if !told.iter().any(|(_, has_cost)| *has_cost) {
+            EdgeCosts::None
+        } else if told
+            .iter()
+            .any(|(is_repeated, has_cost)| *is_repeated && !has_cost)
+        {
+            EdgeCosts::NotOfRepeated
+        } else {
+            EdgeCosts::Told
+        }
+    }
+
+    /// Adds of each edge whether it is repeated, as it is where the whole is, and whether it says
+    /// what it costs.
+    fn tell_costs(&self, is_repeated: bool, told: &mut Vec<(bool, bool)>) {
+        let terms = match self {
+            Self::Term(term) => std::slice::from_ref(term),
+            Self::MultisetAlternation(terms) | Self::PatternUnion(terms) => terms,
+        };
+        for factor in terms.iter().flat_map(|term| &term.factors) {
+            let is_repeated = is_repeated || factor.quantifier.is_some();
+            match &factor.primary {
+                PathPrimary::Node(_) => {}
+                PathPrimary::Edge(edge) => told.push((is_repeated, edge.cost.is_some())),
+                PathPrimary::Parenthesized { expr, .. } => expr.tell_costs(is_repeated, told),
+                PathPrimary::Simplified(_) => told.push((true, false)),
+            }
+        }
+    }
 }
 
 /// A path pattern expression (§16.5).
@@ -412,6 +493,8 @@ pub struct EdgePattern {
     pub label: Option<LabelExpr>,
     pub properties: Vec<PropertySetting>,
     pub where_clause: Option<Box<Expr>>,
+    /// `COST <expr>`: what the edge adds to what a path costs.
+    pub cost: Option<Box<Expr>>,
 }
 
 // ──── Simplified path pattern (§16.10) ────

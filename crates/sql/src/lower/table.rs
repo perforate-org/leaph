@@ -2242,6 +2242,7 @@ fn edge_pattern(
             label: Some(LabelExpr::Name(label)),
             properties: Vec::new(),
             where_clause: None,
+            cost: None,
         }),
         quantifier: None,
     };

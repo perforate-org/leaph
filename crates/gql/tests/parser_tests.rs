@@ -2920,3 +2920,74 @@ fn like_escape_clause_parses_and_stays_like_ilike_only() {
     parse_err("MATCH (n) WHERE n.name CONTAINS 'a' ESCAPE '#' RETURN n");
     parse_err("MATCH (n) WHERE n.name STARTS WITH 'a' ESCAPE '#' RETURN n");
 }
+
+#[cfg(all(feature = "gleaph", feature = "format"))]
+#[test]
+fn a_cheapest_path_says_what_its_edges_cost() {
+    for (source, wanted) in [
+        ("any cheapest (a)-[e:Road cost e.km]->+(b)", "ANY CHEAPEST"),
+        (
+            "ALL CHEAPEST TRAIL (a)-[e COST e.km + 1]-{1,4}(b)",
+            "ALL CHEAPEST TRAIL",
+        ),
+        (
+            "CHEAPEST 3 PATHS (a)<-[e:Road WHERE e.open COST e.km * $rate]-*(b)",
+            "CHEAPEST 3 PATHS",
+        ),
+        ("CHEAPEST (a)-[:Road COST 1]->+(b)", "CHEAPEST 1"),
+        (
+            "CHEAPEST 2 GROUPS ((a)-[e COST e.km]->(b)){2}",
+            "CHEAPEST 2 GROUPS",
+        ),
+        ("ANY CHEAPEST (a)-[COST 2]->+(b)", "ANY CHEAPEST"),
+        // Both may still be names.
+        (
+            "ANY CHEAPEST (a)-[cost:cheapest COST cost.cost]->+(b)",
+            "ANY CHEAPEST",
+        ),
+        ("ANY CHEAPEST (a)-[cost COST cost.km]->+(b)", "ANY CHEAPEST"),
+        // The edges that are not repeated need none.
+        (
+            "ANY CHEAPEST (a)-[e COST e.km]->+(b)-[:IN]->(c)",
+            "ANY CHEAPEST",
+        ),
+    ] {
+        let source = format!("MATCH {source} RETURN *");
+        let program = parse_program_ok(&source);
+        let written = leaph_gql::format::format_program(&program, &FormatOptions::default());
+        let written = written.expect("format");
+        assert!(written.contains(wanted), "{written}");
+        assert!(written.to_uppercase().contains("COST "), "{written}");
+        let again = parse_program_ok(&written);
+        let again = leaph_gql::format::format_program(&again, &FormatOptions::default());
+        assert_eq!(again.expect("format again"), written);
+    }
+    parse_ok("MATCH (cheapest)-[cost]->(b)-[cost2:cost WHERE cost2.cost = 1]->(c) RETURN *");
+    for (source, why) in [
+        ("ANY CHEAPEST (a)-[e:Road]->+(b)", "says what an edge costs"),
+        ("ANY CHEAPEST (a)-/Road/->+(b)", "says what an edge costs"),
+        (
+            "ANY CHEAPEST (a)-[e COST 1]->(b)-[f]->+(c)",
+            "each repeated edge",
+        ),
+        (
+            "ANY CHEAPEST (a)-[e COST 1]->(b) ((x)-[f]->(y))+ (c)",
+            "each repeated edge",
+        ),
+        (
+            "ANY SHORTEST (a)-[e COST e.km]->+(b)",
+            "COST is for a CHEAPEST path",
+        ),
+        (
+            "TRAIL (a)-[e COST e.km]->+(b)",
+            "COST is for a CHEAPEST path",
+        ),
+        ("(a)-[e COST e.km]->(b)", "COST is for a CHEAPEST path"),
+    ] {
+        let failed = parser::parse(&format!("MATCH {source} RETURN *"));
+        let failed = failed.expect_err(source).to_string();
+        assert!(failed.contains(why), "{source}: {failed}");
+    }
+    let node = parser::parse("MATCH ANY CHEAPEST (a COST 1)-[e COST 1]->+(b) RETURN *");
+    assert!(node.is_err(), "a node costs nothing");
+}

@@ -165,8 +165,35 @@ pub(super) fn plan_path_expr(
 pub(super) struct PathSearch {
     /// Which of them it chooses.
     pub(super) chosen: ShortestMode,
+    /// What a path that it chooses is better by.
+    pub(super) measure: PathMeasure,
     /// The paths that there are to choose from.
     pub(super) mode: PathMode,
+}
+
+impl PathSearch {
+    /// What each `edge`, which goes by `edge_var`, adds to what its path is measured by, where
+    /// `said` is what the extensions of the path say of it.
+    pub(super) fn cost(
+        self,
+        edge: &EdgePattern,
+        edge_var: &str,
+        said: &ShortestPathCost,
+    ) -> Result<ShortestPathCost, PlannerError> {
+        match (self.measure, edge.cost.as_deref()) {
+            (PathMeasure::Length, _) => Ok(said.clone()),
+            (PathMeasure::Cost, Some(_)) if *said != ShortestPathCost::HopCount => Err(
+                PlannerError::UnsupportedPattern("an extension of a CHEAPEST path".into()),
+            ),
+            (PathMeasure::Cost, Some(cost)) => Ok(ShortestPathCost::EdgeCostExpr {
+                edge_var: edge_var.into(),
+                expr: cost.clone(),
+            }),
+            (PathMeasure::Cost, None) => Err(PlannerError::UnsupportedPattern(
+                "a CHEAPEST path whose edge has no COST".into(),
+            )),
+        }
+    }
 }
 
 /// Maps a path search prefix to the search it asks for, resolving its path count. Those that may
@@ -177,21 +204,22 @@ pub(super) struct PathSearch {
 /// silently replaced by a default.
 fn search_of(search: &SearchPrefix) -> Result<Option<PathSearch>, PlannerError> {
     let (chosen, mode) = match search {
-        SearchPrefix::AnyShortest { mode, .. } | SearchPrefix::Any { k: None, mode, .. } => {
+        SearchPrefix::AnyBest { mode, .. } | SearchPrefix::Any { k: None, mode, .. } => {
             (ShortestMode::AnyShortest, mode)
         }
-        SearchPrefix::AllShortest { mode, .. } => (ShortestMode::AllShortest, mode),
-        SearchPrefix::ShortestK { k, mode, .. }
+        SearchPrefix::AllBest { mode, .. } => (ShortestMode::AllShortest, mode),
+        SearchPrefix::BestK { k, mode, .. }
         | SearchPrefix::Any {
             k: Some(k), mode, ..
         } => (ShortestMode::ShortestK(path_count_literal(k)?), mode),
-        SearchPrefix::ShortestKGroup { k, mode, .. } => {
+        SearchPrefix::BestKGroup { k, mode, .. } => {
             (ShortestMode::ShortestKGroup(path_count_literal(k)?), mode)
         }
         _ => return Ok(None),
     };
     Ok(Some(PathSearch {
         chosen,
+        measure: search.measure().unwrap_or(PathMeasure::Length),
         mode: mode.unwrap_or(PathMode::Walk),
     }))
 }
@@ -737,6 +765,7 @@ fn lower_simplified_element_edges(
                     label: Some(label_acc.expect("non-empty branches")),
                     properties: vec![],
                     where_clause: None,
+                    cost: None,
                 },
                 None,
             )])
@@ -811,6 +840,7 @@ fn lower_one_simplified_edge_piece(
             label: Some(label),
             properties: vec![],
             where_clause: None,
+            cost: None,
         },
         quant,
     ))

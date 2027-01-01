@@ -145,7 +145,8 @@ impl Parser<'_> {
 
     /// The variable and the label of `edge`, which has nothing else.
     fn edge_of(&self, edge: EdgePattern) -> Result<(String, String), GqlError> {
-        let is_plain = edge.properties.is_empty() && edge.where_clause.is_none();
+        let is_plain =
+            edge.properties.is_empty() && edge.where_clause.is_none() && edge.cost.is_none();
         match (edge.variable, edge.label) {
             (Some(variable), Some(LabelExpr::Name(label))) if is_plain => Ok((variable, label)),
             _ => Err(self.error("an indexed edge is written [e:Label]")),

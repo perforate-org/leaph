@@ -302,6 +302,9 @@ fn path_primary_vars(primary: &PathPrimary, out: &mut BTreeSet<String>) {
             if let Some(w) = &edge.where_clause {
                 add_expr_vars(w, out);
             }
+            if let Some(cost) = &edge.cost {
+                add_expr_vars(cost, out);
+            }
         }
         PathPrimary::Parenthesized {
             expr, where_clause, ..

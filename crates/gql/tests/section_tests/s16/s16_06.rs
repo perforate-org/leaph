@@ -112,7 +112,8 @@ mod path_search_prefix {
         let pp = first_path("MATCH ANY SHORTEST (n)-[e]->(m) RETURN n");
         assert_eq!(
             pp.prefix,
-            Some(PathPatternPrefix::Search(SearchPrefix::AnyShortest {
+            Some(PathPatternPrefix::Search(SearchPrefix::AnyBest {
+                measure: PathMeasure::Length,
                 mode: None,
                 path_keyword: None
             })),
@@ -126,7 +127,8 @@ mod path_search_prefix {
         let pp = first_path("MATCH ALL SHORTEST (n)-[e]->(m) RETURN n");
         assert_eq!(
             pp.prefix,
-            Some(PathPatternPrefix::Search(SearchPrefix::AllShortest {
+            Some(PathPatternPrefix::Search(SearchPrefix::AllBest {
+                measure: PathMeasure::Length,
                 mode: None,
                 path_keyword: None
             })),
@@ -140,7 +142,8 @@ mod path_search_prefix {
         let pp = first_path("MATCH SHORTEST 3 (n)-[e]->(m) RETURN n");
         assert_eq!(
             pp.prefix,
-            Some(PathPatternPrefix::Search(SearchPrefix::ShortestK {
+            Some(PathPatternPrefix::Search(SearchPrefix::BestK {
+                measure: PathMeasure::Length,
                 k: PathCount::Literal(3),
                 mode: None,
                 path_keyword: None,
@@ -156,7 +159,8 @@ mod path_search_prefix {
         let pp = first_path("MATCH SHORTEST 2 PATHS GROUP (n)-[e]->(m) RETURN n");
         assert_eq!(
             pp.prefix,
-            Some(PathPatternPrefix::Search(SearchPrefix::ShortestKGroup {
+            Some(PathPatternPrefix::Search(SearchPrefix::BestKGroup {
+                measure: PathMeasure::Length,
                 k: PathCount::Literal(2),
                 mode: None,
                 path_keyword: Some(PathOrPaths::Paths),
@@ -172,7 +176,8 @@ mod path_search_prefix {
         let pp = first_path("MATCH SHORTEST 3 GROUPS (n)-[e]->(m) RETURN n");
         assert_eq!(
             pp.prefix,
-            Some(PathPatternPrefix::Search(SearchPrefix::ShortestKGroup {
+            Some(PathPatternPrefix::Search(SearchPrefix::BestKGroup {
+                measure: PathMeasure::Length,
                 k: PathCount::Literal(3),
                 mode: None,
                 path_keyword: None,
@@ -227,7 +232,8 @@ mod path_search_prefix {
         let pp = first_path("MATCH ANY SHORTEST TRAIL (n)-[e]->(m) RETURN n");
         assert_eq!(
             pp.prefix,
-            Some(PathPatternPrefix::Search(SearchPrefix::AnyShortest {
+            Some(PathPatternPrefix::Search(SearchPrefix::AnyBest {
+                measure: PathMeasure::Length,
                 mode: Some(PathMode::Trail),
                 path_keyword: None,
             })),
@@ -240,7 +246,8 @@ mod path_search_prefix {
         let pp = first_path("MATCH ALL SHORTEST WALK PATH (n)-[e]->(m) RETURN n");
         assert_eq!(
             pp.prefix,
-            Some(PathPatternPrefix::Search(SearchPrefix::AllShortest {
+            Some(PathPatternPrefix::Search(SearchPrefix::AllBest {
+                measure: PathMeasure::Length,
                 mode: Some(PathMode::Walk),
                 path_keyword: Some(PathOrPaths::Path),
             })),
@@ -279,7 +286,8 @@ mod path_search_prefix {
         let pp = first_path("MATCH SHORTEST (n)-[e]->(m) RETURN n");
         assert_eq!(
             pp.prefix,
-            Some(PathPatternPrefix::Search(SearchPrefix::ShortestK {
+            Some(PathPatternPrefix::Search(SearchPrefix::BestK {
+                measure: PathMeasure::Length,
                 k: PathCount::Literal(1),
                 mode: None,
                 path_keyword: None,
@@ -334,7 +342,7 @@ mod path_pattern_extensions {
         assert_eq!(pp.extensions.len(), 1);
         assert!(matches!(
             pp.prefix,
-            Some(PathPatternPrefix::Search(SearchPrefix::AnyShortest { .. }))
+            Some(PathPatternPrefix::Search(SearchPrefix::AnyBest { .. }))
         ));
     }
 
@@ -358,7 +366,7 @@ mod path_pattern_extensions {
     fn shortest_k_accepts_parameter_count() {
         let pp = first_path("MATCH SHORTEST $k (a)-[e]->{1,2}(b) RETURN a");
         match &pp.prefix {
-            Some(PathPatternPrefix::Search(SearchPrefix::ShortestK { k, .. })) => {
+            Some(PathPatternPrefix::Search(SearchPrefix::BestK { k, .. })) => {
                 assert_eq!(k, &PathCount::Parameter("$k".into()));
             }
             other => panic!("expected SHORTEST $k, got {other:?}"),

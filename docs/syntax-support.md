@@ -64,6 +64,10 @@ Silent semantic degradation is not a class: a parsed clause either changes the p
   for `jsonb`, such as `jsonb_extract_path(doc, 'a', '0')` and `jsonb_contains(doc, other)`.
 - In the `gleaph` dialect a property definition may end in `INLINE` (node or edge) and
   `DEFAULT <expr>`.
+- In the `gleaph` dialect `CHEAPEST` stands wherever `SHORTEST` may: `ANY CHEAPEST
+  (a)-[e:Road COST e.km]->+(b)` chooses the path whose edges come to the least. `COST <expr>` is the
+  last thing in the brackets of an edge, after a `WHERE`, and each repeated edge has one. Spanner
+  Graph and Ultipa write it so too. A path of more than one edge is not planned yet.
 - The `cypher` feature adds Cypher's `MERGE <insert path pattern>` with any number of
   `ON MATCH SET <items>` and `ON CREATE SET <items>` actions. The pattern binds its variables as a
   `MATCH` in `DIFFERENT EDGES` mode would; each incoming row sees the writes of the rows before it,
