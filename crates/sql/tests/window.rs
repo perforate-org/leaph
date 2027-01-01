@@ -9,7 +9,7 @@
 use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::explain_plan;
-use leaph_sql::{Construct, Miswindow, SqlError};
+use leaph_sql::{Construct, Miswindow, Position, SqlError};
 
 /// `person(name, boss, pay, since)`.
 struct Firm;
@@ -183,23 +183,48 @@ fn a_function_has_a_window_where_there_may_be_one() {
         miswindow("SELECT upper(name) OVER () FROM person"),
         Miswindow::NoFunction("upper".to_owned())
     );
-    for sql in [
-        "SELECT name FROM person WHERE rank() OVER () = 1",
-        "SELECT p.name FROM person p JOIN person q ON rank() OVER () = 1",
-        "SELECT boss FROM person GROUP BY boss HAVING rank() OVER () = 1",
-        "SELECT rank() OVER () FROM person GROUP BY 1",
-        "SELECT boss FROM person GROUP BY boss, rank() OVER ()",
-        "SELECT boss FROM person LIMIT rank() OVER ()",
-        "UPDATE person SET pay = rank() OVER ()",
+    for (sql, place) in [
+        (
+            "SELECT name FROM person WHERE rank() OVER () = 1",
+            Position::Where,
+        ),
+        (
+            "SELECT p.name FROM person p JOIN person q ON rank() OVER () = 1",
+            Position::JoinOn,
+        ),
+        (
+            "SELECT boss FROM person GROUP BY boss HAVING rank() OVER () = 1",
+            Position::Having,
+        ),
+        (
+            "SELECT rank() OVER () FROM person GROUP BY 1",
+            Position::GroupBy,
+        ),
+        (
+            "SELECT boss FROM person GROUP BY boss, rank() OVER ()",
+            Position::GroupBy,
+        ),
+        (
+            "SELECT boss FROM person LIMIT rank() OVER ()",
+            Position::Limit,
+        ),
+        ("UPDATE person SET pay = rank() OVER ()", Position::Update),
+        (
+            "SELECT rank() OVER (ORDER BY rank() OVER ()) FROM person",
+            Position::Window,
+        ),
+        (
+            "SELECT count(*) FILTER (WHERE rank() OVER () = 1) FROM person",
+            Position::Filter,
+        ),
     ] {
-        assert_eq!(miswindow(sql), Miswindow::Place, "{sql}");
+        assert_eq!(miswindow(sql), Miswindow::Place(Some(place)), "{sql}");
     }
-    for sql in [
-        "SELECT sum(rank() OVER ()) FROM person",
-        "SELECT lag(rank() OVER ()) OVER () FROM person",
-        "SELECT rank() OVER (ORDER BY rank() OVER ()) FROM person",
-        "SELECT count(*) FILTER (WHERE rank() OVER () = 1) FROM person",
-    ] {
+    assert_eq!(
+        miswindow("SELECT sum(rank() OVER ()) FROM person"),
+        Miswindow::Summed
+    );
+    for sql in ["SELECT lag(rank() OVER ()) OVER () FROM person"] {
         assert_eq!(miswindow(sql), Miswindow::Nested, "{sql}");
     }
     for (sql, construct) in [
@@ -277,7 +302,7 @@ fn a_window_is_like_one_with_a_name_but_for_what_that_does_not_say() {
         ("v AS (x), x AS ()", "v"),
     ] {
         let refused = refused(&of(windows, over));
-        let is_so = matches!(&refused, SqlError::NoWindow(name) if name == "x");
+        let is_so = matches!(&refused, SqlError::NoWindow { name, .. } if name == "x");
         assert!(is_so, "{windows} {over}: {refused}");
     }
     // One that nothing is made of is read all the same.
@@ -301,19 +326,19 @@ fn a_frame_begins_before_it_ends() {
         has(&of(frame), &["Window("]);
     }
     for (frame, why) in [
-        ("ROWS UNBOUNDED FOLLOWING", Miswindow::Unbounded),
+        ("ROWS UNBOUNDED FOLLOWING", Miswindow::Endless),
         (
             "ROWS BETWEEN CURRENT ROW AND UNBOUNDED PRECEDING",
-            Miswindow::Unbounded,
+            Miswindow::Beginningless,
         ),
-        ("ROWS 1 FOLLOWING", Miswindow::Backwards),
+        ("ROWS 1 FOLLOWING", Miswindow::Passed),
         (
             "ROWS BETWEEN 1 FOLLOWING AND 1 PRECEDING",
             Miswindow::Backwards,
         ),
         (
             "ROWS BETWEEN CURRENT ROW AND 1 PRECEDING",
-            Miswindow::Backwards,
+            Miswindow::Before,
         ),
         ("GROUPS 1 PRECEDING", Miswindow::Groups),
         ("RANGE 1 PRECEDING", Miswindow::Range),

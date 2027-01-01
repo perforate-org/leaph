@@ -178,13 +178,14 @@ fn a_text_of_several_statements_is_taken_apart() {
     let text = " ;BEGIN ; SELECT ';' AS \"a;b\" -- ;\n FROM t;\n/* ; */ COMMIT ; ";
     let statements = split(text).unwrap();
     assert_eq!(statements.len(), 3, "{statements:?}");
-    assert_eq!(statements.first(), Some(&"BEGIN"));
+    assert_eq!(statements.first(), Some(&"BEGIN ;"));
     assert!(
         statements
             .iter()
             .any(|one| one.starts_with("SELECT ';' AS"))
     );
-    assert_eq!(statements.last(), Some(&"COMMIT"));
+    assert_eq!(statements.last(), Some(&"COMMIT ;"));
+    assert_eq!(split("BEGIN; COMMIT \n").unwrap(), ["BEGIN;", "COMMIT"]);
     assert!(split("").unwrap().is_empty());
     assert!(split("SELECT 'a").is_err());
 }

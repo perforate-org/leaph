@@ -199,17 +199,16 @@ fn of_query(
     n: usize,
 ) -> Result<Bound, SqlError> {
     let prefix = format!("__d{n}_");
-    let apart = Around::Past(Misrecursion::SetOperation, nest.around);
+    let common = Around::Past(Misrecursion::Intersect, nest.around);
+    let rest_of = Around::Past(Misrecursion::Except, nest.around);
     let beside = |op: SetOp| match op {
         SetOp::Union | SetOp::UnionAll | SetOp::UnionDistinct => nest,
-        SetOp::Except
-        | SetOp::ExceptAll
-        | SetOp::ExceptDistinct
-        | SetOp::Intersect
-        | SetOp::IntersectAll
-        | SetOp::IntersectDistinct
-        | SetOp::Otherwise => Nest {
-            around: &apart,
+        SetOp::Intersect | SetOp::IntersectAll | SetOp::IntersectDistinct => Nest {
+            around: &common,
+            ..nest
+        },
+        SetOp::Except | SetOp::ExceptAll | SetOp::ExceptDistinct | SetOp::Otherwise => Nest {
+            around: &rest_of,
             ..nest
         },
     };
@@ -313,10 +312,8 @@ fn alike(
 
 /// Where `query` says what its column `index` is.
 pub(super) fn returned_at(query: &sql::Query, index: usize) -> Option<Location> {
-    let mut expressions = query.items.iter().map(|item| match item {
-        sql::SelectItem::Expr { expr, .. } => Some(expr.start()),
-        sql::SelectItem::Star | sql::SelectItem::TableStar(_) => None,
-    });
+    let expressions = query.items.iter().map(sql::SelectItem::expr);
+    let mut expressions = expressions.map(|expr| expr.map(sql::Expr::start));
     let is_told = expressions.clone().all(|at| at.is_some());
     let at = expressions.nth(index).filter(|_| is_told).flatten();
     at.or_else(|| Some(selected(query)))

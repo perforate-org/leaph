@@ -611,6 +611,14 @@ pub(crate) enum SelectItem {
 }
 
 impl SelectItem {
+    /// What it is, unless it is all the columns of a table.
+    pub(crate) const fn expr(&self) -> Option<&Expr> {
+        match self {
+            Self::Expr { expr, .. } => Some(expr),
+            Self::Star | Self::TableStar(_) => None,
+        }
+    }
+
     /// Whether it [has a call](Expr::has_call).
     pub(crate) fn has_call(&self) -> bool {
         matches!(self, Self::Expr { expr, .. } if expr.has_call())
@@ -1055,7 +1063,7 @@ impl Expr {
             } => operand
                 .as_deref()
                 .into_iter()
-                .chain(whens.iter().flat_map(|(when, then)| [when, then]))
+                .chain(whens.iter().flat_map(|when| [&when.test, &when.result]))
                 .chain(otherwise.as_deref())
                 .collect(),
             #[cfg(feature = "cypher")]
@@ -1209,7 +1217,7 @@ pub(crate) enum ExprKind {
         /// The operand of a simple `CASE`; `None` for a searched one.
         operand: Option<Box<Expr>>,
         /// Each `WHEN` and its `THEN`.
-        whens: Vec<(Expr, Expr)>,
+        whens: Vec<Branch>,
         /// `ELSE`.
         otherwise: Option<Box<Expr>>,
     },
@@ -1284,6 +1292,17 @@ pub(crate) enum Quantity {
     Any,
     /// `ALL`
     All,
+}
+
+/// `WHEN test THEN result`, of a `CASE`.
+#[derive(Debug)]
+pub(crate) struct Branch {
+    /// Where `WHEN` is.
+    pub(crate) at: Location,
+    /// What decides whether it is this one.
+    pub(crate) test: Expr,
+    /// What it comes to.
+    pub(crate) result: Expr,
 }
 
 /// Whether a match tells upper from lower case.
@@ -1405,8 +1424,8 @@ pub(crate) struct Over {
 /// What stands after `OVER`.
 #[derive(Debug)]
 pub(crate) enum Window {
-    /// A window that the `WINDOW` clause names.
-    Named(String),
+    /// A window that the `WINDOW` clause names, and where it is named.
+    Named(String, Location),
     /// `( … )`
     Written(Box<WindowSpec>),
 }
@@ -1416,8 +1435,8 @@ pub(crate) enum Window {
 pub(crate) struct WindowSpec {
     /// Where it begins.
     pub(crate) at: Location,
-    /// The window of which it is one like, but for what follows.
-    pub(crate) like: Option<String>,
+    /// The window of which it is one like, but for what follows, and where that is named.
+    pub(crate) like: Option<(String, Location)>,
     /// `PARTITION BY`.
     pub(crate) partition_by: Vec<Expr>,
     /// `ORDER BY`.
@@ -1497,9 +1516,14 @@ pub(crate) struct Itself {
 impl Itself {
     /// That it may not do so there, for the reason `why`.
     pub(crate) fn refused(&self, why: Misrecursion) -> SqlError {
+        self.refused_at(self.at, why)
+    }
+
+    /// The same, for the reason `why` that is found `at` another place.
+    pub(crate) fn refused_at(&self, at: Location, why: Misrecursion) -> SqlError {
         SqlError::Recursion {
             name: self.name.clone(),
-            at: self.at,
+            at,
             why,
         }
     }

@@ -130,6 +130,7 @@ impl Parser<'_> {
         (text, first): (&str, usize),
         spelt: Spelt,
     ) -> Result<Option<Type>, SqlError> {
+        let at = self.tokens.get(first).map_or(self.at(), |token| token.at);
         let mut parser = Parser::new(text, self.views)?;
         let Ok((schema, name)) = parser.graph_and_label() else {
             return Ok(None);
@@ -141,7 +142,10 @@ impl Parser<'_> {
             // Those of the system are for GQL to read.
             let elsewhere = schema.filter(|schema| Namespace::named(schema).is_none());
             return elsewhere.map_or(Ok(None), |schema| {
-                Err(SqlError::NoType(format!("{schema}.{}", name.folded)))
+                Err(SqlError::NoType {
+                    name: format!("{schema}.{}", name.folded),
+                    at,
+                })
             });
         };
         let name = name.folded;
@@ -158,7 +162,9 @@ impl Parser<'_> {
         let refused = self.unsupported(Construct::Type);
         let Some(of) = self.views.enumeration(&name) else {
             let Some(domain) = self.views.domain(&name) else {
-                return Err(SqlError::NoType(name));
+                let brackets = "[]".repeat(usize::from(dimensions.min(1)));
+                let name = name + &brackets;
+                return Err(SqlError::NoType { name, at });
             };
             if dimensions > 0 {
                 return Err(refused);

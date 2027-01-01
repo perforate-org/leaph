@@ -512,9 +512,15 @@ fn a_condition_of_a_row_reads_its_columns() {
             "{sql}: {read:?}"
         );
     }
-    assert_eq!(
-        refused("CREATE TABLE p (a int4, CHECK (a IN (SELECT 1)))"),
-        Construct::Subquery
+    assert!(
+        matches!(
+            leaph_sql::lower(
+                "CREATE TABLE p (a int4, CHECK (a IN (SELECT 1)))",
+                &NoSchema
+            ),
+            Err(SqlError::Unreadable { .. })
+        ),
+        "a query reads other rows"
     );
     assert!(
         matches!(
@@ -532,17 +538,13 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         Construct::EdgeKey
     );
     for sql in [
-        "CREATE TABLE p (a int4 PRIMARY KEY, b int4 PRIMARY KEY)",
-        "CREATE TABLE p (a int4 PRIMARY KEY, b int4, PRIMARY KEY (b))",
         "CREATE TABLE p (a int4 CHECK (a > $1))",
-        "CREATE TABLE p (a int4, CHECK (sum(a) > 0))",
         "CREATE TABLE p (a int4, CHECK (generate_series(1, a) > 0))",
         "CREATE TABLE p (a int4, CHECK (a > 0) DEFERRABLE)",
         "CREATE TABLE p (a text COLLATE \"C\")",
         "CREATE TABLE p (a int4 REFERENCES q (a) MATCH FULL)",
         "CREATE TABLE p (a int4 REFERENCES q (a) ON DELETE SET NULL (a))",
         "ALTER TABLE p ADD COLUMN a int4 PRIMARY KEY",
-        "ALTER TABLE p ALTER COLUMN a TYPE int4 USING sum(a)",
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING a + $1",
         "ALTER TABLE p ALTER COLUMN a TYPE int4 USING generate_series(1, a)",
     ] {

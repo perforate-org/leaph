@@ -72,6 +72,54 @@ struct Typed {
     domain: Option<String>,
 }
 
+/// What may come after `CREATE` or `DROP` where nothing else here reads it, in PostgreSQL or for
+/// graphs.
+const MADE: &[&str] = &[
+    "access",
+    "aggregate",
+    "cast",
+    "collation",
+    "constraint",
+    "conversion",
+    "database",
+    "default",
+    "edge",
+    "event",
+    "extension",
+    "foreign",
+    "function",
+    "global",
+    "graph",
+    "group",
+    "language",
+    "local",
+    "operator",
+    "or",
+    "owned",
+    "policy",
+    "procedural",
+    "procedure",
+    "property",
+    "publication",
+    "role",
+    "routine",
+    "rule",
+    "server",
+    "statistics",
+    "subscription",
+    "table",
+    "tablespace",
+    "temp",
+    "temporary",
+    "text",
+    "transform",
+    "trigger",
+    "trusted",
+    "unlogged",
+    "user",
+    "vector",
+];
+
 impl Parser<'_> {
     /// `CREATE …`.
     pub(super) fn create(&mut self) -> Result<Statement, SqlError> {
@@ -98,8 +146,10 @@ impl Parser<'_> {
             Ok(Statement::CreateSchema(CreateSchema { name, existing }))
         } else if self.is_word(0, "policy") {
             Err(self.unsupported(Construct::Policy))
-        } else {
+        } else if self.is_any(MADE) {
             self.create_table()
+        } else {
+            Err(self.error("what is created"))
         }
     }
 
@@ -129,8 +179,10 @@ impl Parser<'_> {
             }))
         } else if self.eat("table") {
             self.dropped().map(Statement::DropTable)
-        } else {
+        } else if self.is_any(MADE) {
             Err(self.unsupported(Construct::Statement))
+        } else {
+            Err(self.error("what is dropped"))
         }
     }
 
@@ -846,7 +898,9 @@ impl Parser<'_> {
         loop {
             match self.kind(0) {
                 Kind::Symbol(Symbol::Open) => depth = depth.saturating_add(1),
-                Kind::Symbol(Symbol::Close | Symbol::Comma) if depth == 0 => break,
+                Kind::Symbol(Symbol::Close | Symbol::Comma | Symbol::Semicolon) if depth == 0 => {
+                    break;
+                }
                 Kind::Symbol(Symbol::Close) => depth = depth.saturating_sub(1),
                 Kind::Word(word) if depth == 0 && TYPE_ENDS.contains(&word.as_str()) => {
                     break;

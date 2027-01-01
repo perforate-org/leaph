@@ -600,17 +600,25 @@ fn malformed_changes_are_refused() {
         ),
         "{err}"
     );
-    for (rows, wanted, given) in [
-        ("('Ann', 31), ('Bob')", 2, 1),
-        ("('Ann'), ('Bob', 25)", 1, 2),
-        ("('Ann', 31, 'a@x', 'Tokyo', 1)", 4, 5),
-    ] {
+    for rows in ["('Ann', 31), ('Bob')", "('Ann'), ('Bob', 25)"] {
         let err = refused(&format!("INSERT INTO person VALUES {rows}"));
         assert!(
-            matches!(err, SqlError::InsertArity { columns, values, .. } if (columns, values) == (wanted, given)),
+            matches!(err, SqlError::ValuesArity { at: Some(_) }),
             "{err}"
         );
     }
+    let err = refused("INSERT INTO person VALUES ('Ann', 31, 'a@x', 'Tokyo', 1)");
+    assert!(
+        matches!(
+            err,
+            SqlError::InsertArity {
+                columns: 4,
+                values: 5,
+                ..
+            }
+        ),
+        "{err}"
+    );
     let err = refused("INSERT INTO person (height) VALUES (1)");
     assert!(matches!(err, SqlError::UnknownColumn { .. }), "{err}");
     let err = refused("INSERT INTO person (name, name) VALUES ('a', 'b')");
@@ -1216,7 +1224,7 @@ fn a_change_returns_the_rows_it_made() {
          RETURN person.age AS age",
     );
     let err = leaph_sql::plan("DELETE FROM person RETURNING count(*)", &People, None).unwrap_err();
-    assert!(matches!(err, SqlError::Unsupported { .. }), "{err}");
+    assert!(matches!(err, SqlError::EarlyAggregate { .. }), "{err}");
     let err = leaph_sql::plan("DELETE FROM person RETURNING height", &People, None).unwrap_err();
     assert!(matches!(err, SqlError::UnknownColumn { .. }), "{err}");
 }
@@ -2417,21 +2425,30 @@ fn a_row_may_be_told_from_some_others_by_what_its_columns_come_to() {
     for (rest, why) in [
         (
             "(lower(email)) DO NOTHING",
-            "member has none on (lower(email))",
+            "\"member\" has none on (lower(email))",
         ),
         (
             "(lower(email)) WHERE gone DO NOTHING",
             "none on (lower(email))",
         ),
         ("(upper(email)) DO NOTHING", "none on (upper(email))"),
-        ("((id % 10)) DO NOTHING", "member has none on ((id % 10))"),
+        (
+            "((id % 10)) DO NOTHING",
+            "\"member\" has none on ((id % 10))",
+        ),
         ("ON CONSTRAINT gone DO NOTHING", "constraint \"gone\""),
         ("(lower($1)) DO NOTHING", "support"),
     ] {
         let refused = leaph_sql::plan(&format!("{insert} ON CONFLICT {rest}"), &Members, None);
-        let refused = refused.unwrap_err().to_string();
+        let refused = told(&refused.unwrap_err());
         assert!(refused.contains(why), "{rest}: {refused}");
     }
+}
+
+/// All that `error` says.
+#[cfg(feature = "cypher")]
+fn told(error: &SqlError) -> String {
+    format!("{error}\n{}", error.more().unwrap_or_default())
 }
 
 #[cfg(feature = "cypher")]
@@ -2446,8 +2463,8 @@ fn a_new_edge_never_conflicts() {
     for key in ["src, dst", "since", "lower(since)"] {
         for action in ["NOTHING", "UPDATE SET since = 1"] {
             let err = plan(&format!("ON CONFLICT ({key}) DO {action}")).unwrap_err();
-            let why = format!("lives_in has none on ({key})");
-            assert!(err.to_string().contains(&why), "{err}");
+            let why = format!("The table \"lives_in\" has none on ({key}).");
+            assert_eq!(err.more(), Some(why), "{err}");
         }
     }
     let err = plan("ON CONFLICT ON CONSTRAINT c DO NOTHING").unwrap_err();
@@ -2483,7 +2500,7 @@ fn conflicts_that_no_column_tells_of_are_refused() {
             "ON CONSTRAINT Person_pkey DO NOTHING",
             "constraint \"Person_pkey\" for table \"person\" does not exist",
         ),
-        ("(age) DO NOTHING", "person has none on (age)"),
+        ("(age) DO NOTHING", "\"person\" has none on (age)"),
         ("(name, age) DO NOTHING", "none on (name, age)"),
         ("(age, size) DO NOTHING", "does not exist"),
         ("(size) DO NOTHING", "does not exist"),
@@ -2495,7 +2512,7 @@ fn conflicts_that_no_column_tells_of_are_refused() {
             "excluded",
         ),
     ] {
-        let err = refused(&format!("{insert} {rest}")).to_string();
+        let err = told(&refused(&format!("{insert} {rest}")));
         assert!(err.contains(why), "{rest}: {err}");
     }
 }

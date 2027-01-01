@@ -138,11 +138,11 @@ impl Body {
     }
 }
 
-/// `query`, one of `WITH RECURSIVE` with this number and these `columns`, which reads itself at
-/// `reads`.
+/// `query`, one of `WITH RECURSIVE` with this number, that is named `named_at` and has these
+/// `columns`, which reads itself at `reads`.
 fn recursion(
     query: Box<Query>,
-    (number, columns): (usize, &[Name]),
+    (number, named_at, columns): (usize, Location, &[Name]),
     reads: &[Itself],
 ) -> Result<Box<Query>, SqlError> {
     let Some(read) = reads.first() else {
@@ -153,7 +153,7 @@ fn recursion(
         return Err(SqlError::unsupported(Construct::With, at));
     }
     let Some((first, kept, step)) = united(*query) else {
-        return Err(read.refused(Misrecursion::Form));
+        return Err(read.refused_at(named_at, Misrecursion::Form));
     };
     if read.at < step.at {
         return Err(read.refused(Misrecursion::First));
@@ -320,6 +320,7 @@ impl Parser<'_> {
         recursive: Option<()>,
         asides: Option<&mut Vec<Aside>>,
     ) -> Result<(), SqlError> {
+        let at = self.at();
         let name = self.name()?;
         let columns = self.column_names()?;
         self.expect("as")?;
@@ -330,7 +331,7 @@ impl Parser<'_> {
         }
         self.expect_symbol(Symbol::Open, "(")?;
         if !self.at_query() {
-            let rows = self.aside((name.clone(), recursive), asides)?;
+            let rows = self.aside(((name.clone(), at), recursive), asides)?;
             self.named.push(Common {
                 name,
                 columns,
@@ -369,7 +370,7 @@ impl Parser<'_> {
                 ..
             }) = self.named.pop()
         {
-            query = recursion(query, (number, &columns), &reads)?;
+            query = recursion(query, (number, at, &columns), &reads)?;
         }
         let rows = if self.drawn == drawn {
             Named::Query(Arc::from(query))
@@ -391,7 +392,7 @@ impl Parser<'_> {
     /// `change )`, which `WITH` names `name` and which goes to `asides`; what is read by the name.
     fn aside(
         &mut self,
-        (name, recursive): (String, Option<()>),
+        ((name, at), recursive): ((String, Location), Option<()>),
         asides: Option<&mut Vec<Aside>>,
     ) -> Result<Named, SqlError> {
         let Some(asides) = asides else {
@@ -416,7 +417,7 @@ impl Parser<'_> {
             }) = self.named.pop()
             && let Some(read) = reads.first()
         {
-            return Err(read.refused(Misrecursion::Changes));
+            return Err(read.refused_at(at, Misrecursion::Changes));
         }
         let place = asides.len();
         let rows = if change.returning().is_empty() {

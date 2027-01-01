@@ -393,11 +393,12 @@ fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried
     } else {
         Some(selected.order_by(&query.order_by, asked.of_groups(computed, &asked.after))?)
     };
-    let (limit, offset, part) = part_of(query)?;
+    let (limit, offset, part) = part_of(query, scope)?;
     let mut group_by = selected.group_by(query.group_by.as_ref(), scope)?;
     let mut having = match &query.having {
         Some(having) => {
             let scope = asked.of_groups(scope, &asked.having);
+            Scope::fit_groups(having, Position::Having)?;
             Some(scope.truth(having, Position::Having)?)
         }
         None => None,
@@ -414,7 +415,11 @@ fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried
     if let Some(itself) = &from.itself
         && (having.is_some() || has_aggregate || is_whole(query, nest))
     {
-        return Err(itself.refused(Misrecursion::Aggregate));
+        let items = query.items.iter().filter_map(sql::SelectItem::expr);
+        let mut all = items.chain(&query.having);
+        let aggregate = all.find_map(|expr| expr.find(&subquery::is_aggregated));
+        let at = aggregate.map_or(itself.at, |aggregate| aggregate.at);
+        return Err(itself.refused_at(at, Misrecursion::Aggregate));
     }
     let rows = asked.kind;
     let is_grouped = rows == Kind::Groups;
@@ -534,10 +539,12 @@ fn groups_in(
 /// `LIMIT` and `OFFSET` of `query`, or what stands for both where the rows beside the last are kept.
 fn part_of(
     query: &sql::Query,
+    scope: Scope<'_>,
 ) -> Result<(Option<LimitClause>, Option<OffsetClause>, Option<Part>), SqlError> {
     let constant = Scope::new(&[]);
     let count = |count: &sql::Expr, place| {
-        constant.fit_count(count, place)?;
+        constant.fit_rows(count, place)?;
+        scope.fit_count(count, place)?;
         let count = constant.expr(count)?;
         let whole = crate::catalog::ColumnType::Int8.value_type();
         Ok::<_, SqlError>(crate::literal::beside(count, &whole))
@@ -648,10 +655,7 @@ enum Kind {
 impl<'a> Asked<'a> {
     /// None yet, of `query`, which is lowered where `nest` says and reads the tables in `scope`.
     fn of(query: &sql::Query, scope: Scope<'_>, nest: Nest<'a>) -> Self {
-        let selected = query.items.iter().filter_map(|item| match item {
-            sql::SelectItem::Expr { expr, .. } => Some(expr),
-            sql::SelectItem::Star | sql::SelectItem::TableStar(_) => None,
-        });
+        let selected = query.items.iter().filter_map(sql::SelectItem::expr);
         let sorted = query.order_by.iter().map(|key| &key.expr);
         let is_grouped = query.group_by.is_some()
             || query.having.is_some()
@@ -1231,6 +1235,7 @@ impl Selected {
             return Ok(None);
         };
         let items = group_by.keys.iter().map(|key| {
+            scope.fit_rows(key, Position::GroupBy)?;
             let read = self.key((Clause::GroupBy, key), scope)?;
             window::refuse(&read, key.at)?;
             Ok::<_, SqlError>(read)
@@ -1333,43 +1338,30 @@ fn value_type_name(target: &ValueType) -> &str {
     }
 }
 
-/// What `expr` casts, however often.
-fn cast(expr: &sql::Expr) -> &sql::Expr {
-    if let sql::ExprKind::Cast(inner, _) | sql::ExprKind::Paren(inner) = &expr.kind {
-        return cast(inner);
-    }
-    expr
+/// The name SQL gives the column of an unaliased select item, as in PostgreSQL: its own, or else
+/// that of a type which it is cast to, `case`, or `?column?`.
+fn column_name(expr: &sql::Expr) -> String {
+    own_name(expr).unwrap_or_else(|| lent_name(expr))
 }
 
-/// The name SQL gives the column of an unaliased select item: a column keeps its name, a
-/// function call takes the function's name, a cast of what has none the name of its type, and
-/// anything else is `?column?`, as in PostgreSQL.
-fn column_name(expr: &sql::Expr) -> String {
-    match &expr.kind {
+/// The name that `expr` has of its own: a column keeps its name, a function call takes the
+/// function's name, and a `CASE` has that of what it comes to without a test.
+fn own_name(expr: &sql::Expr) -> Option<String> {
+    Some(match &expr.kind {
         sql::ExprKind::Column { column, .. } => column.folded.clone(),
         sql::ExprKind::Row(table) => table.table.clone(),
         sql::ExprKind::Tuple(_) => String::from("row"),
         sql::ExprKind::Function(function) => match (function.spelling, function.args.first()) {
-            (sql::Spelling::Slice, Some(sql::Argument::Value(array))) => column_name(array),
-            (sql::Spelling::Operator, _) => String::from(NAMELESS),
+            (sql::Spelling::Slice, Some(sql::Argument::Value(array))) => return own_name(array),
+            (sql::Spelling::Operator, _) => return None,
             (sql::Spelling::Call | sql::Spelling::Slice, _) => function.name.clone(),
         },
         sql::ExprKind::Over(over) => over.function.name.clone(),
-        sql::ExprKind::Paren(inner) => column_name(inner),
-        sql::ExprKind::Literal(Value::Duration(..)) => "interval".to_owned(),
-        sql::ExprKind::Cast(inner, target) => {
-            let inner = cast(inner);
-            let is_named = !matches!(
-                inner.kind,
-                sql::ExprKind::Case { .. } | sql::ExprKind::Literal(_)
-            );
-            Some(column_name(inner))
-                .filter(|name| is_named && name != NAMELESS)
-                .unwrap_or_else(|| Placed::name(type_name(target)).to_owned())
-        }
-        sql::ExprKind::Case { .. } => String::from("case"),
+        sql::ExprKind::Case { otherwise, .. } => return own_name(otherwise.as_deref()?),
         sql::ExprKind::Array(_) | sql::ExprKind::Rows(_) => String::from("array"),
-        sql::ExprKind::Element(array, _) => column_name(array),
+        sql::ExprKind::Paren(inner)
+        | sql::ExprKind::Cast(inner, _)
+        | sql::ExprKind::Element(inner, _) => return own_name(inner),
         sql::ExprKind::Exists(_) => String::from("exists"),
         sql::ExprKind::Subquery(query) => match query.items.as_slice() {
             [
@@ -1377,8 +1369,8 @@ fn column_name(expr: &sql::Expr) -> String {
                     alias: Some(alias), ..
                 },
             ] => alias.clone(),
-            [sql::SelectItem::Expr { expr, alias: None }] => column_name(expr),
-            _ => String::from(NAMELESS),
+            [sql::SelectItem::Expr { expr, alias: None }] => return own_name(expr),
+            _ => return None,
         },
         sql::ExprKind::Literal(_)
         | sql::ExprKind::Parameter(_)
@@ -1391,9 +1383,25 @@ fn column_name(expr: &sql::Expr) -> String {
         | sql::ExprKind::IsDistinct(..)
         | sql::ExprKind::InList(..)
         | sql::ExprKind::InQuery(..)
-        | sql::ExprKind::Between { .. } => String::from(NAMELESS),
+        | sql::ExprKind::Between { .. } => return None,
         #[cfg(feature = "cypher")]
-        sql::ExprKind::Like { .. } | sql::ExprKind::Quantified { .. } => String::from(NAMELESS),
+        sql::ExprKind::Like { .. } | sql::ExprKind::Quantified { .. } => return None,
+    })
+}
+
+/// The name of `expr`, which has none of its own, by what it is.
+fn lent_name(expr: &sql::Expr) -> String {
+    #[expect(clippy::wildcard_enum_match_arm, reason = "nothing else lends one")]
+    match &expr.kind {
+        sql::ExprKind::Paren(inner) => lent_name(inner),
+        sql::ExprKind::Cast(_, target) => Placed::name(type_name(target)).to_owned(),
+        sql::ExprKind::Literal(Value::Duration(..)) => "interval".to_owned(),
+        sql::ExprKind::Case { .. } => String::from("case"),
+        sql::ExprKind::Subquery(query) => match query.items.as_slice() {
+            [sql::SelectItem::Expr { expr, alias: None }] => lent_name(expr),
+            _ => String::from(NAMELESS),
+        },
+        _ => String::from(NAMELESS),
     }
 }
 

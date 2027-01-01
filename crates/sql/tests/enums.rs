@@ -267,18 +267,18 @@ fn a_name_is_of_a_type_that_the_host_has() {
     assert_eq!(named("SELECT 'ok'::MOOD"), ["mood"]);
     assert_eq!(named("SELECT m FROM glad"), ["mood"]);
     assert_eq!(named("SELECT 1::integer"), <[&str; 0]>::default());
-    for sql in [
-        "SELECT 'ok'::\"Moody\"",
-        "CREATE TABLE t (id int, m \"Moody\"[])",
+    for (sql, called) in [
+        ("SELECT 'ok'::\"Moody\"", "Moody"),
+        ("CREATE TABLE t (id int, m \"Moody\"[])", "Moody[]"),
     ] {
         let refused = refused(sql);
         assert!(
-            matches!(&refused, SqlError::NoType(name) if name == "Moody"),
+            matches!(&refused, SqlError::NoType { name, .. } if name == called),
             "{sql}: {refused}"
         );
     }
     for sql in ["SELECT 1::mood(3)", "SELECT 1::mood[3 4]"] {
-        assert!(!matches!(refused(sql), SqlError::NoType(_)), "{sql}");
+        assert!(!matches!(refused(sql), SqlError::NoType { .. }), "{sql}");
     }
     let SchemaChange::CreateTable(table) = change("CREATE TABLE t (id int, m mood, n mood[])")
     else {

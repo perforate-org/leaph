@@ -212,7 +212,7 @@ fn escaped_strings_and_numbers() {
         SqlError::Syntax { .. }
     ));
     assert!(matches!(
-        refused("SELECT 99999999999999999999"),
+        refused("SELECT 999999999999999999999999999999999999999"),
         SqlError::Number(_)
     ));
 }
@@ -268,7 +268,7 @@ fn case_cast_and_modulo() {
     assert!(matches!(expr.kind, ExprKind::Cast { .. }), "{expr:?}");
     assert!(matches!(
         refused("SELECT CAST(x AS nosuchtype) FROM t"),
-        SqlError::NoType(name) if name == "nosuchtype"
+        SqlError::NoType { name, .. } if name == "nosuchtype"
     ));
     let expr = returned("SELECT x % 2 + mod(x, 3) AS m FROM t");
     let ExprKind::BinaryOp { left, right, .. } = expr.kind else {

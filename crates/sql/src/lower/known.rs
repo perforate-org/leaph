@@ -225,7 +225,7 @@ impl Scope<'_> {
             sql::ExprKind::Case {
                 whens, otherwise, ..
             } => {
-                let results = whens.iter().map(|(_, result)| result);
+                let results = whens.iter().map(|when| &when.result);
                 self.known_of_any(results.chain(otherwise.as_deref()))
             }
             sql::ExprKind::Subquery(query) => Known::said(self.look_in(query).value_type),

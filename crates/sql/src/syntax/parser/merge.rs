@@ -10,10 +10,10 @@ use leaph_gql::Value;
 use leaph_gql::ast::{CmpOp, Overriding};
 
 use super::super::ast::{
-    Aside, Assignment, Change, Delete, DerivedRows, Expr, ExprKind, FromItem, Insert, InsertRows,
-    Join, JoinCondition, JoinKind, MERGED_ARM, MERGED_ROW, MERGED_SOURCE, Meeting, Merge,
-    MergeAction, Name, Negation, Operator, Qualifier, Query, Reach, Returned, SelectItem, TableRef,
-    TableSource, Update,
+    Aside, Assignment, Branch, Change, Delete, DerivedRows, Expr, ExprKind, FromItem, Insert,
+    InsertRows, Join, JoinCondition, JoinKind, MERGED_ARM, MERGED_ROW, MERGED_SOURCE, Meeting,
+    Merge, MergeAction, Name, Negation, Operator, Qualifier, Query, Reach, Returned, SelectItem,
+    TableRef, TableSource, Update,
 };
 use super::query::{selected, whole};
 use super::{Parser, Symbol};
@@ -139,12 +139,21 @@ impl Sides {
         self.expr(ExprKind::Literal(Value::Int64(n)))
     }
 
+    /// What is `result` where `test` holds.
+    const fn branch(&self, test: Expr, result: Expr) -> Branch {
+        Branch {
+            at: self.at,
+            test,
+            result,
+        }
+    }
+
     /// The rows of the join of `source` and `target` where `on` holds that something is done to:
     /// by the first of `whens` that is so of each, which give the number of what that is.
     fn rows(
         &self,
         (source, target, on): (TableRef, TableRef, Expr),
-        whens: Vec<(Expr, Expr)>,
+        whens: Vec<Branch>,
     ) -> Box<Query> {
         let named = |expr, alias: &str| SelectItem::Expr {
             expr,
@@ -413,13 +422,13 @@ impl Sides {
                 None => self.is_of(met),
             };
             let Some(done) = done else {
-                cases.push((is_so, self.expr(ExprKind::Literal(Value::Null))));
+                cases.push(self.branch(is_so, self.expr(ExprKind::Literal(Value::Null))));
                 continue;
             };
             if met == Met::Both {
                 meeting = Meeting::Again;
             }
-            cases.push((is_so, self.number(met, n)));
+            cases.push(self.branch(is_so, self.number(met, n)));
             let table = target.again().ok_or_else(refused)?;
             arms.push(self.arm(table, done, self.number(met, n)));
         }

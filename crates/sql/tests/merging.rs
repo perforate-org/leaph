@@ -150,7 +150,7 @@ fn what_no_merge_can_do_is_refused() {
         "WHEN NOT MATCHED BY SOURCE THEN INSERT DEFAULT VALUES",
     ] {
         let why = of(rest);
-        assert!(why.contains("expected"), "{rest}: {why}");
+        assert!(why.starts_with("syntax error at "), "{rest}: {why}");
     }
     assert_eq!(
         of("WHEN NOT MATCHED THEN INSERT (sku) VALUES (1, 2)"),

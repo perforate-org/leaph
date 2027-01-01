@@ -231,9 +231,9 @@ impl Key {
         let own = Own::of(label, schema);
         let parts = keys.iter().map(|key| match key {
             sql::IndexKeyDef::Column(name) => Ok(variable(table.property(name)?)),
-            sql::IndexKeyDef::Computed(formula) => {
-                Ok(own.formula(formula, formula.value.at)?.value)
-            }
+            sql::IndexKeyDef::Computed(formula) => Ok(own
+                .formula(formula, (Position::IndexKey, formula.value.at))?
+                .value),
         });
         let parts = parts.collect::<Result<Vec<_>, SqlError>>()?;
         let columns = parts.iter().map(|part| {
@@ -247,7 +247,8 @@ impl Key {
             return Ok(Self::Columns(key));
         }
         let among = among.as_ref();
-        let among = among.map(|among| own.formula(among, among.value.at));
+        let among =
+            among.map(|among| own.formula(among, (Position::IndexPredicate, among.value.at)));
         let among = among.transpose()?.map(|among| among.value);
         let arbiter = schema.node_arbiter(label, &parts, among.as_ref());
         let arbiter = arbiter.ok_or_else(|| not_unique(table, keys));

@@ -374,5 +374,5 @@ fn a_host_of_one_schema_has_no_other() {
     assert!(Parsed::with_views("DROP TABLE gone.t", &Host).is_ok());
     let sql = "SELECT 'ok'::shop.sad";
     let refused = Parsed::with_views(sql, &Host);
-    assert!(matches!(refused, Err(SqlError::NoType(name)) if name == "shop.sad"));
+    assert!(matches!(refused, Err(SqlError::NoType { name, .. }) if name == "shop.sad"));
 }

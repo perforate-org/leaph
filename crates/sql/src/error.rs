@@ -13,7 +13,7 @@ use crate::syntax::ast::Qualifier;
 #[non_exhaustive]
 pub enum SqlError {
     /// The text is not SQL.
-    #[error("syntax error {}: expected {expected} (at {at})", near(.found))]
+    #[error("syntax error {}", near(.found))]
     Syntax {
         /// Where the text stops being SQL.
         at: Location,
@@ -55,7 +55,7 @@ pub enum SqlError {
         most: usize,
     },
     /// A query that `WITH RECURSIVE` names and that reads itself in a way no rows come of.
-    #[error("recursive query \"{name}\" (at {at}) {why}")]
+    #[error("{}", .why.of(.name))]
     Recursion {
         /// What it is called.
         name: String,
@@ -71,8 +71,13 @@ pub enum SqlError {
     #[error("\"{0}\" is a query by name, whose rows cannot be changed")]
     IntoQuery(String),
     /// A type that neither SQL nor the host has.
-    #[error("type \"{0}\" does not exist")]
-    NoType(String),
+    #[error("type \"{name}\" does not exist")]
+    NoType {
+        /// What it is called.
+        name: String,
+        /// Where.
+        at: Location,
+    },
     /// A schema that the host has not, or none that what has no schema of its own could go into.
     #[error("{}", no_schema(.0.as_deref()))]
     NoSchema(Option<String>),
@@ -83,7 +88,7 @@ pub enum SqlError {
     #[error("enum label \"{0}\" used more than once")]
     LabelTwice(String),
     /// A window function, or a window, where or as it cannot be.
-    #[error("{why} (at {at})")]
+    #[error("{why}")]
     Window {
         /// Where it begins.
         at: Location,
@@ -91,8 +96,13 @@ pub enum SqlError {
         why: Miswindow,
     },
     /// A window that `OVER` or another window names and no `WINDOW` clause does.
-    #[error("window \"{0}\" does not exist")]
-    NoWindow(String),
+    #[error("window \"{name}\" does not exist")]
+    NoWindow {
+        /// What it is called.
+        name: String,
+        /// Where.
+        at: Location,
+    },
     /// A column the table's label does not declare.
     #[error("column {} does not exist", .sought.column(.table.as_deref(), .column))]
     UnknownColumn {
@@ -144,11 +154,7 @@ pub enum SqlError {
         names: usize,
     },
     /// An `ON CONFLICT` that goes by columns that rows may have all alike.
-    #[error(
-        "there is no unique or exclusion constraint matching the ON CONFLICT specification: \
-         {table} has none on ({})",
-        .columns.join(", ")
-    )]
+    #[error("there is no unique or exclusion constraint matching the ON CONFLICT specification")]
     NotUnique {
         /// The table.
         table: String,
@@ -268,6 +274,14 @@ pub enum SqlError {
         /// Where the value begins.
         at: Location,
     },
+    /// A number of rows that is another by the row.
+    #[error("argument of {place} must not contain variables")]
+    Varying {
+        /// The place.
+        place: Position,
+        /// Where a column is read.
+        at: Location,
+    },
     /// A value that `CAST` makes nothing of its target of.
     #[error("cannot cast type {of} to {target}")]
     Uncastable {
@@ -290,6 +304,16 @@ pub enum SqlError {
         /// Where the value begins, if the statement says it there.
         at: Option<Location>,
     },
+    /// A default of a type that the column which it is of has no use for.
+    #[error("column \"{column}\" is of type {declared} but default expression is of type {of}")]
+    Misdefaulted {
+        /// The name of the column.
+        column: String,
+        /// The type of the column.
+        declared: String,
+        /// The type of the default.
+        of: String,
+    },
     /// Values that are to be of one type, and of which two are of types that have none in common.
     #[error("{among} types {one} and {other} cannot be matched")]
     Unmatched {
@@ -302,10 +326,33 @@ pub enum SqlError {
         /// Where the second begins, if the statement says it there.
         at: Option<Location>,
     },
+    /// Values that are to be of one type, and of which one does not become one of it though it is
+    /// of much the same.
+    #[error("{} could not convert type {of} to {target}", .among.part())]
+    Unmade {
+        /// What they are among.
+        among: Among,
+        /// The type of that one.
+        of: String,
+        /// The type that they are to be of.
+        target: String,
+        /// Where that one begins, if the statement says it there.
+        at: Option<Location>,
+    },
     /// An aggregate where the rows are not all there yet.
     #[error("aggregate functions are not allowed in {}", .place.clause())]
     EarlyAggregate {
         /// Where it is called.
+        place: Position,
+        /// Where that is.
+        at: Location,
+    },
+    /// What has nothing to be read of where it is.
+    #[error("cannot use {what} in {}", .place.one())]
+    Unreadable {
+        /// What that is.
+        what: Unreadable,
+        /// The expression that it is in.
         place: Position,
         /// Where that is.
         at: Location,
@@ -331,6 +378,14 @@ pub enum SqlError {
     /// A declared column with the name of a column every table of its kind has.
     #[error("column {0} is part of every table of this kind and cannot be declared")]
     ImplicitColumn(String),
+    /// A table with more than one primary key.
+    #[error("multiple primary keys for table \"{table}\" are not allowed")]
+    ManyKeys {
+        /// The table.
+        table: String,
+        /// Where the second is stated.
+        at: Location,
+    },
     /// Two columns that are declared of one table, or given in one row, whose names differ at most in
     /// case.
     #[error("column \"{column}\" specified more than once")]
@@ -384,7 +439,7 @@ pub enum SqlError {
     #[error("the system tables are not asked beside other tables, as here")]
     MixedSources,
     /// All the columns of a table whose label declares none.
-    #[error("relation \"{table}\" does not exist: no table of that name declares its columns")]
+    #[error("relation \"{table}\" does not exist")]
     NoColumns {
         /// The table, as the query names it.
         table: String,
@@ -474,7 +529,12 @@ impl SqlError {
         | Self::NoArray { at }
         | Self::Unread { at, .. }
         | Self::Mistyped { at, .. }
+        | Self::Varying { at, .. }
+        | Self::NoType { at, .. }
+        | Self::NoWindow { at, .. }
+        | Self::ManyKeys { at, .. }
         | Self::EarlyAggregate { at, .. }
+        | Self::Unreadable { at, .. }
         | Self::Uncastable { at, .. }
         | Self::NestedAggregate { at }
         | Self::AssignedArity { at, .. }
@@ -491,11 +551,29 @@ impl SqlError {
         | Self::UngroupedColumn { at, .. }
         | Self::SetArity { at, .. }
         | Self::Unmatched { at, .. }
+        | Self::Unmade { at, .. }
         | Self::Misassigned { at, .. }
         | Self::InsertArity { at, .. }
         | Self::ValuesArity { at } = self
         {
             return *at;
+        }
+        None
+    }
+
+    /// What else there is to say of it than that it is refused, if there is more: what was wanted
+    /// in its place, or is not there.
+    #[must_use]
+    pub fn more(&self) -> Option<String> {
+        if let Self::Syntax { expected, .. } = self {
+            return Some(format!("SQL has {expected} here."));
+        }
+        if let Self::NoColumns { .. } = self {
+            return Some("No table of that name declares its columns.".to_owned());
+        }
+        if let Self::NotUnique { table, columns } = self {
+            let columns = columns.join(", ");
+            return Some(format!("The table \"{table}\" has none on ({columns})."));
         }
         None
     }
@@ -553,6 +631,28 @@ pub enum Position {
     Limit,
     /// `OFFSET`
     Offset,
+    /// `GROUP BY`
+    GroupBy,
+    /// The values that an `UPDATE` sets
+    Update,
+    /// `VALUES`
+    Values,
+    /// `RETURNING`
+    Returning,
+    /// `PARTITION BY` or `ORDER BY` of a window
+    Window,
+    /// `DEFAULT`
+    Default,
+    /// `CHECK`
+    Check,
+    /// `GENERATED ALWAYS AS (…)`
+    Generation,
+    /// `USING` of an `ALTER COLUMN`
+    Transform,
+    /// A key of an index that is no column
+    IndexKey,
+    /// `WHERE` of an index
+    IndexPredicate,
 }
 
 impl Position {
@@ -573,6 +673,11 @@ impl Position {
             self.to_string()
         }
     }
+
+    /// One that is there, where it is called by all that are.
+    fn one(self) -> String {
+        self.to_string().trim_end_matches('s').to_owned()
+    }
 }
 
 impl fmt::Display for Position {
@@ -589,6 +694,36 @@ impl fmt::Display for Position {
             Self::Is(written) => written,
             Self::Limit => "LIMIT",
             Self::Offset => "OFFSET",
+            Self::GroupBy => "GROUP BY",
+            Self::Update => "UPDATE",
+            Self::Values => "VALUES",
+            Self::Returning => "RETURNING",
+            Self::Window => "window definitions",
+            Self::Default => "DEFAULT expressions",
+            Self::Check => "check constraints",
+            Self::Generation => "column generation expressions",
+            Self::Transform => "transform expressions",
+            Self::IndexKey => "index expressions",
+            Self::IndexPredicate => "index predicates",
+        })
+    }
+}
+
+/// What an expression may not hold that is kept with a table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Unreadable {
+    /// A query.
+    Subquery,
+    /// A column of a row that is not there yet.
+    Column,
+}
+
+impl fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Subquery => "subquery",
+            Self::Column => "column reference",
         })
     }
 }
@@ -611,6 +746,17 @@ pub enum Among {
     Values,
     /// A column of two queries that this operator is between.
     Queries(&'static str),
+}
+
+impl Among {
+    /// The one of them that is another than what it is told of with, if there is one.
+    fn part(self) -> String {
+        if self == Self::Case {
+            "CASE/WHEN".to_owned()
+        } else {
+            self.to_string()
+        }
+    }
 }
 
 impl fmt::Display for Among {
@@ -708,26 +854,43 @@ pub enum Misrecursion {
     Subquery,
     /// It does so where a `LEFT JOIN` may find no row.
     OuterJoin,
-    /// It does so within `INTERSECT`, or in what `EXCEPT` takes away.
-    SetOperation,
+    /// It does so within `INTERSECT`.
+    Intersect,
+    /// It does so within `EXCEPT`.
+    Except,
     /// Its step makes one value of the rows.
     Aggregate,
     /// It is no query, but a change.
     Changes,
 }
 
-impl fmt::Display for Misrecursion {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Form => "does not have the form non-recursive-term UNION [ALL] recursive-term",
-            Self::First => "must not read itself within its non-recursive term",
-            Self::Twice => "must not read itself more than once",
-            Self::Subquery => "must not read itself within a subquery",
-            Self::OuterJoin => "must not read itself within an outer join",
-            Self::SetOperation => "must not read itself within INTERSECT or EXCEPT",
-            Self::Aggregate => "must not have an aggregate function in its recursive term",
-            Self::Changes => "must not contain data-modifying statements",
-        })
+impl Misrecursion {
+    /// What is wrong, of the query called `name`.
+    fn of(self, name: &str) -> String {
+        let within = match self {
+            Self::Form => {
+                return format!(
+                    "recursive query \"{name}\" does not have the form non-recursive-term \
+                     UNION [ALL] recursive-term"
+                );
+            }
+            Self::Aggregate => {
+                return "aggregate functions are not allowed in a recursive query's recursive term"
+                    .to_owned();
+            }
+            Self::Changes => {
+                return format!(
+                    "recursive query \"{name}\" must not contain data-modifying statements"
+                );
+            }
+            Self::First => "within its non-recursive term",
+            Self::Twice => "more than once",
+            Self::Subquery => "within a subquery",
+            Self::OuterJoin => "within an outer join",
+            Self::Intersect => "within INTERSECT",
+            Self::Except => "within EXCEPT",
+        };
+        format!("recursive reference to query \"{name}\" must not appear {within}")
     }
 }
 
@@ -789,11 +952,12 @@ pub enum Miswindow {
     NoOver(String),
     /// The function with `OVER` is neither a window function nor an aggregate.
     NoFunction(String),
-    /// It is called where the rows are not all there yet: in `WHERE`, `GROUP BY` or `HAVING`, or
-    /// in the condition of a join.
-    Place,
+    /// It is called where the rows are not all there yet, in this clause if it is known in which.
+    Place(Option<Position>),
     /// It is called within another.
     Nested,
+    /// It is called within an aggregate that is no window function itself.
+    Summed,
     /// Another window has the name.
     Twice(String),
     /// It says anew how the rows are parted, which the window that it names does.
@@ -802,10 +966,16 @@ pub enum Miswindow {
     Order(String),
     /// The window that it names has a frame.
     Framed(String),
-    /// Its frame begins after the last row of the part, or ends before the first.
-    Unbounded,
-    /// Its frame begins after it ends.
+    /// Its frame begins after the last row of the part.
+    Endless,
+    /// Its frame ends before the first row of the part.
+    Beginningless,
+    /// Its frame begins at the row and ends before it.
+    Before,
+    /// Its frame begins after the row and ends before that.
     Backwards,
+    /// Its frame begins after the row, and nothing says that it does not end there.
+    Passed,
     /// Its frame counts groups of peers, and there is no order.
     Groups,
     /// Its frame is so far from the value of a column, and it is ordered by none or by several.
@@ -820,8 +990,14 @@ impl fmt::Display for Miswindow {
                 f,
                 "OVER specified, but {name} is not a window function nor an aggregate function"
             ),
-            Self::Place => f.write_str("window functions are not allowed here"),
+            Self::Place(None) => f.write_str("window functions are not allowed here"),
+            Self::Place(Some(place)) => {
+                write!(f, "window functions are not allowed in {}", place.clause())
+            }
             Self::Nested => f.write_str("window function calls cannot be nested"),
+            Self::Summed => {
+                f.write_str("aggregate function calls cannot contain window function calls")
+            }
             Self::Twice(name) => write!(f, "window \"{name}\" is already defined"),
             Self::Partition(name) => {
                 write!(
@@ -838,10 +1014,17 @@ impl fmt::Display for Miswindow {
                     "cannot copy window \"{name}\" because it has a frame clause"
                 )
             }
-            Self::Unbounded => f.write_str(
-                "a frame cannot start at UNBOUNDED FOLLOWING or end at UNBOUNDED PRECEDING",
-            ),
-            Self::Backwards => f.write_str("a frame cannot start after the row that it ends at"),
+            Self::Endless => f.write_str("frame start cannot be UNBOUNDED FOLLOWING"),
+            Self::Beginningless => f.write_str("frame end cannot be UNBOUNDED PRECEDING"),
+            Self::Before => {
+                f.write_str("frame starting from current row cannot have preceding rows")
+            }
+            Self::Backwards => {
+                f.write_str("frame starting from following row cannot have preceding rows")
+            }
+            Self::Passed => {
+                f.write_str("frame starting from following row cannot end with current row")
+            }
             Self::Groups => f.write_str("GROUPS mode requires an ORDER BY clause"),
             Self::Range => f.write_str(
                 "RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY column",

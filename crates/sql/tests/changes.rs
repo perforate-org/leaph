@@ -531,7 +531,7 @@ fn the_columns_that_no_table_declares_are_read_of_what_was_returned() {
 #[test]
 fn what_is_asked_beside_the_rows_is_refused_as_what_is_read_of_them_is() {
     for (returned, why) in [
-        ("count(*), (SELECT 1)", "not supported"),
+        ("count(*), (SELECT 1)", "not allowed in RETURNING"),
         ("height, (SELECT 1)", "height"),
         ("(SELECT height)", "height"),
         ("name, (SELECT 1)", "ambiguous"),
