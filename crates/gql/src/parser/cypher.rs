@@ -11,7 +11,7 @@
 //! | `UNWIND list AS x` | `FOR x IN list` |
 //! | `RETURN [DISTINCT] items [ORDER BY] [SKIP] [LIMIT]` | the same |
 //! | `UNION [ALL]` | the same; a side that has a `WITH` is a `CALL { … }` |
-//! | `CREATE pattern` | `INSERT pattern`, and `LET p = PATH[…]` for a path that has a name |
+//! | `CREATE pattern` | `INSERT pattern`, `SET n += $map` for a node or an edge that is given a map, and `LET p = PATH[…]` for a path that has a name |
 //! | `MERGE pattern [ON MATCH SET …] [ON CREATE SET …]` | the same (the `cypher` extension) |
 //! | `SET n.p = v`, `n = map`, `n += map`, `n:A:B` | `SET` items (`+=` is the `cypher` extension); a map that is not written out is its `properties` |
 //! | `REMOVE n.p`, `n:A:B` | `REMOVE` items, one per property or label |
@@ -46,6 +46,11 @@ use super::placed;
 
 /// How a name begins that no query is to have, as those do that the planner makes up.
 const MADE_UP: &str = "__anon_";
+
+/// The name of a new node or edge that the query has none for, which is given a map at `start`.
+pub(super) fn given_a_map(start: usize) -> String {
+    format!("{MADE_UP}m{start}")
+}
 
 /// Parses an openCypher query into the GQL program that means the same.
 ///
@@ -364,7 +369,19 @@ impl Parser<'_> {
             bindings.extend(path.map(|path| bound_path(path, &mut merge.pattern)));
             SimpleQueryStatement::Merge(merge)
         };
+        let items = std::mem::take(&mut self.maps);
+        if !items.is_empty() && matches!(clause, SimpleQueryStatement::Merge(_)) {
+            return Err(
+                self.error("MERGE looks for properties that are written out, not for a map")
+            );
+        }
         clauses.push(clause);
+        if !items.is_empty() {
+            clauses.push(SimpleQueryStatement::Set(SetStatement {
+                span: self.span_since(start),
+                items,
+            }));
+        }
         if !bindings.is_empty() {
             clauses.push(SimpleQueryStatement::Let(LetStatement {
                 span: self.span_since(start),

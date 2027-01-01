@@ -180,6 +180,21 @@ fn creates_as_insert() {
     same_plan("CREATE (n:P:Q {name: 'a'})", "INSERT (n:P&Q {name: 'a'})");
 }
 
+/// What is new may be given a map, which is set once it is there.
+#[test]
+fn creates_what_a_map_says() {
+    same_plan(
+        "CREATE (n:P $map)-[e:K {w: 1}]->(:Q)",
+        "INSERT (n:P)-[e:K {w: 1}]->(:Q) SET n += $map",
+    );
+    same_plan(
+        "CREATE (a:P)-[e:K $map]->(a)",
+        "INSERT (a:P)-[e:K]->(a) SET e += $map",
+    );
+    parse_cypher("CREATE (:P $map)").unwrap();
+    refused("MERGE (n:P $map)", "written out");
+}
+
 #[test]
 fn sets_removes_and_deletes() {
     same_plan(

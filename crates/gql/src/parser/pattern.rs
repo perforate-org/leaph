@@ -1195,7 +1195,7 @@ impl Parser<'_> {
         let start = self.save();
         self.expect_token(&Token::LParen)?;
 
-        let variable = self.try_parse_element_variable();
+        let mut variable = self.try_parse_element_variable();
 
         let mut labels = vec![];
         let is_or_colon = if self.eat_token(&Token::Colon) {
@@ -1209,11 +1209,7 @@ impl Parser<'_> {
             labels = self.parse_insert_label_list()?;
         }
 
-        let properties = if self.at_token(&Token::LBrace) {
-            self.parse_property_map()?
-        } else {
-            vec![]
-        };
+        let properties = self.parse_insert_properties(&mut variable)?;
 
         self.expect_token(&Token::RParen)?;
 
@@ -1224,6 +1220,32 @@ impl Parser<'_> {
             labels,
             properties,
         })
+    }
+
+    /// Parses the properties of what is new, which goes by `variable`. Cypher takes a parameter
+    /// for them, which is set once it is there.
+    fn parse_insert_properties(
+        &mut self,
+        variable: &mut Option<String>,
+    ) -> Result<Vec<PropertySetting>, GqlError> {
+        #[cfg(feature = "opencypher")]
+        if self.is_cypher() && matches!(self.peek(), Some(Token::Param(_))) {
+            let start = self.save();
+            let value = self.parse_expr()?;
+            let name = variable.get_or_insert_with(|| super::cypher::given_a_map(start));
+            self.maps.push(crate::ast::SetItem::AllProperties {
+                span: self.span_since(start),
+                variable: name.clone(),
+                value,
+                write: crate::ast::PropertyMapWrite::Merge,
+            });
+            return Ok(Vec::new());
+        }
+        if self.at_token(&Token::LBrace) {
+            self.parse_property_map()
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     /// Parses a comma-separated or `&`-separated label list for INSERT.
@@ -1239,7 +1261,7 @@ impl Parser<'_> {
     fn parse_insert_edge_pattern(&mut self) -> Result<InsertEdgePattern, GqlError> {
         let start = self.save();
         let opening = self.advance().clone();
-        let variable = self.try_parse_element_variable();
+        let mut variable = self.try_parse_element_variable();
 
         let mut labels = vec![];
         let is_or_colon = if self.eat_token(&Token::Colon) {
@@ -1253,11 +1275,7 @@ impl Parser<'_> {
             labels = self.parse_insert_label_list()?;
         }
 
-        let properties = if self.at_token(&Token::LBrace) {
-            self.parse_property_map()?
-        } else {
-            vec![]
-        };
+        let properties = self.parse_insert_properties(&mut variable)?;
 
         let closing = self.advance().clone();
         let direction = match (&opening, &closing) {

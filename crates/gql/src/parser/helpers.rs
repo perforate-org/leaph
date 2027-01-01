@@ -22,6 +22,9 @@ pub struct Parser<'a> {
     /// The language the tokens are written in.
     #[cfg(feature = "opencypher")]
     language: crate::lexer::Language,
+    /// The maps that new nodes and edges were given in place of properties that are written out.
+    #[cfg(feature = "opencypher")]
+    pub(super) maps: Vec<crate::ast::SetItem>,
 }
 
 impl<'a> Parser<'a> {
@@ -49,6 +52,8 @@ impl<'a> Parser<'a> {
             height: 0,
             #[cfg(feature = "opencypher")]
             language: crate::lexer::Language::Gql,
+            #[cfg(feature = "opencypher")]
+            maps: Vec::new(),
         }
     }
 
