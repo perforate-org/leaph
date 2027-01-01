@@ -51,7 +51,7 @@ fn with<T>(
             *last = Some((
                 case,
                 pattern.to_owned(),
-                read.map_err(|why| Unknown::Pattern(why.to_string()).error())?,
+                read.map_err(|why| Unknown::Pattern(plainly(why.to_string())).error())?,
             ));
         }
         let found = last.as_ref().map(|(_, _, read)| of(read));
@@ -386,6 +386,39 @@ fn fill(whole: &mut String, by: &str, found: &Captures<'_>) {
     }
 }
 
+/// `why` a pattern is none, in the words of PostgreSQL where it has any for that.
+fn plainly(why: String) -> String {
+    let same = match why.as_str() {
+        "found open group without closing ')'" | "found closing ')' without matching '('" => {
+            "parentheses () not balanced"
+        }
+        "found unclosed character class"
+        | "non-empty character class has no closing bracket"
+        | "non-empty character class has no closing bracket after dash"
+        | "negated character class has no closing bracket"
+        | "character class begins with literal ']' but has no closing bracket" => {
+            "brackets [] not balanced"
+        }
+        "invalid range in character class" => "invalid character range",
+        "uncounted repetition operator must be applied to a sub-expression"
+        | "counted repetition operator must be applied to a sub-expression" => {
+            "quantifier operand invalid"
+        }
+        "found counted repetition with a min bigger than its max" => "invalid repetition count(s)",
+        "found incomplete and unclosed counted repetition operator"
+        | "found counted repetition operator with a comma that is unclosed"
+        | "found counted repetition with min and max that is unclosed" => "braces {} not balanced",
+        "saw start of escape sequence, but saw end of pattern before it finished"
+        | "unrecognized escape sequence"
+        | "invalid escape sequence in character class"
+        | "expected hexadecimal number in braces, but got non-hex digit" => {
+            "invalid escape \\ sequence"
+        }
+        _ => return why,
+    };
+    same.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use crate::wrong::said;
@@ -393,7 +426,7 @@ mod tests {
     use leaph_gql::postgres::PostgresFunction;
 
     /// What is said of a pattern that is not closed.
-    const UNCLOSED: &str = "invalid regular expression: found open group without closing ')'";
+    const UNCLOSED: &str = "invalid regular expression: parentheses () not balanced";
 
     use crate::postgres::eval_postgres_function;
     use crate::scalar::ExprEvaluationError;
@@ -402,6 +435,41 @@ mod tests {
         all.iter()
             .map(|one| Value::Text((*one).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_pattern_is_in_the_words_of_postgresql() {
+        let (group, class) = ("parentheses () not balanced", "brackets [] not balanced");
+        let (operand, count) = ("quantifier operand invalid", "invalid repetition count(s)");
+        let (brace, escape) = ("braces {} not balanced", "invalid escape \\ sequence");
+        for (pattern, why) in [
+            ("(a", group),
+            ("a)", group),
+            ("[", class),
+            ("[a", class),
+            ("[a-", class),
+            ("[^", class),
+            ("[]a", class),
+            ("[b-a]", "invalid character range"),
+            ("*", operand),
+            ("(+a)", operand),
+            ("{2}", operand),
+            ("a{2,1}", count),
+            ("a{1", brace),
+            ("a{1,", brace),
+            ("a{1,2", brace),
+            ("a\\", escape),
+            ("\\j", escape),
+            ("[\\j]", escape),
+            ("\\x{zz}", escape),
+            // Those that are not read here are not wrong to PostgreSQL.
+            ("(a)\\1", "backreferences are not supported"),
+        ] {
+            let found =
+                eval_postgres_function(PostgresFunction::ReplaceMatch, &texts(&["a", pattern, ""]));
+            let whole = format!("invalid regular expression: {why}");
+            assert_eq!(said(found), whole, "{pattern}");
+        }
     }
 
     #[test]

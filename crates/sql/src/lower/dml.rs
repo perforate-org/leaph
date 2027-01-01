@@ -655,6 +655,13 @@ fn given(
     let (parts, rows): (_, Vec<Given>) = match &insert.rows {
         sql::InsertRows::Values(rows) => {
             even(rows)?;
+            if let Some(row) = rows.first().filter(|row| row.len() > columns.len()) {
+                return Err(SqlError::InsertArity {
+                    columns: columns.len(),
+                    values: row.len(),
+                    at: unmatched(insert, columns.len()),
+                });
+            }
             let asking = Subqueries::new(nest);
             let scope = Scope::new(&[]).lowering(&asking);
             let rows = rows.iter().map(|row| values(scope, (table, columns), row));

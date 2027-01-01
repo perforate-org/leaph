@@ -122,6 +122,82 @@ impl Misspelt {
     pub const fn how(&self) -> Misreading {
         self.how
     }
+
+    /// What there is to say of that beside, as PostgreSQL says it, if anything.
+    #[must_use]
+    pub fn more(&self) -> Option<Beside> {
+        if self.kind.is_some_and(Kind::is_array) {
+            return ill_formed(&self.text);
+        }
+        (self.how == Misreading::NoSuchTime && is_out_of_order(&self.text)).then_some(Beside::Order)
+    }
+}
+
+/// What there is to say beside that a text stands for no value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Beside {
+    /// An array begins otherwise.
+    Start,
+    /// An array ends before its end.
+    End,
+    /// An array goes on after its end.
+    Junk,
+    /// The day and the month may be meant the other way around.
+    Order,
+}
+
+impl fmt::Display for Beside {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Start => "Array value must start with \"{\" or dimension information.",
+            Self::End => "Unexpected end of input.",
+            Self::Junk => "Junk after closing right brace.",
+            Self::Order => "Perhaps you need a different \"DateStyle\" setting.",
+        })
+    }
+}
+
+/// What is wrong with the braces of `text`, which is no array.
+fn ill_formed(text: &str) -> Option<Beside> {
+    let text = text.trim_start();
+    if text.starts_with('[') {
+        return None;
+    }
+    let Some(inner) = text.strip_prefix('{') else {
+        return Some(Beside::Start);
+    };
+    let (mut open, mut is_quoted, mut is_escaped) = (1_usize, false, false);
+    for (place, letter) in inner.char_indices() {
+        match letter {
+            _ if is_escaped => is_escaped = false,
+            '\\' => is_escaped = true,
+            '"' => is_quoted = !is_quoted,
+            '{' if !is_quoted => open = open.saturating_add(1),
+            '}' if !is_quoted => open = open.saturating_sub(1),
+            _ => {}
+        }
+        if open == 0 {
+            let after = inner.get(place..)?.strip_prefix('}')?;
+            return (!after.trim().is_empty()).then_some(Beside::Junk);
+        }
+    }
+    Some(Beside::End)
+}
+
+/// Whether the date that `text` begins with has a month or a day that no year has.
+fn is_out_of_order(text: &str) -> bool {
+    let date = text.split_whitespace().next().unwrap_or_default();
+    let date = date.split_once('T').map_or(date, |(date, _)| date);
+    let parts: Vec<&str> = date.split('-').collect();
+    let [_, month, day] = parts.as_slice() else {
+        return false;
+    };
+    let is_beyond = |part: &str, most: u32| {
+        part.parse::<u32>()
+            .is_ok_and(|part| part == 0 || part > most)
+    };
+    is_beyond(month, 12) || is_beyond(day, 31)
 }
 
 /// Whether `text` says a date or a time as a `target` once each number of two digits in it is 1.
@@ -404,4 +480,66 @@ impl fmt::Display for Unknown {
 #[cfg(test)]
 pub(crate) fn said<T: fmt::Debug>(made: Result<T, ExprEvaluationError>) -> String {
     made.expect_err("no value").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql::ast::ValueType;
+    use leaph_gql::parser::parse_value_type;
+
+    use super::{Beside, Misspelt};
+
+    #[test]
+    fn what_an_array_lacks_is_told() {
+        let array = parse_value_type("LIST<STRING>").expect("a type");
+        for (text, wanted) in [
+            ("", Some(Beside::Start)),
+            (" a", Some(Beside::Start)),
+            ("{a", Some(Beside::End)),
+            ("{{a}", Some(Beside::End)),
+            ("{\"a}", Some(Beside::End)),
+            ("{\\}", Some(Beside::End)),
+            ("{\"\\\"}\"", Some(Beside::End)),
+            ("{\"{\"}x", Some(Beside::Junk)),
+            ("{é}}", Some(Beside::Junk)),
+            (" {{a},b} ", None),
+            ("[1:2]={a}", None),
+        ] {
+            let misspelt = Misspelt::malformed(text.to_owned(), &array);
+            assert_eq!(misspelt.more(), wanted, "{text}");
+        }
+        assert_eq!(
+            Beside::Start.to_string(),
+            "Array value must start with \"{\" or dimension information."
+        );
+        assert_eq!(Beside::End.to_string(), "Unexpected end of input.");
+        assert_eq!(Beside::Junk.to_string(), "Junk after closing right brace.");
+    }
+
+    #[test]
+    fn a_date_that_may_be_meant_otherwise_is_told() {
+        let date = ValueType::Date;
+        for (text, is_told) in [
+            ("2020-13-01", true),
+            ("2020-00-01", true),
+            ("2020-01-32", true),
+            ("2020-12-00", true),
+            ("2020-13-01T10:00:00", true),
+            ("2020-13-01 10:00:00", true),
+            ("2020-02-30", false),
+            ("2020-11-31", false),
+            ("2020-12-31 25:00:00", false),
+            ("2020-13", false),
+        ] {
+            let misspelt = Misspelt::beyond(text.to_owned(), &date);
+            let wanted = is_told.then_some(Beside::Order);
+            assert_eq!(misspelt.more(), wanted, "{text}");
+        }
+        let text = Misspelt::malformed("x-13-01".to_owned(), &date);
+        assert_eq!(text.more(), None);
+        assert_eq!(
+            Beside::Order.to_string(),
+            "Perhaps you need a different \"DateStyle\" setting."
+        );
+    }
 }
