@@ -164,19 +164,18 @@ fn given(expr: &Expr) -> Option<SetTo> {
 
 /// How long a setting is set where `expr` says whether that is for the transaction only.
 fn lasting(expr: &Expr) -> Option<SetFor> {
-    let is_local = match &bare(expr).kind {
-        ExprKind::Parameter(name) | ExprKind::Given(name, _) => {
-            return Some(SetFor::Parameter(name.clone()));
-        }
-        ExprKind::Literal(Value::Null) => false,
-        ExprKind::Literal(value) => {
-            let truth = ValueType::Bool {
-                keyword: Keyword::new("BOOL"),
-            };
-            store(value.clone(), &truth).ok()? == Value::Bool(true)
-        }
-        _ => return None,
+    let expr = bare(expr);
+    if let ExprKind::Parameter(name) | ExprKind::Given(name, _) = &expr.kind {
+        return Some(SetFor::Parameter(name.clone()));
+    }
+    let ExprKind::Literal(value) = &expr.kind else {
+        return None;
     };
+    let truth = ValueType::Bool {
+        keyword: Keyword::new("BOOL"),
+    };
+    // NULL stays what it is.
+    let is_local = store(value.clone(), &truth).ok()? == Value::Bool(true);
     Some(SetFor::Said(if is_local {
         Term::Transaction
     } else {
