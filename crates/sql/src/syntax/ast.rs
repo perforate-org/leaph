@@ -978,7 +978,7 @@ impl Expr {
     }
 
     /// The expressions directly inside this one, outside subqueries.
-    fn children(&self) -> Vec<&Self> {
+    pub(crate) fn children(&self) -> Vec<&Self> {
         match &self.kind {
             ExprKind::Column { .. }
             | ExprKind::Row(_)
@@ -1052,6 +1052,8 @@ pub(crate) struct Name {
     pub(crate) folded: String,
     /// The name as written.
     pub(crate) written: String,
+    /// Where what names it begins, when the statement does.
+    pub(crate) at: Option<Location>,
 }
 
 impl Name {
@@ -1060,6 +1062,7 @@ impl Name {
         Self {
             folded: name.to_owned(),
             written: name.to_owned(),
+            at: None,
         }
     }
 
@@ -1076,6 +1079,19 @@ pub(crate) struct Qualifier {
     pub(crate) schema: Option<String>,
     /// The name that the query reads the table by.
     pub(crate) table: String,
+    /// Where it begins, when the statement names it.
+    pub(crate) at: Option<Location>,
+}
+
+impl Qualifier {
+    /// That called `table`, which the statement does not name there.
+    pub(crate) fn implied(table: &str) -> Self {
+        Self {
+            schema: None,
+            table: table.to_owned(),
+            at: None,
+        }
+    }
 }
 
 /// What a cast makes of a value.

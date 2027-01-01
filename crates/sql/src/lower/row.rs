@@ -30,12 +30,9 @@ impl<'a> Scope<'a> {
             } => {
                 let is_column = match self.owner(None, column) {
                     Ok(owner) => owner.may_have(column),
-                    Err(error) => matches!(error, SqlError::AmbiguousColumn(_)),
+                    Err(error) => matches!(error, SqlError::AmbiguousColumn { .. }),
                 };
-                let table = sql::Qualifier {
-                    schema: None,
-                    table: column.folded.clone(),
-                };
+                let table = sql::Qualifier::implied(&column.folded);
                 Ok(if is_column {
                     None
                 } else {
@@ -137,10 +134,7 @@ impl<'a> Scope<'a> {
         let qualifier = if let sql::ExprKind::Row(qualifier) = &sql.kind {
             qualifier.clone()
         } else if let sql::ExprKind::Column { column, .. } = &sql.kind {
-            sql::Qualifier {
-                schema: None,
-                table: column.folded.clone(),
-            }
+            sql::Qualifier::implied(&column.folded)
         } else {
             return Ok(None);
         };
@@ -148,6 +142,7 @@ impl<'a> Scope<'a> {
             let column = sql::Name {
                 folded: column.name.clone(),
                 written: column.name,
+                at: None,
             };
             let table = Some(qualifier.clone());
             sql::Expr {

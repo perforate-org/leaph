@@ -637,7 +637,7 @@ fn columns_every_table_has_and_repeated_columns_are_refused() {
     }
     assert!(matches!(
         leaph_sql::lower(r#"CREATE TABLE p (a int4, "A" int4)"#, &NoSchema),
-        Err(SqlError::RedeclaredColumn(name)) if name == "A"
+        Err(SqlError::RedeclaredColumn { column, .. }) if column == "A"
     ));
     assert!(matches!(
         leaph_sql::lower("CREATE TABLE p (a int4, PRIMARY KEY (b))", &NoSchema),
@@ -895,7 +895,7 @@ fn a_constraint_names_columns_that_there_are() {
     let lowered = |sql: &str| leaph_sql::lower(sql, &NoSchema);
     assert!(matches!(
         lowered("CREATE TABLE p (a int, UNIQUE (a, A))"),
-        Err(SqlError::RedeclaredColumn(name)) if name == "A"
+        Err(SqlError::RedeclaredColumn { column, .. }) if column == "A"
     ));
     assert!(matches!(
         lowered("CREATE TABLE p (a int, FOREIGN KEY (a) REFERENCES p (b))"),

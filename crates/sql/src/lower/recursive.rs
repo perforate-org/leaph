@@ -5,6 +5,7 @@ use leaph_gql::token::Span;
 
 use super::aside::{Field, Held};
 use super::derived::Bound;
+use super::placing::selected;
 use super::table::{Column, Naming};
 use super::{Called, Nest, Queried, query_in, variable};
 use crate::error::{Misrecursion, SqlError};
@@ -94,9 +95,9 @@ pub(super) fn rows(query: &sql::Recursive, nest: Nest<'_>, n: usize) -> Result<B
         columns,
     } = newest.rows;
     if others.len() != columns.len() {
-        return Err(SqlError::InsertArity {
-            columns: columns.len(),
-            values: others.len(),
+        return Err(SqlError::SetArity {
+            operator: "UNION",
+            at: Some(selected(&query.step)),
         });
     }
     let rows = FixpointStatement {

@@ -89,10 +89,7 @@ impl Parser<'_> {
         let rows = rows?;
         let arguments = self.written_since(begun).unwrap_or_default().to_owned();
         let row = |table: &str| Expr {
-            kind: ExprKind::Row(Qualifier {
-                schema: None,
-                table: table.to_owned(),
-            }),
+            kind: ExprKind::Row(Qualifier::implied(table)),
             at,
         };
         let mut before = self.listed.iter().flatten();

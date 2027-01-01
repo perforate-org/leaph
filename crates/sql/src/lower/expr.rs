@@ -20,9 +20,9 @@ use super::shown::{Shown, is_written};
 use super::subquery::{Given, Subqueries};
 use super::table::{Column, Sight, Table};
 use super::window::{Carrying, Windowing, Windows, reads};
-use super::{Kind, has_aggregate};
+use super::{Kind, ambiguous, has_aggregate};
 use crate::catalog::ColumnType;
-use crate::error::{Construct, Location, SqlError};
+use crate::error::{Construct, Location, Sought, SqlError};
 use crate::label::ranked;
 use crate::literal;
 use crate::syntax::ast as sql;
@@ -283,10 +283,21 @@ impl<'a> Scope<'a> {
             Some(table) => Ok(table),
             None => match self.outer {
                 Some(outer) => outer.table(qualifier),
-                None => Err(SqlError::NoTable {
-                    name: qualifier.table.clone(),
-                }),
+                None => Err(self.without(qualifier)),
             },
+        }
+    }
+
+    /// That no table is called as `qualifier` has it.
+    fn without(self, qualifier: &sql::Qualifier) -> SqlError {
+        let mut renamed = self.tables.iter().filter(|table| {
+            let label = table.any_label();
+            label.is_some_and(|label| label.eq_ignore_ascii_case(&qualifier.table))
+        });
+        SqlError::NoTable {
+            name: qualifier.table.clone(),
+            alias: renamed.next().map(|table| table.name().to_owned()),
+            at: qualifier.at,
         }
     }
 
@@ -322,7 +333,8 @@ impl<'a> Scope<'a> {
         let either = owner
             .either(column, self.tables)
             .filter(|_| table.is_none());
-        let (read, name) = owner.column(column, sight)?;
+        let found = owner.column(column, sight);
+        let (read, name) = found.map_err(|why| why.read_of(table))?;
         let read = match self.outer.and_then(|outer| outer.carrying(owner)) {
             Some(carrying) => carrying.read(&read),
             None => read,
@@ -364,11 +376,11 @@ impl<'a> Scope<'a> {
         };
         match (own.as_slice(), lent.as_slice()) {
             ([table], _) => Ok(table),
-            ([_, _, ..], _) => Err(SqlError::AmbiguousColumn(column.written.clone())),
+            ([_, _, ..], _) => Err(ambiguous(column)),
             ([], [first, others @ ..]) => match outer().filter(|table| !table.lends(column)) {
                 Some(table) => Ok(table),
                 None if others.is_empty() => Ok(first),
-                None => Err(SqlError::AmbiguousColumn(column.written.clone())),
+                None => Err(ambiguous(column)),
             },
             ([], []) => {
                 if let Some(table) = outer() {
@@ -376,8 +388,11 @@ impl<'a> Scope<'a> {
                 }
                 match self.tables {
                     [table] => Ok(table),
-                    _ => Err(SqlError::NoTable {
-                        name: column.written.clone(),
+                    _ => Err(SqlError::UnknownColumn {
+                        table: None,
+                        column: column.written.clone(),
+                        sought: Sought::Alone,
+                        at: column.at,
                     }),
                 }
             }
@@ -396,6 +411,7 @@ impl<'a> Scope<'a> {
                 let name = sql::Name {
                     folded: column.name.clone(),
                     written: column.name.clone(),
+                    at: None,
                 };
                 if table.hides(&name, self.tables) {
                     continue;

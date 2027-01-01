@@ -54,7 +54,7 @@ pub use self::sequence::{AlterSequence, CreateSequence, Owner, Recount, Sequence
 pub(crate) use self::sequence::{Anew, End, Options};
 pub use self::truncate::{Numbering, Truncate};
 pub use self::view::{CreateView, OnView, RefreshView};
-use crate::SqlError;
+use crate::{Sought, SqlError};
 
 /// One change to a graph's schema.
 #[derive(Clone, Debug, PartialEq)]
@@ -227,8 +227,10 @@ fn altered(
 ) -> Result<(), SqlError> {
     let there = |column: &str| declared_column(definition, element, column);
     let unknown = |column: &str| SqlError::UnknownColumn {
-        table: name.to_owned(),
+        table: Some(name.to_owned()),
         column: column.to_owned(),
+        sought: Sought::Within,
+        at: None,
     };
     let drop = |property: String| GraphTypeAlteration::DropProperty {
         element: element.clone(),

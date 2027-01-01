@@ -24,7 +24,7 @@ use super::returning::{self, Added, Rows};
 use super::shown::{Look, Shown, is_of_integers, nearest, object};
 use super::system;
 use crate::catalog::{OWN_SCHEMA, SystemTable};
-use crate::error::{Construct, Location, SqlError};
+use crate::error::{Construct, Location, Sought, SqlError};
 use crate::literal;
 use crate::literal::is_moment;
 use crate::syntax::ast as sql;
@@ -94,10 +94,7 @@ impl Unnamed {
         };
         of(match self {
             Self::Of(table, column) => sql::ExprKind::Column {
-                table: Some(sql::Qualifier {
-                    schema: None,
-                    table: table.clone(),
-                }),
+                table: Some(sql::Qualifier::implied(table)),
                 column: column.clone(),
             },
             Self::Either(first, second) => {
@@ -678,6 +675,14 @@ impl Table {
         match &self.source {
             Source::Label { label, .. } => Some(label),
             Source::Edge { .. } | Source::Graph { .. } | Source::Derived { .. } => None,
+        }
+    }
+
+    /// The label that it is of, if it is of one.
+    pub(crate) fn any_label(&self) -> Option<&String> {
+        match &self.source {
+            Source::Label { label, .. } | Source::Edge { label, .. } => Some(label),
+            Source::Graph { .. } | Source::Derived { .. } => None,
         }
     }
 
@@ -1783,8 +1788,10 @@ impl Table {
 
     fn unknown(&self, column: &sql::Name) -> SqlError {
         SqlError::UnknownColumn {
-            table: self.name.clone(),
+            table: Some(self.name.clone()),
             column: column.written.clone(),
+            sought: Sought::Within,
+            at: column.at,
         }
     }
 
@@ -1904,7 +1911,7 @@ impl Table {
 
     /// Every property a label declares, in the schema's order: what `INSERT` without a column
     /// list writes.
-    pub(crate) fn properties(&self) -> Result<Vec<String>, SqlError> {
+    pub(crate) fn properties(&self, at: Option<Location>) -> Result<Vec<String>, SqlError> {
         match &self.source {
             Source::Graph { .. } | Source::Derived { .. } => {
                 Err(SqlError::NotLabel(self.name.clone()))
@@ -1914,6 +1921,7 @@ impl Table {
                 .map(property_names)
                 .ok_or_else(|| SqlError::NoColumns {
                     table: self.name.clone(),
+                    at,
                 }),
         }
     }
@@ -1940,7 +1948,7 @@ impl Table {
                 Ok(columns.iter().map(Column::clone).collect())
             }
             Source::Label { .. } | Source::Edge { .. } => {
-                let declared = self.properties()?;
+                let declared = self.properties(None)?;
                 let declared = declared.into_iter().map(|name| Column {
                     read: Expr::new(ExprKind::PropertyAccess {
                         expr: Box::new(Expr::new(ExprKind::Variable(self.variable.clone()))),
@@ -1959,6 +1967,7 @@ impl Table {
         let column = sql::Name {
             folded: name.to_owned(),
             written: name.to_owned(),
+            at: None,
         };
         Look {
             shown: self.shown(&column),

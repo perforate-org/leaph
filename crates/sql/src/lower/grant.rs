@@ -5,7 +5,7 @@ use leaph_gql::type_check::PropertySchema;
 
 use super::expr::Scope;
 use super::table::{Implied, Table};
-use crate::error::SqlError;
+use crate::error::{Sought, SqlError};
 use crate::granting::{Columns, Granting, On, Privilege, Share};
 use crate::syntax::ast as sql;
 
@@ -29,8 +29,10 @@ pub(crate) fn granting(
             &|names, _| match names.first() {
                 None => Ok(Columns::All),
                 Some(name) => Err(SqlError::UnknownColumn {
-                    table: "ALL TABLES".to_owned(),
+                    table: None,
                     column: name.written.clone(),
+                    sought: Sought::Alone,
+                    at: name.at,
                 }),
             },
         )?),

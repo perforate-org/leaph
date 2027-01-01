@@ -13,6 +13,7 @@
 //! their label or by their `id`; `UPDATE` sets the edges' properties; and `DELETE` deletes the
 //! edges.
 
+use std::collections::BTreeSet;
 use std::iter;
 use std::slice::from_ref;
 
@@ -35,7 +36,7 @@ use super::table::{EdgeRow, LabelRow, Sight, Table, Written};
 #[cfg(feature = "cypher")]
 use super::upsert;
 use super::{Nest, Selected, derived};
-use crate::error::SqlError;
+use crate::error::{Location, SqlError};
 use crate::syntax::ast as sql;
 
 /// The statements that make a change, and what it returns.
@@ -99,7 +100,7 @@ fn insert(
     }
     let columns: Vec<Written> = if insert.columns.is_empty() {
         table
-            .properties()?
+            .properties(Some(insert.table.at))?
             .into_iter()
             .map(Written::Property)
             .collect()
@@ -110,7 +111,7 @@ fn insert(
             .map(|column| table.written(column))
             .collect::<Result<_, SqlError>>()?
     };
-    unique(&column_names(&columns))?;
+    unique(&column_names(&columns), &insert.columns)?;
     let Values {
         mut parts,
         rows: given,
@@ -187,7 +188,12 @@ fn edge_insert(
     let columns: Vec<Written> = if insert.columns.is_empty() {
         [Written::Src, Written::Dst]
             .into_iter()
-            .chain(table.properties()?.into_iter().map(Written::Property))
+            .chain(
+                table
+                    .properties(Some(insert.table.at))?
+                    .into_iter()
+                    .map(Written::Property),
+            )
             .collect()
     } else {
         insert
@@ -196,7 +202,7 @@ fn edge_insert(
             .map(|column| table.written(column))
             .collect::<Result<_, SqlError>>()?
     };
-    unique(&column_names(&columns))?;
+    unique(&column_names(&columns), &insert.columns)?;
     let Values {
         mut parts,
         rows: given,
@@ -318,7 +324,10 @@ pub(super) fn assigned(
     }
     assigned.extend(parts);
     let columns: Vec<String> = assigned.iter().map(|(column, _)| column.clone()).collect();
-    unique(&columns)?;
+    if let Some(twice) = repeated(&columns) {
+        let column = columns.get(twice).cloned().unwrap_or_default();
+        return Err(SqlError::AssignedTwice(column));
+    }
     Ok(assigned)
 }
 
@@ -553,17 +562,20 @@ fn set(variable: &str, assignments: Vec<(String, Expr)>) -> Vec<SimpleQueryState
     ]
 }
 
-/// Refuses a column named twice.
-fn unique(columns: &[String]) -> Result<(), SqlError> {
-    for (index, column) in columns.iter().enumerate() {
-        if columns
-            .get(..index)
-            .is_some_and(|earlier| earlier.contains(column))
-        {
-            return Err(SqlError::DuplicateColumn(column.clone()));
-        }
-    }
-    Ok(())
+/// Refuses `columns` of which one is named again, which the statement calls as in `named`.
+fn unique(columns: &[String], named: &[sql::Name]) -> Result<(), SqlError> {
+    let Some(twice) = repeated(columns) else {
+        return Ok(());
+    };
+    let column = columns.get(twice).cloned().unwrap_or_default();
+    let at = named.get(twice).and_then(|name| name.at);
+    Err(SqlError::RedeclaredColumn { column, at })
+}
+
+/// The place of the first of `columns` that is there before.
+fn repeated(columns: &[String]) -> Option<usize> {
+    let mut seen = BTreeSet::new();
+    columns.iter().position(|column| !seen.insert(column))
 }
 
 /// Nothing, if a row may leave `column` of `table` to its default. What an edge goes between, or the
@@ -590,6 +602,24 @@ struct Values {
     rows: Vec<Given>,
     /// The tables that they are read of, where what is returned may read those too.
     beside: Vec<Table>,
+}
+
+/// Where the first value of `insert` is that has none of its `wanted` columns, or the first of these
+/// that has no value.
+fn unmatched(insert: &sql::Insert, wanted: usize) -> Option<Location> {
+    let excess = |row: &[Option<sql::Expr>]| row.get(wanted)?.as_ref().map(|value| value.at);
+    let (excess, given) = match &insert.rows {
+        sql::InsertRows::Values(rows) => {
+            let row = rows.iter().find(|row| row.len() != wanted)?;
+            (excess(row), row.len())
+        }
+        sql::InsertRows::Each(_, row) => (excess(row), row.len()),
+        sql::InsertRows::Query(query) => match query.items.get(wanted) {
+            Some(sql::SelectItem::Expr { expr, .. }) => (Some(expr.at), wanted),
+            _ => (None, query.items.len()),
+        },
+    };
+    excess.or_else(|| insert.columns.get(given)?.at)
 }
 
 /// The rows of values that `insert` gives `columns`.
@@ -627,6 +657,7 @@ fn given(insert: &sql::Insert, columns: &[Written], nest: Nest<'_>) -> Result<Va
         Some(row) => Err(SqlError::InsertArity {
             columns: wanted,
             values: row.len(),
+            at: unmatched(insert, wanted),
         }),
         None => Ok(Values {
             parts,

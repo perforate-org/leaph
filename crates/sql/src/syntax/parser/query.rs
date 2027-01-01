@@ -295,7 +295,15 @@ impl Parser<'_> {
         let before = self.named.len();
         let is_recursive = self.eat("recursive");
         loop {
+            let at = self.at();
             self.common(is_recursive.then_some(()), asides.as_deref_mut())?;
+            let own = self.named.get(before..).unwrap_or_default();
+            if let Some((last, earlier)) = own.split_last()
+                && earlier.iter().any(|one| one.name == last.name)
+            {
+                let name = last.name.clone();
+                return Err(SqlError::NamedTwice { name, at });
+            }
             if !self.eat_symbol(Symbol::Comma) {
                 break;
             }
@@ -761,6 +769,7 @@ impl Parser<'_> {
         if !is_in_schema && is_compared {
             return Ok(None);
         }
+        let at = Some(self.at());
         let mut names = Vec::new();
         while !self.eat_symbol(Symbol::Star) {
             names.push(self.name()?);
@@ -768,7 +777,7 @@ impl Parser<'_> {
         }
         let table = names.pop().unwrap_or_default();
         let schema = names.pop();
-        Ok(Some(Qualifier { schema, table }))
+        Ok(Some(Qualifier { schema, table, at }))
     }
 
     /// `[AS] alias`, if one comes next.

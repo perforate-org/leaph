@@ -20,6 +20,7 @@
 //! - `ARRAY(SELECT item …)` collects them.
 
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
@@ -41,7 +42,7 @@ use super::table::{Naming, Presence};
 use super::tally::Tally;
 use super::tuple::Sought;
 use super::{Called, Kind, Nest, Queried, derived, linear, query_in, return_item, returning_items};
-use crate::error::{Construct, Location, Misrecursion, SqlError};
+use crate::error::{Amiss, Construct, Location, Misrecursion, SqlError};
 use crate::syntax::ast as sql;
 
 /// The subqueries of one part of a query, lowered into the calls that come before it.
@@ -332,9 +333,10 @@ impl<'a> Subqueries<'a> {
         let named = |n| Called::Numbered(format!("__q{n}_"));
         let (n, bound, values) = self.only(query, &outer, named)?;
         if values != width {
-            return Err(SqlError::InsertArity {
+            return Err(SqlError::AssignedArity {
                 columns: width,
                 values,
+                at: query.at,
             });
         }
         let names = (0..width).map(|place| format!("__q{n}_{place}"));
@@ -488,8 +490,8 @@ impl<'a> Subqueries<'a> {
         let scope = Scope::nested(&from.tables, Some(&outer));
         let lowered = |width: usize| {
             let refused = || SqlError::unsupported(Construct::Subquery, query.at);
-            let items = values_of(query).filter(|items| items.len() == width);
-            let items = items.ok_or_else(refused)?;
+            let items = values_of(query).ok_or_else(refused)?;
+            fits(query, items.len(), width)?;
             let lowered = items.iter().map(|item| scope.expr(item));
             Ok::<_, SqlError>((lowered.collect::<Result<Vec<_>, _>>()?, items))
         };
@@ -520,11 +522,9 @@ impl<'a> Subqueries<'a> {
             query_in(query, nest, Called::Numbered(prefix.clone()))?;
         let mut parts = vec![super::call(body, Presence::Required)];
         let bound = |width: usize| {
-            if headings.len() != width {
-                return Err(SqlError::unsupported(Construct::Subquery, query.at));
-            }
+            fits(query, headings.len(), width)?;
             let names = (0..width).map(|place| variable(format!("{prefix}{place}")));
-            Ok(names.collect::<Vec<_>>())
+            Ok::<_, SqlError>(names.collect::<Vec<_>>())
         };
         let items = match reads {
             Reads::Rows => Vec::new(),
@@ -573,6 +573,19 @@ fn values_of(query: &sql::Query) -> Option<Vec<&sql::Expr>> {
         sql::SelectItem::Star | sql::SelectItem::TableStar(_) => None,
     });
     values.collect()
+}
+
+/// Refuses `query`, which returns `given` columns, where `width` are compared with them.
+fn fits(query: &sql::Query, given: usize, width: usize) -> Result<(), SqlError> {
+    let amiss = match given.cmp(&width) {
+        Ordering::Equal => return Ok(()),
+        Ordering::Greater => Amiss::Many,
+        Ordering::Less => Amiss::Few,
+    };
+    Err(SqlError::SubqueryArity {
+        amiss,
+        at: query.at,
+    })
 }
 
 /// Whether `expr` calls an aggregate.

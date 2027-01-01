@@ -186,7 +186,16 @@ fn a_query_reads_itself_once_in_its_step() {
         "WITH RECURSIVE u AS (SELECT name, pay FROM person UNION SELECT name FROM u) \
          SELECT * FROM u",
     );
-    assert!(matches!(narrow, SqlError::InsertArity { .. }), "{narrow}");
+    assert!(
+        matches!(
+            narrow,
+            SqlError::SetArity {
+                operator: "UNION",
+                at: Some(_)
+            }
+        ),
+        "{narrow}"
+    );
 }
 
 #[test]

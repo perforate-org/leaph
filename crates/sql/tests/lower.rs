@@ -343,7 +343,7 @@ fn rows_group_by_any_expression() {
     for key in ["0", "3"] {
         let sql = format!("SELECT city, count(*) FROM person GROUP BY {key}");
         let err = leaph_sql::plan(&sql, &People, None).unwrap_err();
-        assert!(matches!(err, SqlError::Position(_)), "{err}");
+        assert!(matches!(err, SqlError::Position { .. }), "{err}");
     }
 }
 
@@ -371,7 +371,7 @@ fn columns_may_be_called_the_same() {
     };
     assert!(sorted("a.name").is_ok(), "either is the same");
     assert!(
-        matches!(sorted("b.name"), Err(SqlError::AmbiguousColumn(_))),
+        matches!(sorted("b.name"), Err(SqlError::AmbiguousColumn { .. })),
         "it may be either"
     );
 }
@@ -429,7 +429,7 @@ fn join_names_must_be_unambiguous() {
     let refused = |sql| leaph_sql::plan(sql, &People, None).unwrap_err();
     let err = refused("SELECT name FROM person a, person b");
     assert!(
-        matches!(err, SqlError::AmbiguousColumn(ref column) if column == "name"),
+        matches!(err, SqlError::AmbiguousColumn { ref column, .. } if column == "name"),
         "{err}"
     );
     let err = refused("SELECT age FROM person, person");
@@ -444,7 +444,7 @@ fn join_names_must_be_unambiguous() {
     );
     let err = refused("SELECT a.age FROM person a JOIN person b ON a.age = c.age, person c");
     assert!(
-        matches!(err, SqlError::NoTable { ref name } if name == "c"),
+        matches!(err, SqlError::NoTable { ref name, .. } if name == "c"),
         "{err}"
     );
 }
@@ -563,7 +563,7 @@ fn insert_with_an_id_adds_the_label_to_that_vertex() {
     assert!(matches!(err, SqlError::ImplicitColumnWrite { .. }), "{err}");
     let err =
         leaph_sql::plan("INSERT INTO person (id, id) VALUES ($a, $a)", &People, None).unwrap_err();
-    assert!(matches!(err, SqlError::DuplicateColumn(_)), "{err}");
+    assert!(matches!(err, SqlError::RedeclaredColumn { .. }), "{err}");
 }
 
 #[test]
@@ -595,7 +595,8 @@ fn malformed_changes_are_refused() {
             err,
             SqlError::InsertArity {
                 columns: 2,
-                values: 1
+                values: 1,
+                at: Some(_)
             }
         ),
         "{err}"
@@ -607,18 +608,18 @@ fn malformed_changes_are_refused() {
     ] {
         let err = refused(&format!("INSERT INTO person VALUES {rows}"));
         assert!(
-            matches!(err, SqlError::InsertArity { columns, values } if (columns, values) == (wanted, given)),
+            matches!(err, SqlError::InsertArity { columns, values, .. } if (columns, values) == (wanted, given)),
             "{err}"
         );
     }
     let err = refused("INSERT INTO person (height) VALUES (1)");
     assert!(matches!(err, SqlError::UnknownColumn { .. }), "{err}");
     let err = refused("INSERT INTO person (name, name) VALUES ('a', 'b')");
-    assert!(matches!(err, SqlError::DuplicateColumn(_)), "{err}");
+    assert!(matches!(err, SqlError::RedeclaredColumn { .. }), "{err}");
     let err = refused("INSERT INTO post VALUES (1)");
     assert!(matches!(err, SqlError::NoColumns { .. }), "{err}");
     let err = refused("UPDATE person SET age = 1, age = 2");
-    assert!(matches!(err, SqlError::DuplicateColumn(_)), "{err}");
+    assert!(matches!(err, SqlError::AssignedTwice(_)), "{err}");
     let err = refused("UPDATE GRAPH_TABLE (MATCH (n) COLUMNS (n.x AS x)) SET x = 1");
     assert!(matches!(err, SqlError::NotLabel(_)), "{err}");
     let err = refused("DELETE FROM GRAPH_TABLE (MATCH (n) COLUMNS (n.x AS x))");
@@ -709,13 +710,8 @@ fn scalar_subqueries_are_optional_calls() {
 #[test]
 fn subqueries_this_front_end_does_not_lower_are_refused() {
     for sql in [
-        "SELECT (SELECT city, count(*) FROM person GROUP BY city) FROM person",
         // A graph table inside a subquery.
         "SELECT name FROM person WHERE EXISTS (SELECT 1 FROM GRAPH_TABLE (MATCH (n) COLUMNS (n.x)))",
-        "SELECT name FROM person WHERE age IN (SELECT * FROM person)",
-        // Another number of columns.
-        "SELECT name FROM person WHERE (age, 1) IN (SELECT size FROM city)",
-        "SELECT name FROM person WHERE age IN (SELECT size, 1 FROM city LIMIT 3)",
         // It is asked of what another has said.
         "SELECT 1 FROM person HAVING (SELECT 1) IN (SELECT 1)",
     ] {
@@ -959,7 +955,7 @@ fn a_group_returns_only_what_its_rows_agree_on() {
     ] {
         let err = leaph_sql::plan(sql, &People, None).unwrap_err();
         assert!(
-            matches!(&err, SqlError::UngroupedColumn(found) if found == column),
+            matches!(&err, SqlError::UngroupedColumn { column: found, .. } if found == column),
             "{sql}: {err}"
         );
     }
@@ -2141,9 +2137,9 @@ fn a_from_item_may_be_rows_of_its_own() {
             "SELECT * FROM (VALUES (1)) v (a, b)",
             "has 1 columns but 2 are named",
         ),
-        ("SELECT * FROM (VALUES (1), (2, 3)) v", "2 values"),
+        ("SELECT * FROM (VALUES (1), (2, 3)) v", "same length"),
         ("SELECT a FROM (VALUES (1, 2)) v (a, a)", "more than one"),
-        ("SELECT b FROM (VALUES (1)) v (a)", "no column"),
+        ("SELECT b FROM (VALUES (1)) v (a)", "does not exist"),
         ("SELECT * FROM person p, (SELECT p.name FROM person) v", "p"),
     ] {
         let error = leaph_sql::to_gql(sql, &People).unwrap_err().to_string();
@@ -2426,20 +2422,14 @@ fn a_row_may_be_told_from_some_others_by_what_its_columns_come_to() {
     for (rest, why) in [
         (
             "(lower(email)) DO NOTHING",
-            "no unique constraint on (lower(email)) of member",
+            "member has none on (lower(email))",
         ),
         (
             "(lower(email)) WHERE gone DO NOTHING",
-            "no unique constraint on (lower(email))",
+            "none on (lower(email))",
         ),
-        (
-            "(upper(email)) DO NOTHING",
-            "no unique constraint on (upper(email))",
-        ),
-        (
-            "((id % 10)) DO NOTHING",
-            "no unique constraint on ((id % 10))",
-        ),
+        ("(upper(email)) DO NOTHING", "none on (upper(email))"),
+        ("((id % 10)) DO NOTHING", "member has none on ((id % 10))"),
         ("ON CONSTRAINT gone DO NOTHING", "constraint \"gone\""),
         ("(lower($1)) DO NOTHING", "support"),
     ] {
@@ -2461,7 +2451,7 @@ fn a_new_edge_never_conflicts() {
     for key in ["src, dst", "since", "lower(since)"] {
         for action in ["NOTHING", "UPDATE SET since = 1"] {
             let err = plan(&format!("ON CONFLICT ({key}) DO {action}")).unwrap_err();
-            let why = format!("no unique constraint on ({key}) of lives_in");
+            let why = format!("lives_in has none on ({key})");
             assert!(err.to_string().contains(&why), "{err}");
         }
     }
@@ -2498,16 +2488,10 @@ fn conflicts_that_no_column_tells_of_are_refused() {
             "ON CONSTRAINT Person_pkey DO NOTHING",
             "constraint \"Person_pkey\" for table \"person\" does not exist",
         ),
-        (
-            "(age) DO NOTHING",
-            "no unique constraint on (age) of person",
-        ),
-        (
-            "(name, age) DO NOTHING",
-            "no unique constraint on (name, age)",
-        ),
-        ("(age, size) DO NOTHING", "no column"),
-        ("(size) DO NOTHING", "no column"),
+        ("(age) DO NOTHING", "person has none on (age)"),
+        ("(name, age) DO NOTHING", "none on (name, age)"),
+        ("(age, size) DO NOTHING", "does not exist"),
+        ("(size) DO NOTHING", "does not exist"),
         ("(name) DO UPDATE SET age = 1, age = 2", "age"),
         ("(name) DO UPDATE SET age = excluded.email", "email"),
         ("(name) DO UPDATE SET age = age + 1", "ambiguous"),

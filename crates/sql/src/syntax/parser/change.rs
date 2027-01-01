@@ -159,9 +159,10 @@ impl Parser<'_> {
             return Err(SqlError::unsupported(Construct::Clause, at));
         }
         if values.len() != columns.len() {
-            return Err(SqlError::InsertArity {
+            return Err(SqlError::AssignedArity {
                 columns: columns.len(),
                 values: values.len(),
+                at,
             });
         }
         Ok(Assignment::Values(

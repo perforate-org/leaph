@@ -14,7 +14,7 @@ use super::function::gives_rows;
 use super::subquery::is_aggregated;
 use super::table::{Table as Read, one_of};
 use crate::domain::VALUE;
-use crate::error::{Construct, Location, SqlError};
+use crate::error::{Construct, Location, Sought, SqlError};
 use crate::literal;
 use crate::schema::{
     AddColumn, Adopted, AlterColumn, AlterSequence, AlterTable, Binding, Column, ColumnChange,
@@ -85,7 +85,7 @@ pub(crate) fn create_table(
             .iter()
             .any(|column| column.name.eq_ignore_ascii_case(column_name))
         {
-            return Err(SqlError::RedeclaredColumn(definition.name.written.clone()));
+            return Err(again(&definition.name));
         }
         columns.push(column(definition, &own)?);
     }
@@ -93,8 +93,10 @@ pub(crate) fn create_table(
         let mut declared = columns.iter().map(|column| &column.name);
         let declared = declared.find(|declared| name.names(declared));
         declared.cloned().ok_or_else(|| SqlError::UnknownColumn {
-            table: create.name.written.clone(),
+            table: Some(create.name.written.clone()),
             column: name.written.clone(),
+            sought: Sought::Within,
+            at: name.at,
         })
     };
     let constraints = create.constraints.iter();
@@ -229,6 +231,14 @@ fn defined(definition: &sql::ColumnDef) -> (String, ValueType) {
     (name, definition.value_type.clone())
 }
 
+/// That the column `name` is named again.
+fn again(name: &sql::Name) -> SqlError {
+    SqlError::RedeclaredColumn {
+        column: name.written.clone(),
+        at: name.at,
+    }
+}
+
 /// The constraint that `stated` is of the table `own`, whose column of a name `named` gives.
 fn constraint(
     stated: &sql::ConstraintDef,
@@ -240,7 +250,7 @@ fn constraint(
         for name in names {
             let column = named(name)?;
             if all.contains(&column) {
-                return Err(SqlError::RedeclaredColumn(name.written.clone()));
+                return Err(again(name));
             }
             all.push(column);
         }

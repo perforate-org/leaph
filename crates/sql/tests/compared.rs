@@ -355,7 +355,7 @@ fn what_is_asked_of_groups_is_asked_after_they_are_made() {
     ] {
         let error = refused(sql);
         assert!(
-            matches!(error, SqlError::UngroupedColumn(name) if name == "p.age"),
+            matches!(error, SqlError::UngroupedColumn { column: name, .. } if name == "p.age"),
             "{sql}"
         );
     }

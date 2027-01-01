@@ -142,7 +142,9 @@ pub use copying::{
     CopyColumns, CopyHeader, CopyLayout, CopyMarks, CopyQuotes, CopyStatement, CopyWay,
 };
 pub use domain::Domain;
-pub use error::{Construct, Location, Misrecursion, Missteps, Miswindow, SqlError};
+pub use error::{
+    Amiss, Clause, Construct, Location, Misrecursion, Missteps, Miswindow, Sought, SqlError,
+};
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use lower::type_name::type_name;
 pub use numbering::Recall;
