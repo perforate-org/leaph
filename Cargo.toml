@@ -23,6 +23,7 @@ rust-version = "1.88"
 [workspace.dependencies]
 leaph-decimal = { path = "crates/decimal" }
 leaph-gql = { path = "crates/gql", default-features = false }
+leaph-gql-eval = { path = "crates/gql-eval", default-features = false }
 leaph-gql-keywords = { path = "crates/gql-keywords" }
 leaph-gql-macros = { path = "crates/gql-macros" }
 leaph-gql-planner = { path = "crates/gql-planner", default-features = false }

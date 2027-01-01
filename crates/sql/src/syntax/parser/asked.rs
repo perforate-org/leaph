@@ -325,11 +325,11 @@ impl Parser<'_> {
         let at = self.at();
         let mut on_empty = None;
         let mut on_error = None;
-        if let Some(instead) = self.instead(shape)? {
+        if let Some(instead) = self.instead(&target, shape)? {
             self.expect("on")?;
             if self.eat("empty") {
                 on_empty = Some(instead);
-                on_error = self.instead(shape)?;
+                on_error = self.instead(&target, shape)?;
                 if on_error.is_some() {
                     self.expect("on")?;
                     self.expect("error")?;
@@ -347,15 +347,22 @@ impl Parser<'_> {
         })
     }
 
-    /// `[ERROR | NULL | DEFAULT value]`, and of `JSON_QUERY` also `EMPTY [ARRAY | OBJECT]`.
-    fn instead(&mut self, shape: Option<Shape>) -> Result<Option<Instead>, SqlError> {
+    /// `[ERROR | NULL | DEFAULT value]`, and of `JSON_QUERY` also `EMPTY [ARRAY | OBJECT]`, in
+    /// place of a `target`.
+    fn instead(
+        &mut self,
+        target: &Target,
+        shape: Option<Shape>,
+    ) -> Result<Option<Instead>, SqlError> {
         let at = self.at();
         if shape.is_some() && self.eat("empty") {
             if self.eat("object") {
                 return Ok(Some(Instead::of(text("{}", at))));
             }
             self.eat("array");
-            return Ok(Some(Instead::of(text("[]", at))));
+            let is_list = matches!(target.given, Type::Value(ValueType::List { .. }));
+            let empty = if is_list { "{}" } else { "[]" };
+            return Ok(Some(Instead::of(text(empty, at))));
         }
         if self.eat("error") {
             return Ok(Some(Instead::error(at)));

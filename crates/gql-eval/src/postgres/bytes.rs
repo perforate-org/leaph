@@ -8,6 +8,7 @@ use sha2::{Digest, Sha224, Sha256, Sha384, Sha512};
 
 use super::{INVALID, digest, text};
 use crate::scalar::ExprEvaluationError;
+use crate::wrong::{Misspelt, Undefined, Unknown};
 
 /// How many letters of base64 PostgreSQL writes in a line.
 const LINE: usize = 76;
@@ -61,7 +62,7 @@ impl Format {
             "hex" => Ok(Self::Hex),
             "base64" => Ok(Self::Base64),
             "escape" => Ok(Self::Escape),
-            _ => Err(INVALID),
+            _ => Err(Unknown::Encoding(name.to_owned()).error()),
         }
     }
 }
@@ -103,24 +104,31 @@ fn escaped(byte: u8) -> String {
     }
 }
 
-fn decoded(text: &str, format: &str) -> Result<Value, ExprEvaluationError> {
-    let without_space = || {
-        text.chars()
-            .filter(|c| !matches!(c, ' ' | '\n' | '\r' | '\t'))
+/// The letters of `text` but those between words and lines.
+fn without_space(text: &str) -> impl Iterator<Item = char> {
+    let is_space = |letter: &char| matches!(letter, ' ' | '\n' | '\r' | '\t');
+    text.chars().filter(move |letter| !is_space(letter))
+}
+
+/// The bytes that the hexadecimal digits of `text` are.
+pub(crate) fn of_digits(text: &str) -> Result<Vec<u8>, ExprEvaluationError> {
+    let halves =
+        without_space(text).map(|c| c.to_digit(16).ok_or_else(|| Unknown::Digit(c).error()));
+    let halves = halves.collect::<Result<Vec<_>, _>>()?;
+    let (pairs, []) = halves.as_chunks::<2>() else {
+        return Err(Undefined::HalfByte.error());
     };
+    let byte = |[high, low]: &[u32; 2]| u8::try_from(high * 16 + low).ok();
+    Ok(pairs.iter().filter_map(byte).collect())
+}
+
+fn decoded(text: &str, format: &str) -> Result<Value, ExprEvaluationError> {
     let bytes = match Format::named(format)? {
-        Format::Hex => {
-            let halves = without_space().map(|c| c.to_digit(16).ok_or(INVALID));
-            let halves = halves.collect::<Result<Vec<_>, _>>()?;
-            let (pairs, []) = halves.as_chunks::<2>() else {
-                return Err(INVALID);
-            };
-            let byte = |[high, low]: &[u32; 2]| u8::try_from(high * 16 + low).ok();
-            pairs.iter().filter_map(byte).collect()
-        }
+        Format::Hex => of_digits(text)?,
         Format::Base64 => {
-            let letters: String = without_space().collect();
-            STANDARD.decode(letters).map_err(|_| INVALID)?
+            let letters: String = without_space(text).collect();
+            let bytes = STANDARD.decode(letters);
+            bytes.map_err(|_| Undefined::BrokenBase64.error())?
         }
         Format::Escape => unescaped(text.as_bytes())?,
     };
@@ -149,7 +157,10 @@ fn unescaped(text: &[u8]) -> Result<Vec<u8>, ExprEvaluationError> {
                 bytes.push((high - b'0') * 64 + (middle - b'0') * 8 + (low - b'0'));
                 more
             }
-            (b'\\', _) => return Err(INVALID),
+            (b'\\', _) => {
+                let why = Box::new(Misspelt::no_bytes());
+                return Err(ExprEvaluationError::Misspelt(why));
+            }
             (byte, more) => {
                 bytes.push(*byte);
                 more
@@ -166,6 +177,7 @@ mod tests {
 
     use crate::postgres::eval_postgres_function;
     use crate::scalar::ExprEvaluationError;
+    use crate::wrong::said;
 
     fn text(text: &str) -> Value {
         Value::Text(text.to_owned())
@@ -211,17 +223,18 @@ mod tests {
 
     #[test]
     fn what_stands_for_no_bytes_is_refused() {
-        for (written, format) in [
-            ("0", "hex"),
-            ("0g", "hex"),
-            ("A", "base64"),
-            ("\\", "escape"),
-            ("\\400", "escape"),
-            ("\\08", "escape"),
-            ("", "rot13"),
+        let unread = "invalid input syntax for type bytea";
+        for (written, format, why) in [
+            ("0", "hex", "invalid hexadecimal data: odd number of digits"),
+            ("0g", "hex", "invalid hexadecimal digit: \"g\""),
+            ("A", "base64", "invalid base64 end sequence"),
+            ("\\", "escape", unread),
+            ("\\400", "escape", unread),
+            ("\\08", "escape", unread),
+            ("", "rot13", "unrecognized encoding: \"rot13\""),
         ] {
             let refused = eval_postgres_function(F::Decoded, &[text(written), text(format)]);
-            assert_eq!(refused, Err(ExprEvaluationError::InvalidValue), "{written}");
+            assert_eq!(said(refused), why, "{written}");
         }
         for function in [F::Encoded, F::Sha256] {
             let refused = eval_postgres_function(function, &[text("a")]);

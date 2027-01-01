@@ -249,6 +249,10 @@ impl Scope<'_> {
             sql::Operator::Json(function) => Known::said(result(function)),
             sql::Operator::Concat => {
                 let both = [self.type_of(left), self.type_of(right)];
+                if self.is_array(left) || self.is_array(right) {
+                    let is_array = |of: &ValueType| matches!(of, ValueType::List { .. });
+                    return Known::said(both.into_iter().flatten().find(is_array));
+                }
                 if both.iter().flatten().any(is_string_vt) {
                     return Known::of(text());
                 }

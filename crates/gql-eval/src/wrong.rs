@@ -1,0 +1,370 @@
+//! What is wrong with the operands of an operator, a function or a cast, in the words of
+//! PostgreSQL.
+
+use std::fmt;
+
+use leaph_gql::ast::ValueType;
+use leaph_gql::spelling::{Kind, read};
+
+use crate::scalar::ExprEvaluationError;
+
+/// An operator that there is none of for operands of these kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Operation {
+    sign: &'static str,
+    left: Option<Kind>,
+    right: Kind,
+}
+
+impl Operation {
+    /// The one that is written as `sign` between what is of the kind `left` and of `right`.
+    pub(crate) const fn between(left: Kind, sign: &'static str, right: Kind) -> Self {
+        Self {
+            sign,
+            left: Some(left),
+            right,
+        }
+    }
+
+    /// The one that is written as `sign` before what is of the kind `right`.
+    pub(crate) const fn before(sign: &'static str, right: Kind) -> Self {
+        Self {
+            sign,
+            left: None,
+            right,
+        }
+    }
+}
+
+impl fmt::Display for Operation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("operator does not exist: ")?;
+        if let Some(left) = self.left {
+            write!(f, "{left} ")?;
+        }
+        write!(f, "{} {}", self.sign, self.right)
+    }
+}
+
+/// A text that says no value of the type that it is read as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Misspelt {
+    text: String,
+    kind: Option<Kind>,
+    how: Misreading,
+}
+
+/// How a text says no value of a type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "every host maps each cause to its own error and must notice a new one"
+)]
+pub enum Misreading {
+    /// It is not written as one.
+    Malformed,
+    /// It is not written as a date, a time or an interval.
+    MalformedTime,
+    /// It is not written as what is searched, or as what is searched for.
+    MalformedSearch,
+    /// It is written as a number that the type has no room for.
+    TooGreat,
+    /// It is written as a date or a time that there is none of, such as a day of a thirteenth
+    /// month.
+    NoSuchTime,
+    /// It is written as an interval that is too long.
+    TooLong,
+}
+
+impl Misspelt {
+    /// `text`, which is no `target` since it is not written as one.
+    pub(crate) fn malformed(text: String, target: &ValueType) -> Self {
+        let kind = Kind::declared(target);
+        let is_time = kind.is_some_and(Kind::is_time);
+        let how = if is_time && read_otherwise(&text, target) {
+            Misreading::NoSuchTime
+        } else if *target == ValueType::Duration && without_digits(&text, target) {
+            Misreading::TooLong
+        } else if is_time || *target == ValueType::Duration {
+            Misreading::MalformedTime
+        } else if matches!(target, ValueType::TsVector | ValueType::TsQuery) {
+            Misreading::MalformedSearch
+        } else {
+            Misreading::Malformed
+        };
+        Self { text, kind, how }
+    }
+
+    /// A text that stands for no bytes.
+    pub(crate) fn no_bytes() -> Self {
+        Self::malformed(String::new(), &ValueType::Bytes { max_length: None })
+    }
+
+    /// `text`, which is no `target` since that has no room for it.
+    pub(crate) fn beyond(text: String, target: &ValueType) -> Self {
+        let kind = Kind::declared(target);
+        let is_digit = |c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '_');
+        // The fraction of one that is to be whole is no matter of its size.
+        let is_whole = text.trim().chars().all(is_digit);
+        let how = match kind {
+            Some(kind) if kind.is_integer() && !is_whole => Misreading::Malformed,
+            Some(kind) if kind.is_time() => Misreading::NoSuchTime,
+            _ if *target == ValueType::Duration => Misreading::TooLong,
+            _ => Misreading::TooGreat,
+        };
+        Self { text, kind, how }
+    }
+
+    /// How it says none.
+    #[must_use]
+    pub const fn how(&self) -> Misreading {
+        self.how
+    }
+}
+
+/// Whether `text` says a date or a time as a `target` once each number of two digits in it is 1.
+fn read_otherwise(text: &str, target: &ValueType) -> bool {
+    let mut other = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        let length = if digits == 0 {
+            first.len_utf8()
+        } else {
+            digits
+        };
+        let (part, after) = rest.split_at_checked(length).unwrap_or((rest, ""));
+        other.push_str(if digits == 2 { "01" } else { part });
+        rest = after;
+    }
+    other != text && crate::cast::is_read(&other, target)
+}
+
+/// Whether `text` says an interval as a `target` once every number in it is 1.
+fn without_digits(text: &str, target: &ValueType) -> bool {
+    let mut other = String::with_capacity(text.len());
+    for letter in text.chars() {
+        if !letter.is_ascii_digit() {
+            other.push(letter);
+        } else if !other.ends_with('1') {
+            other.push('1');
+        }
+    }
+    other != text && read(&other, target).is_some()
+}
+
+impl fmt::Display for Misspelt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { text, kind, how } = self;
+        let Some(kind) = kind else {
+            return write!(f, "invalid input syntax: \"{text}\"");
+        };
+        let name = kind.plain_name();
+        match how {
+            Misreading::NoSuchTime => {
+                write!(f, "date/time field value out of range: \"{text}\"")
+            }
+            Misreading::MalformedSearch => write!(f, "syntax error in {name}: \"{text}\""),
+            Misreading::TooLong => write!(f, "interval field value out of range: \"{text}\""),
+            Misreading::TooGreat if kind.is_integer() => {
+                write!(f, "value \"{text}\" is out of range for type {name}")
+            }
+            Misreading::TooGreat if name == "numeric" => f.write_str(BEYOND_NUMERIC),
+            Misreading::TooGreat => write!(f, "\"{text}\" is out of range for type {name}"),
+            _ if kind.is_array() => write!(f, "malformed array literal: \"{text}\""),
+            // These are as long as they please, and PostgreSQL does not repeat them.
+            _ if matches!(name, "json" | "bytea") => {
+                write!(f, "invalid input syntax for type {name}")
+            }
+            Misreading::Malformed | Misreading::MalformedTime => {
+                write!(f, "invalid input syntax for type {name}: \"{text}\"")
+            }
+        }
+    }
+}
+
+const BEYOND_NUMERIC: &str = "value overflows numeric format";
+
+/// What a value that is not of the kind `of` lacks the room for in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Beyond {
+    of: Kind,
+}
+
+impl Beyond {
+    /// That of a value of the kind `of`.
+    pub(crate) const fn of(of: Kind) -> Self {
+        Self { of }
+    }
+}
+
+impl fmt::Display for Beyond {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = self.of.plain_name();
+        match name {
+            "numeric" => f.write_str(BEYOND_NUMERIC),
+            "real" | "double precision" => f.write_str("value out of range: overflow"),
+            "timestamp with time zone" => f.write_str("timestamp out of range"),
+            "oid" => f.write_str("OID out of range"),
+            name => write!(f, "{name} out of range"),
+        }
+    }
+}
+
+/// An operand that is of the kind which a function takes, and that it makes nothing of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "every host maps each cause to its own error and must notice a new one"
+)]
+pub enum Undefined {
+    /// The square root of a number below zero.
+    NegativeRoot,
+    /// The logarithm of zero.
+    LogarithmOfZero,
+    /// The logarithm of a number below zero.
+    LogarithmOfNegative,
+    /// A number below zero to the power of one that is not whole.
+    ComplexPower,
+    /// Zero to the power of a number below it.
+    ZeroToNegative,
+    /// The factorial of a number below zero.
+    NegativeFactorial,
+    /// What is no sine, cosine or tangent.
+    OutsideDomain,
+    /// Buckets between two bounds that are one.
+    EqualBounds,
+    /// Buckets between bounds of which one is infinite.
+    InfiniteBounds,
+    /// A bucket of what is no number, or between what is none.
+    NoNumber,
+    /// Less than one bucket.
+    NoBuckets,
+    /// A part of a text that is shorter than nothing.
+    NegativeLength,
+    /// More than one letter to take the next one as it is.
+    EscapeString,
+    /// The part of a text before the first.
+    PartZero,
+    /// The letter of a number below zero.
+    NegativeLetter,
+    /// The letter of zero.
+    NullLetter,
+    /// A template that wants more values than there are.
+    TooFewArguments,
+    /// A length of an array that is NULL.
+    NullLength,
+    /// An odd number of hexadecimal digits as bytes.
+    HalfByte,
+    /// Letters in base 64 that are no bytes.
+    BrokenBase64,
+}
+
+impl Undefined {
+    /// That it is so, as why there is no value.
+    pub(crate) const fn error(self) -> ExprEvaluationError {
+        ExprEvaluationError::Undefined(self)
+    }
+}
+
+impl fmt::Display for Undefined {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NegativeRoot => "cannot take square root of a negative number",
+            Self::LogarithmOfZero => "cannot take logarithm of zero",
+            Self::LogarithmOfNegative => "cannot take logarithm of a negative number",
+            Self::ComplexPower => {
+                "a negative number raised to a non-integer power yields a complex result"
+            }
+            Self::ZeroToNegative => "zero raised to a negative power is undefined",
+            Self::NegativeFactorial => "factorial of a negative number is undefined",
+            Self::OutsideDomain => "input is out of range",
+            Self::EqualBounds => "lower bound cannot equal upper bound",
+            Self::InfiniteBounds => "lower and upper bounds must be finite",
+            Self::NoNumber => "operand, lower bound, and upper bound cannot be NaN",
+            Self::NoBuckets => "count must be greater than zero",
+            Self::NegativeLength => "negative substring length not allowed",
+            Self::EscapeString => "invalid escape string",
+            Self::PartZero => "field position must not be zero",
+            Self::NegativeLetter => "character number must be positive",
+            Self::NullLetter => "null character not permitted",
+            Self::TooFewArguments => "too few arguments for format()",
+            Self::NullLength => "dimension values cannot be null",
+            Self::HalfByte => "invalid hexadecimal data: odd number of digits",
+            Self::BrokenBase64 => "invalid base64 end sequence",
+        })
+    }
+}
+
+/// A name or a letter that an operand has and that nothing goes by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "every host maps each cause to its own error and must notice a new one"
+)]
+pub enum Unknown {
+    /// A time zone.
+    Zone(String),
+    /// A field of a date, a time or an interval of this kind.
+    Unit(String, Kind),
+    /// A field that there is, but not of one of this kind.
+    Unsupported(String, Kind),
+    /// A way to write bytes.
+    Encoding(String),
+    /// A letter that is no hexadecimal digit.
+    Digit(char),
+    /// What a template has a `%` before.
+    Placeholder(char),
+    /// A regular expression, and why it is none.
+    Pattern(String),
+    /// A letter that is no option of a regular expression.
+    Flag(char),
+    /// The option to find every match, of a function of this name that finds one.
+    Global(&'static str),
+    /// A number that no letter has.
+    Letter(i64),
+    /// A day that no month has.
+    Day(String),
+    /// A time that no day has.
+    Clock(String),
+}
+
+impl Unknown {
+    /// That it is so, as why there is no value.
+    pub(crate) fn error(self) -> ExprEvaluationError {
+        ExprEvaluationError::Unknown(Box::new(self))
+    }
+}
+
+impl fmt::Display for Unknown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Zone(name) => write!(f, "time zone \"{name}\" not recognized"),
+            Self::Unit(name, kind) => write!(f, "unit \"{name}\" not recognized for type {kind}"),
+            Self::Unsupported(name, kind) => {
+                write!(f, "unit \"{name}\" not supported for type {kind}")
+            }
+            Self::Encoding(name) => write!(f, "unrecognized encoding: \"{name}\""),
+            Self::Digit(letter) => write!(f, "invalid hexadecimal digit: \"{letter}\""),
+            Self::Placeholder(letter) => {
+                write!(f, "unrecognized format() type specifier \"{letter}\"")
+            }
+            Self::Day(day) => write!(f, "date field value out of range: {day}"),
+            Self::Clock(time) => write!(f, "time field value out of range: {time}"),
+            Self::Flag(flag) => write!(f, "invalid regular expression option: \"{flag}\""),
+            Self::Global(name) => {
+                write!(f, "{name}() does not support the \"global\" option")
+            }
+            Self::Letter(number) => {
+                write!(f, "requested character not valid for encoding: {number}")
+            }
+            Self::Pattern(why) => write!(f, "invalid regular expression: {why}"),
+        }
+    }
+}
+
+/// Why there is no value, in words.
+#[cfg(test)]
+pub(crate) fn said<T: fmt::Debug>(made: Result<T, ExprEvaluationError>) -> String {
+    made.expect_err("no value").to_string()
+}

@@ -1,4 +1,4 @@
-//! Arrays as PostgreSQL writes them: `{a,"b c",NULL}` and `{{1,2},{3}}`.
+//! Arrays as PostgreSQL writes them: `{a,"b c",NULL}` and `{{1,2},{3,4}}`.
 
 use std::iter::Peekable;
 use std::str::Chars;
@@ -14,7 +14,31 @@ type Letters<'a> = Peekable<Chars<'a>>;
 pub(super) fn read(spelt: &str, element: &ValueType) -> Option<Value> {
     let mut letters = spelt.trim().chars().peekable();
     let all = array(&mut letters, element)?;
-    letters.next().is_none().then_some(all)
+    letters.next().is_none().then_some(())?;
+    // An array of arrays is a list of lists where that is declared, which may be of any length.
+    let is_of_lists = matches!(nullable(element), ValueType::List { .. });
+    (is_of_lists || sides(&all).is_some()).then_some(all)
+}
+
+const fn nullable(mut declared: &ValueType) -> &ValueType {
+    while let ValueType::NotNull(inner) = declared {
+        declared = inner;
+    }
+    declared
+}
+
+/// How many entries `value` has in each of its dimensions, the innermost first, unless those within
+/// one are not all of the same.
+fn sides(value: &Value) -> Option<Vec<usize>> {
+    let Value::List(entries) = value else {
+        return Some(Vec::new());
+    };
+    let mut each = entries.iter().map(sides);
+    let mut all = each.next().unwrap_or_else(|| Some(Vec::new()))?;
+    each.all(|other| other.as_ref() == Some(&all))
+        .then_some(())?;
+    all.push(entries.len());
+    Some(all)
 }
 
 /// The type of `value` where it is `declared` as an array: PostgreSQL says the same type of those of
@@ -137,6 +161,21 @@ mod tests {
     }
 
     #[test]
+    fn arrays_in_an_array_are_of_one_length() {
+        for (spelt, is_one) in [
+            ("{{1,2},{3,4}}", true),
+            ("{{},{}}", true),
+            ("{{1,2},{3}}", false),
+            ("{1,{2}}", false),
+            ("{{1},2}", false),
+            ("{{{1},{2}},{{1,2},{3,4}}}", false),
+        ] {
+            assert_eq!(read(spelt, &list("INT32")).is_some(), is_one, "{spelt}");
+        }
+        assert!(read("{{1,2},{3}}", &list("LIST<INT32>")).is_some());
+    }
+
+    #[test]
     fn entries_are_texts_or_null() {
         for (spelt, entries) in [
             ("{}", vec![]),
@@ -170,7 +209,6 @@ mod tests {
     fn an_array_is_as_deep_as_it_is_written() {
         for (spelt, declared, deep) in [
             ("{1}", "LIST<INT32>", "LIST<INT32>"),
-            ("{NULL,{1}}", "LIST<INT32>", "LIST<LIST<INT32>>"),
             ("{{{1}}}", "LIST<INT32>", "LIST<LIST<LIST<INT32>>>"),
             ("{{1}}", "LIST<LIST<INT32>>", "LIST<LIST<INT32>>"),
         ] {
@@ -178,6 +216,12 @@ mod tests {
             let value = crate::spelling::read(spelt, &declared).unwrap();
             assert_eq!(as_deep(&declared, &value), list(deep), "{spelt}");
         }
+        // One of GQL may have a NULL among its lists.
+        let value = Value::List(vec![Value::Null, Value::List(Vec::new())]);
+        assert_eq!(
+            as_deep(&list("LIST<INT32>"), &value),
+            list("LIST<LIST<INT32>>")
+        );
         let one = ValueType::NotNull(Box::new(list("LIST<INT32>")));
         let deep = as_deep(&one, &Value::List(vec![Value::List(Vec::new())]));
         let two = list("LIST<LIST<INT32>>");
@@ -188,9 +232,9 @@ mod tests {
     #[test]
     fn an_array_may_be_of_arrays_or_of_what_postgresql_spells() {
         let one = Value::List(vec![text("1"), text("2")]);
-        let other = Value::List(vec![text("3")]);
+        let other = Value::List(vec![text("3"), text("4")]);
         assert_eq!(
-            read("{{1,2}, {3}}", &list("LIST<INT32> NOT NULL")),
+            read("{{1,2}, {3,4}}", &list("LIST<INT32> NOT NULL")),
             Some(Value::List(vec![one, other]))
         );
         assert_eq!(read("{1}", &list("LIST<INT32>")), None);

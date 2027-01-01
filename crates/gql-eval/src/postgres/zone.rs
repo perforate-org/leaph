@@ -15,6 +15,7 @@ use leaph_gql::{Value, spelling};
 use super::{INVALID, when};
 use crate::scalar::ExprEvaluationError;
 use crate::temporal::{Clock, Moment};
+use crate::wrong::Unknown;
 
 const OVERFLOW: ExprEvaluationError = ExprEvaluationError::NumericOverflow;
 
@@ -48,7 +49,9 @@ impl Zone {
     /// The one that `zone` names, or that is ahead by it.
     pub(super) fn of(zone: &Value) -> Result<Self, ExprEvaluationError> {
         match zone {
-            Value::Text(name) => Self::named(name).ok_or(ExprEvaluationError::UnknownTimeZone),
+            Value::Text(name) => {
+                Self::named(name).ok_or_else(|| Unknown::Zone(name.clone()).error())
+            }
             Value::Duration(0, nanos) if nanos / SECOND / DAY == 0 => {
                 Ok(Self::Fixed(nanos / SECOND))
             }
@@ -538,7 +541,8 @@ mod tests {
         let (moment, _) = read("2024-07-01 12:00");
         for zone in ["nowhere", "", "+", "Asia/Nowhere"] {
             let there = converted(&text(zone), &moment);
-            assert_eq!(there, Err(ExprEvaluationError::UnknownTimeZone), "{zone}");
+            let whole = format!("time zone \"{zone}\" not recognized");
+            assert_eq!(there.map_err(|why| why.to_string()), Err(whole));
         }
         assert_eq!(converted(&text("JST"), &Value::Int64(1)), Err(INVALID));
     }

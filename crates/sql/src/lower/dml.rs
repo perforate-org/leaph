@@ -27,7 +27,9 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_gql::types::LabelExpr;
 
 use super::aim::Aim;
+use super::derived::returned_at;
 use super::expr::Scope;
+use super::fitting::fit_column;
 use super::from::From;
 use super::merge::merge;
 use super::returning::{Ended, Fate, Returning, Rows};
@@ -116,7 +118,7 @@ fn insert(
         mut parts,
         rows: given,
         beside,
-    } = given(insert, &columns, nest)?;
+    } = given(insert, (&table, &columns), nest)?;
     let tables: Vec<Table> = iter::once(table.clone()).chain(beside).collect();
     #[cfg(feature = "cypher")]
     let fate = upsert::fate(&table, insert.conflict.as_deref());
@@ -207,7 +209,7 @@ fn edge_insert(
         mut parts,
         rows: given,
         beside,
-    } = given(insert, &columns, nest)?;
+    } = given(insert, (&table, &columns), nest)?;
     let tables: Vec<Table> = iter::once(table.clone()).chain(beside).collect();
     let given_back = (&insert.table, &Fate::Added, tables.as_slice());
     let returning = Returning::of(returned, rows, given_back, nest)?;
@@ -306,7 +308,10 @@ pub(super) fn assigned(
                 for (column, value) in values {
                     let column = table.property(column)?;
                     let value = match value {
-                        Some(value) => table.stored(&column, scope.expr(value)?),
+                        Some(value) => {
+                            scope.fit_stored((table, &column), value)?;
+                            table.stored(&column, scope.expr(value)?)
+                        }
                         None => scope.default_value(table.default_of(&column, schema)),
                     };
                     assigned.push((column, value));
@@ -626,13 +631,17 @@ fn unmatched(insert: &sql::Insert, wanted: usize) -> Option<Location> {
 ///
 /// Each row has a value for each of `columns`. Where `insert` names none, those of the table that
 /// come last may have no value, the same ones in each row.
-fn given(insert: &sql::Insert, columns: &[Written], nest: Nest<'_>) -> Result<Values, SqlError> {
+fn given(
+    insert: &sql::Insert,
+    (table, columns): (&Table, &[Written]),
+    nest: Nest<'_>,
+) -> Result<Values, SqlError> {
     let mut beside = Vec::new();
     let (parts, rows): (_, Vec<Given>) = match &insert.rows {
         sql::InsertRows::Values(rows) => {
             let asking = Subqueries::new(nest);
             let scope = Scope::new(&[]).lowering(&asking);
-            let rows = rows.iter().map(|row| values(scope, row));
+            let rows = rows.iter().map(|row| values(scope, (table, columns), row));
             let rows = rows.collect::<Result<_, SqlError>>()?;
             (asking.into_calls(), rows)
         }
@@ -640,12 +649,19 @@ fn given(insert: &sql::Insert, columns: &[Written], nest: Nest<'_>) -> Result<Va
             let from = From::lower(query, nest)?;
             beside.clone_from(&from.tables);
             let asking = Subqueries::new(nest);
-            let row = values(Scope::new(&beside).lowering(&asking), row)?;
+            let row = values(Scope::new(&beside).lowering(&asking), (table, columns), row)?;
             (from.into_parts(nest, asking.into_calls(), None)?, vec![row])
         }
         sql::InsertRows::Query(query) => {
-            let (called, columns) = derived::of_insert(query, nest)?;
-            let row = columns.into_iter().map(|column| Some(column.read));
+            let (called, given) = derived::of_insert(query, nest)?;
+            for (index, (column, given)) in columns.iter().zip(&given).enumerate() {
+                if let Written::Property(column) = column {
+                    let look = &given.look;
+                    let own = look.value_type.clone().filter(|_| !look.shown.is_other());
+                    fit_column((table, column), own, returned_at(query, index))?;
+                }
+            }
+            let row = given.into_iter().map(|column| Some(column.read));
             (vec![called], vec![row.collect()])
         }
     };
@@ -668,10 +684,19 @@ fn given(insert: &sql::Insert, columns: &[Written], nest: Nest<'_>) -> Result<Va
 }
 
 /// The values of `row` in `scope`.
-fn values(scope: Scope<'_>, row: &[Option<sql::Expr>]) -> Result<Given, SqlError> {
-    let values = row.iter().map(|value| {
-        let value = value.as_ref();
-        value.map(|value| scope.expr(value)).transpose()
+fn values(
+    scope: Scope<'_>,
+    (table, columns): (&Table, &[Written]),
+    row: &[Option<sql::Expr>],
+) -> Result<Given, SqlError> {
+    let values = row.iter().enumerate().map(|(index, value)| {
+        let value = value.as_ref().map(|value| {
+            if let Some(Written::Property(column)) = columns.get(index) {
+                scope.fit_stored((table, column), value)?;
+            }
+            scope.expr(value)
+        });
+        value.transpose()
     });
     values.collect()
 }

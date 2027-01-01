@@ -13,11 +13,12 @@ use leaph_gql::postgres::{PostgresFunction, TimeField};
 use leaph_gql::spelling::{self, IntervalStyle};
 
 use super::zone::Zone;
-use super::{INVALID, eval_postgres_function, template};
+use super::{INVALID, eval_postgres_function, template, time_field, with_field};
 use crate::cast::eval_cast_expr;
 use crate::json::{eval_asked, eval_json_function};
 use crate::scalar::{ExprEvaluationError, eval_binary_expr};
 use crate::temporal::Moment;
+use crate::wrong::Unknown;
 
 const OVERFLOW: ExprEvaluationError = ExprEvaluationError::NumericOverflow;
 
@@ -271,14 +272,16 @@ impl SessionZone {
                     when @ (Value::ZonedDateTime(..) | Value::Date(_)),
                 ],
             ) => {
-                let field = TimeField::named(field).ok_or(INVALID)?;
-                self.zone.beginning(field, &self.moment(when.clone())?)
+                let moment = self.moment(when.clone())?;
+                with_field((field, when), Unknown::Unit, |field| {
+                    self.zone.beginning(field, &moment)
+                })
             }
             (
                 PostgresFunction::PartOf | PostgresFunction::Extract,
                 [Value::Text(field), when @ Value::ZonedDateTime(..)],
             ) => {
-                let shown = match TimeField::named(field).ok_or(INVALID)? {
+                let shown = match time_field(field, when)? {
                     TimeField::Epoch => when.clone(),
                     // A time of day is told with its zone.
                     TimeField::Timezone | TimeField::TimezoneHour | TimeField::TimezoneMinute => {
@@ -502,7 +505,10 @@ mod tests {
             text("2026-01-01 03:00 Asia/Nowhere"),
             &kind("ZONED DATETIME"),
         );
-        assert_eq!(nowhere, Err(ExprEvaluationError::UnknownTimeZone));
+        assert_eq!(
+            nowhere.map_err(|why| why.to_string()),
+            Err("time zone \"Asia/Nowhere\" not recognized".to_owned())
+        );
     }
 
     #[test]

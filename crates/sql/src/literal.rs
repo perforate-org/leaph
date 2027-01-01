@@ -137,7 +137,7 @@ pub(crate) fn is_wider(declared: &ValueType, other: &ValueType) -> bool {
 }
 
 /// `declared` without a length or a number of digits, also of what is in an array.
-fn unbounded(declared: &ValueType) -> ValueType {
+pub(crate) fn unbounded(declared: &ValueType) -> ValueType {
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "a literal is of the other types as they are"

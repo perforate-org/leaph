@@ -27,19 +27,41 @@ use std::cmp::Ordering;
 
 use leaph_gql::Value;
 use leaph_gql::postgres::{PostgresFunction, TimeField, quoted_name};
+use leaph_gql::spelling::Kind;
 
 use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, cast_to_decimal, eval_quotient_expr};
+use crate::wrong::Unknown;
 use number::Cut;
 use pattern::Case;
 use zone::Zone;
 
+pub(crate) use bytes::of_digits;
 pub use search::NotSearched;
 pub use session::SessionZone;
 pub(crate) use session::each;
 
 /// An operand of a kind that the function does not take.
 const INVALID: ExprEvaluationError = ExprEvaluationError::InvalidValue;
+
+/// The field called `name`, which is asked of `when`.
+fn time_field(name: &str, when: &Value) -> Result<TimeField, ExprEvaluationError> {
+    TimeField::named(name).ok_or_else(|| Unknown::Unit(name.to_owned(), Kind::of(when)).error())
+}
+
+/// What `made` of the field `name` of `when`, where that it is none of it is told as `none`.
+pub(crate) fn with_field<T>(
+    (name, when): (&str, &Value),
+    none: fn(String, Kind) -> Unknown,
+    made: impl FnOnce(TimeField) -> Result<T, ExprEvaluationError>,
+) -> Result<T, ExprEvaluationError> {
+    let kind = Kind::of(when);
+    let is_time = kind.is_time() || matches!(when, Value::Duration(..));
+    made(time_field(name, when)?).map_err(|why| match why {
+        ExprEvaluationError::InvalidValue if is_time => none(name.to_owned(), kind).error(),
+        other => other,
+    })
+}
 
 /// How long a series may be: it is an array, which is all there at once.
 const LONGEST: usize = 1_000_000;
@@ -284,17 +306,26 @@ fn of_one(function: PostgresFunction, arguments: &[Value]) -> Result<Value, Expr
             Ok(Value::Int64(hash.cast_signed()))
         }
         (PostgresFunction::BeginningOf, [Value::Text(field), when]) => {
-            when::beginning(TimeField::named(field).ok_or(INVALID)?, when)
+            with_field((field, when), Unknown::Unit, |field| {
+                when::beginning(field, when)
+            })
         }
         (PostgresFunction::BeginningOf, [Value::Text(field), when, zone]) => {
-            Zone::of(zone)?.beginning(TimeField::named(field).ok_or(INVALID)?, when)
+            let zone = Zone::of(zone)?;
+            with_field((field, when), Unknown::Unit, |field| {
+                zone.beginning(field, when)
+            })
         }
         (PostgresFunction::InZone, [zone, when]) => Zone::of(zone)?.converted(when),
         (PostgresFunction::PartOf, [Value::Text(field), when]) => {
-            when::part(TimeField::named(field).ok_or(INVALID)?, when)
+            with_field((field, when), Unknown::Unsupported, |field| {
+                when::part(field, when)
+            })
         }
         (PostgresFunction::Extract, [Value::Text(field), when]) => {
-            when::extract(TimeField::named(field).ok_or(INVALID)?, when)
+            with_field((field, when), Unknown::Unsupported, |field| {
+                when::extract(field, when)
+            })
         }
         (PostgresFunction::Written, [value]) => text::cast(value, 0).map(Value::Text),
         (PostgresFunction::Written, [value, digits]) => {
@@ -713,7 +744,8 @@ mod tests {
                 "{of} {pattern}"
             );
         }
-        assert_eq!(found(own, "a", "("), Err(ExprEvaluationError::InvalidValue));
+        let refused = crate::wrong::said(found(own, "a", "("));
+        assert!(refused.starts_with("invalid regular expression: "));
         assert_eq!(give(own, &[Value::Null, text("a")]), Value::Null);
     }
 
@@ -759,8 +791,8 @@ mod tests {
             ExprEvaluationError::DivisionByZero
         );
         assert_eq!(
-            refuse(PostgresFunction::Quotient, &[text("a"), Value::Int64(3)]),
-            ExprEvaluationError::InvalidValue
+            refuse(PostgresFunction::Quotient, &[text("a"), Value::Int64(3)]).to_string(),
+            "operator does not exist: text / bigint"
         );
     }
 

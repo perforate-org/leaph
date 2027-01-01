@@ -458,6 +458,7 @@ mod tests {
     use super::*;
     use crate::cast::eval_cast_expr;
     use crate::scalar::{eval_binary_expr, eval_unary_expr};
+    use crate::wrong::said;
     use leaph_gql::ast::UnaryOp;
     use leaph_gql::parser::parse_value_type;
 
@@ -696,10 +697,10 @@ mod tests {
             ("INT64: 1", BinaryOp::Div, hour),
         ] {
             let found = computed(left, op, right);
-            assert_eq!(
-                found,
-                Err(ExprEvaluationError::InvalidValue),
-                "{left} {right}"
+            let refused = said(found);
+            assert!(
+                refused.starts_with("operator does not exist: "),
+                "{refused}"
             );
         }
         let far = Value::Duration(i32::MAX, i64::MAX);
@@ -716,7 +717,7 @@ mod tests {
             (far, BinaryOp::Sub, Value::Duration(i32::MIN, 0)),
         ] {
             let found = eval_binary_expr(left.clone(), op, right);
-            assert_eq!(found, Err(ExprEvaluationError::NumericOverflow), "{left}");
+            assert!(said(found).ends_with(" out of range"), "{left}");
         }
     }
 }

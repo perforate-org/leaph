@@ -7,6 +7,7 @@ use leaph_gql::ast::{
 };
 use leaph_gql::json::{JsonFunction, JsonResult};
 use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction, PostgresResult};
+use leaph_gql::spelling;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::ProcedureSignature;
 use leaph_gql::type_check::types::is_temporal_vt;
@@ -21,10 +22,10 @@ use super::merge::MERGE_ACTION;
 use super::network::of_addresses;
 use super::search::of_search;
 use super::shown::Shown;
-use super::type_name::{TYPE_OF, type_name};
+use super::type_name::TYPE_OF;
 use super::window::Ranked;
 use crate::catalog::ColumnType;
-use crate::error::{Construct, Location, Miswindow, SqlError};
+use crate::error::{Construct, Location, Miswindow, Position, SqlError};
 use crate::label::{self, ranked};
 use crate::literal;
 use crate::locks::LockAct;
@@ -96,7 +97,7 @@ impl Scope<'_> {
                 let why = Miswindow::NoOver(function.name.clone());
                 return Err(SqlError::Window { at: call.at, why });
             }
-            None => return Err(refused()),
+            None => return Err(self.misapplied(function)),
         };
         if EXTREMES.contains(&function.name.as_str()) {
             for argument in &function.args {
@@ -122,7 +123,7 @@ impl Scope<'_> {
                     let [value, second] = inside.arguments(function, call)?;
                     return inside.aggregate(function, func, Folded::Two(value, second));
                 }
-                inside.refuse_sum(func, function, call)?;
+                inside.refuse_sum(func, function)?;
                 let value = if let Some(row) = inside.counted(func, function)? {
                     row
                 } else {
@@ -142,7 +143,7 @@ impl Scope<'_> {
                 let args = args.collect::<Result<Vec<_>, _>>()?;
                 let draws = self.subqueries(call).map_err(|_| refused())?;
                 if args.len() != given || function.args.len() != given {
-                    return Err(refused());
+                    return Err(self.misapplied(function));
                 }
                 draws.drawn(drawn, args)
             }
@@ -161,7 +162,9 @@ impl Scope<'_> {
             }
             Called::Scalar(scalar) => {
                 let values = self.values(function, call.at)?;
-                scalar.apply(values).ok_or_else(refused)
+                scalar
+                    .apply(values)
+                    .ok_or_else(|| self.misapplied(function))
             }
             Called::Several(Several::Json(function)) if result(function).is_none() => {
                 Err(refused())
@@ -216,6 +219,7 @@ impl Scope<'_> {
         if !is_simple(function) {
             return Err(refused());
         }
+        self.fit_given(function)?;
         let mut values = Vec::with_capacity(function.args.len());
         // The steps from one time to another are of the time that they begin with.
         let when = function.args.first().and_then(|first| match first {
@@ -258,7 +262,9 @@ impl Scope<'_> {
                 let places = vec![first, Expr::new(before(last))];
                 Expr::new(call(PostgresFunction::Series.name(), places))
             }
-            Several::Made(function) if !function.takes(values.len()) => return Err(refused()),
+            Several::Made(made) if !made.takes(values.len()) => {
+                return Err(self.misapplied(function));
+            }
             Several::Made(function) => Expr::new(call(function.name(), values)),
             Several::Known(function) => Expr::new(call(function.name(), values)),
             Several::Json(function) => Expr::new(json(function, values)),
@@ -280,7 +286,8 @@ impl Scope<'_> {
             return Ok((value, self.shown_of(function)));
         }
         let values = self.values(function, function.at)?;
-        let value = scalar.apply(values).ok_or_else(refused)?;
+        let value = scalar.apply(values);
+        let value = value.ok_or_else(|| self.misapplied(function))?;
         Ok((Expr::new(value), self.shown_of(function)))
     }
 
@@ -380,6 +387,28 @@ impl Scope<'_> {
         values.collect()
     }
 
+    /// What a quoted literal at the `place` among the arguments of `function` is taken for, if that
+    /// is no text.
+    pub(super) fn of_argument(self, function: &sql::Function, place: usize) -> Option<ValueType> {
+        let argument = |place: usize| function.args.get(place).and_then(value);
+        let beside = |place: usize| self.known(argument(place)?).beside();
+        let when = || beside(0).filter(is_temporal_vt);
+        match (function.name.as_str(), place) {
+            ("generate_series", 1) if when().is_some() => when(),
+            ("generate_series", 2) if when().is_some() => Some(ValueType::Duration),
+            ("generate_series", _) => {
+                let all = function.args.iter().filter_map(value);
+                self.known_of_any(all).number_type()
+            }
+            ("lag" | "lead", 2) => beside(0),
+            ("round" | "trunc", 0) if function.args.len() == 2 => given(PostgresResult::Decimal),
+            _ => match of_addresses(function, &Arguments::of(self, function)) {
+                Some(own) => given(own.argument(place, function.args.len())?),
+                None => self.common(function).or_else(|| wanted(function, place)),
+            },
+        }
+    }
+
     /// The type of the arguments of a function that gives one of them, which a quoted literal
     /// among them is of too.
     fn common(self, function: &sql::Function) -> Option<ValueType> {
@@ -424,9 +453,7 @@ impl Scope<'_> {
         call: &sql::Expr,
     ) -> Result<[Expr; N], SqlError> {
         let values = self.values(function, call.at)?;
-        values
-            .try_into()
-            .map_err(|_| SqlError::unsupported(Construct::Function, call.at))
+        values.try_into().map_err(|_| self.misapplied(function))
     }
 
     /// `function`, which gives a row or an array of rows, with the object of its columns for each
@@ -563,33 +590,19 @@ impl Scope<'_> {
 
     /// Refuses `func` of what `function`, which `call` is of, has when that is known to be nothing
     /// that can be added.
-    fn refuse_sum(
-        self,
-        func: AggregateFunc,
-        function: &sql::Function,
-        call: &sql::Expr,
-    ) -> Result<(), SqlError> {
-        let name = if func == AggregateFunc::Sum {
-            "sum"
-        } else if func == AggregateFunc::Avg {
-            "avg"
-        } else {
+    fn refuse_sum(self, func: AggregateFunc, function: &sql::Function) -> Result<(), SqlError> {
+        if !matches!(func, AggregateFunc::Sum | AggregateFunc::Avg) {
             return Ok(());
-        };
+        }
         let Some(arg) = function.exprs().next() else {
             return Ok(());
         };
         // A quoted literal is of no type of its own.
-        let of = if let sql::ExprKind::Literal(Value::Text(_)) = arg.kind {
-            None
-        } else {
-            let known = self.known(arg).beside().filter(is_no_number);
-            let Some(known) = known else { return Ok(()) };
-            type_name(&known)
-        };
-        let of = of.unwrap_or_else(|| "unknown".to_owned());
-        let at = call.at;
-        Err(SqlError::Misapplied { name, of, at })
+        let is_open = matches!(arg.kind, sql::ExprKind::Literal(Value::Text(_)));
+        if is_open || self.known(arg).beside().as_ref().is_some_and(is_no_number) {
+            return Err(self.misapplied(function));
+        }
+        Ok(())
     }
 
     /// `func` of `value`, over the rows and the values and in the order that `function` says.
@@ -600,7 +613,11 @@ impl Scope<'_> {
         folded: Folded,
     ) -> Result<ExprKind, SqlError> {
         let filter = function.filter.as_deref();
-        let filter = filter.map(|filter| self.truth(filter)).transpose()?;
+        let filter = filter.map(|filter| {
+            self.fit_rows(filter, Position::Filter)?;
+            self.truth(filter, Position::Filter)
+        });
+        let filter = filter.transpose()?;
         let items = self.sorting(&function.order_by)?;
         // Nothing but what is collected is another by the order that it comes in.
         let is_ordered = func == AggregateFunc::Collect && !items.is_empty();
@@ -870,6 +887,180 @@ pub(crate) fn is_aggregate(name: &str) -> bool {
     matches!(
         Called::named(name),
         Some(Called::Aggregate(_) | Called::Gathering(_) | Called::Ordered(_))
+    )
+}
+
+/// What a function takes as an argument, whatever it is called with.
+pub(super) enum Takes {
+    /// A text.
+    Text,
+    /// A text, bytes, or the words of a document, which have a length.
+    Measured,
+    /// A number.
+    Number,
+    /// A number, or an array of some.
+    Numbers,
+    /// A number that is kept to its last digit.
+    Exact,
+    /// A time, or how long something lasts.
+    When,
+    /// A number, a time, or how long something lasts.
+    Written,
+    /// An array.
+    Array,
+    /// A JSON document.
+    Document,
+    /// A truth value.
+    Truth,
+    /// What there is a least of.
+    Ordered,
+    /// What goes as a value of this type.
+    Like(ValueType),
+}
+
+impl Takes {
+    /// What `function`, which is called by its name, takes at the `place` among its arguments, if
+    /// that is known.
+    pub(super) fn of(function: &sql::Function, place: usize) -> Option<Self> {
+        if function.spelling != sql::Spelling::Call {
+            return None;
+        }
+        if matches!(function.name.as_str(), "round" | "trunc") && function.args.len() == 2 {
+            return Some(Self::Exact);
+        }
+        if let Some(takes) = Self::named(&function.name, place) {
+            return Some(takes);
+        }
+        let called = Called::named(&function.name)?;
+        Some(match (called, place) {
+            (Called::Scalar(Scalar::Upper | Scalar::Lower), _) => Self::Text,
+            (Called::Scalar(Scalar::Trimmed(_)), _)
+            | (Called::Gathering(Gathering::Text), 0 | 1) => Self::Measured,
+            (Called::Scalar(Scalar::Log), _) => Self::Number,
+            (Called::Scalar(Scalar::Unary(make)), _) if is_of_number(make) => Self::Number,
+            (Called::Aggregate(func), _) if is_of_numbers(func) => Self::Number,
+            // A time of day is shown in another zone too.
+            (Called::Scalar(Scalar::Postgres(PostgresFunction::InZone)), _) => return None,
+            _ => Self::Like(wanted(function, place)?),
+        })
+    }
+
+    /// What the function called `name` takes at the `place` among its arguments, of those that are
+    /// called with more than one type, or with a text.
+    fn named(name: &str, place: usize) -> Option<Self> {
+        Some(match (name, place) {
+            ("bool_and" | "bool_or" | "every", _) => Self::Truth,
+            ("min" | "max", _) => Self::Ordered,
+            ("mod", _) | ("ntile", 0) | ("lag" | "lead" | "nth_value", 1) => Self::Exact,
+            ("gcd" | "lcm" | "power" | "pow", _) => Self::Number,
+            ("percentile_cont", 0) => Self::Numbers,
+            (
+                "array_length" | "array_lower" | "array_ndims" | "array_to_string" | "array_upper"
+                | "cardinality",
+                0,
+            ) => Self::Array,
+            (
+                "json_array_elements"
+                | "json_array_elements_text"
+                | "json_array_length"
+                | "json_each"
+                | "json_each_text"
+                | "json_extract_path"
+                | "json_extract_path_text"
+                | "json_object_keys"
+                | "json_strip_nulls"
+                | "json_typeof"
+                | "jsonb_array_elements"
+                | "jsonb_array_elements_text"
+                | "jsonb_array_length"
+                | "jsonb_each"
+                | "jsonb_each_text"
+                | "jsonb_extract_path"
+                | "jsonb_extract_path_text"
+                | "jsonb_insert"
+                | "jsonb_object_keys"
+                | "jsonb_path_exists"
+                | "jsonb_path_match"
+                | "jsonb_path_query"
+                | "jsonb_path_query_array"
+                | "jsonb_path_query_first"
+                | "jsonb_pretty"
+                | "jsonb_set"
+                | "jsonb_set_lax"
+                | "jsonb_strip_nulls"
+                | "jsonb_typeof",
+                0,
+            )
+            | ("jsonb_insert" | "jsonb_set" | "jsonb_set_lax", 2) => Self::Document,
+            ("date_part" | "date_trunc" | "extract", 1) => Self::When,
+            ("to_char", 0) => Self::Written,
+            (
+                "length" | "char_length" | "character_length" | "octet_length" | "bit_length"
+                | "substring" | "substr" | "reverse" | "md5",
+                0,
+            ) => Self::Measured,
+            (
+                "ascii" | "date_part" | "date_trunc" | "extract" | "initcap" | "left" | "lpad"
+                | "quote_ident" | "repeat" | "right" | "rpad",
+                0,
+            )
+            | ("lpad" | "rpad", 2)
+            | ("to_char", 1)
+            | (
+                "regexp_count"
+                | "regexp_instr"
+                | "regexp_like"
+                | "regexp_match"
+                | "regexp_matches"
+                | "regexp_split_to_array"
+                | "regexp_split_to_table"
+                | "regexp_substr"
+                | "split_part"
+                | "starts_with"
+                | "string_to_array"
+                | "string_to_table"
+                | "strpos"
+                | "to_date"
+                | "to_number",
+                0 | 1,
+            )
+            | ("regexp_replace" | "replace" | "translate", 0..=2) => Self::Text,
+            _ => return None,
+        })
+    }
+
+    /// Whether that may be a value of the type `own`, which is of `kind`.
+    pub(super) fn has(&self, own: &ValueType, kind: spelling::Kind) -> bool {
+        match self {
+            Self::Text => kind.is_text(),
+            Self::Measured => {
+                kind.is_text() || matches!(own, ValueType::Bytes { .. } | ValueType::TsVector)
+            }
+            Self::Number => kind.is_number(),
+            Self::Numbers => kind.is_number() || kind.is_array(),
+            Self::Exact => kind.is_exact(),
+            Self::When => kind.is_time() || *own == ValueType::Duration,
+            Self::Written => kind.is_number() || kind.is_time() || *own == ValueType::Duration,
+            Self::Array => kind.is_array(),
+            Self::Document => kind.is_document(),
+            Self::Truth => kind.is_truth(),
+            Self::Ordered => !kind.is_truth() && !kind.is_document(),
+            Self::Like(wanted) => {
+                spelling::Kind::declared(wanted).is_none_or(|wanted| wanted.is_alike(kind))
+            }
+        }
+    }
+}
+
+/// Whether `func` is of numbers alone.
+const fn is_of_numbers(func: AggregateFunc) -> bool {
+    matches!(
+        func,
+        AggregateFunc::OfPairs(_)
+            | AggregateFunc::StddevSamp
+            | AggregateFunc::StddevPop
+            | AggregateFunc::VarSamp
+            | AggregateFunc::VarPop
     )
 }
 

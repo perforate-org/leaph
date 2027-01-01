@@ -9,8 +9,9 @@ use leaph_gql::value::json::Node;
 use super::INVALID;
 use crate::json::integer;
 use crate::scalar::{
-    ExprEvaluationError, cast_to_decimal, compare_property_values, eval_power_expr,
+    ExprEvaluationError, cast_to_decimal, compare_property_values, eval_power_expr, incomparable,
 };
+use crate::wrong::Undefined;
 
 /// What becomes of the digits that are left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +67,7 @@ pub(super) fn power(number: &Value, exponent: &Value) -> Result<Value, ExprEvalu
     if is_decimal && is_exact(number) && is_exact(exponent) {
         let (base, exponent) = (cast_to_decimal(number)?, cast_to_decimal(exponent)?);
         if base.is_zero() && exponent.is_negative() {
-            return Err(ExprEvaluationError::DivisionByZero);
+            return Err(Undefined::ZeroToNegative.error());
         }
         let whole = (exponent.scale() == 0).then(|| i32::try_from(exponent.mantissa()).ok());
         if let Some(found) = whole.flatten().and_then(|whole| to_whole(base, whole)) {
@@ -130,10 +131,10 @@ pub(super) fn to_places(
     if places < -i64::from(Decimal::DIGITS) {
         return Ok(Value::Decimal(Decimal::from(0_i64)));
     }
-    let overflow = ExprEvaluationError::NumericOverflow;
-    let unit = unit(places).ok_or(overflow)?;
-    let rest = number.checked_rem(unit).map_err(|_| overflow)?;
-    let below = number.checked_sub(rest).map_err(|_| overflow)?;
+    let overflow = || ExprEvaluationError::NumericOverflow;
+    let unit = unit(places).ok_or_else(overflow)?;
+    let rest = number.checked_rem(unit).map_err(|_| overflow())?;
+    let below = number.checked_sub(rest).map_err(|_| overflow())?;
     let is_far = || {
         let left = unit.checked_sub(rest.abs());
         left.is_ok_and(|left| left <= rest.abs())
@@ -145,7 +146,7 @@ pub(super) fn to_places(
     } else {
         below.checked_add(unit)
     };
-    cut.map(Value::Decimal).map_err(|_| overflow)
+    cut.map(Value::Decimal).map_err(|_| overflow())
 }
 
 /// The number whose only digit is a 1 that has `places` digits after the point, or as many zeros
@@ -184,7 +185,7 @@ pub(super) fn extreme(values: &[Value], most: Ordering) -> Result<Value, ExprEva
     for value in values.iter().filter(|value| **value != Value::Null) {
         let is_more = || match compare_property_values(value, found) {
             Some(order) => Ok(order == most),
-            None => Err(ExprEvaluationError::IncomparableValues),
+            None => Err(incomparable(found, "=", value)),
         };
         if *found == Value::Null || is_more()? {
             found = value;
@@ -195,6 +196,7 @@ pub(super) fn extreme(values: &[Value], most: Ordering) -> Result<Value, ExprEva
 
 #[cfg(test)]
 mod tests {
+    use crate::wrong::said;
     use leaph_decimal::Decimal;
     use leaph_gql::Value;
     use leaph_gql::postgres::PostgresFunction;
@@ -312,7 +314,8 @@ mod tests {
             assert_eq!(of(number, exponent), Ok(wanted), "{shown}");
         }
         let zero = of(exact("0"), Value::Int64(-1));
-        assert_eq!(zero, Err(ExprEvaluationError::DivisionByZero));
+        let why = "zero raised to a negative power is undefined";
+        assert_eq!(said(zero), why);
         assert!(of(exact("-8"), exact("0.5")).is_err());
     }
 
@@ -332,6 +335,7 @@ mod tests {
         assert_eq!(none, Ok(Value::Null));
         let mixed = [Value::Int64(1), Value::Bool(true)];
         let refused = eval_postgres_function(least, &mixed);
-        assert_eq!(refused, Err(ExprEvaluationError::IncomparableValues));
+        let why = "operator does not exist: bigint = boolean";
+        assert_eq!(said(refused), why);
     }
 }

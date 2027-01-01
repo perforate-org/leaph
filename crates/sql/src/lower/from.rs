@@ -30,7 +30,7 @@ use super::{
     Nest, Presence, all, call, derived, filter_statement, linear, return_item, returning_items,
     variable,
 };
-use crate::error::{Construct, Location, Misrecursion, SqlError};
+use crate::error::{Construct, Flank, Location, Misrecursion, Position, SqlError};
 use crate::syntax::ast as sql;
 
 /// The `FROM` list: its tables, and what joins them.
@@ -88,6 +88,8 @@ enum Readers {
 struct Condition<'q> {
     /// It.
     stated: Stated<'q>,
+    /// The clause that says it.
+    clause: Position,
     /// The tables whose columns it may read, by index, as [`From::over`] gives them.
     over: Range<usize>,
 }
@@ -95,17 +97,31 @@ struct Condition<'q> {
 /// What a condition says.
 #[derive(Clone)]
 enum Stated<'q> {
-    /// As it is written.
-    Written(&'q sql::Expr),
+    /// As it is written, in its place in the clause.
+    Written(&'q sql::Expr, Position),
     /// That a column that `USING` names is the same.
     Same(Rc<sql::Expr>),
 }
 
 impl Condition<'_> {
+    /// Its place among what is written.
+    const fn place(&self) -> Position {
+        match self.stated {
+            Stated::Written(_, place) => place,
+            Stated::Same(_) => self.clause,
+        }
+    }
+
+    /// It, of `scope`.
+    fn lowered(&self, scope: Scope<'_>) -> Result<Expr, SqlError> {
+        scope.fit_rows(self.expr(), self.clause)?;
+        scope.truth(self.expr(), self.place())
+    }
+
     /// The condition.
     fn expr(&self) -> &sql::Expr {
         match &self.stated {
-            Stated::Written(expr) => expr,
+            Stated::Written(expr, _) => expr,
             Stated::Same(expr) => expr,
         }
     }
@@ -325,7 +341,7 @@ impl<'q> From<'q> {
         }
         let over = 0..from.tables.len();
         if let Some(filter) = filter {
-            from.filters.extend(written(filter, &over));
+            from.filters.extend(written(filter, &over, Position::Where));
         }
         from.join_ends(nest.outer);
         from.arrange(nest);
@@ -392,7 +408,7 @@ impl<'q> From<'q> {
         let natural;
         let columns = match condition {
             sql::JoinCondition::All => return Ok(Vec::new()),
-            sql::JoinCondition::On(on) => return Ok(written(on, &over).collect()),
+            sql::JoinCondition::On(on) => return Ok(written(on, &over, Position::JoinOn).collect()),
             sql::JoinCondition::Using(columns) => columns,
             sql::JoinCondition::Natural => {
                 natural = self.shared(sides)?;
@@ -404,8 +420,8 @@ impl<'q> From<'q> {
         let places = first..places.max().unwrap_or_default().saturating_add(1);
         let mut same = Vec::with_capacity(columns.len());
         for (nth, column) in columns.iter().enumerate() {
-            let left = self.owner(sides.left..sides.right, column)?;
-            let right = self.owner(sides.right..over.end, column)?;
+            let left = self.joined_owner(sides.left..sides.right, (Flank::Left, column))?;
+            let right = self.joined_owner(sides.right..over.end, (Flank::Right, column))?;
             let condition = sql::ExprKind::Binary(
                 Box::new(left.read.expr()),
                 sql::Operator::Compare(CmpOp::Eq),
@@ -416,6 +432,7 @@ impl<'q> From<'q> {
                     kind: condition,
                     at: Location::START,
                 })),
+                clause: Position::JoinOn,
                 over: over.clone(),
             });
             let (hidden, kept) = if matches!(kind, sql::JoinKind::Right) {
@@ -470,6 +487,30 @@ impl<'q> From<'q> {
         Ok(Owner {
             place: table.place(),
             read: read.unwrap_or_else(|| Unnamed::Of(table.name().to_owned(), column.clone())),
+        })
+    }
+
+    /// The same where `USING` says the `column` of the tables on this `side`.
+    fn joined_owner(
+        &self,
+        range: Range<usize>,
+        (side, column): (Flank, &sql::Name),
+    ) -> Result<Owner, SqlError> {
+        let scope = Scope::new(self.within(range.clone()));
+        if let Ok(table) = scope.owner(None, column)
+            && !table.may_give(column)
+        {
+            let column = column.written.clone();
+            return Err(SqlError::Unjoined { column, side });
+        }
+        self.owner(range, column).map_err(|error| {
+            if let SqlError::UnknownColumn { column, .. } = error {
+                SqlError::Unjoined { column, side }
+            } else if let SqlError::AmbiguousColumn { column, .. } = error {
+                SqlError::JoinedTwice { column, side }
+            } else {
+                error
+            }
         })
     }
 
@@ -566,7 +607,7 @@ impl<'q> From<'q> {
         for condition in on.iter().filter(|on| on.expr().has_call()) {
             let scope = Scope::nested(self.within(condition.over.clone()), nest.outer);
             let scope = scope.joining(last.map(Table::place)).lowering(&asking);
-            let _lowered = scope.truth(condition.expr())?;
+            let _lowered = condition.lowered(scope)?;
         }
         let read = linear_query_referenced_variables(&linear(asking.into_calls(), None).left);
         let mut bound = last.into_iter().flat_map(Table::binding);
@@ -721,7 +762,7 @@ impl<'q> From<'q> {
                 Presence::Required => scope,
                 Presence::Optional => scope.joining(self.place_of(through)),
             };
-            let Ok(lowered) = scope.truth(condition.expr()) else {
+            let Ok(lowered) = condition.lowered(scope) else {
                 continue;
             };
             let Some([(left, own), (right, others)]) = equated(&lowered) else {
@@ -852,7 +893,7 @@ impl<'q> From<'q> {
                         let over = self.over(&condition.over, self.tables.len());
                         let scope = Scope::nested(&over, outer);
                         let scope = scope.joining(self.place_of(index)).lowering(&asking);
-                        let lowered = scope.truth(condition.expr())?;
+                        let lowered = condition.lowered(scope)?;
                         if !self.is_identity(&lowered)
                             && let Some(at) = placed.at.get_mut(index)
                         {
@@ -896,10 +937,13 @@ impl<'q> From<'q> {
         let stated = condition.expr();
         if condition.over.is_empty() || stated.has_call() {
             let scope = scope.lowering(filtering);
-            placed.after.push(scope.condition(stated)?);
+            scope.fit_rows(stated, condition.clause)?;
+            placed
+                .after
+                .push(scope.condition(stated, condition.place())?);
             return Ok(());
         }
-        let lowered = scope.truth(stated)?;
+        let lowered = condition.lowered(scope)?;
         if !self.is_identity(&lowered) {
             let from = self.reads_through(stated, &lowered, &condition.over, outer);
             self.put(placed, lowered, from);
@@ -925,7 +969,8 @@ impl<'q> From<'q> {
         let is_enough = |earlier: &usize| {
             let tables = self.over(over, earlier.saturating_add(1));
             let scope = Scope::nested(&tables, outer);
-            scope.truth(condition).is_ok_and(|expr| expr == *lowered)
+            let read = scope.truth(condition, Position::Where);
+            read.is_ok_and(|expr| expr == *lowered)
         };
         earlier.find(is_enough).unwrap_or(last)
     }
@@ -1030,14 +1075,19 @@ struct Owner {
     read: Unnamed,
 }
 
-/// The conditions that `on` joins with `AND`, which may read the tables of `over`.
+/// The conditions that `on`, which is all of `clause`, joins with `AND`, which may read the tables
+/// of `over`.
 fn written<'q>(
     on: &'q sql::Expr,
     over: &Range<usize>,
+    clause: Position,
 ) -> impl Iterator<Item = Condition<'q>> + use<'q> {
     let over = over.clone();
-    conjuncts(on).into_iter().map(move |condition| Condition {
-        stated: Stated::Written(condition),
+    let all = conjuncts(on);
+    let place = if all.len() > 1 { Position::And } else { clause };
+    all.into_iter().map(move |condition| Condition {
+        stated: Stated::Written(condition, place),
+        clause,
         over: over.clone(),
     })
 }

@@ -8,6 +8,7 @@ use leaph_gql::spelling;
 use super::INVALID;
 use crate::json::integer;
 use crate::scalar::ExprEvaluationError;
+use crate::wrong::{Undefined, Unknown};
 
 /// How many bytes a text may have that is longer than those it is made of.
 const LONGEST: usize = 16 << 20;
@@ -110,7 +111,7 @@ pub(super) fn substring(
     count: Option<i64>,
 ) -> Result<String, ExprEvaluationError> {
     if count.is_some_and(i64::is_negative) {
-        return Err(INVALID);
+        return Err(Undefined::NegativeLength.error());
     }
     let place = |place: i64| usize::try_from(place.saturating_sub(1).max(0)).unwrap_or(usize::MAX);
     let start = place(first);
@@ -166,7 +167,7 @@ pub(super) fn split_part(
 ) -> Result<String, ExprEvaluationError> {
     let parts = parts(text, between);
     let at = usize::try_from(place.unsigned_abs()).unwrap_or(usize::MAX);
-    let at = at.checked_sub(1).ok_or(INVALID)?;
+    let at = at.checked_sub(1).ok_or(Undefined::PartZero.error())?;
     let part = if place > 0 {
         parts.get(at)
     } else {
@@ -252,10 +253,17 @@ pub(super) fn letter_number(text: &str) -> Result<Value, ExprEvaluationError> {
 
 /// The letter that has `number`, which is not 0.
 pub(super) fn letter(number: &Value) -> Result<String, ExprEvaluationError> {
-    let number = integer(number).filter(|number| *number != 0);
-    let number = number.and_then(|number| u32::try_from(number).ok());
-    let letter = number.and_then(char::from_u32);
-    letter.map(String::from).ok_or(INVALID)
+    let number = integer(number).ok_or(INVALID)?;
+    if number == 0 {
+        return Err(Undefined::NullLetter.error());
+    }
+    if number < 0 {
+        return Err(Undefined::NegativeLetter.error());
+    }
+    let letter = u32::try_from(number).ok().and_then(char::from_u32);
+    letter
+        .map(String::from)
+        .ok_or_else(|| Unknown::Letter(number).error())
 }
 
 /// `text`, to which more is added, if it may be so long.
@@ -330,7 +338,7 @@ pub(super) fn format(template: &str, values: &[Value]) -> Result<String, ExprEva
         }
         let mut width = 0;
         if let Some(more) = spelt.strip_prefix('*') {
-            let given = values.get(next).ok_or(INVALID)?;
+            let given = values.get(next).ok_or(Undefined::TooFewArguments.error())?;
             let given = if *given == Value::Null {
                 0
             } else {
@@ -346,7 +354,11 @@ pub(super) fn format(template: &str, values: &[Value]) -> Result<String, ExprEva
         }
         let kind = spelt.chars().next().ok_or(INVALID)?;
         rest = spelt.get(1..).ok_or(INVALID)?;
-        let shown = shown(kind, values.get(next).ok_or(INVALID)?)?;
+        if !matches!(kind, 's' | 'I' | 'L') {
+            return Err(Unknown::Placeholder(kind).error());
+        }
+        let value = values.get(next).ok_or(Undefined::TooFewArguments.error())?;
+        let shown = shown(kind, value)?;
         next += 1;
         let width = within(Some(width))?;
         let filled = match side {
@@ -381,6 +393,7 @@ fn shown(kind: char, value: &Value) -> Result<String, ExprEvaluationError> {
 
 #[cfg(test)]
 mod tests {
+    use crate::wrong::said;
     use leaph_gql::Value;
     use leaph_gql::postgres::PostgresFunction as F;
 
@@ -442,7 +455,7 @@ mod tests {
             F::Substring,
             &[text("abc"), Value::Int64(2), Value::Int64(-1)],
         );
-        assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
+        assert_eq!(said(refused), "negative substring length not allowed");
     }
 
     #[test]
@@ -505,7 +518,7 @@ mod tests {
         }
         let given = [text("a"), text(","), Value::Int64(0)];
         let refused = eval_postgres_function(F::SplitPart, &given);
-        assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
+        assert_eq!(said(refused), "field position must not be zero");
     }
 
     #[test]
@@ -616,8 +629,12 @@ mod tests {
         }
         let letter = |number| eval_postgres_function(F::Letter, &[Value::Int64(number)]);
         assert_eq!(letter(12354), Ok(text("あ")));
-        for number in [0, -1, 0xD800] {
-            assert_eq!(letter(number), Err(ExprEvaluationError::InvalidValue));
+        for (number, why) in [
+            (0, "null character not permitted"),
+            (-1, "character number must be positive"),
+            (0xD800, "requested character not valid for encoding: 55296"),
+        ] {
+            assert_eq!(said(letter(number)), why);
         }
     }
 

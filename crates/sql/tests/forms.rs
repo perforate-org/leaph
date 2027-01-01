@@ -247,8 +247,8 @@ fn documents_give_rows() {
         "FOR __d0 IN jsonb_object_keys('{}') RETURN __d0 AS k",
     );
     same(
-        "SELECT * FROM person p, json_each(p.name) WITH ORDINALITY",
-        "MATCH (p:person) FOR __d0 IN jsonb_each(p.name) WITH ORDINALITY __o0 \
+        "SELECT * FROM person p, json_each(p.name::json) WITH ORDINALITY",
+        "MATCH (p:person) FOR __d0 IN jsonb_each(CAST(p.name AS JSON)) WITH ORDINALITY __o0 \
          RETURN p.name AS name, p.age AS age, p.tags AS tags, \
          __d0.key AS key, __d0.value AS value, __o0 AS ordinality",
     );
@@ -573,7 +573,7 @@ fn a_path_is_asked_of_a_document() {
             "json_query(name, '$.a' RETURNING int[] WITH CONDITIONAL ARRAY WRAPPER KEEP QUOTES \
              ON SCALAR STRING EMPTY OBJECT ON EMPTY EMPTY ON ERROR)",
             "CAST(json_query(p.name, '$.a', '{}', 'LIST<INT32>', [CAST('{}' AS LIST<INT32>)], \
-             [CAST('[]' AS LIST<INT32>)], 'several', 'keep') AS LIST<INT32>)"
+             [CAST('{}' AS LIST<INT32>)], 'several', 'keep') AS LIST<INT32>)"
                 .to_owned(),
         ),
         (
@@ -969,17 +969,16 @@ fn functions_are_called() {
         "SELECT p.age FROM person p LEFT JOIN person q ON p.age = q.age",
         "MATCH (p:person) OPTIONAL MATCH (q:person) WHERE p.age = q.age RETURN p.age AS age",
     );
-    unsupported("SELECT length(name, 1) FROM person", Construct::Function);
-    for called in [
-        "left(name)",
-        "replace(name, 'a')",
-        "round(age, 1, 1)",
-        "trim(name, 'a', 'b')",
-        "greatest()",
-        "date_trunc('day')",
+    for (called, said) in [
+        ("length(name, 1)", "length(text, integer)"),
+        ("left(name)", "left(text)"),
+        ("replace(name, 'a')", "replace(text, unknown)"),
+        ("round(age, 1, 1)", "round(bigint, integer, integer)"),
+        ("trim(name, 'a', 'b')", "btrim(text, unknown, unknown)"),
+        ("greatest()", "greatest()"),
+        ("date_trunc('day')", "date_trunc(unknown)"),
     ] {
-        let sql = format!("SELECT {called} FROM person");
-        unsupported(&sql, Construct::Function);
+        misapplied(&format!("SELECT {called} FROM person"), said);
     }
     for called in [
         "extract(year, now())",
@@ -1083,7 +1082,7 @@ fn tables_join_by_the_columns_they_share() {
          RETURN __d0.column2 AS y, __d0.column1 AS x, __d1.column1 AS z",
     );
     let error = refused("SELECT 1 FROM person a JOIN person b USING (nothing)");
-    assert!(matches!(error, SqlError::UnknownColumn { .. }), "{error}");
+    assert!(matches!(error, SqlError::Unjoined { .. }), "{error}");
 }
 
 #[test]
@@ -1208,12 +1207,25 @@ fn aggregates_of_an_order_collect_their_values_in_it() {
         "percentile_disc(0.5, 1) WITHIN GROUP (ORDER BY age)",
         "sum(age) WITHIN GROUP (ORDER BY age)",
         "upper(name) WITHIN GROUP (ORDER BY age)",
-        "text_score(name)",
-        "text_score(name, 'a', 'b')",
         "text_score(DISTINCT name, 'a')",
     ] {
         unsupported(&format!("SELECT {call} FROM person"), Construct::Function);
     }
+    misapplied("SELECT text_score(name) FROM person", "text_score(text)");
+    misapplied(
+        "SELECT text_score(name, 'a', 'b') FROM person",
+        "text_score(text, unknown, unknown)",
+    );
+}
+
+/// There is no such function as `sql` calls, for what it gives it.
+fn misapplied(sql: &str, said: &str) {
+    let error = refused(sql);
+    assert!(
+        matches!(error, SqlError::Misapplied { .. }),
+        "{sql}: {error}"
+    );
+    assert_eq!(error.to_string(), format!("function {said} does not exist"));
 }
 
 #[test]
@@ -1246,13 +1258,13 @@ fn aggregates_collect() {
         "MATCH (person:person) RETURN corr(person.age, person.age * 2) AS corr, \
          regr_count(DISTINCT person.age, person.age * 2) AS regr_count",
     );
-    unsupported("SELECT corr(age) FROM person", Construct::Function);
+    misapplied("SELECT corr(age) FROM person", "corr(bigint)");
     unsupported("SELECT corr(*) FROM person", Construct::Function);
-    unsupported(
+    misapplied(
         "SELECT array_agg(name, age) FROM person",
-        Construct::Function,
+        "array_agg(text, bigint)",
     );
-    unsupported("SELECT string_agg(name) FROM person", Construct::Function);
+    misapplied("SELECT string_agg(name) FROM person", "string_agg(text)");
 }
 
 /// The orders by which what `sql` collects is read.

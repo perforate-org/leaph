@@ -1686,6 +1686,11 @@ impl Table {
         self.declares(column) || self.is_open()
     }
 
+    /// The same, where a column that nobody declares counts too.
+    pub(super) fn may_give(&self, column: &sql::Name) -> bool {
+        self.may_have(column) || self.implicit_named(column).is_some()
+    }
+
     /// The column `column` of this table and its name as the table spells it.
     ///
     /// A graph table's column is its `COLUMNS` expression itself, so the pattern's variables

@@ -40,6 +40,7 @@ use leaph_gql::ast::{BinaryOp, CmpOp, Keyword, TruthValue, UnaryOp, ValueType};
 use leaph_gql::chain::{MAX_HEIGHT, balanced, height_of};
 use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction};
 use leaph_gql::{GqlError, Value};
+use leaph_gql_eval::cast::eval_cast_expr;
 
 use self::enumeration::Spelt;
 use self::listed::is_expanding;
@@ -47,7 +48,7 @@ use self::query::{Common, Size};
 use super::ast::{
     Argument, Change, Duplicates, Expr, ExprKind, Function, LetterCase, Name, Negation, Operator,
     Ordering, Over, Place, Qualifier, Quantity, Registry, Spelling, Statement, Symmetry, Type,
-    Whole,
+    Whole, contrary,
 };
 use super::lexer::{self, Kind, Symbol, Token};
 use crate::aims::Aims;
@@ -775,8 +776,11 @@ impl Parser<'_> {
             parts.push(self.beside(&part)?);
         }
         self.grow(height_of(parts.len()))?;
-        balanced(parts, |left, right| binary(left, op, right))
-            .ok_or_else(|| self.error("an expression"))
+        balanced(parts, |left, right| {
+            let at = left.at;
+            binary(left, (at, op), right)
+        })
+        .ok_or_else(|| self.error("an expression"))
     }
 
     /// `… AND …`
@@ -800,6 +804,7 @@ impl Parser<'_> {
     /// `… IS [NOT] NULL | TRUE | FALSE | UNKNOWN` or `… IS [NOT] DISTINCT FROM …`
     fn is(&mut self) -> Result<Expr, SqlError> {
         let mut left = self.comparison()?;
+        let mut at = self.at();
         while self.eat("is") {
             self.grow(1)?;
             let negation = if self.eat("not") {
@@ -807,7 +812,6 @@ impl Parser<'_> {
             } else {
                 Negation::Plain
             };
-            let at = left.at;
             let inner = Box::new(left);
             let kind = if self.eat("null") {
                 ExprKind::IsNull(inner, negation)
@@ -826,6 +830,7 @@ impl Parser<'_> {
                 return Err(self.error("NULL, TRUE, FALSE, UNKNOWN, JSON or DISTINCT FROM"));
             };
             left = Expr { kind, at };
+            at = self.at();
         }
         Ok(left)
     }
@@ -836,12 +841,13 @@ impl Parser<'_> {
         let Some((Infix::Operator(Operator::Compare(op)), _)) = self.symbol_operator() else {
             return Ok(left);
         };
+        let at = self.at();
         self.bump();
         if let Some(quantity) = self.quantity() {
-            return self.quantified(left, op, quantity);
+            return self.quantified(left, (at, op), quantity);
         }
         let right = self.predicate()?;
-        Ok(binary(left, Operator::Compare(op), right))
+        Ok(binary(left, (at, Operator::Compare(op)), right))
     }
 
     /// `… [NOT] BETWEEN … AND …`, `… [NOT] IN (…)`
@@ -869,10 +875,10 @@ impl Parser<'_> {
 
     /// What [`at_predicate`](Self::at_predicate) has found after `left`.
     fn predicated(&mut self, left: Expr, negation: Negation) -> Result<Expr, SqlError> {
+        let at = self.at();
         if negation == Negation::Negated {
             self.bump();
         }
-        let at = left.at;
         let kind = if self.eat("between") {
             let symmetry = if self.eat("symmetric") {
                 Symmetry::Symmetric
@@ -893,7 +899,7 @@ impl Parser<'_> {
         } else if self.eat("in") {
             self.is_in(Box::new(left), negation)?
         } else if self.eat("similar") {
-            self.similar(left, negation)?
+            self.similar((at, left), negation)?
         } else {
             self.like(left, negation)?
         };
@@ -917,26 +923,27 @@ impl Parser<'_> {
     /// little of the stack.
     fn operation(&mut self, least: Level) -> Result<Expr, SqlError> {
         let mut left = self.unary()?;
+        let mut at = self.at();
         while let Some((level, op, negation)) = self.infix(least)? {
-            left = self.operated(left, (level, op), negation)?;
+            left = self.operated((left, at), (level, op), negation)?;
+            at = self.at();
         }
         Ok(left)
     }
 
-    /// `left op …`, whose right side is of what binds tighter than the `level` of `op`.
+    /// `left op …`, where `op` is at `at` and the right side is of what binds tighter than the `level` of `op`.
     fn operated(
         &mut self,
-        left: Expr,
+        (left, at): (Expr, Location),
         (level, op): (Level, Infix),
         negation: Negation,
     ) -> Result<Expr, SqlError> {
-        let at = left.at;
         self.grow(1)?;
         // `OPERATOR(pg_catalog.=)` has another place than `=`, and means the same.
         if let Infix::Operator(Operator::Compare(op)) = op
             && let Some(quantity) = self.quantity()
         {
-            return self.quantified(left, op, quantity);
+            return self.quantified(left, (at, op), quantity);
         }
         let right = match level {
             Level::Other => self.operation(Level::Sum)?,
@@ -946,7 +953,7 @@ impl Parser<'_> {
             Level::Zone => self.unary()?,
         };
         let made = match op {
-            Infix::Operator(op) => binary(left, op, right),
+            Infix::Operator(op) => binary(left, (at, op), right),
             Infix::Called(name) => operated(at, name, vec![left, right]),
             Infix::InZone => operated(at, "timezone", vec![right, left]),
         };
@@ -1111,9 +1118,14 @@ impl Parser<'_> {
     /// `primary` and what comes right after it: `::type`, `[place]`, `[first:last]`, `COLLATE …`,
     /// and `.column` after the name of a row in parentheses.
     fn postfixed(&mut self, mut primary: Expr) -> Result<Expr, SqlError> {
-        let at = primary.at;
+        let begun = primary.at;
         loop {
+            let mut at = begun;
+            let place = self.at();
             let kind = if self.eat_symbol(Symbol::Cast) {
+                if !matches!(primary.kind, ExprKind::Literal(Value::Text(_))) {
+                    at = place;
+                }
                 let target = self.postfix_type()?;
                 cast(primary, target)
             } else if self.eat_symbol(Symbol::OpenArray) {
@@ -1409,12 +1421,16 @@ impl Parser<'_> {
         })
     }
 
-    /// `ANY | SOME | ALL ( array | SELECT … )` after `left op`.
-    fn quantified(&mut self, left: Expr, op: CmpOp, quantity: Quantity) -> Result<Expr, SqlError> {
+    /// `ANY | SOME | ALL ( array | SELECT … )` after `left op`, the operator of which is at `place`.
+    fn quantified(
+        &mut self,
+        left: Expr,
+        (place, op): (Location, CmpOp),
+        quantity: Quantity,
+    ) -> Result<Expr, SqlError> {
         let at = self.at();
         self.bump();
         self.bump();
-        let place = left.at;
         let left = Box::new(left);
         let kind = if self.at_query() {
             // It is so of all where the contrary is of none.
@@ -1957,21 +1973,8 @@ fn called(name: &str, at: Location) -> Expr {
     }
 }
 
-/// What holds of two values that are not NULL where `op` does not.
-const fn contrary(op: CmpOp) -> CmpOp {
-    match op {
-        CmpOp::Eq => CmpOp::Ne,
-        CmpOp::Ne => CmpOp::Eq,
-        CmpOp::Lt => CmpOp::Ge,
-        CmpOp::Le => CmpOp::Gt,
-        CmpOp::Gt => CmpOp::Le,
-        CmpOp::Ge => CmpOp::Lt,
-    }
-}
-
-/// `left op right`, beginning where `left` does.
-fn binary(left: Expr, op: Operator, right: Expr) -> Expr {
-    let at = left.at;
+/// `left op right`, the operator of which is at `at`.
+fn binary(left: Expr, (at, op): (Location, Operator), right: Expr) -> Expr {
     Expr {
         kind: ExprKind::Binary(Box::new(left), op, Box::new(right)),
         at,
@@ -2192,12 +2195,14 @@ fn row_in_parentheses(expr: &Expr) -> Option<Qualifier> {
 }
 
 /// `inner` as a `target`. PostgreSQL has words of its own for some types, which GQL does not read:
-/// a literal is taken for what it says at once.
+/// a literal is taken for what it says at once, if it says a value. Another stays as it is spelt, to
+/// be told of.
 fn cast(inner: Expr, target: Type) -> ExprKind {
     if let ExprKind::Literal(literal) = &inner.kind
         && let Type::Value(value_type) = &target
         && let Value::Text(spelt) = literal
         && let Some(said) = leaph_gql::spelling::read(spelt, value_type)
+        && eval_cast_expr(Value::Text(spelt.clone()), value_type).is_ok()
     {
         let is_whole = matches!(said, Value::Duration(..));
         let kind = ExprKind::Literal(said);

@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::iter;
 
 use leaph_gql::Value;
-use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
+use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, TruthValue, ValueType, WhenClause};
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
@@ -22,7 +22,7 @@ use super::table::{Column, Sight, Table};
 use super::window::{Carrying, Windowing, Windows, reads};
 use super::{Kind, ambiguous, has_aggregate};
 use crate::catalog::ColumnType;
-use crate::error::{Construct, Location, Sought, SqlError};
+use crate::error::{Construct, Location, Position, Sought, SqlError};
 use crate::label::ranked;
 use crate::literal;
 use crate::syntax::ast as sql;
@@ -74,11 +74,14 @@ struct Before<'a> {
     carrying: &'a Carrying<'a>,
 }
 
-/// What makes one condition of two, if `op` does.
-fn joiner(op: sql::Operator) -> Option<fn(Box<Expr>, Box<Expr>) -> ExprKind> {
+/// What makes one condition of two.
+type Joiner = fn(Box<Expr>, Box<Expr>) -> ExprKind;
+
+/// What makes one condition of two, if `op` does, and the place that either has in it.
+fn joiner(op: sql::Operator) -> Option<(Joiner, Position)> {
     match op {
-        sql::Operator::And => Some(ExprKind::And),
-        sql::Operator::Or => Some(ExprKind::Or),
+        sql::Operator::And => Some((ExprKind::And, Position::And)),
+        sql::Operator::Or => Some((ExprKind::Or, Position::Or)),
         sql::Operator::Arithmetic(_)
         | sql::Operator::Compare(_)
         | sql::Operator::Modulo
@@ -86,6 +89,18 @@ fn joiner(op: sql::Operator) -> Option<fn(Box<Expr>, Box<Expr>) -> ExprKind> {
         | sql::Operator::Concat
         | sql::Operator::Json(_) => None,
     }
+}
+
+/// The test that `IS value` is, or the contrary.
+const fn tested(value: TruthValue, negation: sql::Negation) -> Position {
+    Position::Is(match (value, negation) {
+        (TruthValue::True, sql::Negation::Plain) => "IS TRUE",
+        (TruthValue::True, sql::Negation::Negated) => "IS NOT TRUE",
+        (TruthValue::False, sql::Negation::Plain) => "IS FALSE",
+        (TruthValue::False, sql::Negation::Negated) => "IS NOT FALSE",
+        (TruthValue::Unknown, sql::Negation::Plain) => "IS UNKNOWN",
+        (TruthValue::Unknown, sql::Negation::Negated) => "IS NOT UNKNOWN",
+    })
 }
 
 impl<'a> Scope<'a> {
@@ -456,17 +471,17 @@ impl<'a> Scope<'a> {
         subqueries.only_row(query, width, self)
     }
 
-    /// `sql` as a condition that only needs to hold: as [`Scope::expr`], except that
+    /// `sql` in the `place` of a condition that only needs to hold: as [`Scope::expr`], except that
     /// `value IN (SELECT …)` and its like become a semi-join, which never has to tell false from
     /// unknown.
-    pub(crate) fn condition(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
+    pub(super) fn condition(self, sql: &sql::Expr, place: Position) -> Result<Expr, SqlError> {
         if let sql::ExprKind::InQuery(value, op, query, sql::Negation::Plain) = &sql.kind {
+            self.fit(sql)?;
             let sought = self.sought(value, *op)?;
-            return Ok(Expr::new(
-                self.subqueries(sql)?.semi_join(sought, query, self)?,
-            ));
+            let asking = self.subqueries(sql)?;
+            return asking.semi_join(sought, query, self).map(Expr::new);
         }
-        self.truth(sql)
+        self.truth(sql, place)
     }
 
     /// `sql` as a subquery of the expression reads it: where that is asked of groups, what is made
@@ -501,6 +516,11 @@ impl<'a> Scope<'a> {
                 Err(error) => self.record(sql)?.ok_or(error),
             };
         }
+        self.fit(sql)?;
+        // Queries nest on either side of these most of all.
+        if let sql::ExprKind::Binary(left, op, right) = &sql.kind {
+            return self.binary(left, *op, right).map(Expr::new);
+        }
         if let Some(kind) = self.operated(sql)? {
             return Ok(Expr::new(kind));
         }
@@ -523,15 +543,14 @@ impl<'a> Scope<'a> {
             }
             // The tree says it without them, and `GROUP BY (a + 1)` is by `a + 1`.
             sql::ExprKind::Paren(inner) => self.expr(inner)?.kind,
-            sql::ExprKind::Not(inner) => ExprKind::Not(Box::new(self.truth(inner)?)),
+            sql::ExprKind::Not(inner) => ExprKind::Not(Box::new(self.truth(inner, Position::Not)?)),
             sql::ExprKind::Unary(op, inner) => ExprKind::UnaryOp {
                 op: *op,
                 expr: self.boxed(inner)?,
             },
-            sql::ExprKind::Binary(left, op, right) => self.binary(left, *op, right)?,
             sql::ExprKind::IsNull(inner, negation) => self.is_null(inner, *negation)?,
             sql::ExprKind::IsTruth(inner, value, negation) => ExprKind::IsTruth {
-                expr: Box::new(self.truth(inner)?),
+                expr: Box::new(self.truth(inner, tested(*value, *negation))?),
                 value: *value,
                 negated: matches!(negation, sql::Negation::Negated),
             },
@@ -619,9 +638,10 @@ impl<'a> Scope<'a> {
 
     /// `sql`, which is a call, a cast, a query or the like. What is none of these is no value.
     fn made(self, sql: &sql::Expr) -> Result<ExprKind, SqlError> {
-        Ok(match &sql.kind {
-            sql::ExprKind::Function(function) => self.function(function, sql)?,
-            sql::ExprKind::Over(over) => self.over(over, sql)?,
+        // Each is handed on as it comes: queries nest, and this is once in the stack for each.
+        match &sql.kind {
+            sql::ExprKind::Function(function) => self.function(function, sql),
+            sql::ExprKind::Over(over) => self.over(over, sql),
             sql::ExprKind::Case {
                 operand,
                 whens,
@@ -630,29 +650,27 @@ impl<'a> Scope<'a> {
                 let common = self.known(sql).beside();
                 self.case(operand.as_deref(), whens, otherwise.as_deref(), |result| {
                     self.of_common(result, common.as_ref())
-                })?
+                })
             }
-            sql::ExprKind::Cast(inner, target) => self.cast(inner, target, sql.at)?,
-            sql::ExprKind::Element(array, place) => self.element(array, place)?,
-            sql::ExprKind::Exists(query) => self.subqueries(sql)?.exists(query, self)?,
+            sql::ExprKind::Cast(inner, target) => self.cast(inner, target, sql.at),
+            sql::ExprKind::Element(array, place) => self.element(array, place),
+            sql::ExprKind::Exists(query) => self.subqueries(sql)?.exists(query, self),
             sql::ExprKind::InQuery(value, op, query, negation) => {
                 let sought = self.sought(value, *op)?;
                 self.subqueries(sql)?
-                    .in_query(&sought, query, *negation, self)?
+                    .in_query(&sought, query, *negation, self)
             }
             sql::ExprKind::Subquery(query) => {
-                self.subqueries(sql)?.scalar(query, self, Given::Values)?
+                self.subqueries(sql)?.scalar(query, self, Given::Values)
             }
-            sql::ExprKind::Rows(query) => {
-                self.subqueries(sql)?.array(query, self, Given::Values)?
-            }
+            sql::ExprKind::Rows(query) => self.subqueries(sql)?.array(query, self, Given::Values),
             #[cfg(feature = "cypher")]
             sql::ExprKind::Quantified {
                 left,
                 test,
                 quantity,
                 array,
-            } => self.quantified((left, *test), *quantity, array)?,
+            } => self.quantified((left, *test), *quantity, array),
             #[cfg(feature = "cypher")]
             sql::ExprKind::Like {
                 expr,
@@ -660,13 +678,13 @@ impl<'a> Scope<'a> {
                 escape,
                 case,
                 negation,
-            } => self.like(expr, pattern, escape.as_deref(), *case, *negation)?,
+            } => self.like(expr, pattern, escape.as_deref(), *case, *negation),
             _ => {
                 let record = self.record(sql)?;
                 let refused = || SqlError::unsupported(Construct::Expression, sql.at);
-                record.ok_or_else(refused)?.kind
+                Ok(record.ok_or_else(refused)?.kind)
             }
-        })
+        }
     }
 
     /// `left op right`.
@@ -678,7 +696,7 @@ impl<'a> Scope<'a> {
         op: sql::Operator,
         right: &sql::Expr,
     ) -> Result<ExprKind, SqlError> {
-        let Some(make) = joiner(op) else {
+        let Some(own) = joiner(op) else {
             if let sql::Operator::Arithmetic(op) = op
                 && op != BinaryOp::Div
             {
@@ -689,17 +707,19 @@ impl<'a> Scope<'a> {
             }
             return self.unchained(left, op, right);
         };
-        let mut links = vec![(make, right)];
+        let mut links = vec![(own, right)];
         let mut first = left;
         while let sql::ExprKind::Binary(left, op, right) = &first.kind
-            && let Some(make) = joiner(*op)
+            && let Some(own) = joiner(*op)
         {
-            links.push((make, right));
+            links.push((own, right));
             first = left;
         }
-        let mut made = self.truth(first)?.kind;
-        for (make, right) in links.into_iter().rev() {
-            made = make(Box::new(Expr::new(made)), Box::new(self.truth(right)?));
+        let (_, place) = links.last().map_or(own, |(own, _)| *own);
+        let mut made = self.truth(first, place)?.kind;
+        for ((make, place), right) in links.into_iter().rev() {
+            let right = self.truth(right, place)?;
+            made = make(Box::new(Expr::new(made)), Box::new(right));
         }
         Ok(made)
     }
@@ -731,12 +751,12 @@ impl<'a> Scope<'a> {
                 Ok(ExprKind::Mod(Box::new(left), Box::new(right)))
             }
             sql::Operator::And => Ok(ExprKind::And(
-                Box::new(self.truth(left)?),
-                Box::new(self.truth(right)?),
+                Box::new(self.truth(left, Position::And)?),
+                Box::new(self.truth(right, Position::And)?),
             )),
             sql::Operator::Or => Ok(ExprKind::Or(
-                Box::new(self.truth(left)?),
-                Box::new(self.truth(right)?),
+                Box::new(self.truth(left, Position::Or)?),
+                Box::new(self.truth(right, Position::Or)?),
             )),
             sql::Operator::Matches(case) => {
                 let function = match case {
@@ -821,7 +841,7 @@ impl<'a> Scope<'a> {
                     span: Span::DUMMY,
                     condition: match operand {
                         Some(operand) => self.beside(condition, operand)?,
-                        None => self.truth(condition)?,
+                        None => self.truth(condition, Position::When)?,
                     },
                     result: lowered(result)?,
                 })
@@ -882,7 +902,7 @@ impl<'a> Scope<'a> {
     }
 
     /// Whether `sql` says that it is an array.
-    fn is_array(self, sql: &sql::Expr) -> bool {
+    pub(super) fn is_array(self, sql: &sql::Expr) -> bool {
         if let sql::ExprKind::Paren(inner) = &sql.kind {
             return self.is_array(inner);
         }
@@ -959,8 +979,9 @@ impl<'a> Scope<'a> {
         })
     }
 
-    /// `sql`, which is only good as a truth value: a quoted literal says one.
-    pub(crate) fn truth(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
+    /// `sql`, which is only good as a truth value in this `place`: a quoted literal says one.
+    pub(super) fn truth(self, sql: &sql::Expr, place: Position) -> Result<Expr, SqlError> {
+        self.fit_truth(sql, place)?;
         Ok(literal::beside(
             self.expr(sql)?,
             &ColumnType::Truth.value_type(),

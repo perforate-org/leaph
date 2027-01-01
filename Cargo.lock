@@ -690,6 +690,7 @@ dependencies = [
  "criterion",
  "leaph-decimal",
  "leaph-gql",
+ "leaph-gql-eval",
  "leaph-gql-planner",
  "proptest",
  "thiserror",

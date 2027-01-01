@@ -11,6 +11,7 @@ use super::INVALID;
 use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, cast_to_decimal};
 use crate::temporal::{Clock, Moment, combined};
+use crate::wrong::Unknown;
 
 const OVERFLOW: ExprEvaluationError = ExprEvaluationError::NumericOverflow;
 
@@ -211,13 +212,15 @@ fn of_moment(field: TimeField, (days, nanos): (i32, u64), when: &Value) -> Optio
 fn day_of(parts: [&Value; 3]) -> Result<i32, ExprEvaluationError> {
     let [year, month, day] = parts.map(|part| integer(part).ok_or(INVALID));
     let (year, month, day) = (year?, month?, day?);
+    let none = || Unknown::Day(format!("{year}-{month:02}-{day:02}"));
     let year = if year < 0 { year + 1 } else { year };
     let day = i32::try_from(year)
         .ok()
         .zip(u32::try_from(month).ok().zip(u32::try_from(day).ok()))
         .and_then(|(year, (month, day))| ymd_to_days(year, month, day));
     // There is no year 0.
-    day.filter(|_| integer(parts[0]) != Some(0)).ok_or(INVALID)
+    day.filter(|_| integer(parts[0]) != Some(0))
+        .ok_or_else(|| none().error())
 }
 
 pub(super) fn date(parts: [&Value; 3]) -> Result<Value, ExprEvaluationError> {
@@ -241,14 +244,22 @@ pub(super) fn time(
     [hour, minute]: [&Value; 2],
     second: &Value,
 ) -> Result<u64, ExprEvaluationError> {
-    let part = |part: &Value, most: i64| integer(part).filter(|part| (0..most).contains(part));
-    let (hour, minute) = part(hour, 24).zip(part(minute, 60)).ok_or(INVALID)?;
+    let (hour, minute) = integer(hour).zip(integer(minute)).ok_or(INVALID)?;
     let nanos = nanos_of(second)?;
+    let none = || {
+        let fraction = format!(".{:09}", nanos.rem_euclid(SECOND));
+        let fraction = fraction.trim_end_matches(['0', '.']);
+        let second = nanos.div_euclid(SECOND);
+        Unknown::Clock(format!("{hour}:{minute:02}:{second:02}{fraction}")).error()
+    };
+    if !(0..24).contains(&hour) || !(0..60).contains(&minute) {
+        return Err(none());
+    }
     let nanos = u64::try_from(nanos)
         .ok()
         .filter(|nanos| *nanos < NANOS_PER_MINUTE);
-    let of_day = u64::try_from(hour * HOUR + minute * MINUTE).map_err(|_| INVALID)?;
-    Ok(of_day + nanos.ok_or(INVALID)?)
+    let of_day = u64::try_from(hour * HOUR + minute * MINUTE).map_err(|_| none())?;
+    Ok(of_day + nanos.ok_or_else(none)?)
 }
 
 /// Whether `when`, a time or an interval, has an end. There are none without.
@@ -504,6 +515,7 @@ const fn without_zero(count: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use crate::wrong::said;
     use leaph_gql::Value;
     use leaph_gql::postgres::PostgresFunction;
     use leaph_gql::value::temporal::{
@@ -540,7 +552,8 @@ mod tests {
         match eval_postgres_function(function, &given) {
             Ok(value) => Some(value),
             Err(refused) => {
-                assert_eq!(refused, ExprEvaluationError::InvalidValue, "{field}");
+                let why = format!("unit \"{field}\" not ");
+                assert!(refused.to_string().starts_with(&why), "{refused}");
                 None
             }
         }
@@ -799,7 +812,30 @@ mod tests {
             Some(Value::Float64(0.0))
         );
         assert_eq!(zone(Value::LocalDateTime(0, 0)), None);
-        assert_eq!(zone(Value::Int64(0)), None);
+        let (cut, part) = (PostgresFunction::BeginningOf, PostgresFunction::Extract);
+        let moment = Value::LocalDateTime(0, 0);
+        let long = Value::Duration(0, 1);
+        for (function, field, when, why) in [
+            (
+                cut,
+                "dow",
+                &moment,
+                "recognized for type timestamp without time zone",
+            ),
+            (cut, "epoch", &long, "recognized for type interval"),
+            (
+                part,
+                "timezone",
+                &moment,
+                "supported for type timestamp without time zone",
+            ),
+            (part, "dow", &long, "supported for type interval"),
+            (part, "soon", &long, "recognized for type interval"),
+        ] {
+            let refused =
+                eval_postgres_function(function, &[Value::Text(field.to_owned()), when.clone()]);
+            assert_eq!(said(refused), format!("unit \"{field}\" not {why}"));
+        }
     }
 
     #[test]
@@ -818,28 +854,26 @@ mod tests {
             made(PostgresFunction::DateOf, &[-44, 3, 15], None),
             day("-0043-03-15")
         );
-        let refused = Err(ExprEvaluationError::InvalidValue);
-        for parts in [[0, 1, 1], [2026, 2, 29], [2026, 13, 1], [2026, 1, -1]] {
-            assert_eq!(
-                made(PostgresFunction::DateOf, &parts, None),
-                refused,
-                "{parts:?}"
-            );
+        for (parts, day) in [
+            ([0, 1, 1], "0-01-01"),
+            ([2026, 2, 29], "2026-02-29"),
+            ([2026, 13, 1], "2026-13-01"),
+            ([2026, 1, -1], "2026-01--1"),
+        ] {
+            let refused = said(made(PostgresFunction::DateOf, &parts, None));
+            assert_eq!(refused, format!("date field value out of range: {day}"));
         }
         let (seconds, nanos) = parse_local_datetime("2026-02-28 08:15:23.5").expect("a moment");
         let half = Some(Value::Float64(23.5));
         let whole = made(PostgresFunction::MomentOf, &[2026, 2, 28, 8, 15], half);
         assert_eq!(whole, Ok(Value::LocalDateTime(seconds, nanos)));
-        for parts in [
-            [2026, 1, 1, 24, 0, 0],
-            [2026, 1, 1, 0, 60, 0],
-            [2026, 1, 1, 0, 0, 60],
+        for (parts, time) in [
+            ([2026, 1, 1, 24, 0, 0], "24:00:00"),
+            ([2026, 1, 1, 0, 60, 0], "0:60:00"),
+            ([2026, 1, 1, 0, 0, 60], "0:00:60"),
         ] {
-            assert_eq!(
-                made(PostgresFunction::MomentOf, &parts, None),
-                refused,
-                "{parts:?}"
-            );
+            let refused = said(made(PostgresFunction::MomentOf, &parts, None));
+            assert_eq!(refused, format!("time field value out of range: {time}"));
         }
     }
 
@@ -1041,13 +1075,15 @@ mod tests {
             time(8, 15, Value::Float64(23.5)),
             Ok(Value::LocalTime(late))
         );
-        for (hour, minute, second) in [(24, 0, 0.0), (8, 60, 1.0), (8, 1, 61.0), (-1, 0, 0.0)] {
+        for (hour, minute, second, shown) in [
+            (24, 0, 0.0, "24:00:00"),
+            (8, 60, 1.0, "8:60:01"),
+            (8, 1, 61.0, "8:01:61"),
+            (-1, 0, 0.0, "-1:00:00"),
+        ] {
             let refused = time(hour, minute, Value::Float64(second));
-            assert_eq!(
-                refused,
-                Err(ExprEvaluationError::InvalidValue),
-                "{hour} {minute}"
-            );
+            let why = format!("time field value out of range: {shown}");
+            assert_eq!(said(refused), why);
         }
     }
 

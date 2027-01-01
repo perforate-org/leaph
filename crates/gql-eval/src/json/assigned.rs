@@ -161,8 +161,8 @@ mod tests {
     fn a_document_has_no_such_place() {
         let whole = r#"{"a":{"b":[1,2]},"n":null,"k":1}"#;
         let (invalid, long) = (
-            ExprEvaluationError::InvalidValue,
-            ExprEvaluationError::NumericOverflow,
+            &ExprEvaluationError::InvalidValue,
+            &ExprEvaluationError::NumericOverflow,
         );
         for (whole, path, error) in [
             (whole, "a.b.-3", invalid),
@@ -178,7 +178,7 @@ mod tests {
             (whole, "z.1000000", long),
         ] {
             let given = assigned(&spelled(whole), &spelled("9"), &places(path));
-            assert_eq!(given, Err(error), "{whole} {path}");
+            assert_eq!(given.as_ref(), Err(error), "{whole} {path}");
         }
     }
 }
