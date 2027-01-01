@@ -1,5 +1,6 @@
 //! Statements about indexes and uniqueness constraints, of which standard GQL has none.
 
+use crate::Value;
 use crate::token::Span;
 use crate::types::EdgeDirection;
 
@@ -7,13 +8,15 @@ use crate::types::EdgeDirection;
 ///
 /// It is no part of a [`GqlProgram`](super::GqlProgram): `parser::parse_index_statements` reads
 /// texts of nothing else.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[expect(clippy::exhaustive_enums, reason = "one comes and one goes")]
 pub enum IndexStatement {
-    /// `CREATE [TEXT] INDEX <name> [IF NOT EXISTS] FOR <pattern> ON (…)` or
+    /// `CREATE [TEXT] INDEX <name> [IF NOT EXISTS] FOR <pattern> ON (…)`,
+    /// `CREATE VECTOR INDEX <name> [IF NOT EXISTS] FOR (v:Label) ON (v.property)
+    /// [WITH [v.property, …]] [OPTIONS {name: literal, …}]` or
     /// `CREATE CONSTRAINT <name> [IF NOT EXISTS] FOR (v:Label) REQUIRE v.property IS UNIQUE`.
     Create(CreateIndex),
-    /// `DROP [TEXT] INDEX <name> [IF EXISTS]` or `DROP CONSTRAINT <name> [IF EXISTS]`.
+    /// `DROP [TEXT | VECTOR] INDEX <name> [IF EXISTS]` or `DROP CONSTRAINT <name> [IF EXISTS]`.
     Drop(DropIndex),
 }
 
@@ -25,12 +28,14 @@ pub enum IndexKind {
     Index,
     /// `TEXT INDEX`: it finds nodes by the words in a property.
     Text,
+    /// `VECTOR INDEX`: it finds nodes by how near a property is to something.
+    Vector,
     /// `CONSTRAINT`: no two elements have the same value of a property.
     Unique,
 }
 
 /// See [`IndexStatement::Create`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CreateIndex {
     /// The statement.
     pub span: Span,
@@ -44,6 +49,11 @@ pub struct CreateIndex {
     pub elements: IndexedElements,
     /// Their property: a path of names, one unless it lies in a record.
     pub property: Vec<String>,
+    /// `WITH [n.property, …]`: what a text or a vector index keeps of each node besides, each a path
+    /// like [`Self::property`].
+    pub beside: Vec<Vec<String>>,
+    /// `OPTIONS {name: literal, …}` of a vector index, in the order given.
+    pub options: Vec<(String, Value)>,
 }
 
 /// See [`IndexStatement::Drop`].
@@ -59,7 +69,8 @@ pub struct DropIndex {
     pub if_exists: bool,
 }
 
-/// The elements that an index is of. A text index or a constraint is of nodes.
+/// The elements that an index is of. A text index, a vector index or a constraint is of
+/// nodes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,

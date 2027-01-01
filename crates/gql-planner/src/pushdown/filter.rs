@@ -5,7 +5,7 @@ use crate::plan::{PlanAnnotations, PlanOp, SearchedPart};
 use super::vars::collect_variables_ref;
 
 /// Moves each `PropertyFilter` to just after the op that binds the last variable it reads,
-/// but never above a `Materialize` boundary or a `Window`, and records the target stages in
+/// but never above a `Materialize` boundary, a `Window` or a `Search`, and records the target stages in
 /// `annotations.optimizer.filter_pushdown_stages`.
 pub fn apply_filter_pushdown(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnotations) {
     // Build variable availability by position: which variables are produced
@@ -32,10 +32,13 @@ pub fn apply_filter_pushdown(ops: &mut Vec<PlanOp>, annotations: &mut PlanAnnota
             let mut target = earliest + 1;
 
             // Don't push past a Materialize barrier, nor past a Window, whose values are made of
-            // the rows that the filter leaves out too.
-            let last_barrier = ops[..idx]
-                .iter()
-                .rposition(|op| matches!(op, PlanOp::Materialize { .. } | PlanOp::Window { .. }));
+            // the rows that the filter leaves out too, nor past a Search, whose nearest are of them.
+            let last_barrier = ops[..idx].iter().rposition(|op| {
+                matches!(
+                    op,
+                    PlanOp::Materialize { .. } | PlanOp::Window { .. } | PlanOp::Search { .. }
+                )
+            });
             if let Some(barrier) = last_barrier {
                 target = target.max(barrier + 1);
             }

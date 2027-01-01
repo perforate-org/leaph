@@ -1,7 +1,9 @@
 //! `CREATE` and `DROP` of `INDEX` and `CONSTRAINT`.
 
+use crate::Value;
 use crate::ast::{
-    CreateIndex, DropIndex, EdgePattern, IndexKind, IndexStatement, IndexedElements, NodePattern,
+    CreateIndex, DropIndex, EdgePattern, ExprKind, IndexKind, IndexStatement, IndexedElements,
+    NodePattern,
 };
 use crate::error::GqlError;
 use crate::token::Token;
@@ -23,8 +25,8 @@ impl Parser<'_> {
     pub(super) fn at_index_statement(&self) -> bool {
         let is_change = self.at_keyword("CREATE") || self.at_keyword("DROP");
         let of_index = self.at_keyword_ahead(1, "INDEX") || self.at_keyword_ahead(1, "CONSTRAINT");
-        let of_text = self.at_keyword_ahead(1, "TEXT") && self.at_keyword_ahead(2, "INDEX");
-        is_change && (of_index || of_text)
+        let is_named = self.at_keyword_ahead(1, "TEXT") || self.at_keyword_ahead(1, "VECTOR");
+        is_change && (of_index || is_named && self.at_keyword_ahead(2, "INDEX"))
     }
 
     /// Parses such a statement.
@@ -37,13 +39,15 @@ impl Parser<'_> {
         let kind = if self.eat_keyword("CONSTRAINT") {
             IndexKind::Unique
         } else {
-            let is_text = self.eat_keyword("TEXT");
-            self.expect_keyword("INDEX")?;
-            if is_text {
+            let kind = if self.eat_keyword("TEXT") {
                 IndexKind::Text
+            } else if self.eat_keyword("VECTOR") {
+                IndexKind::Vector
             } else {
                 IndexKind::Index
-            }
+            };
+            self.expect_keyword("INDEX")?;
+            kind
         };
         let name = self.expect_ident_non_reserved()?;
         Ok(if is_new {
@@ -56,7 +60,19 @@ impl Parser<'_> {
                     self.refuse_edges(&bound, "a text index is of nodes")?;
                     self.parse_index_target(&bound)?
                 }
+                IndexKind::Vector => {
+                    self.refuse_edges(&bound, "a vector index is of nodes")?;
+                    self.parse_index_target(&bound)?
+                }
                 IndexKind::Unique => self.parse_unique_target(&bound)?,
+            };
+            let beside = match kind {
+                IndexKind::Text | IndexKind::Vector => self.parse_beside(&bound)?,
+                IndexKind::Index | IndexKind::Unique => Vec::new(),
+            };
+            let options = match kind {
+                IndexKind::Vector => self.parse_index_options()?,
+                IndexKind::Index | IndexKind::Text | IndexKind::Unique => Vec::new(),
             };
             IndexStatement::Create(CreateIndex {
                 span: self.span_since(start),
@@ -65,6 +81,8 @@ impl Parser<'_> {
                 if_not_exists,
                 elements: bound.elements,
                 property,
+                beside,
+                options,
             })
         } else {
             let if_exists = self.parse_if_exists()?;
@@ -147,6 +165,48 @@ impl Parser<'_> {
         Ok(property)
     }
 
+    /// Parses `[WITH [n.property, …]]`.
+    fn parse_beside(&mut self, bound: &Bound) -> Result<Vec<Vec<String>>, GqlError> {
+        let mut beside = Vec::new();
+        if !self.eat_keyword("WITH") {
+            return Ok(beside);
+        }
+        self.expect_token(&Token::LBracket)?;
+        loop {
+            beside.push(self.parse_indexed_property(bound)?);
+            if !self.eat_token(&Token::Comma) {
+                break;
+            }
+        }
+        self.expect_token(&Token::RBracket)?;
+        Ok(beside)
+    }
+
+    /// Parses `[OPTIONS {name: literal, …}]`, each name once.
+    fn parse_index_options(&mut self) -> Result<Vec<(String, Value)>, GqlError> {
+        let mut options: Vec<(String, Value)> = Vec::new();
+        if !self.eat_keyword("OPTIONS") {
+            return Ok(options);
+        }
+        self.expect_token(&Token::LBrace)?;
+        while !self.at_token(&Token::RBrace) {
+            let name = self.expect_ident()?;
+            if options.iter().any(|(other, _)| *other == name) {
+                return Err(self.error(format!("the option {name} is given twice")));
+            }
+            self.expect_token(&Token::Colon)?;
+            let ExprKind::Literal(value) = self.parse_expr()?.kind else {
+                return Err(self.error(format!("the option {name} is a literal")));
+            };
+            options.push((name, value));
+            if !self.eat_token(&Token::Comma) {
+                break;
+            }
+        }
+        self.expect_token(&Token::RBrace)?;
+        Ok(options)
+    }
+
     /// Fails with `reason` unless `bound` is of nodes.
     fn refuse_edges(&self, bound: &Bound, reason: &str) -> Result<(), GqlError> {
         match bound.elements {
@@ -196,6 +256,7 @@ fn is_bare(node: &NodePattern) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::Value;
     use crate::ast::{CreateIndex, IndexKind, IndexStatement, IndexedElements};
     use crate::parser::parse_index_statements;
     use crate::types::EdgeDirection;
@@ -292,12 +353,44 @@ mod tests {
     }
 
     #[test]
+    fn a_vector_index_says_what_it_keeps_and_how() {
+        let create = created("CREATE VECTOR INDEX v FOR (n:L) ON (n.p)");
+        assert_eq!(
+            (create.kind, create.name.as_str()),
+            (IndexKind::Vector, "v")
+        );
+        assert_eq!(create.property, ["p"]);
+        assert!(create.beside.is_empty() && create.options.is_empty());
+        let create = created(
+            "create vector index v if not exists for (n:L) on (n.p) with [n.a, n.b.c] \
+             options {dimensions: 3, similarity: 'dot'}",
+        );
+        assert!(create.if_not_exists);
+        assert_eq!(create.beside, [vec!["a"], vec!["b", "c"]]);
+        let options: Vec<_> = create.options.iter().map(|(name, _)| name).collect();
+        assert_eq!(options, ["dimensions", "similarity"]);
+        assert_eq!(create.options[1].1, Value::Text("dot".into()));
+        assert!(
+            created("CREATE VECTOR INDEX v FOR (n:L) ON (n.p) OPTIONS {}")
+                .options
+                .is_empty()
+        );
+        let text = created("CREATE TEXT INDEX t FOR (n:L) ON (n.p) WITH [n.a]");
+        assert_eq!(text.beside, [vec!["a"]]);
+        assert_eq!(
+            created("CREATE INDEX vector FOR (n:L) ON (n.p)").name,
+            "vector"
+        );
+    }
+
+    #[test]
     fn one_goes_by_its_name() {
         for (text, kind, if_exists) in [
             ("DROP INDEX i", IndexKind::Index, false),
             ("DROP INDEX i IF EXISTS", IndexKind::Index, true),
             ("DROP CONSTRAINT i", IndexKind::Unique, false),
             ("DROP TEXT INDEX i IF EXISTS", IndexKind::Text, true),
+            ("DROP VECTOR INDEX i", IndexKind::Vector, false),
         ] {
             let IndexStatement::Drop(drop) = one(text) else {
                 panic!("{text}")
@@ -320,6 +413,7 @@ mod tests {
             "CREATE GRAPH g ANY",
             "DROP GRAPH index",
             "CREATE TEXT",
+            "CREATE VECTOR",
             "DROP GRAPH text",
             "TEXT INDEX i",
             "CREATE",
@@ -358,6 +452,14 @@ mod tests {
             "CREATE TEXT INDEX t FOR ()-[e:L]->() ON (e.p)",
             "CREATE TEXT INDEX t FOR (u)-[e:L]->() ON (u, e.p)",
             "CREATE TEXT INDEX t FOR (n:L) REQUIRE n.p IS UNIQUE",
+            "CREATE TEXT INDEX t FOR (n:L) ON (n.p) OPTIONS {a: 1}",
+            "CREATE INDEX i FOR (n:L) ON (n.p) WITH [n.a]",
+            "CREATE VECTOR INDEX v FOR ()-[e:L]->() ON (e.p)",
+            "CREATE VECTOR INDEX v FOR (n:L) ON (n.p) WITH []",
+            "CREATE VECTOR INDEX v FOR (n:L) ON (n.p) WITH [m.a]",
+            "CREATE VECTOR INDEX v FOR (n:L) ON (n.p) OPTIONS {a: 1, a: 2}",
+            "CREATE VECTOR INDEX v FOR (n:L) ON (n.p) OPTIONS {a: $b}",
+            "CREATE VECTOR INDEX v FOR (n:L) ON (n.p) OPTIONS {a: 1} WITH [n.a]",
         ] {
             let parsed = parse_index_statements(text);
             assert!(matches!(parsed, Some(Err(_))), "{text}: {parsed:?}");
