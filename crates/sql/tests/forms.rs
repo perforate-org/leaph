@@ -932,6 +932,14 @@ const CALLS: &[(&str, &str)] = &[
     ("coalesce(age, '5')", "coalesce(p.age, CAST('5' AS INT64))"),
     ("TEXT_SCORE(name, 'a b')", "text_score(p.name, 'a b')"),
     (
+        "text_snippet(name, 'a b', '80')",
+        "to_jsonb(text_snippet(p.name, 'a b', CAST('80' AS INT32)))",
+    ),
+    (
+        "Text_Highlights(name, 'a b')",
+        "to_jsonb(text_highlights(p.name, 'a b'))",
+    ),
+    (
         "age('2026-01-02')",
         "timestamp_age(CAST(CURRENT_DATE AS DATE), CAST('2026-01-02 00:00:00' AS TIMESTAMP WITH TIME ZONE))",
     ),
@@ -1282,6 +1290,10 @@ fn aggregates_of_an_order_collect_their_values_in_it() {
     misapplied(
         "SELECT text_score(name, 'a', 'b') FROM person",
         "text_score(text, unknown, unknown)",
+    );
+    misapplied(
+        "SELECT text_highlights(name, 'a', 9) FROM person",
+        "text_highlights(text, unknown, integer)",
     );
 }
 

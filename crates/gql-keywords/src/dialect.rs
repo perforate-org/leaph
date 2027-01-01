@@ -53,9 +53,62 @@ pub const GLEAPH_VECTOR_COSINE_DISTANCE: QualifiedName =
 /// `GLEAPH.VECTOR.DOT`
 pub const GLEAPH_VECTOR_DOT: QualifiedName = QualifiedName::new(&["GLEAPH", "VECTOR", "DOT"]);
 
+/// A function that shows where a text has the words of a query. What a word is, and so where it
+/// is, is for a host to say: it is as in the host's index of words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextShown {
+    /// `text_snippet(text, query[, length])`: the piece of the text that says the most of the
+    /// query, and where it has the words.
+    Snippet,
+    /// `text_highlights(text, query)`: where the text has the words.
+    Highlights,
+}
+
+impl TextShown {
+    const ALL: [Self; 2] = [Self::Snippet, Self::Highlights];
+
+    /// The function called `name`, in letters of either case.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        let mut all = Self::ALL.into_iter();
+        all.find(|shown| shown.name().eq_ignore_ascii_case(name))
+    }
+
+    /// What it is called.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Snippet => "text_snippet",
+            Self::Highlights => "text_highlights",
+        }
+    }
+
+    /// Whether it may have so many arguments.
+    #[must_use]
+    pub const fn takes(self, count: usize) -> bool {
+        match self {
+            Self::Snippet => matches!(count, 2 | 3),
+            Self::Highlights => count == 2,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_shows_a_text_is_told_by_its_name_and_arguments() {
+        for (name, counts) in [
+            ("text_snippet", [false, true, true, false]),
+            ("TEXT_HIGHLIGHTS", [false, true, false, false]),
+        ] {
+            let shown = TextShown::named(name).unwrap();
+            assert!(shown.name().eq_ignore_ascii_case(name));
+            assert_eq!([1, 2, 3, 4].map(|count| shown.takes(count)), counts);
+        }
+        assert_eq!(TextShown::named("text_score"), None);
+    }
 
     #[test]
     fn exact_and_case_insensitive_matching_differ() {
