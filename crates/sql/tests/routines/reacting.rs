@@ -285,6 +285,12 @@ fn what_no_trigger_can_be_is_refused() {
         let told = host.refused(&format!("CREATE TRIGGER a {sql}"));
         assert!(told.starts_with(why), "{sql}: {told}");
     }
+}
+
+#[test]
+fn a_trigger_is_no_constraint_and_calls_what_returns_one() {
+    let host = Host::of(&[&of("BEGIN RETURN NEW; END")]);
+    let row = "ON t FOR EACH ROW";
     let sql = format!("CREATE CONSTRAINT TRIGGER a AFTER UPDATE {row} EXECUTE FUNCTION f()");
     assert!(host.refused(&sql).starts_with(TOO_MUCH));
     let one = "CREATE FUNCTION one() RETURNS int LANGUAGE sql AS 'select 1'";

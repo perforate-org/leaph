@@ -104,15 +104,14 @@ impl Scope<'_> {
                 }
             };
             let of = of.as_ref().map_or(program.name.as_str(), |of| of.name());
-            match tables.iter_mut().find(|table| table.name() == of) {
-                Some(table) => table.give(found),
-                None => {
-                    // The row that a trigger is for is another from here on.
-                    let record = sql::Qualifier::implied(of);
-                    let mut record = self.table(&record)?.clone();
-                    record.give(found);
-                    tables.push(record);
-                }
+            if let Some(table) = tables.iter_mut().find(|table| table.name() == of) {
+                table.give(found);
+            } else {
+                // The row that a trigger is for is another from here on.
+                let record = sql::Qualifier::implied(of);
+                let mut record = self.table(&record)?.clone();
+                record.give(found);
+                tables.push(record);
             }
         }
         fit(&program.value)?;

@@ -138,13 +138,13 @@ impl Parser<'_> {
         Ok(CreateTrigger {
             name,
             table,
+            columns,
             there,
             fires,
             when,
             function,
             called,
             arguments,
-            columns,
         })
     }
 
