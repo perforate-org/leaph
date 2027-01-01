@@ -6,9 +6,10 @@ use leaph_gql::chain::balanced;
 
 use crate::catalog::ColumnType;
 use crate::error::Location;
+use crate::schema::{TriggerEvent, Version};
 use crate::syntax::ast::{
-    Branch, Expr, ExprKind, Function, Name, Negation, Operator, Program, Query, SelectItem,
-    Spelling, Step, Type,
+    Branch, Expr, ExprKind, Function, Name, Negation, Operator, Program, Qualifier, Query,
+    SelectItem, Spelling, Step, Type,
 };
 
 /// Whether a query of `SELECT … INTO` gave a row: every function begins with one that is false.
@@ -38,10 +39,47 @@ pub(super) enum Nulls {
 /// What a function has a name for.
 #[derive(Clone, Debug)]
 pub(super) struct Variable {
+    /// The row that it is a column of, if it is one.
+    pub(super) record: Option<Version>,
     pub(super) name: String,
     pub(super) value_type: ValueType,
     pub(super) change: Change,
     pub(super) nulls: Nulls,
+}
+
+impl Variable {
+    /// What it is now.
+    fn read(&self, at: Location) -> Expr {
+        let Some(record) = self.record else {
+            return read(&self.name, at);
+        };
+        let table = Some(Qualifier::implied(record.name()));
+        let column = Name::quoted(&self.name);
+        expr(ExprKind::Column { table, column }, at)
+    }
+}
+
+/// The rows that a function of a trigger is called for.
+pub(super) struct Records {
+    event: TriggerEvent,
+    /// The columns of each, in order, if the table is known.
+    columns: Option<Vec<(String, ValueType)>>,
+    /// Those of `NEW` that it gives a value.
+    gives: Vec<String>,
+}
+
+impl Records {
+    /// Those of a table that has these `columns`, to which this is done.
+    pub(super) const fn new(
+        event: TriggerEvent,
+        columns: Option<Vec<(String, ValueType)>>,
+    ) -> Self {
+        Self {
+            event,
+            columns,
+            gives: Vec::new(),
+        }
+    }
 }
 
 /// Where a step is done.
@@ -93,6 +131,8 @@ pub(super) struct Writing {
     /// How many names have been made.
     made: usize,
     returns: ValueType,
+    /// What a trigger calls it for, if one does.
+    records: Option<Records>,
 }
 
 /// An error that a function ends with.
@@ -215,6 +255,7 @@ impl Writing {
             variables: Vec::new(),
             made: 0,
             returns,
+            records: None,
         };
         writing.begin(FOUND.to_owned(), ColumnType::Truth.value_type(), no(at));
         for (name, value_type) in takes {
@@ -224,10 +265,82 @@ impl Writing {
         writing
     }
 
+    /// The same of a function that a trigger calls for these `records`: what it gives is whether
+    /// it goes on with the row.
+    pub(super) fn reacting(named: (String, Location), records: Records) -> Self {
+        let mut writing = Self::new(named, Vec::new(), ColumnType::Truth.value_type());
+        writing.records = Some(records);
+        writing
+    }
+
+    /// Whether a trigger calls it.
+    pub(super) const fn is_reacting(&self) -> bool {
+        self.records.is_some()
+    }
+
+    /// What is done to the row that a trigger calls it for, if one does.
+    pub(super) fn event(&self) -> Option<TriggerEvent> {
+        self.records.as_ref().map(|records| records.event)
+    }
+
+    /// The column `name` of `record`, or nothing if that has none. Of a table that is not known it
+    /// is any.
+    pub(super) fn field(&self, record: Version, name: &str) -> Option<Variable> {
+        let mut own = name;
+        let value_type = match &self.records.as_ref()?.columns {
+            None => ColumnType::Text.value_type(),
+            Some(columns) => {
+                let (column, value_type) = columns
+                    .iter()
+                    .find(|(column, _)| column.eq_ignore_ascii_case(name))?;
+                own = column;
+                value_type.clone()
+            }
+        };
+        Some(Variable {
+            record: Some(record),
+            name: own.to_owned(),
+            value_type,
+            change: Change::Any,
+            nulls: Nulls::Any,
+        })
+    }
+
+    /// Ends the path with the row `record` as what is to be written, or with none.
+    pub(super) fn give(&mut self, record: Option<Version>, at: Location) {
+        let Some(records) = &self.records else {
+            return;
+        };
+        let event = records.event;
+        let goes_on = match record.filter(|record| event.has(*record)) {
+            None => no(at),
+            Some(record) => {
+                if event == TriggerEvent::Update && record == Version::Old {
+                    self.restore(at);
+                }
+                yes(at)
+            }
+        };
+        self.end(goes_on);
+    }
+
+    /// Has every column of `NEW` be what it is of `OLD`.
+    fn restore(&mut self, at: Location) {
+        let columns = self.records.as_ref().and_then(|one| one.columns.clone());
+        for (name, _) in columns.unwrap_or_default() {
+            let [old, new] = [Version::Old, Version::New].map(|of| self.field(of, &name));
+            if let (Some(old), Some(new)) = (old, new) {
+                let value = self.here(old.read(at), new.read(at));
+                self.set(&new, value);
+            }
+        }
+    }
+
     /// Has a variable called `name`, which is `value` at first.
-    fn begin(&mut self, name: String, value_type: ValueType, value: Expr) {
+    pub(super) fn begin(&mut self, name: String, value_type: ValueType, value: Expr) {
         self.put(&name, Some(value_type.clone()), value);
         self.variables.push(Variable {
+            record: None,
             name,
             value_type,
             change: Change::Any,
@@ -259,8 +372,26 @@ impl Writing {
     /// What `name` stands for is `value` from here on.
     fn put(&mut self, name: &str, value_type: Option<ValueType>, value: Expr) {
         self.steps.push(Step::Bind {
+            record: None,
             name: name.to_owned(),
             value_type,
+            value,
+        });
+    }
+
+    /// `variable` is `value` from here on.
+    fn set(&mut self, variable: &Variable, value: Expr) {
+        if variable.record == Some(Version::New)
+            && let Some(records) = &mut self.records
+            && records.event.has(Version::New)
+            && !records.gives.contains(&variable.name)
+        {
+            records.gives.push(variable.name.clone());
+        }
+        self.steps.push(Step::Bind {
+            record: variable.record,
+            name: variable.name.clone(),
+            value_type: Some(variable.value_type.clone()),
             value,
         });
     }
@@ -447,8 +578,8 @@ impl Writing {
     pub(super) fn assign(&mut self, variable: &Variable, value: Expr) {
         let at = value.at;
         let value = self.fitted(variable, value);
-        let value = self.here(value, read(&variable.name, at));
-        self.put(&variable.name, Some(variable.value_type.clone()), value);
+        let value = self.here(value, variable.read(at));
+        self.set(variable, value);
     }
 
     /// Has `variable`, which is `value` at first. What is given is what another of that name is,
@@ -512,7 +643,11 @@ impl Writing {
 
     /// The whole, whose text ends `at`.
     pub(super) fn finish(mut self, at: Location) -> Program {
-        let message = "control reached end of function without RETURN";
+        let message = if self.is_reacting() {
+            "control reached end of trigger procedure without RETURN"
+        } else {
+            "control reached end of function without RETURN"
+        };
         self.fail(Failure::new("2F005", message, at), at);
         let mut steps = Vec::with_capacity(self.steps.len());
         let mut ends = self.ends.into_iter().peekable();
@@ -533,6 +668,7 @@ impl Writing {
                     self.made = self.made.saturating_add(1);
                     let name = format!("{OWN}{}", self.made);
                     steps.push(Step::Bind {
+                        record: None,
                         name: name.clone(),
                         value_type: Some(self.returns.clone()),
                         value: either(read(&path, at), value, null(at)),
@@ -560,6 +696,7 @@ impl Writing {
             returns: self.returns,
             steps,
             value,
+            gives: self.records.map(|records| records.gives),
         }
     }
 }

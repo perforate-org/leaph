@@ -37,6 +37,7 @@ mod subquery;
 mod system;
 mod table;
 mod tally;
+mod trigger;
 mod tuple;
 pub(crate) mod type_name;
 #[cfg(feature = "cypher")]
@@ -186,6 +187,8 @@ fn stated(
         | sql::Statement::DropDomain(_)
         | sql::Statement::CreateFunction(_)
         | sql::Statement::DropFunction(_)
+        | sql::Statement::CreateTrigger(_)
+        | sql::Statement::DropTrigger(_)
         | sql::Statement::CreateSchema(_)
         | sql::Statement::DropSchema(_)
         | sql::Statement::Comment(_)
@@ -254,6 +257,11 @@ fn schema_change(
             .map(SchemaChange::CreateFunction)
             .map(Some),
         sql::Statement::DropFunction(drop) => Ok(Some(SchemaChange::DropFunction(drop.clone()))),
+        sql::Statement::CreateTrigger(create) => trigger::create(create)
+            .map(Box::new)
+            .map(SchemaChange::CreateTrigger)
+            .map(Some),
+        sql::Statement::DropTrigger(drop) => Ok(Some(SchemaChange::DropTrigger(drop.clone()))),
         sql::Statement::CreateSchema(create) => {
             Ok(Some(SchemaChange::CreateSchema(create.clone())))
         }

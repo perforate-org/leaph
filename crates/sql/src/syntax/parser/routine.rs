@@ -9,7 +9,7 @@ use leaph_gql::ast::ValueType;
 use super::query::{every_row_of, selected};
 use super::spoken::is_by_name;
 use super::{Kind, Parser, Symbol, Token};
-use crate::error::{Construct, Location, Misroutine, SqlError};
+use crate::error::{Construct, Location, Misroutine, Mistrigger, SqlError};
 use crate::routine::{Language, NUMBERED, OnNull, Param, Returns, Routine, Row, Rows};
 use crate::schema::{self, DropFunction, OnView, Signature, Volatility};
 use crate::syntax::ast::{
@@ -23,7 +23,7 @@ use crate::views::{Naming, Placed};
 const AFTER_TYPE: &[&str] = &["default"];
 
 /// What is returned that is no row that the function says itself.
-const NO_ROW: &[&str] = &["record", "trigger", "void"];
+const NO_ROW: &[&str] = &["record", "void"];
 
 /// What the function is given whose query is read.
 pub(super) struct Takes {
@@ -190,6 +190,15 @@ impl Parser<'_> {
         } else {
             Language::Sql
         };
+        if *returns.row() == Row::Trigger {
+            let refused = |why| Err(SqlError::Trigger { at, why });
+            if language == Language::Sql {
+                return refused(Mistrigger::Query);
+            }
+            if !params.is_empty() {
+                return refused(Mistrigger::Takes);
+            }
+        }
         let body = match options.body.ok_or_else(|| refused(Misroutine::NoBody))? {
             Does::Here(_) if is_in_steps => return Err(refused(Misroutine::Inline)),
             Does::Here(body) => body,
@@ -312,8 +321,11 @@ impl Parser<'_> {
         } else {
             Rows::First
         };
-        if self.is_any(NO_ROW) {
+        if self.is_any(NO_ROW) || rows == Rows::All && self.is_word(0, "trigger") {
             return Err(self.unsupported(Construct::Function));
+        }
+        if self.eat("trigger") {
+            return Ok(Returns::new(Row::Trigger, rows));
         }
         let first = self.next;
         // A token is taken by whoever reads it, and this may be read as a table.
@@ -589,6 +601,10 @@ impl Parser<'_> {
         name: &str,
         (params, returns): (&[Param], &Returns),
     ) -> Result<(Box<Query>, String), SqlError> {
+        if *returns.row() == Row::Trigger {
+            let query = self.unmet_program(name)?;
+            return Ok((query, self.kept_since(0)));
+        }
         let (Row::Value(value_type), Rows::First) = (returns.row(), returns.rows()) else {
             return Err(self.unsupported(Construct::Function));
         };
@@ -655,6 +671,10 @@ impl Parser<'_> {
         }
         let mut ways = Vec::new();
         for routine in routines {
+            if *routine.returns().row() == Row::Trigger {
+                let why = Mistrigger::Called;
+                return Err(SqlError::Trigger { at, why });
+            }
             if let Some(given) = given(&routine, &names) {
                 ways.push(self.way(routine, given)?);
             }

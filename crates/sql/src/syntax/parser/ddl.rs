@@ -154,6 +154,10 @@ impl Parser<'_> {
             self.create_function()
                 .map(Box::new)
                 .map(Statement::CreateFunction)
+        } else if self.at_trigger() {
+            self.create_trigger()
+                .map(Box::new)
+                .map(Statement::CreateTrigger)
         } else if self.eat("cast") {
             Ok(Statement::AlterType(self.create_cast()?))
         } else if self.eat("schema") {
@@ -188,6 +192,8 @@ impl Parser<'_> {
             self.dropped().map(Statement::DropDomain)
         } else if self.eat("function") {
             self.drop_function().map(Statement::DropFunction)
+        } else if self.eat("trigger") {
+            self.drop_trigger().map(Statement::DropTrigger)
         } else if self.eat("schema") {
             let missing = self.if_exists();
             Ok(Statement::DropSchema(Dropped {

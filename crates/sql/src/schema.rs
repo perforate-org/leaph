@@ -25,6 +25,7 @@ mod namespace;
 mod rename;
 mod routine;
 mod sequence;
+mod trigger;
 mod truncate;
 mod view;
 
@@ -54,6 +55,10 @@ pub use self::rename::{Part, Relation, Rename, recalled};
 pub use self::routine::{CreateFunction, DropFunction, Signature, Volatility};
 pub use self::sequence::{AlterSequence, CreateSequence, Owner, Recount, SequenceChange, Steps};
 pub(crate) use self::sequence::{Anew, End, Options};
+pub use self::trigger::{
+    BEFORE_INSERT, BEFORE_INSERT_ROW, CreateTrigger, DropTrigger, Firing, Reaction, TriggerEvent,
+    Version,
+};
 pub use self::truncate::{Numbering, Truncate};
 pub use self::view::{CreateView, OnView, RefreshView};
 use crate::{Sought, SqlError};
@@ -107,6 +112,10 @@ pub enum SchemaChange {
     CreateFunction(CreateFunction),
     /// `DROP FUNCTION`: take it away.
     DropFunction(DropFunction),
+    /// `CREATE TRIGGER`
+    CreateTrigger(Box<CreateTrigger>),
+    /// `DROP TRIGGER`
+    DropTrigger(DropTrigger),
     /// `CREATE SCHEMA`: give names a place of their own.
     CreateSchema(CreateSchema),
     /// `DROP SCHEMA`: take it away.
@@ -192,6 +201,8 @@ impl SchemaChange {
             | Self::DropDomain(_)
             | Self::CreateFunction(_)
             | Self::DropFunction(_)
+            | Self::CreateTrigger(_)
+            | Self::DropTrigger(_)
             | Self::CreateSchema(_)
             | Self::DropSchema(_)
             | Self::Comment(_)

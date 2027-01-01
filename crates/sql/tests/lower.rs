@@ -2229,6 +2229,58 @@ fn a_row_that_may_be_there_is_gone_by_a_unique_column() {
     );
 }
 
+/// [`People`], which triggers see before they are there. What one says nothing of has an `age` of 1.
+#[cfg(feature = "cypher")]
+struct Watched;
+
+#[cfg(feature = "cypher")]
+impl PropertySchema for Watched {
+    fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        People.node_property_types(labels)
+    }
+
+    fn node_unique_keys(&self, label: &str) -> Vec<Vec<String>> {
+        People.node_unique_keys(label)
+    }
+
+    fn node_steady_defaults(&self, _labels: &[String]) -> Vec<(String, Expr)> {
+        let one = ExprKind::Literal(leaph_gql::Value::Int64(1));
+        vec![("age".to_owned(), Expr::new(one))]
+    }
+
+    fn node_unfilled_properties(&self, _label: &str) -> Vec<String> {
+        ["name", "email", "city"].map(str::to_owned).to_vec()
+    }
+
+    fn node_reacts_to_insert(&self, label: &str) -> bool {
+        label == "person"
+    }
+
+    fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+}
+
+#[cfg(feature = "cypher")]
+#[test]
+fn a_row_is_there_already_by_what_triggers_make_of_it() {
+    let sql = "INSERT INTO person (name, email) VALUES ($1, 'A'), ('Bob', 'B') \
+               ON CONFLICT (email) DO UPDATE SET city = excluded.city, age = excluded.age";
+    let gql = "FOR __row IN [{name: CAST($1 AS STRING), email: 'A'}, {name: 'Bob', email: 'B'}] \
+               CALL before_insert('person', \
+                   {name: __row.name, email: __row.email, age: 1, city: NULL}) \
+                   YIELD made AS __made \
+               INSERT (person:person {name: __made.name, email: __made.email, \
+                                      age: __made.age, city: __made.city}) \
+               ON CONFLICT (email) \
+               DO UPDATE SET person.city = __made.city, person.age = __made.age";
+    let from_sql = leaph_sql::plan(sql, &Watched, None).unwrap();
+    assert_eq!(
+        explain_plan(&from_sql),
+        explain_plan(&gql_plan(gql, &Watched))
+    );
+}
+
 #[cfg(feature = "cypher")]
 #[test]
 fn what_is_asked_of_a_row_that_is_there_is_asked_before_it_is_changed() {
