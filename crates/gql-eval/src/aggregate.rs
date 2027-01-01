@@ -16,7 +16,7 @@ use std::ops::{BitAnd, BitOr, BitXor};
 use leaph_decimal::{ArithmeticError, Decimal, Sum};
 use leaph_gql::Value;
 use leaph_gql::ast::{AggregateFunc, BinaryOp, PairFunc};
-use leaph_gql::value::cmp::compare_values;
+use leaph_gql::value::cmp::order_values;
 use leaph_gql::value::group_key::GroupKey;
 use leaph_gql::value::vector::{VectorError, VectorSum};
 
@@ -235,7 +235,7 @@ impl Extreme {
             Self::Min => Ordering::Less,
             Self::Max => Ordering::Greater,
         };
-        compare_values(candidate, kept) == Some(wanted)
+        order_values(candidate, kept) == Some(wanted)
     }
 }
 
@@ -1484,6 +1484,17 @@ mod tests {
             fold(AggregateFunc::Max, Duplicates::Keep, Vec::new(), &rows),
             Ok(Value::Int64(9))
         );
+    }
+
+    #[test]
+    fn what_is_no_number_is_the_greatest() {
+        let rows = [f64::NAN, 1.0, 2.0].map(|number| Row(Some(Value::Float64(number)), None, None));
+        assert_eq!(
+            fold(AggregateFunc::Min, Duplicates::Keep, Vec::new(), &rows),
+            Ok(Value::Float64(1.0))
+        );
+        let greatest = fold(AggregateFunc::Max, Duplicates::Keep, Vec::new(), &rows);
+        assert!(matches!(greatest, Ok(Value::Float64(number)) if number.is_nan()));
     }
 
     #[test]
