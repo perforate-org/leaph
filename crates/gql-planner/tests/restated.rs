@@ -7,17 +7,23 @@
 )]
 
 use leaph_gql::format::{FormatOptions, format_program};
+use leaph_gql::lexer::Language;
 use leaph_gql::parser;
 use leaph_gql_planner::restated;
 
 /// `text`, restated, in one line.
-fn said(text: &str) -> String {
+fn said_in(language: Language, text: &str) -> String {
     let mut program = parser::parse(text).expect(text);
     let activity = program.transaction_activity.as_mut().expect(text);
     let block = activity.body.as_mut().expect(text);
-    *block = restated(block);
+    *block = restated(block, language);
     let told = format_program(&program, &FormatOptions::default()).expect(text);
     told.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The same of GQL.
+fn said(text: &str) -> String {
+    said_in(Language::Gql, text)
 }
 
 #[test]
@@ -372,4 +378,11 @@ fn one_of_several_patterns_is_a_union() {
     ] {
         assert_eq!(said(text), meant);
     }
+}
+
+#[test]
+fn an_aggregate_in_cypher_is_of_the_rows() {
+    let text = "MATCH (a)-[k:X]->{1,3}(b) RETURN COUNT(k) AS n";
+    assert_eq!(said_in(Language::Cypher, text), text);
+    assert_ne!(said(text), text);
 }

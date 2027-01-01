@@ -150,6 +150,9 @@ fn validate_options(options: &FormatOptions) -> Result<(), FormatError> {
     Ok(())
 }
 
+/// How tightly what needs no parentheses anywhere binds.
+const ATOM: u8 = u8::MAX;
+
 struct Formatter<'a> {
     options: &'a FormatOptions,
 }
@@ -1593,21 +1596,24 @@ impl Formatter<'_> {
     }
     fn expr_prec(&mut self, e: &Expr, parent: u8) -> Result<String, FormatError> {
         let (s, p) = match &e.kind {
-            ExprKind::Literal(v) => (self.literal(v)?, 10),
-            ExprKind::Variable(v) => (self.ident(v), 10),
+            ExprKind::Literal(v) => (self.literal(v)?, ATOM),
+            ExprKind::Variable(v) => (self.ident(v), ATOM),
             ExprKind::Parameter(v) => (
                 if v.starts_with('$') {
                     v.clone()
                 } else {
                     format!("${v}")
                 },
-                10,
+                ATOM,
             ),
             ExprKind::PropertyAccess { expr, property } => (
-                format!("{}.{}", self.expr_prec(expr, 10)?, self.ident(property)),
-                10,
+                format!("{}.{}", self.expr_prec(expr, ATOM)?, self.ident(property)),
+                ATOM,
             ),
-            ExprKind::ElementId(x) => (format!("{}({})", self.kw("ELEMENT_ID"), self.expr(x)?), 10),
+            ExprKind::ElementId(x) => (
+                format!("{}({})", self.kw("ELEMENT_ID"), self.expr(x)?),
+                ATOM,
+            ),
             ExprKind::FunctionCall {
                 name,
                 args,
@@ -1621,9 +1627,9 @@ impl Formatter<'_> {
                 if *distinct {
                     a = format!("{} {}", self.kw("DISTINCT"), a);
                 }
-                (format!("{}({})", self.name(name), a), 10)
+                (format!("{}({})", self.name(name), a), ATOM)
             }
-            ExprKind::Paren(x) => (format!("({})", self.expr(x)?), 10),
+            ExprKind::Paren(x) => (format!("({})", self.expr(x)?), ATOM),
             ExprKind::UnaryOp { op, expr } => (
                 format!(
                     "{}{}",
@@ -1724,7 +1730,7 @@ impl Formatter<'_> {
             } => (
                 format!(
                     "{}{} {} ({})",
-                    self.expr_prec(expr, 4)?,
+                    self.expr_prec(expr, Self::prec(Prec::Is))?,
                     if *negated {
                         format!(" {}", self.kw("NOT"))
                     } else {
@@ -1733,7 +1739,7 @@ impl Formatter<'_> {
                     self.kw("IN"),
                     self.expr_list(list)?
                 ),
-                4,
+                Self::prec(Prec::Is),
             ),
             ExprKind::StringPredicate {
                 expr,
@@ -1764,14 +1770,14 @@ impl Formatter<'_> {
                     };
                     let mut text = format!(
                         "{}{} {} {}",
-                        self.expr_prec(expr, 4)?,
+                        self.expr_prec(expr, Self::prec(Prec::Is))?,
                         if *negated {
                             format!(" {}", self.kw("NOT"))
                         } else {
                             String::new()
                         },
                         keyword,
-                        self.expr_prec(pattern, 4)?
+                        self.expr_prec(pattern, Self::prec(Prec::Is))?
                     );
                     if let Some(escape) = escape {
                         push_fmt(
@@ -1789,7 +1795,7 @@ impl Formatter<'_> {
             } => (
                 format!(
                     "{} {} {}{}",
-                    self.expr_prec(expr, 4)?,
+                    self.expr_prec(expr, Self::prec(Prec::Is))?,
                     self.kw("IS"),
                     if *negated {
                         format!("{} ", self.kw("NOT"))
@@ -1805,7 +1811,7 @@ impl Formatter<'_> {
                             format!("{} {}", self.kw("NFKD"), self.kw("NORMALIZED")),
                     }
                 ),
-                4,
+                Self::prec(Prec::Is),
             ),
             ExprKind::IsTruth {
                 expr,
@@ -1814,7 +1820,7 @@ impl Formatter<'_> {
             } => (
                 format!(
                     "{} {} {}{}",
-                    self.expr_prec(expr, 4)?,
+                    self.expr_prec(expr, Self::prec(Prec::Is))?,
                     self.kw("IS"),
                     if *negated {
                         format!("{} ", self.kw("NOT"))
@@ -1827,7 +1833,7 @@ impl Formatter<'_> {
                         TruthValue::Unknown => self.kw("UNKNOWN"),
                     }
                 ),
-                4,
+                Self::prec(Prec::Is),
             ),
             ExprKind::IsLabeled {
                 expr,
@@ -1836,7 +1842,7 @@ impl Formatter<'_> {
             } => (
                 format!(
                     "{} {} {}{} {}",
-                    self.expr_prec(expr, 4)?,
+                    self.expr_prec(expr, Self::prec(Prec::Is))?,
                     self.kw("IS"),
                     if *negated {
                         format!("{} ", self.kw("NOT"))
@@ -1846,7 +1852,7 @@ impl Formatter<'_> {
                     self.kw("LABELED"),
                     self.label(label)
                 ),
-                4,
+                Self::prec(Prec::Is),
             ),
             ExprKind::IsSourceOf {
                 node,
@@ -1866,7 +1872,7 @@ impl Formatter<'_> {
                 (
                     format!(
                         "{} {} {}{} {}",
-                        self.expr_prec(node, 4)?,
+                        self.expr_prec(node, Self::prec(Prec::Is))?,
                         self.kw("IS"),
                         if *negated {
                             format!("{} ", self.kw("NOT"))
@@ -1874,15 +1880,15 @@ impl Formatter<'_> {
                             String::new()
                         },
                         self.kw(&format!("{direction} OF")),
-                        self.expr_prec(edge, 4)?
+                        self.expr_prec(edge, Self::prec(Prec::Is))?
                     ),
-                    4,
+                    Self::prec(Prec::Is),
                 )
             }
             ExprKind::IsDirected { expr, negated } => (
                 format!(
                     "{} {} {}{}",
-                    self.expr_prec(expr, 4)?,
+                    self.expr_prec(expr, Self::prec(Prec::Is))?,
                     self.kw("IS"),
                     if *negated {
                         format!("{} ", self.kw("NOT"))
@@ -1891,32 +1897,32 @@ impl Formatter<'_> {
                     },
                     self.kw("DIRECTED")
                 ),
-                4,
+                Self::prec(Prec::Is),
             ),
             ExprKind::AllDifferent(items) => (
                 format!("{}({})", self.kw("ALL_DIFFERENT"), self.expr_list(items)?),
-                10,
+                ATOM,
             ),
             ExprKind::Same(items) => (
                 format!("{}({})", self.kw("SAME"), self.expr_list(items)?),
-                10,
+                ATOM,
             ),
             ExprKind::PropertyExists { expr, property } => (
                 format!(
                     "{}({}, {})",
                     self.kw("PROPERTY_EXISTS"),
-                    self.expr_prec(expr, 4)?,
+                    self.expr_prec(expr, Self::prec(Prec::Is))?,
                     self.ident(property)
                 ),
-                10,
+                ATOM,
             ),
             ExprKind::ExistsPattern(pattern) => (
                 format!("{} {{ {} }}", self.kw("EXISTS"), self.pattern(pattern)?),
-                10,
+                ATOM,
             ),
             ExprKind::Coalesce(items) => (
                 format!("{}({})", self.kw("COALESCE"), self.expr_list(items)?),
-                10,
+                ATOM,
             ),
             ExprKind::NullIf(left, right) => (
                 format!(
@@ -1925,19 +1931,19 @@ impl Formatter<'_> {
                     self.expr(left)?,
                     self.expr(right)?
                 ),
-                10,
+                ATOM,
             ),
-            ExprKind::ListLiteral(items) => (format!("[{}]", self.expr_list(items)?), 10),
+            ExprKind::ListLiteral(items) => (format!("[{}]", self.expr_list(items)?), ATOM),
             ExprKind::ListConstructor { keyword, items } => (
                 format!("{}{}", self.kw(&keyword.0), self.bracket_list(items)?),
-                10,
+                ATOM,
             ),
             ExprKind::RecordLiteral(fields) | ExprKind::RecordConstructor(fields) => {
-                (format!("{{{}}}", self.record_fields(fields)?), 10)
+                (format!("{{{}}}", self.record_fields(fields)?), ATOM)
             }
             ExprKind::PathConstructor { elements } => (
                 format!("{} [{}]", self.kw("PATH"), self.expr_list(elements)?),
-                10,
+                ATOM,
             ),
             ExprKind::IsNull(x) => (
                 format!(
@@ -1945,7 +1951,7 @@ impl Formatter<'_> {
                     self.expr_prec(x, Self::prec(Prec::Is))?,
                     self.kw("IS NULL")
                 ),
-                4,
+                Self::prec(Prec::Is),
             ),
             ExprKind::IsNotNull(x) => (
                 format!(
@@ -1953,7 +1959,7 @@ impl Formatter<'_> {
                     self.expr_prec(x, Self::prec(Prec::Is))?,
                     self.kw("IS NOT NULL")
                 ),
-                4,
+                Self::prec(Prec::Is),
             ),
             ExprKind::Cast { expr, target } => (
                 format!(
@@ -1962,7 +1968,7 @@ impl Formatter<'_> {
                     self.expr(expr)?,
                     self.value_type_with_as(target)?
                 ),
-                10,
+                ATOM,
             ),
             ExprKind::IsTyped {
                 expr,
@@ -1971,7 +1977,7 @@ impl Formatter<'_> {
             } => (
                 format!(
                     "{} {} {}{} {}",
-                    self.expr_prec(expr, 4)?,
+                    self.expr_prec(expr, Self::prec(Prec::Is))?,
                     self.kw("IS"),
                     if *negated {
                         format!("{} ", self.kw("NOT"))
@@ -1981,7 +1987,7 @@ impl Formatter<'_> {
                     self.kw("TYPED"),
                     self.value_type(target)?
                 ),
-                4,
+                Self::prec(Prec::Is),
             ),
             ExprKind::Aggregate {
                 func,
@@ -2011,7 +2017,7 @@ impl Formatter<'_> {
                 if let Some(second) = expr2 {
                     args.push(self.expr(second)?);
                 }
-                (format!("{name}({})", args.join(", ")), 10)
+                (format!("{name}({})", args.join(", ")), ATOM)
             }
             ExprKind::CaseSimple {
                 operand,
@@ -2038,7 +2044,7 @@ impl Formatter<'_> {
                     );
                 }
                 push_fmt(&mut text, format_args!(" {}", self.kw("END")));
-                (text, 10)
+                (text, ATOM)
             }
             ExprKind::CaseSearched {
                 when_clauses,
@@ -2064,15 +2070,15 @@ impl Formatter<'_> {
                     );
                 }
                 push_fmt(&mut text, format_args!(" {}", self.kw("END")));
-                (text, 10)
+                (text, ATOM)
             }
             ExprKind::ExistsSubquery(query) => (
                 format!("{} {{ {} }}", self.kw("EXISTS"), self.composite(query)?),
-                10,
+                ATOM,
             ),
             ExprKind::ValueSubquery(query) => (
                 format!("{} {{ {} }}", self.kw("VALUE"), self.composite(query)?),
-                10,
+                ATOM,
             ),
             ExprKind::LetIn { bindings, expr } => {
                 let definitions = bindings
@@ -2095,29 +2101,29 @@ impl Formatter<'_> {
                         self.expr(expr)?,
                         self.kw("END")
                     ),
-                    10,
+                    ATOM,
                 )
             }
-            ExprKind::PathLength(x) => (self.unary_call("PATH_LENGTH", x)?, 10),
-            ExprKind::Elements(x) => (self.unary_call("ELEMENTS", x)?, 10),
-            ExprKind::SessionUser => (self.kw("SESSION_USER"), 10),
-            ExprKind::CurrentDate => (self.kw("CURRENT_DATE"), 10),
-            ExprKind::CurrentTime => (self.kw("CURRENT_TIME"), 10),
-            ExprKind::CurrentTimestamp => (self.kw("CURRENT_TIMESTAMP"), 10),
-            ExprKind::CurrentLocalTime => (self.kw("LOCAL_TIME"), 10),
-            ExprKind::CurrentLocalTimestamp => (self.kw("LOCAL_TIMESTAMP"), 10),
-            ExprKind::DateLiteral(args) => (self.typed_literal("DATE", args)?, 10),
-            ExprKind::TimeLiteral(args) => (self.typed_literal("TIME", args)?, 10),
-            ExprKind::DatetimeLiteral(args) => (self.typed_literal("DATETIME", args)?, 10),
-            ExprKind::TimestampLiteral(args) => (self.typed_literal("TIMESTAMP", args)?, 10),
-            ExprKind::DurationLiteral(args) => (self.typed_literal("DURATION", args)?, 10),
-            ExprKind::DateFunction(args) => (self.call("DATE", args)?, 10),
-            ExprKind::TimeFunction(args) => (self.call("TIME", args)?, 10),
-            ExprKind::ZonedTimeFunction(args) => (self.call("ZONED_TIME", args)?, 10),
-            ExprKind::ZonedDatetimeFunction(args) => (self.call("ZONED_DATETIME", args)?, 10),
-            ExprKind::LocalTimeFunction(args) => (self.call("LOCAL_TIME", args)?, 10),
-            ExprKind::LocalDatetimeFunction(args) => (self.call("LOCAL_DATETIME", args)?, 10),
-            ExprKind::DurationFunction(args) => (self.call("DURATION", args)?, 10),
+            ExprKind::PathLength(x) => (self.unary_call("PATH_LENGTH", x)?, ATOM),
+            ExprKind::Elements(x) => (self.unary_call("ELEMENTS", x)?, ATOM),
+            ExprKind::SessionUser => (self.kw("SESSION_USER"), ATOM),
+            ExprKind::CurrentDate => (self.kw("CURRENT_DATE"), ATOM),
+            ExprKind::CurrentTime => (self.kw("CURRENT_TIME"), ATOM),
+            ExprKind::CurrentTimestamp => (self.kw("CURRENT_TIMESTAMP"), ATOM),
+            ExprKind::CurrentLocalTime => (self.kw("LOCAL_TIME"), ATOM),
+            ExprKind::CurrentLocalTimestamp => (self.kw("LOCAL_TIMESTAMP"), ATOM),
+            ExprKind::DateLiteral(args) => (self.typed_literal("DATE", args)?, ATOM),
+            ExprKind::TimeLiteral(args) => (self.typed_literal("TIME", args)?, ATOM),
+            ExprKind::DatetimeLiteral(args) => (self.typed_literal("DATETIME", args)?, ATOM),
+            ExprKind::TimestampLiteral(args) => (self.typed_literal("TIMESTAMP", args)?, ATOM),
+            ExprKind::DurationLiteral(args) => (self.typed_literal("DURATION", args)?, ATOM),
+            ExprKind::DateFunction(args) => (self.call("DATE", args)?, ATOM),
+            ExprKind::TimeFunction(args) => (self.call("TIME", args)?, ATOM),
+            ExprKind::ZonedTimeFunction(args) => (self.call("ZONED_TIME", args)?, ATOM),
+            ExprKind::ZonedDatetimeFunction(args) => (self.call("ZONED_DATETIME", args)?, ATOM),
+            ExprKind::LocalTimeFunction(args) => (self.call("LOCAL_TIME", args)?, ATOM),
+            ExprKind::LocalDatetimeFunction(args) => (self.call("LOCAL_DATETIME", args)?, ATOM),
+            ExprKind::DurationFunction(args) => (self.call("DURATION", args)?, ATOM),
             ExprKind::DurationBetween {
                 left,
                 right,
@@ -2134,7 +2140,7 @@ impl Formatter<'_> {
                         format_args!(" {} {}", self.kw(from), self.kw(to)),
                     );
                 }
-                (text, 10)
+                (text, ATOM)
             }
             ExprKind::Normalize { expr, form } => (
                 format!(
@@ -2148,7 +2154,7 @@ impl Formatter<'_> {
                         NormalForm::NFKD => self.kw("NFKD"),
                     }
                 ),
-                10,
+                ATOM,
             ),
             ExprKind::Trim {
                 spec,
@@ -2172,9 +2178,9 @@ impl Formatter<'_> {
                     push_fmt(&mut inner, format_args!("{} ", self.kw("FROM")));
                 }
                 inner.push_str(&self.expr(expr)?);
-                (format!("{}({})", self.kw("TRIM"), inner), 10)
+                (format!("{}({})", self.kw("TRIM"), inner), ATOM)
             }
-            ExprKind::TrimList { list, count } => (self.binary_call("TRIM", list, count)?, 10),
+            ExprKind::TrimList { list, count } => (self.binary_call("TRIM", list, count)?, ATOM),
             ExprKind::FoldString { kind, expr, chars } => {
                 let name = match kind {
                     StringFoldKind::BTrim => self.kw("BTRIM"),
@@ -2185,73 +2191,76 @@ impl Formatter<'_> {
                 if let Some(chars) = chars {
                     args.push(self.expr(chars)?);
                 }
-                (format!("{name}({})", args.join(", ")), 10)
+                (format!("{name}({})", args.join(", ")), ATOM)
             }
-            ExprKind::CharLength { keyword, expr } => {
-                (format!("{}({})", self.kw(&keyword.0), self.expr(expr)?), 10)
-            }
-            ExprKind::ByteLength { keyword, expr } => {
-                (format!("{}({})", self.kw(&keyword.0), self.expr(expr)?), 10)
-            }
-            ExprKind::Cardinality { keyword, expr } => {
-                (format!("{}({})", self.kw(&keyword.0), self.expr(expr)?), 10)
-            }
-            ExprKind::Upper(x) => (self.unary_call("UPPER", x)?, 10),
-            ExprKind::Lower(x) => (self.unary_call("LOWER", x)?, 10),
-            ExprKind::Abs(x) => (self.unary_call("ABS", x)?, 10),
-            ExprKind::Floor(x) => (self.unary_call("FLOOR", x)?, 10),
-            ExprKind::Ceil(x) => (self.unary_call("CEIL", x)?, 10),
-            ExprKind::Sqrt(x) => (self.unary_call("SQRT", x)?, 10),
-            ExprKind::Exp(x) => (self.unary_call("EXP", x)?, 10),
-            ExprKind::Ln(x) => (self.unary_call("LN", x)?, 10),
-            ExprKind::Log10(x) => (self.unary_call("LOG10", x)?, 10),
-            ExprKind::Sin(x) => (self.unary_call("SIN", x)?, 10),
-            ExprKind::Cos(x) => (self.unary_call("COS", x)?, 10),
-            ExprKind::Tan(x) => (self.unary_call("TAN", x)?, 10),
-            ExprKind::Asin(x) => (self.unary_call("ASIN", x)?, 10),
-            ExprKind::Acos(x) => (self.unary_call("ACOS", x)?, 10),
-            ExprKind::Atan(x) => (self.unary_call("ATAN", x)?, 10),
-            ExprKind::Degrees(x) => (self.unary_call("DEGREES", x)?, 10),
-            ExprKind::Radians(x) => (self.unary_call("RADIANS", x)?, 10),
-            ExprKind::Cot(x) => (self.unary_call("COT", x)?, 10),
-            ExprKind::Sinh(x) => (self.unary_call("SINH", x)?, 10),
-            ExprKind::Cosh(x) => (self.unary_call("COSH", x)?, 10),
-            ExprKind::Tanh(x) => (self.unary_call("TANH", x)?, 10),
-            ExprKind::Left(a, b) => (self.binary_call("LEFT", a, b)?, 10),
-            ExprKind::Right(a, b) => (self.binary_call("RIGHT", a, b)?, 10),
-            ExprKind::Mod(a, b) => (self.binary_call("MOD", a, b)?, 10),
-            ExprKind::Log(a, b) => (self.binary_call("LOG", a, b)?, 10),
-            ExprKind::Power(a, b) => (self.binary_call("POWER", a, b)?, 10),
+            ExprKind::CharLength { keyword, expr } => (
+                format!("{}({})", self.kw(&keyword.0), self.expr(expr)?),
+                ATOM,
+            ),
+            ExprKind::ByteLength { keyword, expr } => (
+                format!("{}({})", self.kw(&keyword.0), self.expr(expr)?),
+                ATOM,
+            ),
+            ExprKind::Cardinality { keyword, expr } => (
+                format!("{}({})", self.kw(&keyword.0), self.expr(expr)?),
+                ATOM,
+            ),
+            ExprKind::Upper(x) => (self.unary_call("UPPER", x)?, ATOM),
+            ExprKind::Lower(x) => (self.unary_call("LOWER", x)?, ATOM),
+            ExprKind::Abs(x) => (self.unary_call("ABS", x)?, ATOM),
+            ExprKind::Floor(x) => (self.unary_call("FLOOR", x)?, ATOM),
+            ExprKind::Ceil(x) => (self.unary_call("CEIL", x)?, ATOM),
+            ExprKind::Sqrt(x) => (self.unary_call("SQRT", x)?, ATOM),
+            ExprKind::Exp(x) => (self.unary_call("EXP", x)?, ATOM),
+            ExprKind::Ln(x) => (self.unary_call("LN", x)?, ATOM),
+            ExprKind::Log10(x) => (self.unary_call("LOG10", x)?, ATOM),
+            ExprKind::Sin(x) => (self.unary_call("SIN", x)?, ATOM),
+            ExprKind::Cos(x) => (self.unary_call("COS", x)?, ATOM),
+            ExprKind::Tan(x) => (self.unary_call("TAN", x)?, ATOM),
+            ExprKind::Asin(x) => (self.unary_call("ASIN", x)?, ATOM),
+            ExprKind::Acos(x) => (self.unary_call("ACOS", x)?, ATOM),
+            ExprKind::Atan(x) => (self.unary_call("ATAN", x)?, ATOM),
+            ExprKind::Degrees(x) => (self.unary_call("DEGREES", x)?, ATOM),
+            ExprKind::Radians(x) => (self.unary_call("RADIANS", x)?, ATOM),
+            ExprKind::Cot(x) => (self.unary_call("COT", x)?, ATOM),
+            ExprKind::Sinh(x) => (self.unary_call("SINH", x)?, ATOM),
+            ExprKind::Cosh(x) => (self.unary_call("COSH", x)?, ATOM),
+            ExprKind::Tanh(x) => (self.unary_call("TANH", x)?, ATOM),
+            ExprKind::Left(a, b) => (self.binary_call("LEFT", a, b)?, ATOM),
+            ExprKind::Right(a, b) => (self.binary_call("RIGHT", a, b)?, ATOM),
+            ExprKind::Mod(a, b) => (self.binary_call("MOD", a, b)?, ATOM),
+            ExprKind::Log(a, b) => (self.binary_call("LOG", a, b)?, ATOM),
+            ExprKind::Power(a, b) => (self.binary_call("POWER", a, b)?, ATOM),
             #[cfg(feature = "sql-compat")]
-            ExprKind::Atan2(a, b) => (self.binary_call("ATAN2", a, b)?, 10),
+            ExprKind::Atan2(a, b) => (self.binary_call("ATAN2", a, b)?, ATOM),
             #[cfg(feature = "sql-compat")]
-            ExprKind::Sign(x) => (self.unary_call("SIGN", x)?, 10),
+            ExprKind::Sign(x) => (self.unary_call("SIGN", x)?, ATOM),
             #[cfg(feature = "sql-compat")]
             ExprKind::Truncate { expr, places } => (
                 self.call_with_optional_arg("TRUNCATE", expr, places.as_deref())?,
-                10,
+                ATOM,
             ),
             #[cfg(feature = "sql-compat")]
             ExprKind::Round { expr, places } => (
                 self.call_with_optional_arg("ROUND", expr, places.as_deref())?,
-                10,
+                ATOM,
             ),
             #[cfg(feature = "cypher")]
-            ExprKind::Nodes(x) => (self.unary_call("NODES", x)?, 10),
+            ExprKind::Nodes(x) => (self.unary_call("NODES", x)?, ATOM),
             #[cfg(feature = "cypher")]
-            ExprKind::Edges(x) => (self.unary_call("EDGES", x)?, 10),
+            ExprKind::Edges(x) => (self.unary_call("EDGES", x)?, ATOM),
             #[cfg(feature = "cypher")]
-            ExprKind::Labels(x) => (self.unary_call("LABELS", x)?, 10),
+            ExprKind::Labels(x) => (self.unary_call("LABELS", x)?, ATOM),
             #[cfg(feature = "cypher")]
-            ExprKind::Label(x) => (self.unary_call("LABEL", x)?, 10),
+            ExprKind::Label(x) => (self.unary_call("LABEL", x)?, ATOM),
             #[cfg(feature = "cypher")]
-            ExprKind::Source(x) => (self.unary_call("SOURCE", x)?, 10),
+            ExprKind::Source(x) => (self.unary_call("SOURCE", x)?, ATOM),
             #[cfg(feature = "cypher")]
-            ExprKind::Destination(x) => (self.unary_call("DESTINATION", x)?, 10),
+            ExprKind::Destination(x) => (self.unary_call("DESTINATION", x)?, ATOM),
             #[cfg(feature = "cypher")]
             ExprKind::ListIndex { list, index } => (
-                format!("{}[{}]", self.expr_prec(list, 10)?, self.expr(index)?),
-                10,
+                format!("{}[{}]", self.expr_prec(list, ATOM)?, self.expr(index)?),
+                ATOM,
             ),
             #[cfg(feature = "cypher")]
             ExprKind::ListComprehension {
@@ -2275,7 +2284,7 @@ impl Formatter<'_> {
                     let _ = write!(text, " | {project}");
                 }
                 text.push(']');
-                (text, 10)
+                (text, ATOM)
             }
             #[cfg(feature = "cypher")]
             ExprKind::ListPredicate {
@@ -2293,7 +2302,7 @@ impl Formatter<'_> {
                     self.kw("WHERE"),
                     self.expr(predicate)?
                 ),
-                10,
+                ATOM,
             ),
             #[cfg(feature = "cypher")]
             ExprKind::Reduce {
@@ -2312,13 +2321,13 @@ impl Formatter<'_> {
                     self.expr(list)?,
                     self.expr(step)?
                 ),
-                10,
+                ATOM,
             ),
             #[cfg(feature = "cypher")]
             ExprKind::ListSlice { list, from, to } => (
                 format!(
                     "{}[{}..{}]",
-                    self.expr_prec(list, 10)?,
+                    self.expr_prec(list, ATOM)?,
                     from.as_ref()
                         .map(|expr| self.expr(expr))
                         .transpose()?
@@ -2328,7 +2337,7 @@ impl Formatter<'_> {
                         .transpose()?
                         .unwrap_or_default()
                 ),
-                10,
+                ATOM,
             ),
         };
         if p < parent {

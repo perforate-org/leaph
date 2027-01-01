@@ -25,6 +25,7 @@ use leaph_gql::ast::{
     ResultStatement, ReturnBody, ReturnItem, ReturnStatement, SetItem, SetOp, SetQuantifier,
     SetStatement, SimpleQueryStatement, SortItem, Statement, StatementBlock,
 };
+use leaph_gql::lexer::Language;
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 
@@ -43,10 +44,11 @@ use crate::variable_refs::{
 /// `block` in the statements that there are plans for: what others can say is said by those, and
 /// each query within an expression by a call before the statement that reads it.
 ///
-/// What it returns has the names that `block` gives it.
+/// What it returns has the names that `block` gives it. In Cypher an aggregate is always of the
+/// rows, for which what is repeated in a pattern is one list.
 #[must_use]
-pub fn restated(block: &StatementBlock) -> StatementBlock {
-    let mut apart = Apart::default();
+pub fn restated(block: &StatementBlock, language: Language) -> StatementBlock {
+    let mut apart = Apart::of(language);
     let first = apart.statement(&block.first);
     let next = block.next.iter().map(|next| NextStatement {
         statement: apart.statement(&next.statement),
@@ -67,8 +69,9 @@ const ENTRY: &str = "$entry";
 type Calls = Vec<SimpleQueryStatement>;
 
 /// The queries that were set apart.
-#[derive(Default)]
 struct Apart {
+    /// What they are written in.
+    language: Language,
     /// How many there are, by which each has names of its own.
     taken: usize,
     /// What the calls bind for the statement at hand.
@@ -94,6 +97,18 @@ struct Bound {
 }
 
 impl Apart {
+    /// None yet, of a query in `language`.
+    fn of(language: Language) -> Self {
+        Self {
+            language,
+            taken: 0,
+            bound: Vec::new(),
+            seen: BTreeSet::new(),
+            before: BTreeSet::new(),
+            groups: BTreeSet::new(),
+        }
+    }
+
     fn statement(&mut self, statement: &Statement) -> Statement {
         match statement {
             Statement::Query(query) => Statement::Query(Box::new(self.composite(query))),
@@ -143,7 +158,9 @@ impl Apart {
     fn regroup(&mut self, part: &SimpleQueryStatement) {
         match part {
             SimpleQueryStatement::Match(matched) => {
-                self.groups.extend(group_names(&matched.pattern));
+                if self.language == Language::Gql {
+                    self.groups.extend(group_names(&matched.pattern));
+                }
             }
             SimpleQueryStatement::Let(bound) => {
                 for binding in &bound.bindings {

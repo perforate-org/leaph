@@ -7,6 +7,8 @@ use crate::ast::{
 };
 use crate::chain::{balanced, height_of};
 use crate::error::GqlError;
+#[cfg(feature = "opencypher")]
+use crate::token::Span;
 use crate::token::Token;
 #[cfg(feature = "decimal")]
 use crate::types::Decimal;
@@ -23,15 +25,68 @@ use crate::ast::{ListQuantifier, StringPredicateKind};
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Prec {
     None = 0,
-    Or = 1,      // OR, XOR
-    And = 2,     // AND
-    Not = 3,     // NOT (prefix)
-    Is = 4,      // IS NULL, IS TYPED, comparisons, IN, LIKE, etc.
-    Concat = 5,  // ||
-    Add = 6,     // +, -
-    Mul = 7,     // *, /, %
-    Unary = 8,   // unary +, -
-    Postfix = 9, // .prop, IS LABELED, [index]
+    Or = 1,  // OR, and XOR in GQL
+    Xor = 2, // XOR in Cypher
+    And = 3, // AND
+    Not = 4, // NOT (prefix)
+    #[cfg(feature = "cypher")]
+    Compare = 5, // comparisons in Cypher
+    Is = 6,  // IS NULL, IS TYPED, IN, LIKE, etc., and comparisons in GQL
+    Concat = 7, // ||
+    Add = 8, // +, -
+    Mul = 9, // *, /, and % in Cypher
+    Power = 10, // ^ in Cypher
+    Unary = 11, // unary +, -
+    Postfix = 12, // .prop, IS LABELED, [index]
+}
+
+/// Whether `expr` is as cheap to say twice as to share: a value, a variable or a property.
+#[cfg(feature = "opencypher")]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "every other expression computes something"
+)]
+fn is_plain(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Literal(_) | ExprKind::Parameter(_) | ExprKind::Variable(_) => true,
+        ExprKind::PropertyAccess { expr: of, .. } => matches!(of.kind, ExprKind::Variable(_)),
+        _ => false,
+    }
+}
+
+/// The name that no variable has, of an entry of the list after `IN`.
+#[cfg(feature = "opencypher")]
+const ENTRY: &str = "entry\0";
+
+/// Whether `list` has `of`.
+#[cfg(feature = "opencypher")]
+fn among(span: Span, of: Expr, list: Expr) -> Expr {
+    let at = list.span;
+    let kind = match list.kind {
+        ExprKind::ListLiteral(list) => ExprKind::InList {
+            expr: Box::new(of),
+            list,
+            negated: false,
+        },
+        kind => {
+            let entry = Expr {
+                span: at,
+                kind: ExprKind::Variable(ENTRY.to_owned()),
+            };
+            let same = ExprKind::Compare {
+                left: Box::new(of),
+                op: CmpOp::Eq,
+                right: Box::new(entry),
+            };
+            ExprKind::ListPredicate {
+                quantifier: ListQuantifier::Any,
+                variable: ENTRY.to_owned(),
+                list: Box::new(Expr { span: at, kind }),
+                predicate: Box::new(Expr { span, kind: same }),
+            }
+        }
+    };
+    Expr { span, kind }
 }
 
 // ════════════════════════════════════════════════════════════════════════════════
@@ -311,6 +366,15 @@ impl Parser<'_> {
                 continue;
             }
 
+            // `IN` any list, which Cypher can compute.
+            #[cfg(feature = "opencypher")]
+            if self.is_cypher() && self.at_keyword("IN") && min_prec <= Prec::Is {
+                self.advance();
+                let list = self.parse_expr_prec(Prec::Concat)?;
+                lhs = among(self.span_since(start), lhs, list);
+                continue;
+            }
+
             // [NOT] IN (list) — sql-compat extension (not in GQL). Claims the
             // predicate only when the opener after `IN` is `(`; a `[` opener
             // falls through to the cypher arm's bracket grammar so combined
@@ -384,14 +448,19 @@ impl Parser<'_> {
                 continue;
             }
 
-            // OR
+            // OR: GQL gives XOR the same precedence, and in Cypher XOR binds more tightly.
+            let (operand, xor) = if self.is_cypher() {
+                (Prec::Xor, Prec::Xor)
+            } else {
+                (Prec::And, Prec::Or)
+            };
             if self.at_keyword("OR") && min_prec <= Prec::Or {
-                lhs = self.parse_chain(lhs, "OR", Prec::And, ExprKind::Or)?;
+                lhs = self.parse_chain(lhs, "OR", operand, ExprKind::Or)?;
                 continue;
             }
 
             // XOR
-            if self.at_keyword("XOR") && min_prec <= Prec::Or {
+            if self.at_keyword("XOR") && min_prec <= xor {
                 self.advance();
                 let rhs = self.parse_expr_prec(Prec::And)?;
                 lhs = Expr {
@@ -404,6 +473,15 @@ impl Parser<'_> {
             // AND
             if self.at_keyword("AND") && min_prec <= Prec::And {
                 lhs = self.parse_chain(lhs, "AND", Prec::Not, ExprKind::And)?;
+                continue;
+            }
+
+            #[cfg(feature = "opencypher")]
+            if self.is_cypher() && self.peek_cmp_op().is_some() {
+                if min_prec > Prec::Compare {
+                    break;
+                }
+                lhs = self.parse_comparisons(lhs)?;
                 continue;
             }
 
@@ -469,7 +547,7 @@ impl Parser<'_> {
             if min_prec <= Prec::Mul {
                 if self.at_token(&Token::Star) {
                     self.advance();
-                    let rhs = self.parse_expr_prec(Prec::Unary)?;
+                    let rhs = self.parse_expr_prec(Prec::Power)?;
                     lhs = Expr {
                         span: self.span_since(start),
                         kind: ExprKind::BinaryOp {
@@ -482,7 +560,7 @@ impl Parser<'_> {
                 }
                 if self.at_token(&Token::Slash) {
                     self.advance();
-                    let rhs = self.parse_expr_prec(Prec::Unary)?;
+                    let rhs = self.parse_expr_prec(Prec::Power)?;
                     lhs = Expr {
                         span: self.span_since(start),
                         kind: ExprKind::BinaryOp {
@@ -493,8 +571,25 @@ impl Parser<'_> {
                     };
                     continue;
                 }
-                // `%` operator removed: conflicts with GQL label wildcard.
-                // Use MOD(a, b) function instead.
+                // In GQL `%` is the label wildcard, and the remainder is MOD(a, b).
+                if self.is_cypher() && self.eat_token(&Token::Percent) {
+                    let rhs = self.parse_expr_prec(Prec::Power)?;
+                    lhs = Expr {
+                        span: self.span_since(start),
+                        kind: ExprKind::Mod(Box::new(lhs), Box::new(rhs)),
+                    };
+                    continue;
+                }
+            }
+
+            // Exponentiation, of which only Cypher has an operator: GQL has POWER(a, b).
+            if min_prec <= Prec::Power && self.eat_token(&Token::Caret) {
+                let rhs = self.parse_expr_prec(Prec::Unary)?;
+                lhs = Expr {
+                    span: self.span_since(start),
+                    kind: ExprKind::Power(Box::new(lhs), Box::new(rhs)),
+                };
+                continue;
             }
 
             // No more infix/postfix matched — break.
@@ -502,6 +597,59 @@ impl Parser<'_> {
         }
 
         Ok(lhs)
+    }
+
+    /// Parses the rest of Cypher's `first op … op …`, where `a < b < c` is `a < b AND b < c`.
+    #[cfg(feature = "opencypher")]
+    fn parse_comparisons(&mut self, first: Expr) -> Result<Expr, GqlError> {
+        let mut shared = Vec::new();
+        let mut left = first;
+        let mut each = Vec::new();
+        while let Some(op) = self.peek_cmp_op() {
+            self.advance();
+            let right = self.parse_expr_prec(Prec::Is)?;
+            let (right, next) = if self.peek_cmp_op().is_none() || is_plain(&right) {
+                (right.clone(), right)
+            } else {
+                // It is computed once. No text has a variable of this name.
+                let variable = format!("{}\u{0}", shared.len());
+                let name = Expr {
+                    span: right.span,
+                    kind: ExprKind::Variable(variable.clone()),
+                };
+                shared.push(LetBinding {
+                    span: right.span,
+                    variable,
+                    value: right,
+                });
+                (name.clone(), name)
+            };
+            each.push(Expr {
+                span: left.span.merge(right.span),
+                kind: ExprKind::Compare {
+                    left: Box::new(left),
+                    op,
+                    right: Box::new(right),
+                },
+            });
+            left = next;
+        }
+        self.grow(height_of(each.len()).saturating_add(1))?;
+        let all = balanced(each, |one, other| Expr {
+            span: one.span.merge(other.span),
+            kind: ExprKind::And(Box::new(one), Box::new(other)),
+        });
+        let all = all.ok_or_else(|| self.expected("a comparison"))?;
+        if shared.is_empty() {
+            return Ok(all);
+        }
+        Ok(Expr {
+            span: all.span,
+            kind: ExprKind::LetIn {
+                bindings: shared,
+                expr: Box::new(all),
+            },
+        })
     }
 
     /// Parses the rest of `first word … word …`, whose operands are of `prec`, as a tree that
@@ -531,6 +679,10 @@ impl Parser<'_> {
 
     fn parse_primary(&mut self) -> Result<Expr, GqlError> {
         let start = self.save();
+        #[cfg(feature = "opencypher")]
+        if let Some(pattern) = self.try_parse_cypher_pattern(start)? {
+            return Ok(pattern);
+        }
         match self.peek() {
             // ── Integer literal ──────────────────────────────────────────
             Some(Token::Int(v)) => {
@@ -1616,6 +1768,15 @@ impl Parser<'_> {
                 None
             };
             self.expect_token(&Token::RParen)?;
+            // Cypher's `collect` passes over `NULL`, as every other aggregate does.
+            let collects = self.is_cypher() && func == AggregateFunc::Collect;
+            let filter = collects.then(|| {
+                let is_there = ExprKind::IsNotNull(Box::new(arg.clone()));
+                Box::new(Expr {
+                    span: arg.span,
+                    kind: is_there,
+                })
+            });
             return Ok(Some(Expr {
                 span: self.span_since(start),
                 kind: ExprKind::Aggregate {
@@ -1624,7 +1785,7 @@ impl Parser<'_> {
                     expr2: arg2,
                     distinct,
                     order_by: None,
-                    filter: None,
+                    filter,
                 },
             }));
         }

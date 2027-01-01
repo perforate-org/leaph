@@ -1,7 +1,9 @@
 //! Dates, times and durations as GQL writes and makes them: `DATE '2026-01-02'`,
 //! `DATE({year: 2026, month: 1, day: 2})`, `DURATION_BETWEEN(…)`.
 
-use std::fmt::Write as _;
+pub(crate) mod calendar;
+mod fields;
+mod iso;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{BinaryOp, DurationQualifier, Expr, ExprKind, Keyword, ValueType};
@@ -9,38 +11,12 @@ use leaph_gql::postgres::PostgresFunction;
 
 use crate::cast::eval_cast_expr;
 use crate::postgres::eval_postgres_function;
+use crate::postgres::zone::Zone;
 use crate::scalar::ExprEvaluationError;
-use crate::temporal::combined;
+use crate::temporal::{Clock, Moment, combined, has_zone};
+use fields::Fields;
 
 const INVALID: ExprEvaluationError = ExprEvaluationError::InvalidValue;
-
-/// The fields of a date that a record may have, and how many digits each is written with.
-const DATE: [(&str, usize); 3] = [("year", 4), ("month", 2), ("day", 2)];
-
-/// The fields of a time of day but for the parts of a second.
-const TIME: [(&str, usize); 3] = [("hour", 2), ("minute", 2), ("second", 2)];
-
-/// The parts of a second, and how many nanoseconds each is of.
-const PARTS: [(&str, i64); 3] = [
-    ("millisecond", 1_000_000),
-    ("microsecond", 1_000),
-    ("nanosecond", 1),
-];
-
-/// The fields of a duration that are months, and how many.
-const MONTHS: [(&str, i64); 3] = [("years", 12), ("quarters", 3), ("months", 1)];
-
-/// Those that are so many nanoseconds.
-const SPANS: [(&str, i64); 8] = [
-    ("weeks", 604_800_000_000_000),
-    ("days", 86_400_000_000_000),
-    ("hours", 3_600_000_000_000),
-    ("minutes", 60_000_000_000),
-    ("seconds", 1_000_000_000),
-    ("milliseconds", 1_000_000),
-    ("microseconds", 1_000),
-    ("nanoseconds", 1),
-];
 
 /// What a literal or a function of a date, a time or a duration makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,28 +90,58 @@ impl Constructor {
     }
 
     /// What it makes of `value`: a text, a record of its fields, or another date or time that has
-    /// what it is to have. A field that a record leaves out is the least that it may be, but a year
-    /// must be there. `NULL` of `NULL`.
+    /// what it is to have. `NULL` of `NULL`.
+    ///
+    /// A date is told by a `year` and, each the least that it may be where it is left out, a `month`
+    /// and a `day`, a `week` and a `dayOfWeek`, a `quarter` and a `dayOfQuarter`, or an
+    /// `ordinalDay`. What a record leaves out is that of its `date`, `time` or `datetime`, if it has
+    /// one of these. Its `timezone` is an offset or a name of the IANA database, of which only the
+    /// offset is kept.
     ///
     /// # Errors
     ///
     /// Returns the [`ExprEvaluationError`] that says why there is none.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "any other value is cast to what it makes"
+    )]
     pub fn make(self, value: Value) -> Result<Value, ExprEvaluationError> {
-        let value = if let Value::Record(fields) = value {
-            if self == Self::Duration {
-                return lasting(&fields);
+        match &value {
+            Value::Record(fields) => return self.of_fields(Fields::of(fields)),
+            Value::Text(text) => {
+                if let Some(made) = self.of_text(text) {
+                    return made;
+                }
             }
-            Value::Text(self.written(&fields)?)
-        } else {
-            value
-        };
+            _ => {}
+        }
         let target = self.target(&value);
         eval_cast_expr(value, &target)
     }
 
+    /// What it makes of a text in a form of ISO 8601.
+    fn of_text(self, text: &str) -> Option<Result<Value, ExprEvaluationError>> {
+        if self == Self::Duration {
+            let (months, nanos) = iso::duration(text)?;
+            return Some(Ok(Value::Duration(months, nanos)));
+        }
+        let (days, clock) = match (self.has_date(), self.has_time()) {
+            (true, false) => (Some(iso::date(text)?), None),
+            (false, _) => (None, Some(iso::time(text)?)),
+            (true, true) => {
+                let (date, time) = text.split_once(['T', 't', ' ']).unwrap_or((text, "00"));
+                (Some(iso::date(date)?), Some(iso::time(time)?))
+            }
+        };
+        let (nanos, zone) = clock.unwrap_or((0, None));
+        // What is asked to have no zone is not to be given one.
+        let is_unfit = zone.is_some() && self.zone() == Zoning::Never;
+        (!is_unfit).then(|| self.built(Parts { days, nanos, zone }))
+    }
+
     /// The type of what it makes of `value`.
     fn target(self, value: &Value) -> ValueType {
-        let has_zone = matches!(value, Value::Text(text) if has_zone(text));
+        let has_zone = matches!(value, Value::Text(text) if names_zone(text));
         match self {
             Self::Date => ValueType::Date,
             Self::ZonedTime => zoned_time(),
@@ -154,37 +160,205 @@ impl Constructor {
         }
     }
 
-    /// The text that says what `fields` do.
-    fn written(self, fields: &[(String, Value)]) -> Result<String, ExprEvaluationError> {
-        let (has_date, has_time) = match self {
-            Self::Date => (true, false),
-            Self::Time | Self::LocalTime | Self::ZonedTime => (false, true),
-            Self::Datetime | Self::LocalDatetime | Self::ZonedDatetime | Self::Duration => {
-                (true, true)
-            }
+    /// Whether what it makes has a date.
+    const fn has_date(self) -> bool {
+        matches!(
+            self,
+            Self::Date | Self::Datetime | Self::LocalDatetime | Self::ZonedDatetime
+        )
+    }
+
+    /// Whether what it makes has a time of day.
+    const fn has_time(self) -> bool {
+        !matches!(self, Self::Date | Self::Duration)
+    }
+
+    /// Whether what it makes has a zone.
+    const fn zone(self) -> Zoning {
+        match self {
+            Self::Date | Self::LocalTime | Self::LocalDatetime | Self::Duration => Zoning::Never,
+            Self::Time | Self::Datetime => Zoning::IfTold,
+            Self::ZonedTime | Self::ZonedDatetime => Zoning::Always,
+        }
+    }
+
+    /// What `fields` say, and where they say nothing what the date or time among them does.
+    fn of_fields(self, mut fields: Fields<'_>) -> Result<Value, ExprEvaluationError> {
+        if self == Self::Duration {
+            let made = fields.lasting()?;
+            fields.none_left(&made)?;
+            return Ok(made);
+        }
+        let zone = match self.zone() {
+            Zoning::Never => None,
+            Zoning::IfTold | Zoning::Always => fields.zone()?,
         };
-        let mut fields = Fields::of(fields)?;
-        let mut text = String::new();
-        if has_date {
-            let year = fields.take("year").ok_or(INVALID)?;
-            let [month, day] = ["month", "day"].map(|name| fields.take(name).unwrap_or(1));
-            text = digits(&[year, month, day], &DATE, "-")?;
+        let whole = fields.value("datetime");
+        let day = self.has_date().then(|| fields.value("date")).flatten();
+        let time = self.has_time().then(|| fields.value("time")).flatten();
+        if whole.is_some() && (day.is_some() || time.is_some()) {
+            return Err(INVALID);
         }
-        if has_date && has_time {
-            text.push('T');
+        // The day that it is elsewhere is another one.
+        let day = match (day, whole) {
+            (Some(day), _) => Some(Shown::of(day, None, None)?),
+            (None, Some(whole)) => Some(Shown::of(whole, zone.as_ref(), None)?),
+            (None, None) => None,
+        };
+        let day = day.map(|day| day.day.ok_or(INVALID)).transpose()?;
+        let days = if self.has_date() {
+            Some(fields.day(day)?)
+        } else {
+            None
+        };
+        let time = time.or(whole);
+        let time = time.map(|time| Shown::of(time, zone.as_ref(), days));
+        let time = time.transpose()?;
+        let clock = time.map(|time| time.clock.ok_or(INVALID)).transpose()?;
+        let parts = Parts {
+            days,
+            nanos: if self.has_time() {
+                fields.clock(clock)?
+            } else {
+                0
+            },
+            zone: zone.or_else(|| {
+                time.and_then(|time| time.ahead)
+                    .map(|ahead| Zone::Fixed(i64::from(ahead)))
+            }),
+        };
+        let made = self.built(parts)?;
+        fields.none_left(&made)?;
+        Ok(made)
+    }
+
+    /// What `fields` make of when a day, an hour or the like began: what this shows, in place of
+    /// what it says itself. A `timezone` leaves it at the same time of day.
+    #[cfg(feature = "cypher")]
+    pub(crate) fn begun_at(
+        self,
+        (days, nanos): (Option<i32>, u64),
+        ahead: Option<i32>,
+        fields: &[(String, Value)],
+    ) -> Result<Value, ExprEvaluationError> {
+        let mut fields = Fields::of(fields);
+        let zone = match self.zone() {
+            Zoning::Never => None,
+            Zoning::IfTold | Zoning::Always => fields.zone()?,
+        };
+        let days = match (self.has_date(), days) {
+            (true, Some(days)) => Some(fields.day(Some(days))?),
+            (true, None) => return Err(INVALID),
+            (false, _) => None,
+        };
+        let parts = Parts {
+            days,
+            nanos: if self.has_time() {
+                fields.clock_within(nanos)?
+            } else {
+                0
+            },
+            zone: zone.or_else(|| ahead.map(|ahead| Zone::Fixed(i64::from(ahead)))),
+        };
+        let made = self.built(parts)?;
+        fields.none_left(&made)?;
+        Ok(made)
+    }
+
+    /// The value that has `parts`.
+    fn built(self, parts: Parts) -> Result<Value, ExprEvaluationError> {
+        let Parts { days, nanos, zone } = parts;
+        let zone = match self.zone() {
+            Zoning::Never => None,
+            Zoning::IfTold => zone,
+            Zoning::Always => Some(zone.unwrap_or(Zone::Fixed(0))),
+        };
+        let Some(days) = days else {
+            let Some(zone) = zone else {
+                return Ok(Value::LocalTime(nanos));
+            };
+            // Where clocks are changed each year, the day would tell.
+            let ahead = zone.always().ok_or(INVALID)?;
+            let ahead = i32::try_from(ahead).map_err(|_| INVALID)?;
+            return Ok(Value::ZonedTime(nanos, ahead));
+        };
+        if !self.has_time() {
+            return Ok(Value::Date(days));
         }
-        if has_time {
-            let clock = TIME.map(|(name, _)| fields.take(name).unwrap_or(0));
-            text.push_str(&digits(&clock, &TIME, ":")?);
-            let nanos = fields.total(&PARTS)?;
-            let nanos = u32::try_from(nanos).map_err(|_| INVALID)?;
-            if nanos >= 1_000_000_000 {
-                return Err(INVALID);
-            }
-            write!(text, ".{nanos:09}").map_err(|_| INVALID)?;
-        }
-        fields.none_left()?;
-        Ok(text)
+        let moment = Moment::at((days, nanos)).ok_or(INVALID)?;
+        let Some(zone) = zone else {
+            return Ok(moment.local());
+        };
+        let ahead = moment.utc().and_then(|local| zone.showing(local));
+        let ahead = ahead.and_then(|ahead| i32::try_from(ahead).ok());
+        let zoned = ahead.and_then(|ahead| moment.on(ahead).zoned());
+        zoned.ok_or(INVALID)
+    }
+}
+
+/// Whether a date or a time is told with a zone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Zoning {
+    Never,
+    IfTold,
+    Always,
+}
+
+/// What a date or a time is made of.
+struct Parts {
+    days: Option<i32>,
+    nanos: u64,
+    zone: Option<Zone>,
+}
+
+/// What a date or a time shows.
+#[derive(Clone, Copy)]
+struct Shown {
+    day: Option<i32>,
+    clock: Option<u64>,
+    /// The seconds that its clock is ahead of UTC, if it says so.
+    ahead: Option<i32>,
+}
+
+impl Shown {
+    /// What `value` shows, or, if it has a zone, what clocks show then where `zone` is. A time of
+    /// day is that of `day`, if this is known.
+    fn of(
+        value: &Value,
+        zone: Option<&Zone>,
+        day: Option<i32>,
+    ) -> Result<Self, ExprEvaluationError> {
+        let has_zone = has_zone(value);
+        let zone = zone.filter(|_| has_zone);
+        let shown = if let Some(moment) = Moment::of(value) {
+            let moment = zone.map_or(Some(moment), |zone| {
+                let ahead = zone.at(moment.utc()?)?;
+                moment.moved_to(i32::try_from(ahead).ok()?)
+            });
+            let has_time = !matches!(value, Value::Date(_));
+            moment.and_then(|moment| {
+                let (day, clock) = moment.shown()?;
+                let (day, clock) = (Some(day), has_time.then_some(clock));
+                let ahead = has_zone.then(|| moment.offset());
+                Some(Self { day, clock, ahead })
+            })
+        } else {
+            let clock = Clock::of(value).ok_or(INVALID)?;
+            let clock = zone.map_or(Some(clock), |zone| {
+                let moment = day.and_then(|day| Moment::at((day, clock.nanos())));
+                let ahead = moment.map_or_else(
+                    || zone.always(),
+                    |moment| zone.at(moment.on(clock.offset()).utc()?),
+                );
+                clock.told(i32::try_from(ahead?).ok()?)
+            });
+            clock.map(|clock| Self {
+                day: None,
+                clock: Some(clock.nanos()),
+                ahead: has_zone.then(|| clock.offset()),
+            })
+        };
+        shown.ok_or(INVALID)
     }
 }
 
@@ -223,65 +397,8 @@ pub fn duration_between(
     }
 }
 
-/// The duration that `fields` say together.
-fn lasting(fields: &[(String, Value)]) -> Result<Value, ExprEvaluationError> {
-    let mut fields = Fields::of(fields)?;
-    let (months, nanos) = (fields.total(&MONTHS)?, fields.total(&SPANS)?);
-    fields.none_left()?;
-    let months = i32::try_from(months).map_err(|_| INVALID)?;
-    Ok(Value::Duration(months, nanos))
-}
-
-/// The fields of a record that are still to be read.
-struct Fields(Vec<(String, i64)>);
-
-impl Fields {
-    fn of(fields: &[(String, Value)]) -> Result<Self, ExprEvaluationError> {
-        let number = |value: &Value| i64::try_from(value.as_i128()?).ok();
-        let all = fields
-            .iter()
-            .map(|(name, value)| Some((name.to_ascii_lowercase(), number(value)?)));
-        Ok(Self(all.collect::<Option<_>>().ok_or(INVALID)?))
-    }
-
-    fn take(&mut self, name: &str) -> Option<i64> {
-        let at = self.0.iter().position(|(own, _)| own == name)?;
-        Some(self.0.swap_remove(at).1)
-    }
-
-    /// The sum of those called as `each` says, each so many times.
-    fn total(&mut self, each: &[(&str, i64)]) -> Result<i64, ExprEvaluationError> {
-        each.iter().try_fold(0_i64, |sum, (name, times)| {
-            let some = self.take(name).unwrap_or(0).checked_mul(*times);
-            some.and_then(|some| sum.checked_add(some)).ok_or(INVALID)
-        })
-    }
-
-    /// Refuses a field that nobody asked for, or that is there twice.
-    fn none_left(self) -> Result<(), ExprEvaluationError> {
-        if self.0.is_empty() {
-            Ok(())
-        } else {
-            Err(INVALID)
-        }
-    }
-}
-
-/// `numbers`, each of as many digits as `fields` says, with `sign` between.
-fn digits(
-    numbers: &[i64],
-    fields: &[(&str, usize)],
-    sign: &str,
-) -> Result<String, ExprEvaluationError> {
-    let digits = numbers.iter().zip(fields).map(|(number, (_, digits))| {
-        let number = u64::try_from(*number).map_err(|_| INVALID)?;
-        Ok(format!("{number:0digits$}"))
-    });
-    Ok(digits.collect::<Result<Vec<_>, _>>()?.join(sign))
-}
-
 /// Whether the time in `text` says which zone it is of.
-fn has_zone(text: &str) -> bool {
+fn names_zone(text: &str) -> bool {
     let time = text.find(':').and_then(|at| text.get(at..));
     time.is_some_and(|time| time.contains(['Z', 'z', '+', '-']))
 }
@@ -420,12 +537,309 @@ mod tests {
             (Constructor::Date, &[("year", 2026), ("month", 13)]),
             (Constructor::Date, &[("year", 2026), ("hour", 1)]),
             (Constructor::Date, &[("year", 2026), ("year", 2026)]),
-            (Constructor::Date, &[("year", -1)]),
             (Constructor::LocalTime, &[("millisecond", 1000)]),
             (Constructor::Duration, &[("year", 1)]),
             (Constructor::Duration, &[("weeks", i64::MAX)]),
         ] {
             assert!(by.make(record(wrong)).is_err(), "{wrong:?}");
+        }
+    }
+
+    fn text(text: &str) -> Value {
+        Value::Text(text.to_owned())
+    }
+
+    /// What `by` makes of `fields`, and of `of` under the name that comes with it.
+    fn told(
+        by: Constructor,
+        of: &[(&str, &Value)],
+        fields: &[(&str, i64)],
+    ) -> Result<String, String> {
+        let of = of
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).clone()));
+        let fields = fields
+            .iter()
+            .map(|(name, number)| ((*name).to_owned(), Value::Int64(*number)));
+        let record = Value::Record(of.chain(fields).collect());
+        let made = by.make(record).map(|made| made.to_string());
+        made.map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_day_is_told_by_a_week_a_quarter_or_a_year() {
+        let sunday = made(Constructor::Date, "1984-11-11");
+        let monday = made(Constructor::Date, "1816-12-30");
+        let last = made(Constructor::Date, "1816-12-31");
+        for (base, fields, wanted) in [
+            (None, &[("year", 1816), ("week", 52)][..], "1816-12-23"),
+            (None, &[("year", 1817), ("week", 1)], "1816-12-30"),
+            (None, &[("year", 1818), ("week", 53)], "1818-12-28"),
+            (
+                None,
+                &[("dayOfWeek", 2), ("year", 1817), ("week", 1)],
+                "1816-12-31",
+            ),
+            (
+                Some(&monday),
+                &[("week", 2), ("dayOfWeek", 3)],
+                "1817-01-08",
+            ),
+            (Some(&last), &[("week", 2)], "1817-01-07"),
+            (Some(&last), &[("dayOfWeek", 7)], "1817-01-05"),
+            (None, &[("year", 1984), ("ordinalDay", 202)], "1984-07-20"),
+            (
+                None,
+                &[("year", 1984), ("quarter", 3), ("dayOfQuarter", 45)],
+                "1984-08-14",
+            ),
+            (None, &[("year", 1984), ("quarter", 3)], "1984-07-01"),
+            (Some(&sunday), &[], "1984-11-11"),
+            (Some(&sunday), &[("year", 28)], "0028-11-11"),
+            (Some(&sunday), &[("day", 28)], "1984-11-28"),
+            (Some(&sunday), &[("week", 1)], "1984-01-08"),
+            (Some(&sunday), &[("ordinalDay", 28)], "1984-01-28"),
+            (Some(&sunday), &[("quarter", 3)], "1984-08-11"),
+            (Some(&sunday), &[("dayOfQuarter", 1)], "1984-10-01"),
+        ] {
+            let base: Vec<_> = base.map(|base| ("date", base)).into_iter().collect();
+            let found = told(Constructor::Date, &base, fields);
+            assert_eq!(found.as_deref(), Ok(wanted), "{fields:?}");
+        }
+        for (fields, wrong) in [
+            (&[("year", 1817), ("week", 53)][..], "1817-W53-1"),
+            (&[("year", 1817), ("week", 0)], "1817-W00-1"),
+            (
+                &[("year", 1817), ("week", 1), ("dayOfWeek", 8)],
+                "1817-W01-8",
+            ),
+            (&[("year", 1817), ("ordinalDay", 366)], "1817-366"),
+            (&[("year", 1817), ("ordinalDay", 0)], "1817-000"),
+            (&[("year", 1817), ("quarter", 5)], "1817-Q5"),
+            (
+                &[("year", 1817), ("quarter", 1), ("dayOfQuarter", 91)],
+                "1817-Q1",
+            ),
+        ] {
+            let wanted = format!("date field value out of range: {wrong}");
+            assert_eq!(told(Constructor::Date, &[], fields), Err(wanted));
+        }
+        let both = told(
+            Constructor::Date,
+            &[],
+            &[("year", 1817), ("week", 1), ("day", 1)],
+        );
+        let wanted = "unit \"day\" not recognized for type date".to_owned();
+        assert_eq!(both, Err(wanted));
+    }
+
+    #[test]
+    fn a_time_is_told_by_another_and_by_a_zone() {
+        use Constructor as C;
+        let clock = made(C::LocalTime, "12:31:14.645876123");
+        let early = made(C::ZonedTime, "12:31:14.645876+01:00");
+        let day = made(C::Date, "1984-10-11");
+        let moment = made(C::ZonedDatetime, "1984-10-11T12:00:00+01:00");
+        let five = text("+05:00");
+        for (by, of, fields, wanted) in [
+            (
+                C::LocalTime,
+                &[("time", &clock)][..],
+                &[("second", 42)][..],
+                "12:31:42.645876123",
+            ),
+            (
+                C::LocalTime,
+                &[("time", &clock)],
+                &[("millisecond", 1)],
+                "12:31:14.001",
+            ),
+            (C::LocalTime, &[("time", &moment)], &[], "12:00:00"),
+            (
+                C::ZonedTime,
+                &[("time", &clock)],
+                &[],
+                "12:31:14.645876123Z",
+            ),
+            (
+                C::ZonedTime,
+                &[("time", &early), ("timezone", &five)],
+                &[("second", 42)],
+                "16:31:42.645876+05:00",
+            ),
+            (
+                C::Time,
+                &[("timezone", &five)],
+                &[("hour", 4)],
+                "04:00:00+05:00",
+            ),
+            (
+                C::LocalDatetime,
+                &[("date", &moment), ("time", &early)],
+                &[("day", 28)],
+                "1984-10-28T12:31:14.645876",
+            ),
+            (
+                C::ZonedDatetime,
+                &[("date", &moment)],
+                &[("hour", 10)],
+                "1984-10-11T10:00:00Z",
+            ),
+            (
+                C::ZonedDatetime,
+                &[("date", &day), ("time", &moment)],
+                &[],
+                "1984-10-11T12:00:00+01:00",
+            ),
+            (
+                C::ZonedDatetime,
+                &[("date", &day), ("time", &early), ("timezone", &five)],
+                &[],
+                "1984-10-11T16:31:14.645876+05:00",
+            ),
+            (
+                C::ZonedDatetime,
+                &[("datetime", &moment), ("timezone", &text("-12:00"))],
+                &[("second", 42)],
+                "1984-10-10T23:00:42-12:00",
+            ),
+            (
+                C::Datetime,
+                &[("datetime", &moment)],
+                &[],
+                "1984-10-11T12:00:00+01:00",
+            ),
+        ] {
+            let found = told(by, of, fields);
+            assert_eq!(found.as_deref(), Ok(wanted), "{of:?} {fields:?}");
+        }
+        for (by, of) in [
+            (C::Date, &[("date", &clock)][..]),
+            (C::LocalTime, &[("time", &day)]),
+            (C::LocalTime, &[("timezone", &five)]),
+            (C::ZonedTime, &[("timezone", &text("Nowhere"))]),
+            (C::ZonedTime, &[("timezone", &day)]),
+            (C::ZonedDatetime, &[("datetime", &moment), ("date", &day)]),
+            (C::ZonedDatetime, &[("time", &early)]),
+        ] {
+            assert!(told(by, of, &[]).is_err(), "{of:?}");
+        }
+    }
+
+    #[cfg(feature = "zones")]
+    #[test]
+    fn a_zone_that_has_a_name_is_as_far_ahead_as_it_is_then() {
+        use Constructor as C;
+        for (written, wanted) in [
+            (
+                "1984-07-20T12:00[Europe/Stockholm]",
+                "1984-07-20T12:00:00+02:00",
+            ),
+            (
+                "1984-10-11T12:00[Europe/Stockholm]",
+                "1984-10-11T12:00:00+01:00",
+            ),
+            (
+                "1984-10-11T12:00-04[America/New_York]",
+                "1984-10-11T12:00:00-04:00",
+            ),
+        ] {
+            assert_eq!(made(C::ZonedDatetime, written).to_string(), wanted);
+        }
+        let moment = made(C::ZonedDatetime, "1984-10-11T12:00+01:00");
+        let zone = text("Pacific/Honolulu");
+        let of = [("datetime", &moment), ("timezone", &zone)];
+        let found = told(C::ZonedDatetime, &of, &[("day", 28)]);
+        assert_eq!(found.as_deref(), Ok("1984-10-28T01:00:00-10:00"));
+        // What time it is there depends on the day.
+        let summer = text("Europe/Stockholm");
+        assert!(told(C::ZonedTime, &[("timezone", &summer)], &[]).is_err());
+        assert!(told(C::ZonedTime, &[("timezone", &zone)], &[]).is_ok());
+    }
+
+    #[test]
+    fn a_text_may_leave_out_signs_and_parts() {
+        use Constructor as C;
+        for (by, written, wanted) in [
+            (C::Date, "20150721", "2015-07-21"),
+            (C::Date, "2015-07", "2015-07-01"),
+            (C::Date, "201507", "2015-07-01"),
+            (C::Date, "2015-W30-2", "2015-07-21"),
+            (C::Date, "2015W302", "2015-07-21"),
+            (C::Date, "2015-W30", "2015-07-20"),
+            (C::Date, "2015W30", "2015-07-20"),
+            (C::Date, "2015-202", "2015-07-21"),
+            (C::Date, "2015202", "2015-07-21"),
+            (C::Date, "2015", "2015-01-01"),
+            (C::Date, "-0043-03-15", "-0043-03-15"),
+            (C::LocalTime, "214032.142", "21:40:32.142"),
+            (C::LocalTime, "21:40", "21:40:00"),
+            (C::LocalTime, "2140", "21:40:00"),
+            (C::LocalTime, "21", "21:00:00"),
+            (C::ZonedTime, "21:40:32.142+0100", "21:40:32.142+01:00"),
+            (C::ZonedTime, "214032.142Z", "21:40:32.142Z"),
+            (C::ZonedTime, "2140-02", "21:40:00-02:00"),
+            (C::ZonedTime, "22+18:00", "22:00:00+18:00"),
+            (C::LocalDatetime, "2015-W30-2T214032", "2015-07-21T21:40:32"),
+            (C::LocalDatetime, "2015T21", "2015-01-01T21:00:00"),
+            (C::LocalDatetime, "2015-07-21", "2015-07-21T00:00:00"),
+            (
+                C::ZonedDatetime,
+                "2015202T21-01:30",
+                "2015-07-21T21:00:00-01:30",
+            ),
+        ] {
+            assert_eq!(made(by, written).to_string(), wanted, "{written}");
+        }
+        for (by, wrong) in [
+            (C::Date, "2015-7"),
+            (C::Date, "2015-W54"),
+            (C::Date, "2015-W30-8"),
+            (C::Date, "+015"),
+            (C::LocalTime, "24"),
+            (C::LocalTime, "21:60"),
+            (C::LocalTime, "21:40.5"),
+            (C::ZonedTime, "21:40[Nowhere]"),
+        ] {
+            let found = by.make(text(wrong));
+            assert!(found.is_err(), "{wrong} {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_duration_goes_to_the_shorter_ones() {
+        for (written, months, nanos) in [
+            ("P5M1.5D", 5, DAY + DAY / 2),
+            ("P0.75M", 0, 22 * DAY + 71_509_500_000_000),
+            ("PT0.75M", 0, 45_000_000_000),
+            ("P2.5W", 0, 17 * DAY + DAY / 2),
+            (
+                "P1Y-1.5M",
+                11,
+                -(15 * DAY + 5 * 3_600_000_000_000 + 873_000_000_000),
+            ),
+            (
+                "P2012-02-02T14:37:21.545",
+                2012 * 12 + 2,
+                2 * DAY + 52_641_545_000_000,
+            ),
+        ] {
+            let found = made(Constructor::Duration, written);
+            assert_eq!(found, Value::Duration(months, nanos), "{written}");
+        }
+        let record = [
+            ("years", 12.5),
+            ("months", 5.5),
+            ("days", 14.5),
+            ("hours", 0.1),
+        ]
+        .map(|(name, count)| (name.to_owned(), Value::Float64(count)));
+        let found = Constructor::Duration.make(Value::Record(record.to_vec()));
+        let half = 1_314_873_000_000_000;
+        let wanted = Value::Duration(155, half + 14 * DAY + DAY / 2 + 360_000_000_000);
+        assert_eq!(found, Ok(wanted));
+        for wrong in ["P1.5", "P1X", "PT1D", "P2012-02", "P.5D", "P1M2012-02-02"] {
+            assert!(Constructor::Duration.make(text(wrong)).is_err(), "{wrong}");
         }
     }
 

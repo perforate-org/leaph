@@ -96,8 +96,8 @@ impl Parser<'_> {
         begins
     }
 
-    /// Parses an optional match mode.
-    fn parse_match_mode(&mut self) -> Result<Option<MatchMode>, GqlError> {
+    /// Parses an optional match mode, or gives the one that the language has without.
+    pub(super) fn parse_match_mode(&mut self) -> Result<Option<MatchMode>, GqlError> {
         if self.eat_keyword("REPEATABLE") {
             // REPEATABLE ELEMENT [BINDINGS] | REPEATABLE ELEMENTS
             let keyword = if self.eat_keyword("ELEMENT") {
@@ -136,7 +136,10 @@ impl Parser<'_> {
             };
             Ok(Some(MatchMode::DifferentEdges { keyword }))
         } else {
-            Ok(None)
+            // A Cypher pattern never binds one relationship twice unless it says otherwise.
+            Ok(self.is_cypher().then_some(MatchMode::DifferentEdges {
+                keyword: MatchModeEdgeKeyword::Relationships,
+            }))
         }
     }
 
@@ -292,9 +295,15 @@ impl Parser<'_> {
     /// Tries to parse `identifier =` as a path variable declaration.
     /// Uses backtracking: if the next two tokens are not `ident =`, restores
     /// position and returns None.
-    fn try_parse_path_variable_decl(&mut self) -> Option<String> {
+    pub(super) fn try_parse_path_variable_decl(&mut self) -> Option<String> {
         let save = self.save();
-        if let Some(name) = self.eat_ident_non_reserved() {
+        // Cypher has names that are words of GQL, such as `path`.
+        let name = if self.is_cypher() {
+            self.expect_ident().ok()
+        } else {
+            self.eat_ident_non_reserved()
+        };
+        if let Some(name) = name {
             if self.eat_token(&Token::Eq) {
                 return Some(name);
             }
@@ -510,7 +519,7 @@ impl Parser<'_> {
     }
 
     /// Parses a path term: one or more path factors concatenated.
-    fn parse_path_term(&mut self) -> Result<PathTerm, GqlError> {
+    pub(super) fn parse_path_term(&mut self) -> Result<PathTerm, GqlError> {
         let start = self.save();
         let mut factors = vec![self.parse_path_factor()?];
         while self.at_path_primary_start() {
@@ -1068,6 +1077,8 @@ impl Parser<'_> {
             self.expect_token(&Token::RParen)?;
             return Ok(expr);
         }
+        // Cypher may say the colon again: `[:A|:B]`.
+        let _again = self.is_cypher() && self.eat_token(&Token::Colon);
         // Label name — an identifier.
         let name = self.expect_ident()?;
         Ok(LabelExpr::Name(name))

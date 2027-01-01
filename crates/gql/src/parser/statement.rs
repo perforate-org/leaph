@@ -3,9 +3,9 @@
 
 use crate::ast::{
     BindingTypeAnnotation, CallProcedureStatement, CompositeQueryExpr, DeleteDetach,
-    DeleteStatement, FilterStatement, ForOrdinality, ForStatement, GqlProgram, InlineProcedureCall,
-    InlineProcedureScope, InsertStatement, IsOrColon, LetBinding, LetStatement,
-    LinearQueryStatement, MatchStatement, NextStatement, ObjectName, Overriding,
+    DeleteStatement, Expr, ExprKind, FilterStatement, ForOrdinality, ForStatement, GqlProgram,
+    InlineProcedureCall, InlineProcedureScope, InsertStatement, IsOrColon, LetBinding,
+    LetStatement, LinearQueryStatement, MatchStatement, NextStatement, ObjectName, Overriding,
     ProcedureBindingDefinition, ProcedureBindingInitializer, ProcedureBindingKind,
     PropertyMapWrite, RemoveItem, RemoveStatement, ResultStatement, SchemaReference, SetItem,
     SetOp, SetQuantifier, SetStatement, SimpleQueryStatement, Statement, StatementBlock,
@@ -15,13 +15,12 @@ use crate::ast::{
 use crate::ast::{ConflictAction, ConflictKey, InsertConflict, MergeBy, MergeStatement};
 #[cfg(feature = "gleaph")]
 use crate::ast::{
-    ExplainAuthorizationStatement, Expr, ExprKind, FusionWeights, GrantChain, GrantChainDirection,
-    GrantChainHop, GrantComparison, GrantCondition, GrantConditionSelector, GrantDirection,
-    GrantEdgeEnd, GrantEdgeEnds, GrantMetadataScope, GrantPredicate, GrantPrivilege,
-    GrantResourceSelector, GrantStatement, GrantSubjectLiteral, GrantTarget, GrantValueExpr,
-    RevokeStatement, SearchExpand, SearchExpandHops, SearchFusion, SearchOutputBinding,
-    SearchOutputKind, SearchProvider, SearchRerank, SearchStatement, TextRetrieverSpec,
-    VectorSearchSpec,
+    ExplainAuthorizationStatement, FusionWeights, GrantChain, GrantChainDirection, GrantChainHop,
+    GrantComparison, GrantCondition, GrantConditionSelector, GrantDirection, GrantEdgeEnd,
+    GrantEdgeEnds, GrantMetadataScope, GrantPredicate, GrantPrivilege, GrantResourceSelector,
+    GrantStatement, GrantSubjectLiteral, GrantTarget, GrantValueExpr, RevokeStatement,
+    SearchExpand, SearchExpandHops, SearchFusion, SearchOutputBinding, SearchOutputKind,
+    SearchProvider, SearchRerank, SearchStatement, TextRetrieverSpec, VectorSearchSpec,
 };
 use crate::error::GqlError;
 use crate::parser::clause::OrderByAndPage;
@@ -1734,6 +1733,15 @@ impl Parser<'_> {
     pub fn parse_merge_statement(&mut self) -> Result<MergeStatement, GqlError> {
         let start = self.save();
         self.expect_keyword("MERGE")?;
+        self.parse_merge_after_keyword(start)
+    }
+
+    /// Parses the rest of a `MERGE` that began at `start`.
+    #[cfg(feature = "cypher")]
+    pub(super) fn parse_merge_after_keyword(
+        &mut self,
+        start: usize,
+    ) -> Result<MergeStatement, GqlError> {
         let pattern = self.parse_insert_path_pattern()?;
         let mut on_match = Vec::new();
         let mut on_create = Vec::new();

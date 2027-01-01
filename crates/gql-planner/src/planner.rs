@@ -848,13 +848,17 @@ fn build_plan_core(
         )?;
     }
 
-    Ok(optimized(ops, annotations, stats))
+    let begun = kinds.begun.into_iter().flat_map(BTreeMap::keys);
+    let begun = begun.chain(&seeded.bound);
+    Ok(optimized(begun, ops, annotations, stats))
 }
 
-/// The plan that runs `ops`, once they are made the best of.
+/// The plan that runs `ops`, once they are made the best of. Their rows begin with what the names
+/// `begun` bind.
 ///
 /// It stands apart from what plans a query's parts, which waits on the stack for the queries within.
-fn optimized(
+fn optimized<'n>(
+    begun: impl Iterator<Item = &'n String>,
     mut ops: Vec<PlanOp>,
     mut annotations: PlanAnnotations,
     stats: Option<&dyn GraphStats>,
@@ -879,7 +883,7 @@ fn optimized(
     // conjunct becomes a filtering barrier AFTER the prefix. Runs only when the
     // top-k lowering above did not fire (that shape carries no Filter).
     crate::text_scan::apply_candidate_text_threshold_lowering(&mut ops, stats);
-    pushdown::apply_shortest_path_binding_pruning(&mut ops, &mut annotations);
+    pushdown::prune_bindings_after(begun, &mut ops);
     // Replace simple `Expand` cycles with a single `WorstCaseOptimalJoin` when safe.
     apply_wcoj_replacement(&mut ops, &mut annotations);
     crate::property_projection::apply_node_property_projections(&mut ops);
@@ -908,6 +912,8 @@ fn optimized(
 fn inserts(part: &SimpleQueryStatement) -> bool {
     match part {
         SimpleQueryStatement::Insert(_) => true,
+        #[cfg(feature = "cypher")]
+        SimpleQueryStatement::Merge(_) => true,
         SimpleQueryStatement::Focused { body, .. } => body.as_deref().is_some_and(inserts),
         _ => false,
     }

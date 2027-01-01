@@ -83,17 +83,17 @@ pub(crate) fn tokenize_cypher_or_misread(input: &str) -> Result<TokenizeResult, 
 /// it is asked can tell by it, before it parses a text, how much that will take.
 #[must_use]
 pub fn count(input: &str) -> usize {
+    Lexer::new(input).count()
+}
+
+/// The same of a text that is openCypher: GQL takes some of its edges for comments, which hold any
+/// number of its tokens.
+#[cfg(feature = "opencypher")]
+#[must_use]
+pub fn count_cypher(input: &str) -> usize {
     let mut lexer = Lexer::new(input);
-    let mut found = 0;
-    loop {
-        let read = lexer.step();
-        found += lexer.tokens.len() + lexer.comments.len();
-        lexer.tokens.clear();
-        lexer.comments.clear();
-        if !matches!(read, Ok(ControlFlow::Continue(()))) {
-            return found;
-        }
-    }
+    lexer.language = Language::Cypher;
+    lexer.count()
 }
 
 /// Tokenizes an openCypher source string.
@@ -110,7 +110,6 @@ pub fn tokenize_cypher(input: &str) -> LexResult {
 }
 
 /// The language a source text is written in, where the two spell a token differently.
-#[cfg(feature = "opencypher")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Language {
@@ -154,6 +153,20 @@ impl<'a> Lexer<'a> {
             comments: Vec::new(),
             #[cfg(feature = "opencypher")]
             language: Language::Gql,
+        }
+    }
+
+    /// How many tokens and comments there are, up to where the source stops being read.
+    fn count(mut self) -> usize {
+        let mut found = 0;
+        loop {
+            let read = self.step();
+            found += self.tokens.len() + self.comments.len();
+            self.tokens.clear();
+            self.comments.clear();
+            if !matches!(read, Ok(ControlFlow::Continue(()))) {
+                return found;
+            }
         }
     }
 
@@ -425,6 +438,11 @@ impl<'a> Lexer<'a> {
             b'%' => {
                 self.pos += 1;
                 self.emit(Token::Percent, start);
+                Ok(())
+            }
+            b'^' if self.is_cypher() => {
+                self.pos += 1;
+                self.emit(Token::Caret, start);
                 Ok(())
             }
             b'&' => {
@@ -1234,6 +1252,14 @@ fn is_whitespace(b: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "opencypher")]
+    #[test]
+    fn an_edge_of_cypher_hides_nothing_from_who_counts() {
+        let query = "MATCH (a)--(b) RETURN \"--\" /* so */";
+        assert_eq!(count_cypher(query), 11);
+        assert_eq!(count(query), 5, "a comment to GQL");
+    }
 
     fn toks(input: &str) -> Vec<Token> {
         tokenize_bare(input).unwrap()

@@ -28,13 +28,14 @@ pub(super) fn plan_merge(
 ) -> Result<(), PlannerError> {
     let PlanVars { bound, optional } = vars;
     let PlanOutput { ops, annotations } = output;
-    // The planner tracks bound node variables; an edge variable is bound if an earlier
-    // operator emits it.
+    // The planner tracks the node variables that this statement binds, and the kinds are of those
+    // that it began with; an edge variable is bound if an earlier operator emits it.
     let earlier = crate::binding_layout::derive_binding_layout(ops);
     let incoming = |variable: &String| {
         bound.contains(variable)
             || optional.contains(variable)
             || earlier.index_of(variable).is_some()
+            || inputs.binding_kinds.contains_key(variable)
     };
 
     // Cypher refuses a bound relationship in MERGE: it would merge an edge that already exists.

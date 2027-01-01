@@ -1048,19 +1048,6 @@ fn infer_cypher_function(name: &str, env: &TypeEnv<'_>, args: &[Expr]) -> Type {
         "atan2" | "pi" => Type::Scalar(ValueType::Float64 {
             keyword: Keyword::new("FLOAT64"),
         }),
-        "tostring" => Type::Scalar(ValueType::String {
-            min_length: None,
-            max_length: None,
-        }),
-        "tointeger" => Type::Scalar(ValueType::Int64 {
-            keyword: Keyword::new("INT64"),
-        }),
-        "tofloat" => Type::Scalar(ValueType::Float64 {
-            keyword: Keyword::new("FLOAT64"),
-        }),
-        "toboolean" => Type::Scalar(ValueType::Bool {
-            keyword: Keyword::new("BOOL"),
-        }),
         "date" => Type::Scalar(ValueType::Date),
         "time" => Type::Scalar(ValueType::Time),
         "datetime" | "localdatetime" => Type::Scalar(ValueType::DateTime),
@@ -1088,7 +1075,39 @@ fn infer_list_or_string_function(
         })
     };
     match function {
-        CypherFunction::Replace | CypherFunction::Substring => string(),
+        CypherFunction::Replace | CypherFunction::Substring | CypherFunction::ToString => string(),
+        CypherFunction::ToInteger | CypherFunction::Sign => Type::Scalar(ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        }),
+        CypherFunction::ToFloat => Type::Scalar(ValueType::Float64 {
+            keyword: Keyword::new("FLOAT64"),
+        }),
+        CypherFunction::ToBoolean | CypherFunction::IsEmpty => Type::Scalar(ValueType::Bool {
+            keyword: Keyword::new("BOOL"),
+        }),
+        CypherFunction::TruncateDate => Type::Scalar(ValueType::Date),
+        CypherFunction::TruncateTime => Type::Scalar(ValueType::ZonedTime {
+            keyword: Keyword::new("ZONED TIME"),
+            precision: None,
+        }),
+        CypherFunction::TruncateLocalTime => Type::Scalar(ValueType::LocalTime {
+            keyword: Keyword::new("LOCAL TIME"),
+            precision: None,
+        }),
+        CypherFunction::TruncateDatetime
+        | CypherFunction::FromEpoch
+        | CypherFunction::FromEpochMillis => Type::Scalar(ValueType::ZonedDateTime {
+            keyword: Keyword::new("ZONED DATETIME"),
+            precision: None,
+        }),
+        CypherFunction::TruncateLocalDatetime => Type::Scalar(ValueType::LocalDateTime {
+            keyword: Keyword::new("LOCAL DATETIME"),
+            precision: None,
+        }),
+        CypherFunction::Between
+        | CypherFunction::InMonths
+        | CypherFunction::InDays
+        | CypherFunction::InSeconds => Type::Scalar(ValueType::Duration),
         CypherFunction::Split | CypherFunction::Keys => Type::TypedList(Box::new(string())),
         CypherFunction::Range => Type::TypedList(Box::new(Type::Scalar(ValueType::Int64 {
             keyword: Keyword::new("INT64"),

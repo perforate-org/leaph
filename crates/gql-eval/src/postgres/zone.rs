@@ -36,7 +36,7 @@ static KNOWN: OnceLock<TimeZoneDatabase> = OnceLock::new();
 
 /// How clocks are set somewhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Zone {
+pub(crate) enum Zone {
     /// So many seconds ahead of UTC at all times.
     Fixed(i64),
     /// By rules.
@@ -75,10 +75,15 @@ impl Zone {
         Self::ruled(name)
     }
 
+    /// The one that `name` is in the IANA database.
+    pub(crate) fn iana(name: &str) -> Option<Self> {
+        let known = KNOWN.get_or_init(TimeZoneDatabase::bundled);
+        known.get(name).ok().map(Self::Ruled)
+    }
+
     /// The one that `name` is in the IANA database, or the rule that it is.
     pub(super) fn ruled(name: &str) -> Option<Self> {
-        let known = KNOWN.get_or_init(TimeZoneDatabase::bundled);
-        let ruled = known.get(name).ok().or_else(|| {
+        Self::iana(name).or_else(|| {
             let is_bare =
                 name.starts_with(|first: char| first.is_ascii_digit() || "+-".contains(first));
             // PostgreSQL does not ask for the abbreviation that it starts with.
@@ -90,9 +95,8 @@ impl Zone {
             } else {
                 name.to_owned()
             };
-            TimeZone::posix(&rule).ok()
-        });
-        ruled.map(Self::Ruled)
+            TimeZone::posix(&rule).ok().map(Self::Ruled)
+        })
     }
 
     /// Its name in the IANA database, if it is there.
@@ -116,7 +120,7 @@ impl Zone {
     }
 
     /// The seconds that its clocks are ahead at `utc`.
-    pub(super) fn at(&self, utc: i64) -> Option<i64> {
+    pub(crate) fn at(&self, utc: i64) -> Option<i64> {
         Some(match self {
             Self::Fixed(ahead) => *ahead,
             Self::Ruled(rules) => i64::from(rules.to_offset(looked_up(utc)?).seconds()),
@@ -126,7 +130,7 @@ impl Zone {
 
     /// The seconds that its clocks are ahead when they show `local`. An hour that is left out
     /// counts on from before it, and one that there are two of is the second.
-    fn showing(&self, local: i64) -> Option<i64> {
+    pub(crate) fn showing(&self, local: i64) -> Option<i64> {
         let rules = match self {
             Self::Fixed(ahead) => return Some(*ahead),
             Self::Ruled(rules) | Self::Called(rules, _) => rules,
@@ -145,7 +149,7 @@ impl Zone {
     }
 
     /// The seconds that its clocks are ahead on any day from now on, if no rule changes them.
-    fn always(&self) -> Option<i64> {
+    pub(crate) fn always(&self) -> Option<i64> {
         let rules = match self {
             Self::Fixed(ahead) => return Some(*ahead),
             Self::Ruled(rules) | Self::Called(rules, _) => rules,

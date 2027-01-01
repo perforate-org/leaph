@@ -192,6 +192,13 @@ impl<'a> Parser<'a> {
         self.tokens.get(self.pos + offset).map(|s| &s.token)
     }
 
+    /// How long the token at `offset` positions ahead is in the text, or 0 if there is none.
+    #[cfg(feature = "opencypher")]
+    pub(super) fn length_ahead(&self, offset: usize) -> usize {
+        let token = self.tokens.get(self.pos.saturating_add(offset));
+        token.map_or(0, |token| token.span.end.saturating_sub(token.span.start))
+    }
+
     /// Returns the span of the current token, or a zero-width span at the end.
     #[must_use]
     pub fn current_span(&self) -> Span {
@@ -502,6 +509,7 @@ fn token_display(tok: &Token) -> String {
         Token::Plus => "+".into(),
         Token::Slash => "/".into(),
         Token::Percent => "%".into(),
+        Token::Caret => "^".into(),
         Token::Pipe => "|".into(),
         Token::Ampersand => "&".into(),
         Token::Bang => "!".into(),

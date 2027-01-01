@@ -287,7 +287,11 @@ fn format_tz_offset(offset_secs: i32) -> String {
     let abs = offset_secs.unsigned_abs();
     let h = abs / 3600;
     let m = (abs % 3600) / 60;
-    format!("{sign}{h:02}:{m:02}")
+    // Those of before there were zones have seconds.
+    match abs % 60 {
+        0 => format!("{sign}{h:02}:{m:02}"),
+        s => format!("{sign}{h:02}:{m:02}:{s:02}"),
+    }
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -1858,6 +1862,9 @@ mod tests {
         // ZonedDateTime with zero offset uses Z
         let zdt_z = format!("{}", Value::ZonedDateTime(0, 0, 0));
         assert_eq!(zdt_z, "1970-01-01T00:00:00Z");
+        // An offset of seconds too
+        let old = format!("{}", Value::ZonedTime(0, -(7 * 3600 + 52 * 60 + 58)));
+        assert_eq!(old, "00:00:00-07:52:58");
         // ZonedTime with negative offset
         let zt = format!("{}", Value::ZonedTime(52_200_000_000_000, -5 * 3600));
         assert!(zt.contains("-05:00"));

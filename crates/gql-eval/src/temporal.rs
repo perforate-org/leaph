@@ -59,13 +59,33 @@ impl Moment {
 
     /// The days since 1970 and the nanoseconds of the day, both in UTC where it has a zone.
     pub(crate) fn civil(self) -> Option<(i32, u64)> {
-        let utc = Self {
-            local: self.utc()?,
-            offset: 0,
+        self.told_ahead(0)?.shown()
+    }
+
+    /// The days since 1970 and the nanoseconds of the day that its own clock shows.
+    pub(crate) fn shown(self) -> Option<(i32, u64)> {
+        let days = i32::try_from(self.local.div_euclid(SECONDS_PER_DAY)).ok()?;
+        Some((days, self.clock()?.nanos))
+    }
+
+    /// The moment when a clock `offset` seconds ahead of UTC shows what this one does.
+    pub(crate) const fn on(self, offset: i32) -> Self {
+        Self { offset, ..self }
+    }
+
+    /// The same moment on a clock `offset` seconds ahead of UTC.
+    pub(crate) fn moved_to(self, offset: i32) -> Option<Self> {
+        let local = self.utc()?.checked_add(i64::from(offset))?;
+        Some(Self {
+            local,
+            offset,
             ..self
-        };
-        let days = i32::try_from(utc.local.div_euclid(SECONDS_PER_DAY)).ok()?;
-        Some((days, utc.clock()?.nanos))
+        })
+    }
+
+    /// The seconds that its clock is ahead of UTC.
+    pub(crate) const fn offset(self) -> i32 {
+        self.offset
     }
 
     /// The moment that has them, on a clock of UTC.
@@ -112,14 +132,14 @@ impl Moment {
     }
 
     /// The nanoseconds since 1970 in UTC.
-    fn elapsed(self) -> Option<i128> {
+    pub(crate) fn elapsed(self) -> Option<i128> {
         let seconds = i128::from(self.utc()?).checked_mul(i128::from(NANOS_PER_SECOND))?;
         seconds.checked_add(i128::from(self.nanos))
     }
 
     /// The moment `months` and `nanos` later. Where the month that this leads to has no such day,
     /// it is the last one that it has.
-    fn after(self, (months, nanos): (i32, i64)) -> Option<Self> {
+    pub(crate) fn after(self, (months, nanos): (i32, i64)) -> Option<Self> {
         let day = i32::try_from(self.local.div_euclid(SECONDS_PER_DAY)).ok()?;
         let of_day = self.local.rem_euclid(SECONDS_PER_DAY);
         let second = i64::try_from(NANOS_PER_SECOND).ok()?;
@@ -317,6 +337,14 @@ pub(crate) const fn is_temporal(value: &Value) -> bool {
     )
 }
 
+/// Whether `value` is a time with a zone.
+pub(crate) const fn has_zone(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::ZonedTime(..) | Value::ZonedDateTime(..) | Value::DateTime(..)
+    )
+}
+
 /// `left op right` where one of them [is temporal](is_temporal).
 ///
 /// A duration is added to a date or a time, or taken from it, and the result is of the same type:
@@ -363,7 +391,7 @@ pub(crate) fn combined(
 }
 
 /// That a duration is too long to be one.
-fn too_long() -> ExprEvaluationError {
+pub(crate) fn too_long() -> ExprEvaluationError {
     ExprEvaluationError::Beyond(Beyond::of(Kind::of(&Value::Duration(0, 0))))
 }
 
@@ -420,7 +448,7 @@ fn between(start: &Value, end: &Value) -> Result<Value, ExprEvaluationError> {
 }
 
 /// Two integers of which `number` is the one over the other, the second above zero.
-fn ratio(number: &Value) -> Result<(i128, i128), ExprEvaluationError> {
+pub(crate) fn ratio(number: &Value) -> Result<(i128, i128), ExprEvaluationError> {
     /// A number whose bits after the point are as many as a double has in all.
     const UNIT: f64 = 9_007_199_254_740_992.0;
     if !number.is_numeric() {
