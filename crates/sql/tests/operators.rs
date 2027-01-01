@@ -434,6 +434,61 @@ fn integers_are_made_to_fit_their_type() {
 }
 
 #[test]
+fn the_sum_of_the_longest_integers_is_a_decimal() {
+    for (item, wanted) in [
+        ("sum(1::int)", "x: Int64"),
+        ("sum(1::bigint)", "x: Decimal"),
+        ("sum(1::bigint) / 2", "x: Decimal"),
+        ("sum(1::bigint) OVER ()", "x: Decimal"),
+        ("sum(1::float8)", "x: Float64"),
+    ] {
+        assert_eq!(columns(&format!("SELECT {item} AS x")), wanted, "{item}");
+    }
+    let sum = gql("sum(1::bigint) OVER ()");
+    assert!(sum.contains("kind: Cast"), "{sum}");
+}
+
+#[test]
+fn a_time_of_day_is_one_with_a_zone_beside_one() {
+    let (time, zoned) = ("time '01:00'", "timetz '02:00+09'");
+    for (written, called) in [
+        (
+            format!("{time} < {zoned}"),
+            format!("{time}::timetz < {zoned}"),
+        ),
+        (
+            format!("{zoned} = {time}"),
+            format!("{zoned} = {time}::timetz"),
+        ),
+        (
+            format!("coalesce({time}, {zoned})"),
+            format!("coalesce({time}::timetz, {zoned})"),
+        ),
+    ] {
+        same(&written, &called);
+    }
+    assert_eq!(columns(&format!("SELECT -{time} AS x")), "x: Duration");
+}
+
+#[test]
+fn a_date_is_so_many_days_later() {
+    let day = "date '2026-01-02'";
+    same(&format!("3 + {day}"), &format!("{day} + 3"));
+    let later = gql(&format!("{day} - 3"));
+    assert!(later.contains("date_pli"), "{later}");
+    assert!(later.contains("op: Neg"), "{later}");
+}
+
+#[test]
+fn a_number_is_drawn_from_a_less_one_to_a_greater() {
+    let crossed = leaph_sql::to_gql("SELECT random(3, 1)", &NoSchema).unwrap_err();
+    assert!(matches!(crossed, SqlError::CrossedBounds), "{crossed}");
+    let said = "lower bound must be less than or equal to upper bound";
+    assert_eq!(crossed.to_string(), said);
+    assert!(leaph_sql::to_gql("SELECT random(3, 3)", &NoSchema).is_ok());
+}
+
+#[test]
 fn quoted_literals_are_of_what_a_function_takes() {
     for (written, called) in [
         ("encode('abc', 'hex')", "encode('abc'::bytea, 'hex')"),

@@ -2,10 +2,12 @@
 
 use leaph_decimal::Decimal;
 use leaph_gql::Value;
+use leaph_gql::type_check::types::decimal_vt;
 
 use super::figures::Figures;
 use crate::postgres::INVALID;
 use crate::scalar::{ExprEvaluationError, cast_to_decimal};
+use crate::wrong::{Misspelt, Undefined};
 
 /// A part of a template of a number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,7 +217,8 @@ pub(in crate::postgres) fn read(
     template: &str,
 ) -> Result<Decimal, ExprEvaluationError> {
     if let Some(figures) = Figures::read(template) {
-        return figures.number(text).ok_or(INVALID);
+        let number = figures.number(text);
+        return number.ok_or_else(|| Undefined::RomanNumeral.error());
     }
     let template = Template::read(template).ok_or(INVALID)?;
     let count = |pieces: &[Piece]| pieces.iter().filter(|piece| is_digit(**piece)).count();
@@ -237,7 +240,17 @@ pub(in crate::postgres) fn read(
         reading.take(*piece);
     }
     let digits = reading.digits.trim_end_matches('.');
-    let number: Decimal = digits.parse().map_err(|_| INVALID)?;
+    let number: Decimal = digits.parse().map_err(|_| {
+        // PostgreSQL has the place of a sign before the digits.
+        let found = match reading.side {
+            Some(Side::Below) => "-",
+            _ => " ",
+        };
+        ExprEvaluationError::Misspelt(Box::new(Misspelt::malformed(
+            found.to_owned(),
+            &decimal_vt(None),
+        )))
+    })?;
     let whole = digits.split('.').next().unwrap_or_default();
     if whole.trim_start_matches('0').len() > room {
         return Err(ExprEvaluationError::NumericOverflow);
@@ -722,17 +735,20 @@ mod tests {
             let found = read(text, template);
             assert_eq!(found, Ok(exact(number)), "{text} {template}");
         }
-        for (text, template) in [
-            ("abc", "999"),
-            ("", "999"),
-            ("USD12", "L99"),
-            ("1.2.3", "9.9.9"),
-            ("12", "RN"),
-            ("-", "9"),
+        for (text, template, said) in [
+            ("abc", "999", " "),
+            ("", "999", " "),
+            ("USD12", "L99", " "),
+            ("-", "9", "-"),
         ] {
-            let found = read(text, template);
-            assert_eq!(found, Err(INVALID), "{text} {template}");
+            let said = format!("invalid input syntax for type numeric: \"{said}\"");
+            assert_eq!(crate::wrong::said(read(text, template)), said, "{text}");
         }
+        assert_eq!(
+            crate::wrong::said(read("12", "RN")),
+            "invalid Roman numeral"
+        );
+        assert_eq!(read("1.2.3", "9.9.9"), Err(INVALID));
     }
 
     #[test]

@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use leaph_decimal::Decimal;
+use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
 use leaph_gql::spelling::{Kind, read};
 
@@ -196,6 +198,17 @@ impl Beyond {
     pub(crate) const fn of(of: Kind) -> Self {
         Self { of }
     }
+
+    /// That of an exact number.
+    pub(crate) fn numeric() -> Self {
+        Self::of(Kind::of(&Value::Decimal(Decimal::ZERO)))
+    }
+
+    /// Whether it is a date, a time or an interval.
+    #[must_use]
+    pub fn is_time(&self) -> bool {
+        self.of.is_time() || self.of.plain_name() == "interval"
+    }
 }
 
 impl fmt::Display for Beyond {
@@ -258,6 +271,8 @@ pub enum Undefined {
     HalfByte,
     /// Letters in base 64 that are no bytes.
     BrokenBase64,
+    /// What is no number in Roman numerals.
+    RomanNumeral,
 }
 
 impl Undefined {
@@ -292,6 +307,7 @@ impl fmt::Display for Undefined {
             Self::NullLength => "dimension values cannot be null",
             Self::HalfByte => "invalid hexadecimal data: odd number of digits",
             Self::BrokenBase64 => "invalid base64 end sequence",
+            Self::RomanNumeral => "invalid Roman numeral",
         })
     }
 }
@@ -327,6 +343,16 @@ pub enum Unknown {
     Day(String),
     /// A time that no day has.
     Clock(String),
+    /// What a text says by a template, of which there is no such date or time.
+    Moment(String),
+    /// What a text has, and the pattern of a template for a number that it has it for.
+    Figure(String, String),
+    /// The same of a pattern for a name.
+    Word(String, String),
+    /// The pattern of a template that a text has too great a number for.
+    Great(String),
+    /// An hour that is not on a clock of twelve.
+    Hour(i64),
 }
 
 impl Unknown {
@@ -351,6 +377,17 @@ impl fmt::Display for Unknown {
             }
             Self::Day(day) => write!(f, "date field value out of range: {day}"),
             Self::Clock(time) => write!(f, "time field value out of range: {time}"),
+            Self::Moment(text) => write!(f, "date/time field value out of range: \"{text}\""),
+            Self::Figure(text, pattern) | Self::Word(text, pattern) => {
+                write!(f, "invalid value \"{text}\" for \"{pattern}\"")
+            }
+            Self::Great(pattern) => {
+                write!(
+                    f,
+                    "value for \"{pattern}\" in source string is out of range"
+                )
+            }
+            Self::Hour(hour) => write!(f, "hour \"{hour}\" is invalid for the 12-hour clock"),
             Self::Flag(flag) => write!(f, "invalid regular expression option: \"{flag}\""),
             Self::Global(name) => {
                 write!(f, "{name}() does not support the \"global\" option")

@@ -9,9 +9,11 @@
 
 use leaph_gql::Value;
 use leaph_gql::ast::{BinaryOp, ValueType};
+use leaph_gql::spelling::Kind;
 use leaph_gql::value::temporal::{days_in_month, days_to_ymd, ymd_to_days};
 
 use crate::scalar::{ExprEvaluationError, numeric_to_i128};
+use crate::wrong::Beyond;
 
 const SECONDS_PER_DAY: i64 = 86_400;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
@@ -326,7 +328,7 @@ pub(crate) const fn is_temporal(value: &Value) -> bool {
 /// # Errors
 ///
 /// Returns [`ExprEvaluationError::InvalidValue`] for two that do not go together, and
-/// [`ExprEvaluationError::NumericOverflow`] for a result that is too far away or too long.
+/// [`ExprEvaluationError::Beyond`] for a result that is too far away or too long.
 pub(crate) fn combined(
     left: &Value,
     op: BinaryOp,
@@ -360,14 +362,19 @@ pub(crate) fn combined(
     }
 }
 
+/// That a duration is too long to be one.
+fn too_long() -> ExprEvaluationError {
+    ExprEvaluationError::Beyond(Beyond::of(Kind::of(&Value::Duration(0, 0))))
+}
+
 /// The duration of `months` and `nanos` the other way.
 ///
 /// # Errors
 ///
-/// Returns [`ExprEvaluationError::NumericOverflow`] when there is none.
+/// Returns [`ExprEvaluationError::Beyond`] when there is none.
 pub(crate) fn negated((months, nanos): (i32, i64)) -> Result<(i32, i64), ExprEvaluationError> {
     let negated = months.checked_neg().zip(nanos.checked_neg());
-    negated.ok_or(ExprEvaluationError::NumericOverflow)
+    negated.ok_or_else(too_long)
 }
 
 fn sum(
@@ -376,7 +383,7 @@ fn sum(
 ) -> Result<Value, ExprEvaluationError> {
     let sum = months.checked_add(more).zip(nanos.checked_add(longer));
     sum.map(|(months, nanos)| Value::Duration(months, nanos))
-        .ok_or(ExprEvaluationError::NumericOverflow)
+        .ok_or_else(too_long)
 }
 
 /// `value`, a date or a time, `months` and `nanos` later.
@@ -393,7 +400,7 @@ fn later(value: &Value, (months, nanos): (i32, i64)) -> Result<Value, ExprEvalua
         Value::ZonedTime(..) => clock().map(Clock::zoned),
         _ => return Err(ExprEvaluationError::InvalidValue),
     };
-    later.ok_or(ExprEvaluationError::NumericOverflow)
+    later.ok_or_else(|| ExprEvaluationError::Beyond(Beyond::of(Kind::of(value))))
 }
 
 /// How long `end` is after `start`, both with a date or both without.
@@ -409,7 +416,7 @@ fn between(start: &Value, end: &Value) -> Result<Value, ExprEvaluationError> {
     };
     ends.and_then(|(start, end)| i64::try_from(end.checked_sub(start)?).ok())
         .map(|nanos| Value::Duration(0, nanos))
-        .ok_or(ExprEvaluationError::NumericOverflow)
+        .ok_or_else(too_long)
 }
 
 /// Two integers of which `number` is the one over the other, the second above zero.
@@ -450,7 +457,7 @@ fn scaled(
             i64::try_from(nanos).ok()?,
         ))
     };
-    scaled().ok_or(ExprEvaluationError::NumericOverflow)
+    scaled().ok_or_else(too_long)
 }
 
 #[cfg(test)]
@@ -600,6 +607,42 @@ mod tests {
             later(&Value::Time(1), (7, -2)),
             Ok(Value::Time(86_399_999_999_999))
         );
+    }
+
+    #[test]
+    fn what_is_too_far_away_is_told_by_its_kind() {
+        let long = Value::Duration(i32::MAX, 0);
+        for (left, op, right, said) in [
+            (
+                long.clone(),
+                BinaryOp::Add,
+                long.clone(),
+                "interval out of range",
+            ),
+            (
+                long.clone(),
+                BinaryOp::Mul,
+                Value::Int64(2),
+                "interval out of range",
+            ),
+            (
+                Value::Date(i32::MAX),
+                BinaryOp::Add,
+                long.clone(),
+                "date out of range",
+            ),
+            (
+                Value::LocalDateTime(i64::MAX, 0),
+                BinaryOp::Add,
+                long,
+                "timestamp out of range",
+            ),
+        ] {
+            let why = combined(&left, op, &right).expect_err("no value");
+            assert_eq!(why.to_string(), said);
+            let is_time = matches!(why, ExprEvaluationError::Beyond(why) if why.is_time());
+            assert!(is_time, "{said}");
+        }
     }
 
     #[test]

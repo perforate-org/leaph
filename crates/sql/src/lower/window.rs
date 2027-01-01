@@ -401,6 +401,9 @@ impl Scope<'_> {
 /// `made`, with the aggregate that it is, or that is made something else of, as `bind` has it.
 /// `None` where what is made of it goes by the row beside.
 fn aggregated(made: Expr, bind: impl FnOnce(Expr) -> Expr) -> Option<Expr> {
+    if let ExprKind::Cast { expr, target } = made.kind {
+        return aggregated(*expr, bind).map(|made| literal::cast(made, target));
+    }
     let ExprKind::FunctionCall {
         name,
         args,

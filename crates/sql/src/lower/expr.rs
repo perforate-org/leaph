@@ -546,13 +546,17 @@ impl<'a> Scope<'a> {
             sql::ExprKind::Paren(inner) => self.expr(inner)?.kind,
             sql::ExprKind::Not(inner) => ExprKind::Not(Box::new(self.truth(inner, Position::Not)?)),
             sql::ExprKind::Unary(op, inner) => {
-                let expr = self.boxed(inner)?;
+                let known = self.known(inner);
+                let mut expr = self.boxed(inner)?;
+                if *op == UnaryOp::Neg && is_clock(&known) {
+                    expr = Box::new(since_midnight(*expr));
+                }
                 let is_written = matches!(expr.kind, ExprKind::Literal(_));
                 let signed = Expr::new(ExprKind::UnaryOp { op: *op, expr });
                 if is_written || *op == UnaryOp::Pos {
                     signed.kind
                 } else {
-                    held(signed, &self.known(inner)).kind
+                    held(signed, &known).kind
                 }
             }
             sql::ExprKind::IsNull(inner, negation) => self.is_null(inner, *negation)?,

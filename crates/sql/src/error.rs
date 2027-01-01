@@ -316,6 +316,9 @@ pub enum SqlError {
         /// Where the inner one is called.
         at: Location,
     },
+    /// A number that is to be drawn from a greater one to a less.
+    #[error("lower bound must be less than or equal to upper bound")]
+    CrossedBounds,
     /// A statement that changes the schema, given where a query or a change to data is read.
     #[error("this statement changes the schema: read it with leaph_sql::lower")]
     SchemaStatement,

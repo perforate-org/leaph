@@ -1,17 +1,20 @@
 //! The fields of dates, times and intervals. What has a zone is told by a clock of UTC: a
 //! session of another zone has it shown by its own clocks before.
 
+use std::ops::RangeInclusive;
+
 use leaph_decimal::Decimal;
 use leaph_gql::Value;
 use leaph_gql::ast::BinaryOp;
 use leaph_gql::postgres::{PostgresFunction, TimeField};
+use leaph_gql::spelling::Kind;
 use leaph_gql::value::temporal::{days_in_month, days_to_ymd, ymd_to_days};
 
 use super::INVALID;
 use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, cast_to_decimal};
 use crate::temporal::{Clock, Moment, combined};
-use crate::wrong::Unknown;
+use crate::wrong::{Beyond, Unknown};
 
 const OVERFLOW: ExprEvaluationError = ExprEvaluationError::NumericOverflow;
 
@@ -347,8 +350,21 @@ pub(super) fn made(
         (PostgresFunction::DaysBetween, [Value::Date(end), Value::Date(start)]) => {
             end.checked_sub(*start).map(Value::Int32).ok_or(OVERFLOW)
         }
+        (PostgresFunction::DaysLater, [Value::Date(day), days]) => days_later(*day, days),
         _ => return None,
     })
+}
+
+/// The first and the last day that a date of PostgreSQL may be, counted from that of 1970.
+const DATES: RangeInclusive<i32> = -2_440_588..=2_145_042_905;
+
+/// The date so many `days` after `day`.
+fn days_later(day: i32, days: &Value) -> Result<Value, ExprEvaluationError> {
+    let days = days.as_i128().ok_or(INVALID)?;
+    let later = i128::from(day).checked_add(days);
+    let later = later.and_then(|later| i32::try_from(later).ok());
+    let later = later.filter(|later| DATES.contains(later)).map(Value::Date);
+    later.ok_or_else(|| ExprEvaluationError::Beyond(Beyond::of(Kind::of(&Value::Date(day)))))
 }
 
 /// The nanoseconds from when 1970 began to `when`.
@@ -1009,6 +1025,32 @@ mod tests {
         let far = [Value::Date(i32::MAX), Value::Date(-1)];
         let refused = made(PostgresFunction::DaysBetween, &far);
         assert_eq!(refused, Err(ExprEvaluationError::NumericOverflow));
+    }
+
+    #[test]
+    fn a_date_is_so_many_days_later() {
+        let later = |day: &str, days| {
+            let day = made(
+                PostgresFunction::DaysLater,
+                &[date(day), Value::Int64(days)],
+            );
+            day.map_err(|why| why.to_string())
+        };
+        assert_eq!(later("2020-02-28", 2), Ok(date("2020-03-01")));
+        assert_eq!(later("2020-03-01", -2), Ok(date("2020-02-28")));
+        // More than an interval has room for.
+        assert_eq!(later("2000-01-01", 200_000), Ok(date("2547-08-01")));
+        let first = Value::Date(-2_440_588);
+        let last = Value::Date(2_145_042_905);
+        assert_eq!(later("1970-01-01", -2_440_588), Ok(first));
+        assert_eq!(later("1970-01-01", 2_145_042_905), Ok(last));
+        for days in [-2_440_589, 2_145_042_906, i64::MAX] {
+            let refused = Err("date out of range".to_owned());
+            assert_eq!(later("1970-01-01", days), refused, "{days}");
+        }
+        let text = Value::Text("a".to_owned());
+        let refused = made(PostgresFunction::DaysLater, &[Value::Date(0), text]);
+        assert_eq!(refused, Err(ExprEvaluationError::InvalidValue));
     }
 
     #[test]

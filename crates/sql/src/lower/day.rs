@@ -1,7 +1,7 @@
 //! What PostgreSQL's operators make of a date and a number of days, or of two dates.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{BinaryOp, Expr, ExprKind, ValueType};
+use leaph_gql::ast::{BinaryOp, Expr, ExprKind, UnaryOp, ValueType};
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::type_check::types::is_temporal_vt;
 
@@ -183,8 +183,18 @@ fn reckoned(
             });
             return call(PostgresFunction::DaysBetween.name(), ends.into());
         }
-        Some(Dated::Moved) => to = days(to),
-        Some(Dated::MovedRight) => from = days(from),
+        Some(Dated::Moved) => {
+            if op == BinaryOp::Sub {
+                to = Expr::new(ExprKind::UnaryOp {
+                    op: UnaryOp::Neg,
+                    expr: Box::new(to),
+                });
+            }
+            return call(PostgresFunction::DaysLater.name(), vec![from, to]);
+        }
+        Some(Dated::MovedRight) => {
+            return call(PostgresFunction::DaysLater.name(), vec![to, from]);
+        }
         None => {
             if let Some(own) = quoted(left, op, &of_right) {
                 from = literal::beside(from, &own);
@@ -224,13 +234,6 @@ pub(super) fn after_midnight(interval: Expr) -> Expr {
         op: BinaryOp::Add,
         right: Box::new(interval),
     })
-}
-
-/// The interval of so many days as `count` says.
-fn days(count: Expr) -> Expr {
-    let nothing = Expr::new(ExprKind::Literal(Value::Int64(0)));
-    let args = vec![nothing.clone(), nothing.clone(), nothing, count];
-    Expr::new(call(PostgresFunction::IntervalOf.name(), args))
 }
 
 /// The type of what `op` gives of a date or a time and an interval, of two times or two intervals,
