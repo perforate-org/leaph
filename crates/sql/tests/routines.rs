@@ -501,6 +501,10 @@ fn what_no_function_can_be_is_refused() {
             "column \"b\" does not exist",
         ),
         (
+            "() RETURNS SETOF int LANGUAGE sql AS 'SELECT * FROM nothing(1)'",
+            "function nothing(integer) does not exist",
+        ),
+        (
             "(a int) RETURNS int LANGUAGE sql AS 'SELECT 1, 2'",
             &format!("{mismatch} integer"),
         ),

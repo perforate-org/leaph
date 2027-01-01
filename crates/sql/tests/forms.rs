@@ -228,7 +228,8 @@ fn functions_give_rows() {
         "FOR __d0 IN [upper('a')] RETURN __d0 AS upper",
     );
     unsupported("SELECT * FROM max(1)", Construct::Function);
-    unsupported("SELECT * FROM nothing(1)", Construct::Function);
+    let missed = refused("SELECT * FROM nothing(1)").to_string();
+    assert_eq!(missed, "function nothing(integer) does not exist");
 }
 
 #[test]

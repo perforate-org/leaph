@@ -286,8 +286,10 @@ impl Scope<'_> {
     /// The one value of `function`, which gives no more, and how SQL shows it.
     pub(super) fn alone(self, function: &sql::Function) -> Result<(Expr, Shown), SqlError> {
         let refused = || SqlError::unsupported(Construct::Function, function.at);
-        let Some(Called::Scalar(scalar)) = Called::named(&function.name) else {
-            return Err(refused());
+        let scalar = match Called::named(&function.name) {
+            Some(Called::Scalar(scalar)) => scalar,
+            None if !is_there(&function.name) => return Err(self.misapplied(function)),
+            Some(_) | None => return Err(refused()),
         };
         if !is_simple(function) {
             return Err(refused());
