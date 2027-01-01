@@ -16,6 +16,7 @@ use leaph_gql::postgres::Drawn;
 
 use crate::domain::Ruled;
 use crate::error::{Location, Misrecursion, SqlError};
+use crate::routine::Routine;
 
 /// `[WITH …] statement`
 #[derive(Debug)]
@@ -88,6 +89,10 @@ pub(crate) enum Statement {
     AlterDomain(Box<AlterDomain>),
     /// `DROP DOMAIN …`
     DropDomain(Dropped),
+    /// `CREATE FUNCTION`
+    CreateFunction(Box<CreateFunction>),
+    /// `DROP FUNCTION`
+    DropFunction(crate::schema::DropFunction),
     /// `CREATE SCHEMA`
     CreateSchema(crate::schema::CreateSchema),
     /// `DROP SCHEMA`
@@ -247,6 +252,19 @@ pub(crate) struct CreateDomain {
     pub(crate) default: Option<DefaultDef>,
     /// The rules.
     pub(crate) checks: Vec<DomainCheck>,
+}
+
+/// `CREATE [OR REPLACE] FUNCTION name ( … ) RETURNS type LANGUAGE sql …`.
+#[derive(Debug)]
+pub(crate) struct CreateFunction {
+    /// What it declares.
+    pub(crate) declared: crate::schema::CreateFunction,
+    /// What its values are where a call does not give them.
+    pub(crate) defaults: Vec<Option<Expr>>,
+    /// Its query.
+    pub(crate) query: Box<Query>,
+    /// Where its name is.
+    pub(crate) at: Location,
 }
 
 /// `[CONSTRAINT name] CHECK (…)` of a domain.
@@ -563,6 +581,22 @@ pub(crate) struct Query {
     pub(crate) limit: Option<Limit>,
     /// `OFFSET`.
     pub(crate) offset: Option<Expr>,
+}
+
+impl Query {
+    /// The only value that it computes, if it is `SELECT value` and no more.
+    pub(crate) fn value(&self) -> Option<&Expr> {
+        let [SelectItem::Expr { expr, .. }] = self.items.as_slice() else {
+            return None;
+        };
+        let is_alone = self.from.is_empty()
+            && self.filter.is_none()
+            && self.group_by.is_none()
+            && self.having.is_none()
+            && self.limit.is_none()
+            && self.offset.is_none();
+        is_alone.then_some(expr)
+    }
 }
 
 /// How many rows a query gives at most.
@@ -999,6 +1033,9 @@ impl Expr {
             if let ExprKind::Function(function) = &expr.kind {
                 return Drawn::named(&function.name).is_some();
             }
+            if let ExprKind::Routine(call) = &expr.kind {
+                return call.ways.iter().any(Way::has_call);
+            }
             matches!(
                 expr.kind,
                 ExprKind::Exists(_)
@@ -1047,6 +1084,7 @@ impl Expr {
                 expr, low, high, ..
             } => vec![&**expr, &**low, &**high],
             ExprKind::Function(function) => function.exprs().collect(),
+            ExprKind::Routine(call) => call.function.exprs().collect(),
             ExprKind::Over(over) => {
                 let Over { function, window } = &**over;
                 let mut exprs: Vec<_> = function.exprs().collect();
@@ -1212,6 +1250,8 @@ pub(crate) enum ExprKind {
     Function(Function),
     /// A function of the rows around each row.
     Over(Box<Over>),
+    /// A call of a function of the host's.
+    Routine(Box<Called>),
     /// `CASE [operand] WHEN … THEN … [ELSE …] END`
     Case {
         /// The operand of a simple `CASE`; `None` for a searched one.
@@ -1409,6 +1449,51 @@ impl Function {
         });
         args.chain(self.order_by.iter().map(|key| &key.expr))
             .chain(self.filter.as_deref())
+    }
+}
+
+/// `function(…)`, where the host has functions of that name.
+#[derive(Debug)]
+pub(crate) struct Called {
+    /// The call.
+    pub(crate) function: Function,
+    /// What it may be a call of, by how many values it gives and what it calls them.
+    pub(crate) ways: Vec<Way>,
+}
+
+/// A function of the host's, as it is called.
+#[derive(Debug)]
+pub(crate) struct Way {
+    /// The function.
+    pub(crate) routine: Routine,
+    /// What each of its values is given by.
+    pub(crate) given: Vec<Giving>,
+    /// Its query, which gives one row at most and in it a value of the type that the function does.
+    pub(crate) query: Box<Query>,
+}
+
+/// What gives a value that a function takes.
+#[derive(Debug)]
+pub(crate) enum Giving {
+    /// The argument at this place.
+    Argument(usize),
+    /// What it is by default.
+    Default(Expr),
+}
+
+impl Way {
+    /// The value that its query computes, if that reads no table.
+    pub(crate) fn value(&self) -> Option<&Expr> {
+        self.query.value()
+    }
+
+    /// Whether what it gives is asked for before the row that reads it is.
+    fn has_call(&self) -> bool {
+        self.value().is_none_or(Expr::has_call)
+            || self.given.iter().any(|given| match given {
+                Giving::Argument(_) => false,
+                Giving::Default(value) => value.has_call(),
+            })
     }
 }
 

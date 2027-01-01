@@ -69,6 +69,28 @@ impl Location {
         self.column
     }
 
+    /// The same place, so many `lines` further down.
+    #[must_use]
+    pub const fn below(self, lines: u32) -> Self {
+        Self {
+            line: self.line.saturating_add(lines),
+            column: self.column,
+        }
+    }
+
+    /// Where this, which is a place in a text, is in another that has that text from `start` on.
+    #[must_use]
+    pub const fn within(self, start: Self) -> Self {
+        Self {
+            line: start.line.saturating_add(self.line.saturating_sub(1)),
+            column: if self.line == 1 {
+                start.column.saturating_add(self.column.saturating_sub(1))
+            } else {
+                self.column
+            },
+        }
+    }
+
     /// The location after `c`.
     #[must_use]
     pub fn after(self, c: char) -> Self {

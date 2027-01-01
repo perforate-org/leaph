@@ -506,7 +506,11 @@ impl<'a> Scope<'a> {
     /// `sql` as a subquery of the expression reads it: where that is asked of groups, what is made
     /// of one is carried to it.
     pub(super) fn asked(self, sql: &sql::Expr) -> Result<Expr, SqlError> {
-        let value = self.expr(sql)?;
+        self.carried(self.expr(sql)?, sql.at)
+    }
+
+    /// `value`, which is written `at`, as a subquery reads it, in the same way.
+    pub(super) fn carried(self, value: Expr, at: Location) -> Result<Expr, SqlError> {
         let Some(before) = self.groups else {
             return Ok(value);
         };
@@ -516,7 +520,7 @@ impl<'a> Scope<'a> {
         if reads(&value, &|name| {
             self.subqueries.is_some_and(|own| own.binds(name))
         }) {
-            return Err(SqlError::unsupported(Construct::Subquery, sql.at));
+            return Err(SqlError::unsupported(Construct::Subquery, at));
         }
         Ok(before.carrying.read(&value))
     }
@@ -672,6 +676,7 @@ impl<'a> Scope<'a> {
         match &sql.kind {
             sql::ExprKind::Function(function) => self.function(function, sql),
             sql::ExprKind::Over(over) => self.over(over, sql),
+            sql::ExprKind::Routine(call) => self.called(call, sql),
             sql::ExprKind::Case {
                 operand,
                 whens,

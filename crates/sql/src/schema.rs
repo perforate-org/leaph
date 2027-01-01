@@ -23,6 +23,7 @@ mod index;
 mod like;
 mod namespace;
 mod rename;
+mod routine;
 mod sequence;
 mod truncate;
 mod view;
@@ -50,6 +51,7 @@ pub use self::index::{Contents, CreateIndex, Direction, IndexColumn, IndexKey, M
 pub use self::like::{Included, Like, LikeTable};
 pub use self::namespace::CreateSchema;
 pub use self::rename::{Part, Relation, Rename, recalled};
+pub use self::routine::{CreateFunction, DropFunction, Signature, Volatility};
 pub use self::sequence::{AlterSequence, CreateSequence, Owner, Recount, SequenceChange, Steps};
 pub(crate) use self::sequence::{Anew, End, Options};
 pub use self::truncate::{Numbering, Truncate};
@@ -101,6 +103,10 @@ pub enum SchemaChange {
     AlterDomain(AlterDomain),
     /// `DROP DOMAIN`: stop declaring it.
     DropDomain(Dropped),
+    /// `CREATE FUNCTION`: give what a query makes of values a name.
+    CreateFunction(CreateFunction),
+    /// `DROP FUNCTION`: take it away.
+    DropFunction(DropFunction),
     /// `CREATE SCHEMA`: give names a place of their own.
     CreateSchema(CreateSchema),
     /// `DROP SCHEMA`: take it away.
@@ -184,6 +190,8 @@ impl SchemaChange {
             | Self::CreateDomain(_)
             | Self::AlterDomain(_)
             | Self::DropDomain(_)
+            | Self::CreateFunction(_)
+            | Self::DropFunction(_)
             | Self::CreateSchema(_)
             | Self::DropSchema(_)
             | Self::Comment(_)

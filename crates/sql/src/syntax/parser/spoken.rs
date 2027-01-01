@@ -36,6 +36,11 @@ const PATH: &[Known] = &[
     ("silent", NO),
 ];
 
+/// Whether the function called `name` is one of ours that takes some by their names.
+pub(super) fn is_by_name(name: &str) -> bool {
+    !known(name).is_empty()
+}
+
 /// The arguments of the function called `name`, where they may be given by their names.
 fn known(name: &str) -> &'static [Known] {
     match name {

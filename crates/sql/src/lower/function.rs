@@ -677,6 +677,13 @@ fn is_simple(function: &sql::Function) -> bool {
         && matches!(function.duplicates, sql::Duplicates::All)
 }
 
+/// Whether there is a function called `name` that is none of the host's.
+pub(super) fn is_there(name: &str) -> bool {
+    Called::named(name).is_some()
+        || [GROUPING, MERGE_ACTION, TYPE_OF].contains(&name)
+        || Ranked::named(name).is_some()
+}
+
 /// Whether the function called `name` gives one of its arguments.
 pub(super) fn gives_one(name: &str) -> bool {
     matches!(

@@ -9,6 +9,7 @@ use leaph_gql::postgres::quoted_name;
 
 use crate::catalog::OWN_SCHEMA;
 use crate::domain::Domain;
+use crate::routine::Routine;
 
 /// The views and the enumerated types of a host, and what else it knows before a statement is read.
 pub trait Views {
@@ -25,6 +26,14 @@ pub trait Views {
     /// By default there is none.
     fn domain(&self, _name: &str) -> Option<Domain> {
         None
+    }
+
+    /// The functions that a name reads as `name`, in the same way: those that go by it take values
+    /// of other types each, or another number of them.
+    ///
+    /// By default there are none.
+    fn routines(&self, _name: &str) -> Vec<Routine> {
+        Vec::new()
     }
 
     /// Where that is which a statement calls `name`, of the `schema` if it says one. What this
@@ -68,6 +77,9 @@ pub enum Place {
 pub enum Naming {
     /// What is there already, if anything is.
     There,
+    /// The functions that it calls so, if there are any: nothing else is called what they are, and
+    /// they are not called what anything else is.
+    Called,
     /// What it makes.
     New,
     /// What it makes for the connection only that it comes by.
@@ -169,6 +181,8 @@ pub struct Mentions {
     pub(crate) tables: BTreeSet<String>,
     /// The enumerated types and the domains of the host that it names.
     pub(crate) types: BTreeSet<String>,
+    /// The names that it calls functions by.
+    pub(crate) routines: BTreeSet<String>,
     /// Where the name of one of either begins that does not say which schema it is of, and that.
     pub(crate) bare: BTreeMap<usize, String>,
     /// All its words, some of which are columns.
@@ -189,6 +203,12 @@ impl Mentions {
     /// The names of the enumerated types and the domains of the host that it is read by.
     pub fn types(&self) -> impl Iterator<Item = &str> {
         self.types.iter().map(String::as_str)
+    }
+
+    /// The names that it calls functions by, also in the functions of the host that it calls. Which
+    /// of them are the host's is for that to know: the others are ours, or there is none.
+    pub fn routines(&self) -> impl Iterator<Item = &str> {
+        self.routines.iter().map(String::as_str)
     }
 
     /// `sql`, which says this, where each name of a table, a view or an enumerated type of the host

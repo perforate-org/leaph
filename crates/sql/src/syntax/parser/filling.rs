@@ -126,7 +126,7 @@ impl Parser<'_> {
         let ends: Vec<_> = next.chain([self.next]).collect();
         let create = match self.made_for() {
             Naming::Temporary => "CREATE TEMPORARY ",
-            Naming::New | Naming::There => "CREATE ",
+            Naming::New | Naming::There | Naming::Called => "CREATE ",
         };
         let first = likes.first().map_or(self.next, |(_, place)| place.start);
         let likes = likes.into_iter().zip(ends).map(|((like, place), end)| {

@@ -247,7 +247,10 @@ fn fit_lasting(sql: &sql::Expr, value: &Expr) -> Result<(), SqlError> {
 }
 
 /// Refuses `what` in `sql`, which is of `place`.
-fn fit_kept(sql: &sql::Expr, (what, place): (Unreadable, Position)) -> Result<(), SqlError> {
+pub(super) fn fit_kept(
+    sql: &sql::Expr,
+    (what, place): (Unreadable, Position),
+) -> Result<(), SqlError> {
     let found = sql.find(&|expr| match what {
         Unreadable::Subquery => matches!(
             expr.kind,
