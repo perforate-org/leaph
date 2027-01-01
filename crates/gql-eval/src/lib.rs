@@ -8,6 +8,7 @@
 
 pub mod aggregate;
 pub mod cast;
+pub mod construct;
 pub mod first;
 pub mod json;
 pub mod postgres;
