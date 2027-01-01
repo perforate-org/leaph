@@ -1232,6 +1232,12 @@ impl Formatter<'_> {
             PathMode::Acyclic => "ACYCLIC",
         })
     }
+    fn path_measure(&self, measure: PathMeasure) -> String {
+        self.kw(match measure {
+            PathMeasure::Length => "SHORTEST",
+            PathMeasure::Cost => "CHEAPEST",
+        })
+    }
     fn path_keyword(&self, keyword: Option<PathOrPaths>) -> String {
         match keyword {
             Some(PathOrPaths::Path) => format!(" {}", self.kw("PATH")),
@@ -1262,42 +1268,52 @@ impl Formatter<'_> {
                     .unwrap_or_default(),
                 self.path_keyword(*path_keyword)
             ),
-            SearchPrefix::AllShortest { mode, path_keyword } => format!(
+            SearchPrefix::AllBest {
+                measure,
+                mode,
+                path_keyword,
+            } => format!(
                 "{} {}{}{}",
                 self.kw("ALL"),
-                self.kw("SHORTEST"),
+                self.path_measure(*measure),
                 mode.map(|mode| format!(" {}", self.path_mode(mode)))
                     .unwrap_or_default(),
                 self.path_keyword(*path_keyword)
             ),
-            SearchPrefix::AnyShortest { mode, path_keyword } => format!(
+            SearchPrefix::AnyBest {
+                measure,
+                mode,
+                path_keyword,
+            } => format!(
                 "{} {}{}{}",
                 self.kw("ANY"),
-                self.kw("SHORTEST"),
+                self.path_measure(*measure),
                 mode.map(|mode| format!(" {}", self.path_mode(mode)))
                     .unwrap_or_default(),
                 self.path_keyword(*path_keyword)
             ),
-            SearchPrefix::ShortestK {
+            SearchPrefix::BestK {
+                measure,
                 k,
                 mode,
                 path_keyword,
             } => format!(
                 "{} {}{}{}",
-                self.kw("SHORTEST"),
+                self.path_measure(*measure),
                 self.path_count(k),
                 mode.map(|mode| format!(" {}", self.path_mode(mode)))
                     .unwrap_or_default(),
                 self.path_keyword(*path_keyword)
             ),
-            SearchPrefix::ShortestKGroup {
+            SearchPrefix::BestKGroup {
+                measure,
                 k,
                 mode,
                 path_keyword,
                 group_keyword,
             } => format!(
                 "{} {}{}{} {}",
-                self.kw("SHORTEST"),
+                self.path_measure(*measure),
                 self.path_count(k),
                 mode.map(|mode| format!(" {}", self.path_mode(mode)))
                     .unwrap_or_default(),
@@ -1517,6 +1533,13 @@ impl Formatter<'_> {
                 push_fmt(
                     &mut x,
                     format_args!(" {} {}", self.kw("WHERE"), self.expr(w)?),
+                );
+            }
+            if let Some(cost) = &e.cost {
+                let between = if x.is_empty() { "" } else { " " };
+                push_fmt(
+                    &mut x,
+                    format_args!("{between}{} {}", self.kw("COST"), self.expr(cost)?),
                 );
             }
             x

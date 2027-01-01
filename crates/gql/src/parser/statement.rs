@@ -2357,7 +2357,10 @@ fn extract_grant_chain(
                         .into(),
                 ));
             };
-            if edge.variable.is_some() || !edge.properties.is_empty() || edge.where_clause.is_some()
+            if edge.variable.is_some()
+                || !edge.properties.is_empty()
+                || edge.where_clause.is_some()
+                || edge.cost.is_some()
             {
                 return Err(GqlError::Parse(
                     "chain edges enumerate only a concrete label in conditional policies \

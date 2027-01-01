@@ -5,12 +5,12 @@
 //! patterns.
 
 use crate::ast::{
-    EdgePattern, GraphPattern, GroupOrGroups, InsertEdgePattern, InsertElement, InsertNodePattern,
-    InsertPathPattern, IsOrColon, KeepClause, MatchMode, MatchModeEdgeKeyword,
-    MatchModeElementKeyword, NodePattern, PathCount, PathFactor, PathMode, PathOrPaths,
-    PathPattern, PathPatternExpr, PathPatternExtension, PathPatternPrefix, PathPrimary,
-    PathQuantifier, PathTerm, PropertySetting, SearchPrefix, SimplifiedContents, SimplifiedElement,
-    SimplifiedPathPattern,
+    EdgeCosts, EdgePattern, GraphPattern, GroupOrGroups, InsertEdgePattern, InsertElement,
+    InsertNodePattern, InsertPathPattern, IsOrColon, KeepClause, MatchMode, MatchModeEdgeKeyword,
+    MatchModeElementKeyword, NodePattern, PathCount, PathFactor, PathMeasure, PathMode,
+    PathOrPaths, PathPattern, PathPatternExpr, PathPatternExtension, PathPatternPrefix,
+    PathPrimary, PathQuantifier, PathTerm, PropertySetting, SearchPrefix, SimplifiedContents,
+    SimplifiedElement, SimplifiedPathPattern,
 };
 use crate::chain::balanced;
 use crate::error::GqlError;
@@ -191,6 +191,7 @@ impl Parser<'_> {
             extensions.push(self.parse_path_pattern_extension()?);
         }
 
+        self.check_edge_costs(prefix.as_ref(), &expr)?;
         Ok(PathPattern {
             span: self.span_since(start),
             variable,
@@ -200,6 +201,31 @@ impl Parser<'_> {
         })
     }
 
+    /// Refuses a `CHEAPEST` path whose cost is not told, and a `COST` that nothing goes by.
+    fn check_edge_costs(
+        &self,
+        prefix: Option<&PathPatternPrefix>,
+        expr: &PathPatternExpr,
+    ) -> Result<(), GqlError> {
+        let measure = match prefix {
+            Some(PathPatternPrefix::Search(search)) => search.measure(),
+            Some(PathPatternPrefix::Mode { .. }) | None => None,
+        };
+        let costs = expr.edge_costs();
+        match (measure, costs) {
+            (Some(PathMeasure::Cost), EdgeCosts::None) => {
+                Err(self.error("a CHEAPEST path says what an edge costs: -[e:Road COST e.km]->"))
+            }
+            (Some(PathMeasure::Cost), EdgeCosts::NotOfRepeated) => {
+                Err(self.error("each repeated edge of a CHEAPEST path has a COST"))
+            }
+            (Some(PathMeasure::Cost), EdgeCosts::Told) | (_, EdgeCosts::None) => Ok(()),
+            (_, EdgeCosts::NotOfRepeated | EdgeCosts::Told) => {
+                Err(self.error("COST is for a CHEAPEST path, as ANY CHEAPEST"))
+            }
+        }
+    }
+
     /// Consumes Cypher's `shortestPath(` or `allShortestPaths(` and returns the GQL search prefix
     /// that means the same.
     fn eat_cypher_shortest_path(&mut self) -> Option<SearchPrefix> {
@@ -207,12 +233,14 @@ impl Parser<'_> {
             return None;
         }
         let search = if self.at_keyword("shortestPath") {
-            SearchPrefix::AnyShortest {
+            SearchPrefix::AnyBest {
+                measure: PathMeasure::Length,
                 mode: None,
                 path_keyword: None,
             }
         } else if self.at_keyword("allShortestPaths") {
-            SearchPrefix::AllShortest {
+            SearchPrefix::AllBest {
+                measure: PathMeasure::Length,
                 mode: None,
                 path_keyword: None,
             }
@@ -319,16 +347,33 @@ impl Parser<'_> {
         }
     }
 
-    /// Tries to parse a search prefix (ALL, ANY, SHORTEST, COUNT).
+    /// Consumes `SHORTEST`, or `CHEAPEST` where a pattern follows it, and returns what paths are
+    /// then better by.
+    fn eat_path_measure(&mut self) -> Option<PathMeasure> {
+        if self.eat_keyword("SHORTEST") {
+            return Some(PathMeasure::Length);
+        }
+        #[cfg(feature = "gleaph")]
+        if self.eat_keyword("CHEAPEST") {
+            return Some(PathMeasure::Cost);
+        }
+        None
+    }
+
+    /// Tries to parse a search prefix (ALL, ANY, SHORTEST, CHEAPEST, COUNT).
     fn try_parse_search_prefix(&mut self) -> Result<Option<SearchPrefix>, GqlError> {
         if self.at_keyword("ALL") {
             let _save = self.save();
             self.advance(); // consume ALL
 
-            if self.eat_keyword("SHORTEST") {
+            if let Some(measure) = self.eat_path_measure() {
                 let mode = self.try_parse_path_mode();
                 let path_keyword = self.eat_path_or_paths();
-                return Ok(Some(SearchPrefix::AllShortest { mode, path_keyword }));
+                return Ok(Some(SearchPrefix::AllBest {
+                    measure,
+                    mode,
+                    path_keyword,
+                }));
             }
 
             // ALL [pathMode] [PATH|PATHS]
@@ -346,10 +391,14 @@ impl Parser<'_> {
         if self.at_keyword("ANY") {
             self.advance(); // consume ANY
 
-            if self.eat_keyword("SHORTEST") {
+            if let Some(measure) = self.eat_path_measure() {
                 let mode = self.try_parse_path_mode();
                 let path_keyword = self.eat_path_or_paths();
-                return Ok(Some(SearchPrefix::AnyShortest { mode, path_keyword }));
+                return Ok(Some(SearchPrefix::AnyBest {
+                    measure,
+                    mode,
+                    path_keyword,
+                }));
             }
 
             // ANY [numberOfPaths] [pathMode] [PATH|PATHS]
@@ -363,9 +412,7 @@ impl Parser<'_> {
             }));
         }
 
-        if self.at_keyword("SHORTEST") {
-            self.advance(); // consume SHORTEST
-
+        if let Some(measure) = self.eat_path_measure() {
             // SHORTEST <k> [pathMode] [PATH|PATHS] [GROUP[S]]
             // or SHORTEST [k] [pathMode] [PATH|PATHS] GROUP[S]
             let k = self.try_parse_path_count();
@@ -379,7 +426,8 @@ impl Parser<'_> {
                     self.advance(); // GROUPS
                     GroupOrGroups::Groups
                 };
-                return Ok(Some(SearchPrefix::ShortestKGroup {
+                return Ok(Some(SearchPrefix::BestKGroup {
+                    measure,
                     k: k.unwrap_or(PathCount::Literal(1)),
                     mode,
                     path_keyword,
@@ -387,7 +435,8 @@ impl Parser<'_> {
                 }));
             }
 
-            return Ok(Some(SearchPrefix::ShortestK {
+            return Ok(Some(SearchPrefix::BestK {
+                measure,
                 k: k.unwrap_or(PathCount::Literal(1)),
                 mode,
                 path_keyword,
@@ -660,6 +709,40 @@ impl Parser<'_> {
         })
     }
 
+    /// Parses `COST expr`, the last of what the brackets of an edge hold.
+    fn parse_edge_cost(&mut self) -> Result<Option<Box<Expr>>, GqlError> {
+        #[cfg(feature = "gleaph")]
+        if self.eat_keyword("COST") {
+            return Ok(Some(Box::new(self.parse_expr()?)));
+        }
+        Ok(None)
+    }
+
+    /// Whether a `COST` that is next says what an edge costs, and names no edge: what follows it
+    /// then begins an expression.
+    fn at_edge_cost(&self) -> bool {
+        if !cfg!(feature = "gleaph") || !self.at_keyword("COST") {
+            return false;
+        }
+        !matches!(
+            self.peek_ahead(1),
+            None | Some(
+                Token::Colon
+                    | Token::LBrace
+                    | Token::Star
+                    | Token::RightBracketMinus
+                    | Token::BracketRightArrow
+                    | Token::RightBracketTilde
+                    | Token::BracketTildeRightArrow
+            )
+        ) && !matches!(
+            self.peek_ahead(1),
+            Some(Token::Ident(next)) if ["IS", "WHERE", "COST"]
+                .iter()
+                .any(|word| next.eq_ignore_ascii_case(word))
+        )
+    }
+
     /// Parses the content inside a node or edge pattern:
     ///   `[var] [':' labelExpr | IS labelExpr] [{props} | WHERE cond]`
     fn parse_element_pattern_filler(&mut self) -> Result<ElementPatternParts, GqlError> {
@@ -754,6 +837,9 @@ impl Parser<'_> {
             Some(Token::Ident(s)) if s.eq_ignore_ascii_case("WHERE") => return None,
             _ => {}
         }
+        if self.at_edge_cost() {
+            return None;
+        }
         self.eat_ident_non_reserved()
     }
 
@@ -843,6 +929,7 @@ impl Parser<'_> {
             where_clause,
             range,
         } = self.parse_element_pattern_filler()?;
+        let cost = self.parse_edge_cost()?;
 
         let closing = self.advance().clone();
         let direction = Self::resolve_edge_direction(&opening, &closing)?;
@@ -855,6 +942,7 @@ impl Parser<'_> {
             label,
             properties,
             where_clause,
+            cost,
         };
         Ok((edge, range))
     }
@@ -914,6 +1002,7 @@ impl Parser<'_> {
             label: None,
             properties: vec![],
             where_clause: None,
+            cost: None,
         })
     }
 

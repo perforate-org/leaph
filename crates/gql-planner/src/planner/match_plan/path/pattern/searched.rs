@@ -71,7 +71,7 @@ pub(super) fn is_of_parts(
 /// each two by turns.
 pub(super) fn plan(
     elements: &[PathElement],
-    PathSearch { chosen, mode }: PathSearch,
+    PathSearch { chosen, mode, .. }: PathSearch,
     path_var: Option<&str>,
     inputs: PlanInputs<'_>,
     build: PathBuild<'_>,

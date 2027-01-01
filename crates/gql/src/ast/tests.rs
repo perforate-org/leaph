@@ -110,6 +110,7 @@ fn edge_pattern_with_direction() {
         variable: Some("e".into()),
         is_or_colon: Some(IsOrColon::Colon),
         label: Some(LabelExpr::Name("KNOWS".into())),
+        cost: None,
         properties: vec![],
         where_clause: None,
     };

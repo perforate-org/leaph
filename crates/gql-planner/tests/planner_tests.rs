@@ -6000,6 +6000,59 @@ fn extension_aware_planner_maps_fake_cost_to_edge_cost_expr() {
     }
 }
 
+#[test]
+fn a_cheapest_path_is_measured_by_the_cost_of_its_edges() {
+    let measured = |text: &str| {
+        let plan = plan_query(text);
+        let found = plan.ops().iter().find_map(|op| match op {
+            PlanOp::ShortestPath {
+                cost: ShortestPathCost::EdgeCostExpr { edge_var, expr },
+                edge,
+                mode,
+                path_mode,
+                ..
+            } => {
+                assert_eq!(edge_var, edge, "{text}");
+                Some((expr.kind.clone(), *mode, *path_mode))
+            }
+            _ => None,
+        });
+        found.expect(text)
+    };
+    let (cost, mode, path_mode) =
+        measured("MATCH ANY CHEAPEST (a)-[e:Road COST e.km]->+(b) RETURN a, b");
+    assert!(matches!(cost, ExprKind::PropertyAccess { property, .. } if property == "km"));
+    assert_eq!(
+        (mode, path_mode),
+        (ShortestMode::AnyShortest, PathMode::Walk)
+    );
+    let (cost, mode, path_mode) =
+        measured("MATCH ALL CHEAPEST TRAIL ((a)-[COST 2]->(b)){1,3} RETURN 1 AS one");
+    assert!(matches!(cost, ExprKind::Literal(_)));
+    assert_eq!(
+        (mode, path_mode),
+        (ShortestMode::AllShortest, PathMode::Trail)
+    );
+    let (_, mode, _) = measured("MATCH CHEAPEST 3 (a)-[e COST e.km]->(b) RETURN a");
+    assert_eq!(mode, ShortestMode::ShortestK(3));
+
+    for text in [
+        "MATCH ANY CHEAPEST (a)-[e COST e.km]->+(b)-[f COST f.km]->+(c) RETURN a",
+        "MATCH ANY CHEAPEST (a)-[e COST e.km]->+(b) FAKE_COST BY e.km RETURN a",
+    ] {
+        let options = PlanBuildOptions {
+            stats: None,
+            path_extensions: &FakeCostExtensionHandler,
+        };
+        let schema = leaph_gql::type_check::NoSchema;
+        let refused = build_plan_with_options(&parse_query(text), options, &schema);
+        assert!(
+            matches!(refused, Err(PlannerError::UnsupportedPattern(_))),
+            "{text}: {refused:?}"
+        );
+    }
+}
+
 fn build_plan_with_options(
     query: &LinearQueryStatement,
     options: PlanBuildOptions<'_>,
