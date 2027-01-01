@@ -1,7 +1,7 @@
 //! What is known of the type of a value before it is computed.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{BinaryOp, ValueType};
+use leaph_gql::ast::{BinaryOp, UnaryOp, ValueType};
 use leaph_gql::postgres::{PostgresFunction, PostgresResult};
 use leaph_gql::spelling;
 use leaph_gql::type_check::types::{
@@ -9,7 +9,7 @@ use leaph_gql::type_check::types::{
 };
 
 use super::arguments::Arguments;
-use super::day::{Dated, clocked, dated, lasting, later};
+use super::day::{Dated, clocked, dated, is_clock, lasting, later};
 use super::expr::{Scope, dimensions, entry, innermost, is_quoted, is_whole, nullable};
 use super::function::{
     Bits, GROUPING, array_of, float, given, gives_array, gives_one, of_bits, result, text,
@@ -175,7 +175,14 @@ impl Scope<'_> {
     /// made of, one within another would be twice, and so on.
     pub(super) fn known(self, sql: &sql::Expr) -> Known {
         match &sql.kind {
-            sql::ExprKind::Paren(inner) | sql::ExprKind::Unary(_, inner) => self.known(inner),
+            sql::ExprKind::Paren(inner) => self.known(inner),
+            sql::ExprKind::Unary(op, inner) => {
+                let known = self.known(inner);
+                if *op == UnaryOp::Neg && is_clock(&known) {
+                    return Known::of(ValueType::Duration);
+                }
+                known
+            }
             sql::ExprKind::Literal(Value::Int64(number)) => Known::number(*number),
             sql::ExprKind::Literal(Value::Decimal(_)) => Known::of(decimal_vt(None)),
             sql::ExprKind::Literal(Value::Bool(_)) => Known::truth(),
@@ -525,7 +532,7 @@ fn summed(of: &Known) -> Known {
         return if is_short {
             Known::integer(ColumnType::Int8)
         } else {
-            Known::default()
+            Known::of(decimal_vt(None))
         };
     }
     of.number_type().map_or_else(

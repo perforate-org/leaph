@@ -1,10 +1,13 @@
 //! What is said of values of types that do not go together, and where: every statement here is
 //! refused, or not, as PostgreSQL 18 has it, in its words.
 
-#![expect(
-    clippy::unwrap_used,
-    clippy::panic,
-    reason = "the helpers fail the test that calls them by panicking"
+#![cfg_attr(
+    feature = "cypher",
+    expect(
+        clippy::unwrap_used,
+        clippy::panic,
+        reason = "the helpers fail the test that calls them by panicking"
+    )
 )]
 #![cfg(feature = "cypher")]
 

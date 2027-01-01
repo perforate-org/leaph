@@ -1990,7 +1990,7 @@ fn a_subquery_is_of_the_type_of_its_column() {
     let nested = "(SELECT (SELECT q.day) FROM event q LIMIT 1)";
     let day = "kind: Literal(Text(\"2026-01-02\")) }, target: Date }";
     for (condition, known) in [
-        (format!("day > {max} + 1"), "make_interval"),
+        (format!("day > {max} + 1"), "date_pli"),
         (format!("{max} - {min} > 3"), "date_mi"),
         (format!("{max} > '2026-01-02'"), day),
         (format!("'2026-01-02' < {max}"), day),

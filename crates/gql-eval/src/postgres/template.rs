@@ -961,16 +961,34 @@ mod tests {
             ("2026-367", "YYYY-DDD"),
             ("25:00", "HH24:MI"),
             ("10:60", "HH24:MI"),
-            ("13", "HH12"),
-            ("0", "HH12"),
             ("86400", "SSSS"),
-            ("abc", "YYYY"),
-            ("Foo", "Mon"),
+            ("2026-366", "YYYY-DDD"),
             ("300000", "YYYY"),
-            ("99999999999", "YYYY"),
-            ("2026-1", "Y,YYY"),
             ("16", "TZH"),
         ] {
+            let read = eval_postgres_function(F::DateRead, &[text(spelt), text(template)]);
+            let said = format!("date/time field value out of range: \"{spelt}\"");
+            assert_eq!(crate::wrong::said(read), said, "{spelt} by {template}");
+        }
+        for (spelt, template, said) in [
+            ("13", "HH12", "hour \"13\" is invalid for the 12-hour clock"),
+            ("0", "HH12", "hour \"0\" is invalid for the 12-hour clock"),
+            ("abcde", "YYYY", "invalid value \"abcd\" for \"YYYY\""),
+            ("x", "yyyy", "invalid value \"x\" for \"yyyy\""),
+            ("2026-W1", "YYYY-IW", "invalid value \"W1\" for \"IW\""),
+            ("Foo bar", "Mon", "invalid value \"Foo\" for \"Mon\""),
+            ("Jux", "MONTH", "invalid value \"Jux\" for \"MONTH\""),
+            ("12 xx", "HH24 am", "invalid value \"xx\" for \"am\""),
+            (
+                "99999999999",
+                "J",
+                "value for \"J\" in source string is out of range",
+            ),
+        ] {
+            let read = eval_postgres_function(F::DateRead, &[text(spelt), text(template)]);
+            assert_eq!(crate::wrong::said(read), said, "{spelt} by {template}");
+        }
+        for (spelt, template) in [("2026-1", "Y,YYY"), ("UTC", "TZ")] {
             let read = eval_postgres_function(F::DateRead, &[text(spelt), text(template)]);
             let refused = Err(ExprEvaluationError::InvalidValue);
             assert_eq!(read, refused, "{spelt} by {template}");

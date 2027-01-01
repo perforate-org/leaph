@@ -605,7 +605,14 @@ pub fn eval_sqrt_expr(value: Value) -> Result<Value, ExprEvaluationError> {
 ///
 /// Returns [`ExprEvaluationError::NonFiniteNumeric`] when the result is not a finite `FLOAT64`.
 pub fn eval_exp_expr(value: Value) -> Result<Value, ExprEvaluationError> {
-    numeric_unary_f64(value, f64::exp)
+    let of = Kind::of(&value);
+    numeric_unary_f64(value, f64::exp).map_err(|why| match why {
+        // That of an exact number is one too.
+        ExprEvaluationError::NonFiniteNumeric if of.is_exact() => {
+            ExprEvaluationError::Beyond(Beyond::numeric())
+        }
+        why => why,
+    })
 }
 
 /// `LN(value)` as `FLOAT64`.
@@ -1956,6 +1963,16 @@ mod tests {
             Err(Undefined::EscapeString.error()),
             "fold-collapsed escape must fail closed"
         );
+    }
+
+    #[test]
+    fn an_exact_number_is_raised_to_one_that_there_is_room_for() {
+        let why = eval_exp_expr(Value::Decimal("1000".parse().expect("a number")));
+        let why = why.expect_err("no value");
+        assert_eq!(why.to_string(), "value overflows numeric format");
+        assert!(matches!(why, ExprEvaluationError::Beyond(why) if !why.is_time()));
+        let why = eval_exp_expr(Value::Float64(1000.0));
+        assert_eq!(why, Err(ExprEvaluationError::NonFiniteNumeric));
     }
 
     #[test]

@@ -5,6 +5,7 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
+use leaph_gql::ast::{ExprKind, ResultStatement, ReturnBody, Statement};
 use leaph_gql::type_check::NoSchema;
 use leaph_sql::{Construct, Parsed, SqlError};
 
@@ -371,6 +372,120 @@ fn steps_are_of_what_they_begin_with() {
     let error = leaph_sql::to_gql("SELECT generate_series(1)", &NoSchema).unwrap_err();
     let said = "function generate_series(integer) does not exist";
     assert_eq!(error.to_string(), said);
+}
+
+#[test]
+fn integers_are_made_to_fit_their_type() {
+    /// What the one that `item` makes is cast as, if it is.
+    fn cast(item: &str) -> Option<String> {
+        let sql = format!("SELECT {item}");
+        let Statement::Query(query) = leaph_sql::to_gql(&sql, &NoSchema).unwrap() else {
+            panic!("{item}: no query")
+        };
+        let Some(ResultStatement::Return(result)) = query.left.result else {
+            panic!("{item}: no result")
+        };
+        let ReturnBody::Items { items, .. } = result.body else {
+            panic!("{item}: no items")
+        };
+        let [item] = items.as_slice() else {
+            panic!("{item}: not one")
+        };
+        let ExprKind::Cast { target, .. } = &item.expr.kind else {
+            return None;
+        };
+        let target = format!("{target:?}");
+        target.split_once(' ').map(|(name, _)| name.to_owned())
+    }
+    for (item, wanted) in [
+        ("1 + 1", "Int32"),
+        ("2147483648 - 1", "Int64"),
+        ("1::smallint * 1::smallint", "Int16"),
+        ("1::smallint * 1::bigint", "Int64"),
+        ("-(1::smallint)", "Int16"),
+        ("-(-2147483648)", "Int64"),
+        ("1::int / (-1)", "Int32"),
+        ("1::int / 1::bigint", "Int64"),
+        ("abs(1::int)", "Int32"),
+        ("gcd(4, 6::bigint)", "Int64"),
+        ("lcm(4, 6)", "Int32"),
+    ] {
+        assert_eq!(cast(item).as_deref(), Some(wanted), "{item}");
+    }
+    // These have room for it, or are of no integers.
+    for item in [
+        "-1",
+        "+(1::int)",
+        "1::int / 2",
+        "1::int % 2",
+        "1 + 1.5",
+        "-(1.5::numeric)",
+        "1::int / 2.0",
+        "1::float8 * 2",
+        "date '2020-01-02' - date '2020-01-01'",
+        "date '2020-01-02' + 1",
+        "interval '1 day' * 2",
+        "abs(1.5)",
+    ] {
+        assert_eq!(cast(item), None, "{item}");
+    }
+    // It is cast once, whoever asks for it.
+    same("(1 + 1)::int", "1 + 1");
+}
+
+#[test]
+fn the_sum_of_the_longest_integers_is_a_decimal() {
+    for (item, wanted) in [
+        ("sum(1::int)", "x: Int64"),
+        ("sum(1::bigint)", "x: Decimal"),
+        ("sum(1::bigint) / 2", "x: Decimal"),
+        ("sum(1::bigint) OVER ()", "x: Decimal"),
+        ("sum(1::float8)", "x: Float64"),
+    ] {
+        assert_eq!(columns(&format!("SELECT {item} AS x")), wanted, "{item}");
+    }
+    let sum = gql("sum(1::bigint) OVER ()");
+    assert!(sum.contains("kind: Cast"), "{sum}");
+}
+
+#[test]
+fn a_time_of_day_is_one_with_a_zone_beside_one() {
+    let (time, zoned) = ("time '01:00'", "timetz '02:00+09'");
+    for (written, called) in [
+        (
+            format!("{time} < {zoned}"),
+            format!("{time}::timetz < {zoned}"),
+        ),
+        (
+            format!("{zoned} = {time}"),
+            format!("{zoned} = {time}::timetz"),
+        ),
+        (
+            format!("coalesce({time}, {zoned})"),
+            format!("coalesce({time}::timetz, {zoned})"),
+        ),
+    ] {
+        same(&written, &called);
+    }
+    assert_eq!(columns(&format!("SELECT -{time} AS x")), "x: Duration");
+}
+
+#[test]
+fn a_date_is_so_many_days_later() {
+    let day = "date '2026-01-02'";
+    same(&format!("3 + {day}"), &format!("{day} + 3"));
+    let later = gql(&format!("{day} - 3"));
+    assert!(later.contains("date_pli"), "{later}");
+    assert!(later.contains("op: Neg"), "{later}");
+}
+
+#[test]
+fn a_number_is_drawn_from_a_less_one_to_a_greater() {
+    let crossed = leaph_sql::to_gql("SELECT random(3, 1)", &NoSchema).unwrap_err();
+    assert!(matches!(crossed, SqlError::CrossedBounds), "{crossed}");
+    let said = "lower bound must be less than or equal to upper bound";
+    assert_eq!(crossed.to_string(), said);
+    assert!(leaph_sql::to_gql("SELECT random(3, 3)", &NoSchema).is_ok());
 }
 
 #[test]

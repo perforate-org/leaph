@@ -10,11 +10,12 @@ use leaph_gql::postgres::{CatalogFunction, Drawn, PostgresFunction, PostgresResu
 use leaph_gql::spelling;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::ProcedureSignature;
-use leaph_gql::type_check::types::is_temporal_vt;
+use leaph_gql::type_check::types::{decimal_vt, is_temporal_vt};
 use leaph_gql_planner::plan::TextMatch;
 
 use super::Kind;
 use super::arguments::Arguments;
+use super::day::held;
 use super::expr::{Scope, dimensions, entry};
 use super::known::value;
 use super::label::OfType;
@@ -66,7 +67,15 @@ impl Scope<'_> {
         if let Some(own) = of_search(function, &args) {
             return self.searched(function, own);
         }
-        let made = self.function_made(function, call)?;
+        let mut made = self.function_made(function, call)?;
+        // The others make no greater integer than they are given.
+        if matches!(function.name.as_str(), "abs" | "gcd" | "lcm") {
+            made = held(Expr::new(made), &self.known(call)).kind;
+        }
+        // What the longest integers come to is a decimal, also to what goes on with it.
+        if function.name == "sum" && args.first().width == Some(ColumnType::Int8.value_type()) {
+            made = literal::cast(Expr::new(made), decimal_vt(None)).kind;
+        }
         Ok(match self.extreme_of(function) {
             Some(of) => label::at_place(made, &of),
             None => made,

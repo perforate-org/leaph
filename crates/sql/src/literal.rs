@@ -61,6 +61,10 @@ pub(crate) fn cast(value: Expr, target: ValueType) -> Expr {
         target
     };
     let Some(of) = within(&target) else {
+        // What an operator makes of integers is cast as it is lowered.
+        if matches!(&value.kind, ExprKind::Cast { target: own, .. } if *own == target) {
+            return value;
+        }
         return Expr::new(ExprKind::Cast {
             expr: Box::new(value),
             target,
@@ -125,13 +129,17 @@ pub(crate) const fn is_moment(declared: &ValueType) -> bool {
 }
 
 /// Whether a date or a time of the type `other` is one of the type `declared` beside one of that: a
-/// date is the timestamp of its midnight, and a timestamp the moment when the clocks show it.
+/// date is the timestamp of its midnight, a timestamp the moment when the clocks show it, and a time
+/// of day has the zone of the clocks.
 pub(crate) fn is_wider(declared: &ValueType, other: &ValueType) -> bool {
     let is_local =
         |of: &ValueType| matches!(of, ValueType::Timestamp | ValueType::LocalDateTime { .. });
     let is_moment = is_moment(declared);
     if *other == ValueType::Date {
         return is_moment || is_local(declared);
+    }
+    if matches!(declared, ValueType::ZonedTime { .. }) {
+        return matches!(other, ValueType::Time | ValueType::LocalTime { .. });
     }
     is_moment && is_local(other)
 }

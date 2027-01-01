@@ -1182,7 +1182,7 @@ fn an_index_may_be_of_what_columns_come_to() {
         [
             "Lower(name) is LOWER(name) of name",
             "Age",
-            "(age + 1) is Age + 1 of Age"
+            "(age + 1) is CAST(Age + 1 AS INT32) of Age"
         ]
     );
     // Parentheses that say nothing are left out.
@@ -1191,7 +1191,7 @@ fn an_index_may_be_of_what_columns_come_to() {
         [
             "Age",
             "lower(name) is LOWER(name) of name",
-            "( age + 1 ) is Age + 1 of Age"
+            "( age + 1 ) is CAST(Age + 1 AS INT32) of Age"
         ]
     );
     assert_eq!(
@@ -1358,9 +1358,13 @@ fn a_key_may_say_what_its_index_keeps_beside_it() {
 fn the_values_of_a_column_are_worked_out_of_its_row() {
     let schema = schema_of(&[created("CREATE TABLE p (a int4, b text, c int8)")]);
     for (sql, columns, wanted) in [
-        ("a + 1", &["a"][..], "a + 1"),
+        ("a + 1", &["a"][..], "CAST(a + 1 AS INT32)"),
         ("B::int4", &["b"], "CAST(b AS INT32)"),
-        ("length(b) * c", &["b", "c"], "CHAR_LENGTH(b) * c"),
+        (
+            "length(b) * c",
+            &["b", "c"],
+            "CAST(CHAR_LENGTH(b) * c AS INT64)",
+        ),
         ("p.a::int4", &["a"], "CAST(a AS INT32)"),
         ("a::int8", &["a"], "CAST(a AS INT64)"),
         ("7", &[], "7"),

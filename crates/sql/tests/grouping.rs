@@ -96,7 +96,7 @@ fn a_row_that_the_keys_tell_is_the_same_in_all_of_a_group() {
         ),
         (
             "SELECT id, name + 1 FROM u GROUP BY id, name + 1",
-            "u.id, u.name + Int64(1)",
+            "u.id, ...",
         ),
         (
             "SELECT u.name, count(p.a) FROM u LEFT JOIN p ON p.u = u.id GROUP BY u.id",

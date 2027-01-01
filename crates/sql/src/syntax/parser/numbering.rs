@@ -201,6 +201,9 @@ impl Parser<'_> {
         self.expect_symbol(Symbol::Comma, ",")?;
         let most = self.end_of_random()?;
         self.expect_symbol(Symbol::Close, ")")?;
+        if least > most {
+            return Err(SqlError::CrossedBounds);
+        }
         let width = most
             .checked_sub(least)
             .and_then(|width| width.checked_add(1))

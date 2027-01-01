@@ -258,6 +258,8 @@ pub enum PostgresFunction {
     IntervalOf,
     /// `date - date`
     DaysBetween,
+    /// `date + integer`
+    DaysLater,
     /// `(start, end) OVERLAPS (start, end)`: whether two times have a moment in common.
     Overlaps,
     /// `array[first:last]`
@@ -1116,6 +1118,12 @@ const FUNCTIONS: &[(
         "date_mi",
         2..=2,
         PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::DaysLater,
+        "date_pli",
+        2..=2,
+        PostgresResult::Date,
     ),
     (
         PostgresFunction::Overlaps,
@@ -2015,6 +2023,7 @@ impl PostgresFunction {
         Some(match (self, place, count) {
             (
                 Self::Element
+                | Self::DaysLater
                 | Self::ArrayLength
                 | Self::ArrayUpper
                 | Self::ArrayLower
