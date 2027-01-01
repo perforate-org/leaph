@@ -18,6 +18,7 @@ use leaph_gql::Value;
 use leaph_gql::ast::{AggregateFunc, BinaryOp, PairFunc};
 use leaph_gql::value::cmp::compare_values;
 use leaph_gql::value::group_key::GroupKey;
+use leaph_gql::value::vector::{VectorError, VectorSum};
 
 use self::pairs::Pairs;
 use crate::scalar::{ExprEvaluationError, cast_to_decimal, eval_binary_expr};
@@ -384,6 +385,8 @@ enum Total {
     Rounded(Value),
     /// The sum of decimals and integers, which is rounded only when it is read.
     Exact(Sum),
+    /// The sum of vectors.
+    Vectors(VectorSum),
 }
 
 impl Total {
@@ -408,10 +411,20 @@ impl Total {
                 sum.add_times(exact(&value)?, times.get());
                 Self::Exact(sum)
             }
+            (Self::Empty, Value::Vector(value)) => {
+                Self::Vectors(VectorSum::of(&value, weight(times)))
+            }
+            (Self::Vectors(mut sum), Value::Vector(value)) => {
+                let more = VectorSum::of(&value, weight(times));
+                sum.add(&more).map_err(of_vectors)?;
+                Self::Vectors(sum)
+            }
             (before, value) => {
                 let before = match before {
                     Self::Empty => None,
-                    before @ (Self::Rounded(_) | Self::Exact(_)) => Some(before.value()?),
+                    before @ (Self::Rounded(_) | Self::Exact(_) | Self::Vectors(_)) => {
+                        Some(before.value()?)
+                    }
                 };
                 Self::Rounded(add_times(before, value, times)?)
             }
@@ -429,8 +442,9 @@ impl Total {
                 return Ok(Self::Exact(sum));
             }
             (Self::Empty, more) => return Ok(more.clone()),
-            (Self::Rounded(_) | Self::Exact(_), Self::Empty) => {}
-            (Self::Rounded(_) | Self::Exact(_), more @ (Self::Rounded(_) | Self::Exact(_))) => {
+            (Self::Vectors(sum), Self::Vectors(more)) => sum.add(more).map_err(of_vectors)?,
+            (_, Self::Empty) => {}
+            (_, more) => {
                 self.add(more.clone().value()?, NonZeroU64::MIN)?;
             }
         }
@@ -442,6 +456,7 @@ impl Total {
             Self::Empty => Ok(Value::Null),
             Self::Rounded(sum) => Ok(sum),
             Self::Exact(sum) => Ok(Value::Decimal(sum.total().map_err(arithmetic)?)),
+            Self::Vectors(sum) => Ok(Value::Vector(sum.over(1.0).map_err(of_vectors)?)),
         }
     }
 
@@ -454,8 +469,21 @@ impl Total {
                 let mean = sum.mean(count.0.unsigned_abs());
                 Ok(Value::Decimal(mean.map_err(arithmetic)?))
             }
+            Self::Vectors(sum) => {
+                let mean = sum.over(count.as_f64());
+                Ok(Value::Vector(mean.map_err(of_vectors)?))
+            }
         }
     }
+}
+
+/// How much `times` rows weigh.
+fn weight(times: NonZeroU64) -> f64 {
+    Count(i64::try_from(times.get()).unwrap_or(i64::MAX)).as_f64()
+}
+
+const fn of_vectors(error: VectorError) -> AggregateError {
+    AggregateError::Arithmetic(ExprEvaluationError::Vector(error))
 }
 
 fn exact(integer: &Value) -> Result<Decimal, AggregateError> {
@@ -1690,6 +1718,42 @@ mod tests {
                 Err(Failure::Aggregate(AggregateError::NotNumeric)),
                 "{func:?}"
             );
+        }
+    }
+
+    #[test]
+    fn vectors_are_added_up_number_by_number() {
+        let vector = |spelt: &str| Value::Vector(spelt.parse().expect("a vector"));
+        let row = |spelt| Row(Some(vector(spelt)), None, None);
+        let rows = [
+            row("[1,2,3]"),
+            Row(Some(Value::Null), None, None),
+            row("[3,5,7]"),
+        ];
+        let folded = |func, rows: &[Row]| fold(func, Duplicates::Keep, Vec::new(), rows);
+        let made = folded(AggregateFunc::Sum, &rows);
+        assert_eq!(made, Ok(vector("[4,7,10]")));
+        let made = folded(AggregateFunc::Avg, &rows);
+        assert_eq!(made, Ok(vector("[2,3.5,5]")));
+        let wrong = |why| Err(Failure::Aggregate(of_vectors(why)));
+        let unequal = [row("[1,2]"), row("[3]")];
+        let made = folded(AggregateFunc::Avg, &unequal);
+        assert_eq!(made, wrong(VectorError::Unequal(2, 1)));
+        // The mean is there where the sum is not.
+        let great = [row("[3e38]"), row("[3e38]")];
+        let made = folded(AggregateFunc::Avg, &great);
+        assert_eq!(made, Ok(vector("[3e38]")));
+        let made = folded(AggregateFunc::Sum, &great);
+        assert_eq!(made, wrong(VectorError::TooGreat));
+    }
+
+    #[test]
+    fn a_vector_and_a_number_are_not_added() {
+        let one = Value::Vector("[1]".parse().expect("a vector"));
+        for (first, second) in [(one.clone(), Value::Int64(1)), (Value::Int64(1), one)] {
+            let rows = [Row(Some(first), None, None), Row(Some(second), None, None)];
+            let made = fold(AggregateFunc::Sum, Duplicates::Keep, Vec::new(), &rows);
+            assert!(made.is_err(), "{made:?}");
         }
     }
 }

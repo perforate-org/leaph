@@ -14,6 +14,7 @@ use crate::types::PathElement;
 #[cfg(feature = "u256")]
 use crate::types::Uint256;
 use crate::uuid::Uuid;
+use crate::vector::Vector;
 
 // ──── Clone ────
 
@@ -54,6 +55,7 @@ impl Clone for Value {
             Self::Json(v) => Self::Json(v.clone()),
             Self::TsVector(v) => Self::TsVector(v.clone()),
             Self::TsQuery(v) => Self::TsQuery(v.clone()),
+            Self::Vector(v) => Self::Vector(v.clone()),
             Self::Date(v) => Self::Date(*v),
             Self::Time(v) => Self::Time(*v),
             Self::LocalTime(v) => Self::LocalTime(*v),
@@ -109,6 +111,7 @@ impl fmt::Debug for Value {
             Self::Json(v) => write!(f, "{v:?}"),
             Self::TsVector(v) => write!(f, "{v:?}"),
             Self::TsQuery(v) => write!(f, "{v:?}"),
+            Self::Vector(v) => write!(f, "{v:?}"),
             Self::Date(v) => write!(f, "Date({v})"),
             Self::Time(v) => write!(f, "Time({v})"),
             Self::LocalTime(v) => write!(f, "LocalTime({v})"),
@@ -163,6 +166,7 @@ impl PartialEq for Value {
             (Self::Json(a), Self::Json(b)) => a == b,
             (Self::TsVector(a), Self::TsVector(b)) => a == b,
             (Self::TsQuery(a), Self::TsQuery(b)) => a == b,
+            (Self::Vector(a), Self::Vector(b)) => a == b,
             (Self::Date(a), Self::Date(b)) => a == b,
             (Self::Time(a), Self::Time(b)) => a == b,
             (Self::LocalTime(a), Self::LocalTime(b)) => a == b,
@@ -221,6 +225,7 @@ impl fmt::Display for Value {
             Self::Json(v) => write!(f, "{v}"),
             Self::TsVector(v) => write!(f, "{v}"),
             Self::TsQuery(v) => write!(f, "{v}"),
+            Self::Vector(v) => write!(f, "{v}"),
             Self::Date(v) => write!(f, "{}", crate::temporal::format_date(*v)),
             Self::Time(v) | Self::LocalTime(v) => {
                 write!(f, "{}", crate::temporal::format_time(*v))
@@ -781,6 +786,10 @@ impl Value {
                 out.push(43);
                 write_len_prefixed_bytes(out, &v.to_bytes());
             }
+            Self::Vector(v) => {
+                out.push(44);
+                write_len_prefixed_bytes(out, &v.to_bytes());
+            }
             Self::Date(v) => {
                 out.push(20);
                 out.extend_from_slice(&v.to_le_bytes());
@@ -930,6 +939,9 @@ impl Value {
             43 => TsQuery::from_bytes(cursor.read_len_prefixed_bytes()?)
                 .map(Self::TsQuery)
                 .ok_or(ValueBinaryError::InvalidSearch),
+            44 => Vector::from_bytes(cursor.read_len_prefixed_bytes()?)
+                .map(Self::Vector)
+                .ok_or(ValueBinaryError::InvalidVector),
             20 => Ok(Self::Date(i32::from_le_bytes(cursor.read_array()?))),
             21 => Ok(Self::Time(u64::from_le_bytes(cursor.read_array()?))),
             22 => Ok(Self::LocalTime(u64::from_le_bytes(cursor.read_array()?))),
@@ -2447,6 +2459,19 @@ mod tests {
             let broken = Value::from_binary_bytes(&[tag, 2, 0, 0, 0, 255, 255]);
             assert_eq!(broken, Err(ValueBinaryError::InvalidSearch));
         }
+    }
+
+    #[test]
+    fn a_vector_is_kept_in_four_bytes_a_number() {
+        let value = Value::Vector("[1,-2.5]".parse().unwrap());
+        let kept = value.to_binary_bytes().unwrap();
+        assert_eq!(kept.len(), 13);
+        assert_eq!(Value::from_binary_bytes(&kept).unwrap(), value);
+        assert_eq!(value.clone(), value);
+        assert_ne!(value, Value::Vector("[1,-2]".parse().unwrap()));
+        assert_eq!(value.to_string(), "[1,-2.5]");
+        let broken = Value::from_binary_bytes(&[44, 2, 0, 0, 0, 0, 0]);
+        assert_eq!(broken, Err(ValueBinaryError::InvalidVector));
     }
 
     #[test]

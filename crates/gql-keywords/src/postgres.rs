@@ -409,6 +409,32 @@ pub enum PostgresFunction {
     VectorsJoined,
     /// `tsvector_to_array(tsvector)`
     VectorWords,
+    /// `l2_distance(vector, vector)`, or `<->`: how long the way between them is.
+    Euclidean,
+    /// `cosine_distance(vector, vector)`, or `<=>`: 1 less the cosine of the angle between them.
+    CosineDistance,
+    /// `inner_product(vector, vector)`: what their numbers come to multiplied.
+    InnerProduct,
+    /// `vector_negative_inner_product(vector, vector)`, or `<#>`: the same negated.
+    NegativeInner,
+    /// `l1_distance(vector, vector)`, or `<+>`: how far their numbers are apart, added up.
+    Taxicab,
+    /// `vector_dims(vector)`: how many numbers it has.
+    NumbersCounted,
+    /// `vector_norm(vector)`: how long it is.
+    Norm,
+    /// `l2_normalize(vector)`: the one of length 1 that points the same way.
+    Normalized,
+    /// `subvector(vector, start, count)`: some of its numbers.
+    PartOfVector,
+    /// `vector + vector`
+    NumbersAdded,
+    /// `vector - vector`
+    NumbersTaken,
+    /// `vector * vector`: each number multiplied by the one at its place.
+    NumbersMultiplied,
+    /// `vector || vector`: the numbers of one after those of the other.
+    NumbersJoined,
     /// `tsquery && tsquery`
     QueryBoth,
     /// `tsquery || tsquery`
@@ -1408,6 +1434,84 @@ const FUNCTIONS: &[(
         PostgresResult::Inet,
     ),
     (
+        PostgresFunction::Euclidean,
+        "l2_distance",
+        2..=2,
+        PostgresResult::Float,
+    ),
+    (
+        PostgresFunction::CosineDistance,
+        "cosine_distance",
+        2..=2,
+        PostgresResult::Float,
+    ),
+    (
+        PostgresFunction::InnerProduct,
+        "inner_product",
+        2..=2,
+        PostgresResult::Float,
+    ),
+    (
+        PostgresFunction::NegativeInner,
+        "vector_negative_inner_product",
+        2..=2,
+        PostgresResult::Float,
+    ),
+    (
+        PostgresFunction::Taxicab,
+        "l1_distance",
+        2..=2,
+        PostgresResult::Float,
+    ),
+    (
+        PostgresFunction::NumbersCounted,
+        "vector_dims",
+        1..=1,
+        PostgresResult::Count,
+    ),
+    (
+        PostgresFunction::Norm,
+        "vector_norm",
+        1..=1,
+        PostgresResult::Float,
+    ),
+    (
+        PostgresFunction::Normalized,
+        "l2_normalize",
+        1..=1,
+        PostgresResult::Vector,
+    ),
+    (
+        PostgresFunction::PartOfVector,
+        "subvector",
+        3..=3,
+        PostgresResult::Vector,
+    ),
+    (
+        PostgresFunction::NumbersAdded,
+        "vector_add",
+        2..=2,
+        PostgresResult::Vector,
+    ),
+    (
+        PostgresFunction::NumbersTaken,
+        "vector_sub",
+        2..=2,
+        PostgresResult::Vector,
+    ),
+    (
+        PostgresFunction::NumbersMultiplied,
+        "vector_mul",
+        2..=2,
+        PostgresResult::Vector,
+    ),
+    (
+        PostgresFunction::NumbersJoined,
+        "vector_concat",
+        2..=2,
+        PostgresResult::Vector,
+    ),
+    (
         PostgresFunction::VectorOfText,
         "to_tsvector",
         2..=2,
@@ -1965,6 +2069,8 @@ pub enum PostgresResult {
     TsVector,
     /// What is searched for.
     TsQuery,
+    /// Floats of 32 bits that something is near by.
+    Vector,
     /// A JSON document.
     Document,
     /// A float of 32 bits.
@@ -2014,11 +2120,8 @@ impl PostgresFunction {
     /// tells that it is a text, or that nothing is known.
     #[must_use]
     pub const fn argument(self, place: usize, count: usize) -> Option<PostgresResult> {
-        if let Some(address) = self.of_address(place) {
-            return Some(address);
-        }
-        if let Some(searched) = self.of_search(place, count) {
-            return Some(searched);
+        if let Some(own) = self.of_one_kind(place, count) {
+            return Some(own);
         }
         Some(match (self, place, count) {
             (
@@ -2117,6 +2220,17 @@ impl PostgresFunction {
         })
     }
 
+    /// The same of a function of addresses, of the full-text search or of vectors.
+    const fn of_one_kind(self, place: usize, count: usize) -> Option<PostgresResult> {
+        if let Some(address) = self.of_address(place) {
+            return Some(address);
+        }
+        if let Some(searched) = self.of_search(place, count) {
+            return Some(searched);
+        }
+        self.of_vector(place)
+    }
+
     /// The same of a function of addresses.
     const fn of_address(self, place: usize) -> Option<PostgresResult> {
         Some(match (self, place) {
@@ -2148,6 +2262,30 @@ impl PostgresFunction {
                 | Self::AddressInverted,
                 _,
             ) => PostgresResult::Inet,
+            _ => return None,
+        })
+    }
+
+    /// The same of a function of vectors.
+    const fn of_vector(self, place: usize) -> Option<PostgresResult> {
+        Some(match (self, place) {
+            (Self::PartOfVector, 1 | 2) => PostgresResult::Count,
+            (
+                Self::Euclidean
+                | Self::CosineDistance
+                | Self::InnerProduct
+                | Self::NegativeInner
+                | Self::Taxicab
+                | Self::NumbersCounted
+                | Self::Norm
+                | Self::Normalized
+                | Self::PartOfVector
+                | Self::NumbersAdded
+                | Self::NumbersTaken
+                | Self::NumbersMultiplied
+                | Self::NumbersJoined,
+                _,
+            ) => PostgresResult::Vector,
             _ => return None,
         })
     }

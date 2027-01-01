@@ -125,7 +125,7 @@ const JSON: &[(&str, JsonFunction)] = &[
     ("?", JsonFunction::Exists),
 ];
 
-/// The operators of arrays, of the bits of integers and of addresses, and the functions that they are, none after
+/// The operators of arrays, of the bits of integers, of addresses and of vectors, and the functions that they are, none after
 /// one that it begins with.
 const INFIX: &[(&str, &str)] = &[
     ("&&", "arrayoverlap"),
@@ -133,6 +133,9 @@ const INFIX: &[(&str, &str)] = &[
     ("|", "int8or"),
     ("#", "int8xor"),
     ("<->", "tsquery_phrase"),
+    ("<=>", "cosine_distance"),
+    ("<#>", "vector_negative_inner_product"),
+    ("<+>", "l1_distance"),
     ("<<=", "network_subeq"),
     ("<<", "int8shl"),
     (">>=", "network_supeq"),

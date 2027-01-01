@@ -318,7 +318,7 @@ fn encode_value_key(value: &Value, out: &mut Vec<u8>) -> Result<(), ValueIndexKe
             encode_signed_order_i64(out, i64::from(*months));
             encode_signed_order_i64(out, *nanos);
         }
-        Value::Json(_) | Value::TsVector(_) | Value::TsQuery(_) => {
+        Value::Json(_) | Value::TsVector(_) | Value::TsQuery(_) | Value::Vector(_) => {
             return Err(ValueIndexKeyError::UnsupportedValue);
         }
         Value::List(values) => encode_list_key(values, out)?,

@@ -10,6 +10,7 @@ use crate::types::PathElement;
 #[cfg(feature = "u256")]
 use crate::types::Uint256;
 use crate::uuid::Uuid;
+use crate::vector::Vector;
 
 // ──── Value enum ────
 
@@ -105,6 +106,8 @@ pub enum Value {
     TsVector(#[cfg_attr(feature = "rkyv", rkyv(with = crate::rkyv_support::SearchBytes))] TsVector),
     /// What is searched for by it.
     TsQuery(#[cfg_attr(feature = "rkyv", rkyv(with = crate::rkyv_support::SearchBytes))] TsQuery),
+    /// Numbers of which something is near another, as `pgvector` has them.
+    Vector(#[cfg_attr(feature = "rkyv", rkyv(with = crate::rkyv_support::SearchBytes))] Vector),
 
     // temporalInstantType
     /// Days since 1970-01-01.

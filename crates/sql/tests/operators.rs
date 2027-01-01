@@ -787,6 +787,44 @@ fn an_address_has_operators_of_its_own() {
     assert_eq!(shape, types);
 }
 
+#[test]
+fn vectors_have_the_operators_of_pgvector() {
+    let (one, other) = ("'[1,2]'::vector", "'[3,4]'::vector(2)");
+    for (operator, called) in [
+        ("<->", "l2_distance"),
+        ("<=>", "cosine_distance"),
+        ("<#>", "vector_negative_inner_product"),
+        ("<+>", "l1_distance"),
+        ("+", "vector_add"),
+        ("-", "vector_sub"),
+        ("*", "vector_mul"),
+        ("||", "vector_concat"),
+    ] {
+        same(
+            &format!("{one} {operator} {other}"),
+            &format!("{called}({one}, {other})"),
+        );
+        // A quoted literal is a vector beside one, whichever is first.
+        same(
+            &format!("{one} {operator} '[3,4]'"),
+            &format!("{called}({one}, '[3,4]'::vector)"),
+        );
+        same(
+            &format!("'[3,4]' {operator} {one}"),
+            &format!("{called}('[3,4]'::vector, {one})"),
+        );
+    }
+    same("vector '[1,2]'", one);
+    let shape = columns(&format!(
+        "SELECT {one} <-> {other} AS a, {one} + {other} AS b, avg({one}) AS c, sum({one}) AS d, \
+         vector_dims({one}) AS e, l2_normalize({one}) AS f, subvector({one}, 1, 1) AS g, \
+         {one} || {one} AS h, ARRAY[1,2]::vector(2) AS i, count({one}) AS j, {one}::text AS k"
+    ));
+    let types = "a: Float64, b: Vector, c: Vector, d: Vector, e: Int32, f: Vector, g: Vector, \
+                 h: Vector, i: Vector, j: Int64, k: String";
+    assert_eq!(shape, types);
+}
+
 /// What is written, and the call that it is, of `VECTOR`, `QUERY` and the language of the session,
 /// `OWN`.
 const SEARCHED: &[(&str, &str)] = &[

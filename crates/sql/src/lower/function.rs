@@ -20,7 +20,7 @@ use super::expr::{Scope, dimensions, entry};
 use super::known::value;
 use super::label::OfType;
 use super::merge::MERGE_ACTION;
-use super::network::of_addresses;
+use super::overloaded::of_own_types;
 use super::search::of_search;
 use super::shown::Shown;
 use super::type_name::TYPE_OF;
@@ -61,8 +61,8 @@ impl Scope<'_> {
             return self.labels(of_type, function, call);
         }
         let args = Arguments::of(self, function);
-        if let Some(own) = of_addresses(function, &args) {
-            return self.addressed(function, own);
+        if let Some(own) = of_own_types(function, &args) {
+            return self.overloaded(function, own);
         }
         if let Some(own) = of_search(function, &args) {
             return self.searched(function, own);
@@ -411,7 +411,7 @@ impl Scope<'_> {
             }
             ("lag" | "lead", 2) => beside(0),
             ("round" | "trunc", 0) if function.args.len() == 2 => given(PostgresResult::Decimal),
-            _ => match of_addresses(function, &Arguments::of(self, function)) {
+            _ => match of_own_types(function, &Arguments::of(self, function)) {
                 Some(own) => given(own.argument(place, function.args.len())?),
                 None => self.common(function).or_else(|| wanted(function, place)),
             },
@@ -1522,6 +1522,7 @@ pub(super) fn given(result: PostgresResult) -> Option<ValueType> {
         PostgresResult::Inet => return Some(ValueType::Inet),
         PostgresResult::Cidr => return Some(ValueType::Cidr),
         PostgresResult::TsVector => return Some(ValueType::TsVector),
+        PostgresResult::Vector => return Some(ValueType::Vector { dimensions: None }),
         PostgresResult::TsQuery => return Some(ValueType::TsQuery),
         PostgresResult::Document => return Some(ValueType::Json),
         PostgresResult::Real => ColumnType::Float4,

@@ -13,7 +13,7 @@
 
 use leaph_decimal::{Decimal, ParseError};
 use leaph_gql::Value;
-use leaph_gql::ast::ValueType;
+use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::temporal;
 use leaph_gql::value::cmp::compare_values;
 use std::cmp::Ordering;
@@ -21,6 +21,7 @@ use std::fmt;
 
 use leaph_gql::value::json::Json;
 use leaph_gql::value::network::Network;
+use leaph_gql::value::vector::{Vector, VectorError};
 
 use crate::scalar::convert_number;
 use crate::temporal::rounded;
@@ -40,6 +41,8 @@ pub enum NotStored {
     OutOfRange,
     /// It is longer than the type allows.
     TooLong,
+    /// It is no vector, or one with another count of numbers.
+    Vector(VectorError),
 }
 
 impl fmt::Display for NotStored {
@@ -49,6 +52,7 @@ impl fmt::Display for NotStored {
             Self::Mistyped => "of another type",
             Self::OutOfRange => "out of the range of the type",
             Self::TooLong => "too long for the type",
+            Self::Vector(why) => return why.fmt(f),
         })
     }
 }
@@ -139,6 +143,7 @@ pub fn store(value: Value, declared: &ValueType) -> Result<Value, NotStored> {
         ValueType::Inet => inet(value),
         ValueType::Cidr => cidr(value),
         ValueType::TsVector | ValueType::TsQuery => searched(value, declared),
+        ValueType::Vector { dimensions } => vector(value, *dimensions),
         ValueType::Json => match value {
             Value::Json(_) => Ok(value),
             Value::Text(text) => text
@@ -218,6 +223,42 @@ fn uuid(value: Value) -> Result<Value, NotStored> {
             read.map_err(|_| NotStored::Mistyped).map(Value::Uuid)
         }
         _ => Err(NotStored::Mistyped),
+    }
+}
+
+/// `value` as a vector, of `dimensions` numbers if that is said.
+fn vector(value: Value, dimensions: Option<u64>) -> Result<Value, NotStored> {
+    let vector = match value {
+        Value::Vector(vector) => vector,
+        Value::Text(text) => text.parse().map_err(|why| match why {
+            VectorError::Malformed => NotStored::Mistyped,
+            VectorError::TooGreat => NotStored::OutOfRange,
+            why => NotStored::Vector(why),
+        })?,
+        Value::List(all) => {
+            let real = ValueType::Float32 {
+                keyword: Keyword::new("FLOAT32"),
+            };
+            let numbers = all.into_iter().map(|one| {
+                if one == Value::Null {
+                    return Err(NotStored::Vector(VectorError::Null));
+                }
+                match number(one, &real, Rounding::Allowed)? {
+                    Value::Float32(number) => Ok(number),
+                    _ => Err(NotStored::Mistyped),
+                }
+            });
+            let numbers = numbers.collect::<Result<Vec<_>, _>>()?;
+            Vector::new(numbers).map_err(NotStored::Vector)?
+        }
+        _ => return Err(NotStored::Mistyped),
+    };
+    let found = vector.dimensions();
+    match dimensions {
+        Some(wanted) if u64::try_from(found) != Ok(wanted) => {
+            Err(NotStored::Vector(VectorError::Unexpected { wanted, found }))
+        }
+        _ => Ok(Value::Vector(vector)),
     }
 }
 
@@ -338,6 +379,7 @@ fn text(value: Value, least: Option<u64>, most: Option<u64>) -> Result<Value, No
         Value::Uuid(uuid) => uuid.to_string(),
         Value::TsVector(vector) => vector.to_string(),
         Value::TsQuery(query) => query.to_string(),
+        Value::Vector(vector) => vector.to_string(),
         Value::Inet(address) | Value::Cidr(address) => address.block().to_string(),
         _ => return Err(NotStored::Mistyped),
     };
@@ -436,8 +478,15 @@ fn duration(value: Value, declared: &ValueType) -> Result<Value, NotStored> {
 
 /// `value`, a list of at most `most` elements, each kept as `element`.
 fn list(value: Value, element: &ValueType, most: Option<u64>) -> Result<Value, NotStored> {
-    let Value::List(all) = value else {
-        return Err(NotStored::Mistyped);
+    let all = match value {
+        Value::List(all) => all,
+        Value::Vector(vector) => vector
+            .numbers()
+            .iter()
+            .copied()
+            .map(Value::Float32)
+            .collect(),
+        _ => return Err(NotStored::Mistyped),
     };
     within(all.len(), None, most)?;
     let all = all.into_iter().map(|value| store(value, element));

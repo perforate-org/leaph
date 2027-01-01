@@ -38,8 +38,9 @@ enum Each {
     Inet,
     Cidr,
     Json,
+    TsVector,
+    TsQuery,
     Vector,
-    Query,
     Date,
     Time,
     TimeWithZone,
@@ -69,8 +70,9 @@ impl Each {
             Self::Inet => "inet",
             Self::Cidr => "cidr",
             Self::Json => "jsonb",
-            Self::Vector => "tsvector",
-            Self::Query => "tsquery",
+            Self::TsVector => "tsvector",
+            Self::TsQuery => "tsquery",
+            Self::Vector => "vector",
             Self::Date => "date",
             Self::Time => "time without time zone",
             Self::TimeWithZone => "time with time zone",
@@ -103,8 +105,9 @@ impl Each {
             Value::Inet(_) => Self::Inet,
             Value::Cidr(_) => Self::Cidr,
             Value::Json(_) => Self::Json,
-            Value::TsVector(_) => Self::Vector,
-            Value::TsQuery(_) => Self::Query,
+            Value::TsVector(_) => Self::TsVector,
+            Value::TsQuery(_) => Self::TsQuery,
+            Value::Vector(_) => Self::Vector,
             Value::Date(_) => Self::Date,
             Value::Time(_) | Value::LocalTime(_) => Self::Time,
             Value::ZonedTime(..) => Self::TimeWithZone,
@@ -131,8 +134,9 @@ impl Each {
             ValueType::Uuid => Self::Uuid,
             ValueType::Inet => Self::Inet,
             ValueType::Cidr => Self::Cidr,
-            ValueType::TsVector => Self::Vector,
-            ValueType::TsQuery => Self::Query,
+            ValueType::TsVector => Self::TsVector,
+            ValueType::TsQuery => Self::TsQuery,
+            ValueType::Vector { .. } => Self::Vector,
             ValueType::Json => Self::Json,
             ValueType::Int16 { .. } => Self::Smallint,
             ValueType::Int32 { .. } => Self::Integer,
@@ -272,13 +276,14 @@ impl Kind {
                 Each::Bytea => 3,
                 Each::Uuid => 4,
                 Each::Inet | Each::Cidr => 5,
-                Each::Vector => 6,
-                Each::Query => 7,
+                Each::TsVector => 6,
+                Each::TsQuery => 7,
                 Each::Date | Each::Timestamp | Each::TimestampWithZone => 8,
                 Each::Time | Each::TimeWithZone => 9,
                 Each::Interval => 10,
                 Each::Record => 11,
                 Each::Json | Each::Unknown => 12,
+                Each::Vector => 13,
             }
         }
         if matches!(self.each, Each::Json | Each::Unknown)
@@ -333,6 +338,17 @@ impl Kind {
         matches!((self.each, self.many), (Each::Inet | Each::Cidr, Many::One))
     }
 
+    /// Whether it is the numbers that `vector`, if it is one, may be made of.
+    const fn is_numbers_of(self, vector: Self) -> bool {
+        vector.is_vector() && self.is_array() && self.entry().is_number()
+    }
+
+    /// Whether it is floats that something is near by.
+    #[must_use]
+    pub const fn is_vector(self) -> bool {
+        matches!((self.each, self.many), (Each::Vector, Many::One))
+    }
+
     /// Whether a value of it is kept in a column of the kind `column` without being told to, as
     /// something of that kind.
     #[must_use]
@@ -341,7 +357,7 @@ impl Kind {
             return true;
         }
         if self.is_array() != column.is_array() {
-            return false;
+            return self.is_numbers_of(column) || column.is_numbers_of(self);
         }
         match (self.each, column.each) {
             (one, Each::Oid) => matches!(
@@ -414,8 +430,9 @@ impl Kind {
                 (self.each, other.each),
                 (Each::Json, Each::Json)
                     | (Each::Bytea, Each::Bytea)
+                    | (Each::TsVector, Each::TsVector)
+                    | (Each::TsQuery, Each::TsQuery)
                     | (Each::Vector, Each::Vector)
-                    | (Each::Query, Each::Query)
                     | (Each::Unknown, _)
                     | (_, Each::Unknown)
             )

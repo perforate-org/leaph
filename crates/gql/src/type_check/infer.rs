@@ -973,6 +973,7 @@ pub(super) fn postgres_result(result: PostgresResult, env: &TypeEnv<'_>, args: &
         PostgresResult::Inet => Type::Scalar(ValueType::Inet),
         PostgresResult::Cidr => Type::Scalar(ValueType::Cidr),
         PostgresResult::TsVector => Type::Scalar(ValueType::TsVector),
+        PostgresResult::Vector => Type::Scalar(ValueType::Vector { dimensions: None }),
         PostgresResult::TsQuery => Type::Scalar(ValueType::TsQuery),
         PostgresResult::Document => Type::Scalar(ValueType::Json),
         PostgresResult::Real => real(),

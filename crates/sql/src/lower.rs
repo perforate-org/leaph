@@ -22,7 +22,7 @@ mod grouping;
 mod known;
 mod label;
 mod merge;
-mod network;
+mod overloaded;
 mod part;
 mod parted;
 mod placing;
@@ -1333,6 +1333,7 @@ fn value_type_name(target: &ValueType) -> &str {
         ValueType::Cidr => "cidr",
         ValueType::TsVector => "tsvector",
         ValueType::TsQuery => "tsquery",
+        ValueType::Vector { .. } => "vector",
         ValueType::Enumerated(of) => of.name(),
         _ => "text",
     }

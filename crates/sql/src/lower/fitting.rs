@@ -19,7 +19,7 @@ use super::expr::{Scope, innermost, is_quoted, nullable};
 use super::function::array_of;
 use super::function::{Takes, is_aggregate};
 use super::known::{Known, common_type, is_open, known_reckoned, value};
-use super::network::of_addresses;
+use super::overloaded::of_own_types;
 use super::search::of_search;
 use super::table::Table;
 use super::type_name::type_name;
@@ -62,7 +62,10 @@ impl Said {
 /// is known without what it makes.
 fn is_scaled(one: &Said, op: BinaryOp, other: &Said) -> bool {
     match op {
-        BinaryOp::Mul => one.kind.is_number() || other.kind.is_number(),
+        BinaryOp::Mul => {
+            let is_of_vectors = one.kind.is_vector() && other.kind.is_vector();
+            one.kind.is_number() || other.kind.is_number() || is_of_vectors
+        }
         BinaryOp::Div => other.kind.is_number(),
         BinaryOp::Add | BinaryOp::Sub => !one.kind.is_document() && !other.kind.is_document(),
     }
@@ -302,6 +305,10 @@ fn fit_infix([left, right]: [Option<Said>; 2], sign: (&str, Location)) -> Result
             all(|said| said.kind.is_integer())
                 || all(|said| said.kind.is_address())
                 || all(|said| said.kind.is_integer() || said.kind.is_address())
+        }
+        "<=>" | "<#>" | "<+>" => all(|said| said.kind.is_vector()),
+        "<->" => {
+            all(|said| said.kind.is_vector()) || all(|said| said.value_type == ValueType::TsQuery)
         }
         "<<=" | ">>=" => all(|said| said.kind.is_address()),
         "^@" => all(|said| said.kind.is_text()),
@@ -818,7 +825,7 @@ impl Scope<'_> {
             return Err(self.misapplied(function));
         }
         let args = Arguments::of(self, function);
-        if of_addresses(function, &args).is_some() || of_search(function, &args).is_some() {
+        if of_own_types(function, &args).is_some() || of_search(function, &args).is_some() {
             return Ok(());
         }
         let args = function.args.iter().enumerate();

@@ -190,6 +190,11 @@ pub fn hash_value_for_join<H: Hasher>(value: &Value, hasher: &mut H) {
             hasher.write_u64(bytes.len() as u64);
             hasher.write(&bytes);
         }
+        Value::Vector(v) => {
+            hasher.write_u8(59);
+            hasher.write_u64(v.dimensions() as u64);
+            hasher.write(&v.to_bytes());
+        }
         Value::Json(v) => {
             hasher.write_u8(55);
             hasher.write_u64(v.as_bytes().len() as u64);
