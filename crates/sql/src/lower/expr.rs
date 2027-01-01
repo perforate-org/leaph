@@ -1180,6 +1180,7 @@ pub(super) fn is_whole(declared: &ValueType) -> bool {
             | ValueType::List { .. }
             | ValueType::TsVector
             | ValueType::TsQuery
+            | ValueType::Vector { .. }
     )
 }
 

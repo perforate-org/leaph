@@ -52,6 +52,13 @@ Silent semantic degradation is not a class: a parsed clause either changes the p
   such as `to_tsvector('english', body)`, knows a language only where the host builds
   `leaph-gql-eval` with the feature `languages`. A statement of SQL that names no language goes by
   the parameter `session.search`.
+- `VECTOR(n)` is a value type of `n` floats of 32 bits, up to 16,000, and `VECTOR` one of any number
+  of them, which ISO GQL does not have. They are as in `pgvector`: `CAST('[1, 2.5]' AS VECTOR(2))`,
+  with its functions `l2_distance`, `cosine_distance`, `inner_product`, `l1_distance`,
+  `vector_dims`, `vector_norm`, `l2_normalize` and `subvector`, and in SQL with its operators `<->`,
+  `<=>`, `<#>`, `<+>`, `+`, `-`, `*` and `||`. `SUM` and `AVG` are of vectors too. `CREATE INDEX …
+  USING {hnsw | ivfflat} (column vector_cosine_ops)` is an index of vectors, which the host keeps in
+  a way of its own.
 - `JSON` is a value type of a document, which ISO GQL does not have. A value is written as
   `CAST('{"a": [1, null]}' AS JSON)`, and its parts are read by the functions that PostgreSQL has
   for `jsonb`, such as `jsonb_extract_path(doc, 'a', '0')` and `jsonb_contains(doc, other)`.

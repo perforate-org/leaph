@@ -329,6 +329,30 @@ const OPERATORS: &[(&str, &str)] = &[
         "operator does not exist: date ~~ unknown",
     ),
     (
+        "select '[1,2]'::vector ^+ 1",
+        "operator does not exist: vector + integer",
+    ),
+    (
+        "select '[1,2]'::vector ^/ 2",
+        "operator does not exist: vector / integer",
+    ),
+    (
+        "select 2 ^* '[1,2]'::vector",
+        "operator does not exist: integer * vector",
+    ),
+    (
+        "select '[1,2]'::vector ^<-> t from w",
+        "operator does not exist: vector <-> text",
+    ),
+    (
+        "select t ^<=> '[1,2]'::vector from w",
+        "operator does not exist: text <=> vector",
+    ),
+    (
+        "select * from w where t ^= '[1,2]'::vector",
+        "operator does not exist: text = vector",
+    ),
+    (
         "select * from w where ip ^= t",
         "operator does not exist: inet = text",
     ),

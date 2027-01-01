@@ -130,6 +130,7 @@ fn kept(value: Value, target: &ValueType) -> Result<Value, ExprEvaluationError> 
     let from = Kind::of(&value);
     store(value, target).map_err(|why| match (why, Kind::declared(target)) {
         (NotStored::OutOfRange, _) => beyond(target),
+        (NotStored::Vector(why), _) => ExprEvaluationError::Vector(why),
         (_, Some(to)) => ExprEvaluationError::Uncastable(from, to),
         (_, None) => ExprEvaluationError::InvalidValue,
     })
@@ -152,6 +153,7 @@ fn uncastable(value: &Value, target: &ValueType) -> ExprEvaluationError {
 /// Why `text` is no `target`, when that is `why` it was not stored as one.
 fn misspelt(why: NotStored, text: String, target: &ValueType) -> ExprEvaluationError {
     match (why, target) {
+        (NotStored::Vector(why), _) => ExprEvaluationError::Vector(why),
         (
             NotStored::OutOfRange,
             ValueType::Decimal {
@@ -261,6 +263,58 @@ mod tests {
             ),
         ] {
             assert_eq!(cast(text(spelt), target), Ok(value), "{spelt}");
+        }
+    }
+
+    #[test]
+    fn a_vector_is_cast_from_and_to_a_text_and_numbers() {
+        let vector = |spelt: &str| Value::Vector(spelt.parse().expect("a vector"));
+        let reals = |all: &[f32]| Value::List(all.iter().copied().map(Value::Float32).collect());
+        for (value, target, made) in [
+            (text("[1, 2.5]"), "VECTOR", vector("[1,2.5]")),
+            (text("[1,2]"), "VECTOR(2)", vector("[1,2]")),
+            (
+                Value::List(vec![Value::Int32(1), Value::Float64(0.1)]),
+                "VECTOR(2)",
+                vector("[1,0.1]"),
+            ),
+            (vector("[1,2]"), "VECTOR(2)", vector("[1,2]")),
+            (vector("[1,2]"), "STRING", text("[1,2]")),
+            (vector("[1,2]"), "LIST<FLOAT32>", reals(&[1.0, 2.0])),
+        ] {
+            assert_eq!(cast(value.clone(), target), Ok(made), "{value:?} {target}");
+        }
+        for (value, target, why) in [
+            (
+                text("1,2"),
+                "VECTOR",
+                "invalid input syntax for type vector: \"1,2\"",
+            ),
+            (
+                text("[4e38]"),
+                "VECTOR",
+                "\"[4e38]\" is out of range for type vector",
+            ),
+            (
+                text("[]"),
+                "VECTOR",
+                "vector must have at least 1 dimension",
+            ),
+            (text("[NaN]"), "VECTOR", "NaN not allowed in vector"),
+            (vector("[1,2]"), "VECTOR(3)", "expected 3 dimensions, not 2"),
+            (text("[1,2]"), "VECTOR(3)", "expected 3 dimensions, not 2"),
+            (
+                Value::List(vec![Value::Int32(1), Value::Null]),
+                "VECTOR",
+                "array must not contain nulls",
+            ),
+            (
+                Value::Int32(1),
+                "VECTOR",
+                "cannot cast type integer to vector",
+            ),
+        ] {
+            assert_eq!(refused(value, target), why);
         }
     }
 

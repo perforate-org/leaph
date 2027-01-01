@@ -10,10 +10,11 @@ use leaph_gql::ast::{GraphTypeDefinition, ValueType};
 use leaph_gql::format::{FormatOptions, format_expr};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::{GraphTypePropertySchema, NoSchema, PropertySchema};
+use leaph_gql::value::vector::Distance;
 use leaph_sql::schema::{
     AlterTable, Column, ColumnChange, ColumnDefault, Constraint, Contents, CreateIndex, Dependents,
-    Direction, Formula, Generated, IndexKey, Method, Mode, Nullability, Nulls, OnDelete,
-    OnExisting, OnMissing, Rule, SchemaChange, Shape, Steps, Storage, Table, TableChange,
+    Direction, Formula, Generated, IndexColumn, IndexKey, Method, Mode, Nullability, Nulls,
+    OnDelete, OnExisting, OnMissing, Rule, SchemaChange, Shape, Steps, Storage, Table, TableChange,
     Uniqueness,
 };
 use leaph_sql::{Construct, Lowered, SqlError};
@@ -570,6 +571,10 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
         "CREATE INDEX i ON p USING bm25 (a, b)",
         "CREATE INDEX i ON p USING bm25 (a DESC)",
         "CREATE INDEX i ON p USING bm25 (a) WITH (text_config = 'english')",
+        "CREATE UNIQUE INDEX i ON p USING hnsw (a vector_l2_ops)",
+        "CREATE INDEX i ON p USING hnsw (a vector_l2_ops, b vector_l2_ops)",
+        "CREATE INDEX i ON p USING hnsw (a text_pattern_ops)",
+        "CREATE INDEX i ON p (a vector_l2_ops)",
         "CREATE INDEX i ON p (a) WHERE a > 1 INCLUDE (b)",
         "CREATE INDEX i ON p (a int4_ops)",
     ] {
@@ -577,6 +582,7 @@ fn constraints_and_storage_it_does_not_give_a_meaning_are_refused() {
     }
     for sql in [
         "CREATE INDEX i ON p USING bm25 (lower(a))",
+        "CREATE INDEX i ON p USING hnsw ((a + a) vector_l2_ops)",
         "CREATE INDEX i ON p USING bm25 ((a || b))",
     ] {
         assert_eq!(refused(sql), Construct::Expression, "{sql}");
@@ -1062,6 +1068,32 @@ fn an_index_finds_rows_by_what_is_in_their_columns() {
     ] {
         assert_eq!(of(sql), (columns, is_partial), "{sql}");
     }
+}
+
+#[test]
+fn an_index_finds_the_nearest_as_those_of_pgvector_do() {
+    let schema = schema_of(&[created("CREATE TABLE p (a vector(3), b vector, c int4)")]);
+    for (sql, column, distance) in [
+        ("hnsw (a vector_cosine_ops)", "a", Distance::Cosine),
+        (
+            "HNSW (b vector_ip_ops) WITH (m = 16, ef_construction = 64)",
+            "b",
+            Distance::NegativeInner,
+        ),
+        ("hnsw (a vector_l1_ops)", "a", Distance::Taxicab),
+        ("ivfflat (a) WITH (lists = 100)", "a", Distance::Euclidean),
+        ("ivfflat (a vector_l2_ops)", "a", Distance::Euclidean),
+    ] {
+        let index = indexed(&format!("CREATE INDEX ON p USING {sql}"), &schema);
+        assert_eq!(index.method(), Method::Nearest(distance), "{sql}");
+        let keys: Vec<_> = index.columns().iter().map(IndexColumn::key).collect();
+        assert_eq!(keys, [&IndexKey::Column(column.to_owned())], "{sql}");
+    }
+    let index = indexed(
+        "CREATE INDEX ON p USING hnsw (a vector_l2_ops) WHERE c > 1",
+        &schema,
+    );
+    assert!(index.condition().is_some());
 }
 
 #[test]

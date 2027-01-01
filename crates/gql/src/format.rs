@@ -3174,6 +3174,9 @@ impl Formatter<'_> {
             ValueType::Json => self.kw("JSON"),
             ValueType::TsVector => self.kw("TSVECTOR"),
             ValueType::TsQuery => self.kw("TSQUERY"),
+            ValueType::Vector { dimensions } => {
+                format!("{}{}", self.kw("VECTOR"), length_suffix(*dimensions))
+            }
             ValueType::Float128 => self.kw("FLOAT128"),
             ValueType::Float256 => self.kw("FLOAT256"),
             ValueType::Decimal {
@@ -3297,6 +3300,7 @@ impl Formatter<'_> {
             Value::Json(whole) => self.cast_text(whole, "JSON"),
             Value::TsVector(_) => self.cast_text(v, "TSVECTOR"),
             Value::TsQuery(_) => self.cast_text(v, "TSQUERY"),
+            Value::Vector(_) => self.cast_text(v, "VECTOR"),
             Value::Date(_) => self.cast_text(v, "DATE"),
             Value::Time(_) => self.cast_text(v, "TIME WITHOUT TIME ZONE"),
             Value::ZonedTime(..) => self.cast_text(v, "TIME WITH TIME ZONE"),

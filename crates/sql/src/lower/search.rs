@@ -60,12 +60,15 @@ const fn is_query(declared: Option<&ValueType>) -> bool {
     matches!(declared, Some(ValueType::TsQuery))
 }
 
-/// The function that puts two together which are `declared`, if it is one of the search.
+/// The function that puts two together which are `declared`, if it is one of the search or of
+/// vectors.
 pub(super) const fn joining(declared: Option<&ValueType>) -> Option<PostgresFunction> {
     if is_vector(declared) {
         Some(PostgresFunction::VectorsJoined)
     } else if is_query(declared) {
         Some(PostgresFunction::QueryEither)
+    } else if matches!(declared, Some(ValueType::Vector { .. })) {
+        Some(PostgresFunction::NumbersJoined)
     } else {
         None
     }

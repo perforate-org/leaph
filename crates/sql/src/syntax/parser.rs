@@ -2121,6 +2121,7 @@ const KEPT: &[&str] = &[
     "tsvector",
     "uuid",
     "varchar",
+    "vector",
 ];
 
 /// Names of types that a text may come after, which is then of the type.
@@ -2153,6 +2154,7 @@ const TYPED: &[&str] = &[
     "tsquery",
     "tsvector",
     "uuid",
+    "vector",
 ];
 
 /// The name of the row that `expr` may be, if it is a name in parentheses.

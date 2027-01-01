@@ -2,6 +2,7 @@
 //! the most part, of [sequences](super::numbering).
 
 use leaph_gql::ast::{NullOrder, ValueType};
+use leaph_gql::value::vector::Distance;
 
 use super::super::ast::{
     AlterAction, AlterTable, ColumnAction, ColumnDef, Comment, Commented, ConstraintDef,
@@ -56,6 +57,17 @@ const BY_WORDS: &str = "bm25";
 
 /// The way of keeping one that finds rows by what is in their arrays and documents.
 const BY_CONTENTS: &str = "gin";
+
+/// The ways of keeping one that finds the nearest rows, as `pgvector` calls them.
+const BY_DISTANCE: &[&str] = &["hnsw", "ivfflat"];
+
+/// How far is measured by each of the operator classes of `pgvector`.
+const DISTANCES: &[(&str, Distance)] = &[
+    ("vector_cosine_ops", Distance::Cosine),
+    ("vector_ip_ops", Distance::NegativeInner),
+    ("vector_l1_ops", Distance::Taxicab),
+    ("vector_l2_ops", Distance::Euclidean),
+];
 
 /// The operator classes that go by the bytes of a text, as every index here does.
 const BY_BYTES: &[&str] = &[
@@ -1039,12 +1051,17 @@ impl Parser<'_> {
         self.expect("on")?;
         let _alone = self.eat("only");
         let table = self.own_name()?;
-        let method = self.index_method()?;
+        let mut method = self.index_method()?;
         if method != Method::Ordered && uniqueness != Uniqueness::Shared {
             return Err(self.unsupported(Construct::Clause));
         }
         self.expect_symbol(Symbol::Open, "(")?;
-        let columns = match method {
+        let columns = match &mut method {
+            Method::Nearest(distance) => {
+                let column;
+                (column, *distance) = self.nearest_column()?;
+                vec![IndexKeyDef::Column(column).into()]
+            }
             Method::Ordered => self.list(Self::index_column)?,
             Method::Words => {
                 let column = IndexKeyDef::Column(self.words_column()?);
@@ -1064,10 +1081,10 @@ impl Parser<'_> {
         }
         self.storage()?;
         let condition = match method {
-            Method::Ordered | Method::Contents if self.eat("where") => {
+            Method::Ordered | Method::Contents | Method::Nearest(_) if self.eat("where") => {
                 Some(self.written(Self::expr)?)
             }
-            Method::Ordered | Method::Contents | Method::Words => None,
+            Method::Ordered | Method::Contents | Method::Nearest(_) | Method::Words => None,
         };
         if self.is_any(&["include", "tablespace", "where", "with"]) {
             return Err(self.unsupported(Construct::Clause));
@@ -1094,6 +1111,10 @@ impl Parser<'_> {
         }
         if self.eat(BY_CONTENTS) {
             return Ok(Method::Contents);
+        }
+        if self.is_any(BY_DISTANCE) {
+            self.bump();
+            return Ok(Method::Nearest(Distance::Euclidean));
         }
         if !self.is_any(METHODS) {
             return Err(self.unsupported(Construct::Clause));
@@ -1128,6 +1149,24 @@ impl Parser<'_> {
             return Err(self.unsupported(Construct::Clause));
         }
         Ok(name)
+    }
+
+    /// `column [operator class]`: the one column of an index of vectors, which has no order, and how
+    /// far apart they are there.
+    fn nearest_column(&mut self) -> Result<(Name, Distance), SqlError> {
+        if self.is_symbol(Symbol::Open) || matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
+            return Err(self.unsupported(Construct::Expression));
+        }
+        let name = self.catalog_name()?;
+        let class = DISTANCES.iter().find(|(class, _)| self.is_word(0, class));
+        let distance = class.map_or(Distance::Euclidean, |(_, distance)| {
+            self.bump();
+            *distance
+        });
+        if !self.is_symbol(Symbol::Close) {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        Ok((name, distance))
     }
 
     /// `{column | name(…) | (expr)} [operator class]`.

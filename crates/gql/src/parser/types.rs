@@ -3,6 +3,7 @@
 use crate::ast::{Keyword, RecordFieldType, TypedPrefix, ValueType};
 use crate::error::GqlError;
 use crate::token::Token;
+use crate::value::vector::MOST_DIMENSIONS;
 
 use super::helpers::Parser;
 
@@ -162,6 +163,18 @@ impl Parser<'_> {
             Some(Token::Ident(s)) if kw_eq(s, "TSQUERY") => {
                 self.advance();
                 Ok(self.wrap_not_null(ValueType::TsQuery))
+            }
+            Some(Token::Ident(s)) if kw_eq(s, "VECTOR") => {
+                self.advance();
+                let dimensions = self.try_parse_paren_single()?;
+                let most = u64::try_from(MOST_DIMENSIONS).unwrap_or(u64::MAX);
+                match dimensions {
+                    Some(0) => Err(self.error("dimensions for type vector must be at least 1")),
+                    Some(many) if many > most => {
+                        Err(self.error("dimensions for type vector cannot exceed 16000"))
+                    }
+                    dimensions => Ok(self.wrap_not_null(ValueType::Vector { dimensions })),
+                }
             }
             Some(Token::Ident(s)) if kw_eq(s, "JSON") => {
                 self.advance();

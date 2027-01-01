@@ -17,7 +17,7 @@ use super::function::{
 };
 use super::label::OfType;
 use super::merge::MERGE_ACTION;
-use super::network::{self, of_addresses};
+use super::overloaded::{self, of_own_types};
 use super::search::of_search;
 use super::shown::{Look, wider};
 use super::window::Ranked;
@@ -318,7 +318,7 @@ impl Scope<'_> {
             let declared = args.known().find_map(|known| known.declared.clone());
             return Known::said(declared.map(|declared| of_type.given(declared)));
         }
-        if let Some(own) = of_addresses(function, &args) {
+        if let Some(own) = of_own_types(function, &args) {
             return Known::said(given(own.result()));
         }
         if let Some(own) = of_search(function, &args) {
@@ -400,7 +400,8 @@ impl Scope<'_> {
         let key = function.order_by.first();
         let of = key.and_then(|key| self.type_of(&key.expr));
         let of = if function.name == "percentile_cont" {
-            of.filter(is_interval).unwrap_or_else(float)
+            of.filter(|of| *of == ValueType::Duration)
+                .unwrap_or_else(float)
         } else {
             of?
         };
@@ -475,7 +476,7 @@ pub(super) fn known_reckoned(
     op: BinaryOp,
     (right, of_right): (&sql::Expr, Known),
 ) -> Known {
-    if let Some(of) = network::type_between(&of_left, op, &of_right) {
+    if let Some(of) = overloaded::type_between(&of_left, op, &of_right) {
         return Known::of(of);
     }
     let clocked = clocked(&of_left, op, &of_right);
@@ -536,7 +537,7 @@ fn summed(of: &Known) -> Known {
         };
     }
     of.number_type().map_or_else(
-        || Known::said(of.declared.clone().filter(is_interval)),
+        || Known::said(of.declared.clone().filter(is_added)),
         Known::of,
     )
 }
@@ -552,7 +553,7 @@ fn averaged(of: &Known) -> Known {
     summed(of)
 }
 
-/// Whether what is `declared` is an interval.
-fn is_interval(declared: &ValueType) -> bool {
-    *declared == ValueType::Duration
+/// Whether what is `declared` is no number and added up all the same.
+const fn is_added(declared: &ValueType) -> bool {
+    matches!(declared, ValueType::Duration | ValueType::Vector { .. })
 }

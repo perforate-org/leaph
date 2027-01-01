@@ -250,6 +250,9 @@ pub enum ValueType {
     TsVector,
     /// TSQUERY, what is searched for in one, which ISO GQL does not have
     TsQuery,
+    /// VECTOR [( `dimensions` )], floats of 32 bits that something is near by, which ISO GQL does not
+    /// have
+    Vector { dimensions: Option<u64> },
 
     // — Exact numeric types (signed binary) —
     /// INT8 / INTEGER8 / TINYINT / SIGNED INTEGER8 / ...

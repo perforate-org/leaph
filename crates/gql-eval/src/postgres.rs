@@ -20,6 +20,7 @@ mod search;
 mod session;
 mod template;
 mod text;
+mod vector;
 mod when;
 mod zone;
 
@@ -206,6 +207,7 @@ const FAMILIES: &[Family] = &[
     label::made,
     network::made,
     search::made,
+    vector::made,
 ];
 
 /// What `function`, which takes a NULL for more than that nothing is known, makes of `arguments`.

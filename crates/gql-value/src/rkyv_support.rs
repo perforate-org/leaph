@@ -22,6 +22,7 @@ use rkyv::{Archive, Deserialize, Place, Serialize};
 use thiserror::Error;
 
 use crate::search::{TsQuery, TsVector};
+use crate::vector::Vector;
 use crate::{
     DenyExtensionBinaryDecode, ExtensionBinaryDecode, ExtensionValue, Value, ValueBinaryError,
 };
@@ -217,7 +218,7 @@ impl std::fmt::Display for ExtensionDeserializeWrongVariant {
 
 impl std::error::Error for ExtensionDeserializeWrongVariant {}
 
-/// Archives a [`TsVector`] and a [`TsQuery`] as the bytes that [`Value::to_binary_bytes`] has of
+/// Archives a [`TsVector`], a [`TsQuery`] and a [`Vector`] as the bytes that [`Value::to_binary_bytes`] has of
 /// them.
 #[derive(Debug)]
 pub struct SearchBytes;
@@ -239,6 +240,16 @@ impl Searched for TsVector {
 }
 
 impl Searched for TsQuery {
+    fn to_wire(&self) -> Vec<u8> {
+        self.to_bytes()
+    }
+
+    fn from_wire(bytes: &[u8]) -> Option<Self> {
+        Self::from_bytes(bytes)
+    }
+}
+
+impl Searched for Vector {
     fn to_wire(&self) -> Vec<u8> {
         self.to_bytes()
     }
@@ -383,6 +394,7 @@ mod wire_deserialize_tests {
             Value::TsVector("'fox':3A,7 'jump'".parse().expect("a vector")),
             Value::TsQuery("fox:*a <2> !jump".parse().expect("a query")),
             Value::TsQuery(TsQuery::default()),
+            Value::Vector("[1,-2.5]".parse().expect("a vector")),
         ] {
             let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&value).expect("encode");
             let decoded = rkyv_from_aligned_bytes::<Value>(&bytes).expect("decode");

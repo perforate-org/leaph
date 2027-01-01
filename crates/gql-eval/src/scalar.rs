@@ -25,6 +25,7 @@ use leaph_gql::numeric_ops::{
 use leaph_gql::spelling::Kind;
 use leaph_gql::types::{narrow_signed, narrow_unsigned};
 use leaph_gql::value::cmp::compare_values;
+use leaph_gql::value::vector::VectorError;
 use std::cmp::Ordering;
 use std::fmt;
 
@@ -76,12 +77,15 @@ pub enum ExprEvaluationError {
     NullInDomain,
     /// A text is not searched as it is to be.
     Search(NotSearched),
+    /// Something is no vector, or nothing is made of two of them.
+    Vector(VectorError),
 }
 
 impl fmt::Display for ExprEvaluationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Search(why) => return why.fmt(f),
+            Self::Vector(why) => return why.fmt(f),
             Self::InvalidValue => "invalid operand",
             Self::Misspelt(why) => return why.fmt(f),
             Self::NoOperator(why) => return why.fmt(f),

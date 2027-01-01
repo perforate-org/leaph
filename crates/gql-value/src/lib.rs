@@ -22,6 +22,7 @@
 //! - tag 39: `Json` = a `u32` length and the bytes of [`json::Json`]
 //! - tags 42 and 43: `TsVector` and `TsQuery` = a `u32` length and the bytes of
 //!   [`search::TsVector`] or [`search::TsQuery`]
+//! - tag 44: `Vector` = a `u32` length and the bytes of [`vector::Vector`]
 //! - tag 31: `Float128` bits (see `f128::to_bits()`) (16 bytes)
 //! - tag 32: `Float256` little-endian bytes (32 bytes)
 
@@ -64,6 +65,7 @@ use std::str;
 #[cfg(feature = "cmp")]
 pub mod cmp;
 mod enum_;
+pub mod float;
 #[cfg(feature = "join_hash")]
 pub mod group_key;
 /// Trait implementations for [`Value`], conversions from Rust types, and the rewrite-side binary
@@ -82,6 +84,7 @@ pub mod serde_support;
 pub mod temporal;
 pub mod types;
 pub mod uuid;
+pub mod vector;
 
 /// The full-text search of `PostgreSQL`: what is searched and what is searched for.
 pub use leaph_tsearch as search;
@@ -110,6 +113,8 @@ pub enum ValueBinaryError {
     InvalidJson,
     /// The bytes of what a full-text search is of, or for, are none.
     InvalidSearch,
+    /// The bytes of a vector are none.
+    InvalidVector,
     /// A signed 256-bit integer payload is malformed.
     InvalidInt256,
     /// An unsigned 256-bit integer payload is malformed.
@@ -137,6 +142,7 @@ impl fmt::Display for ValueBinaryError {
             Self::InvalidDateTime => write!(f, "invalid datetime in a binary value"),
             Self::InvalidNetwork => write!(f, "invalid network address in a binary value"),
             Self::InvalidSearch => write!(f, "invalid tsvector or tsquery in a binary value"),
+            Self::InvalidVector => write!(f, "invalid vector in a binary value"),
             Self::InvalidJson => write!(f, "invalid JSON document in a binary value"),
             Self::InvalidInt256 => write!(f, "invalid i256 in binary value bytes"),
             Self::InvalidUint256 => write!(f, "invalid u256 in binary value bytes"),

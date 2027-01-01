@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use super::IntervalStyle;
 use crate::Value;
+use crate::value::float::{write_double, write_real};
 use crate::value::temporal::{days_to_ymd, format_date, format_time};
 
 /// The clock that a moment is told by.
@@ -40,8 +41,8 @@ fn by(clock: Clock, value: &Value) -> Option<String> {
         Value::Record(_) | Value::Path(_) | Value::Extension(_) => return None,
         Value::List(entries) => array(clock, entries)?,
         Value::Bool(is) => String::from(if *is { "t" } else { "f" }),
-        Value::Float32(number) => float(f64::from(*number), 1e6, &number.to_string()),
-        Value::Float64(number) => float(*number, 1e15, &number.to_string()),
+        Value::Float32(number) => write_real(*number),
+        Value::Float64(number) => write_double(*number),
         Value::Bytes(bytes) => bytes.iter().fold(String::from("\\x"), |mut hex, byte| {
             // Writing to a text does not fail.
             let _written = write!(hex, "{byte:02x}");
@@ -92,28 +93,6 @@ fn quoted(entry: &str) -> String {
     }
     quoted.push('"');
     quoted
-}
-
-/// `number`, which is `shown` in full, with an exponent where it is small or `large`.
-fn float(number: f64, large: f64, shown: &str) -> String {
-    let size = number.abs();
-    if number.is_nan() {
-        return String::from("NaN");
-    }
-    if number.is_infinite() {
-        let sign = if number < 0.0 { "-" } else { "" };
-        return format!("{sign}Infinity");
-    }
-    if size == 0.0 || (1e-4..large).contains(&size) {
-        return shown.to_owned();
-    }
-    let shortest = shown.parse::<f64>().unwrap_or(number);
-    let short = format!("{shortest:e}");
-    let (digits, exponent) = short.split_once('e').unwrap_or((&short, "0"));
-    let (sign, exponent) = exponent
-        .strip_prefix('-')
-        .map_or(('+', exponent), |exponent| ('-', exponent));
-    format!("{digits}e{sign}{exponent:0>2}")
 }
 
 /// A time of the day, down to a microsecond.
@@ -184,6 +163,8 @@ mod tests {
             (Value::Float64(f64::INFINITY), "Infinity"),
             (Value::Float64(f64::NEG_INFINITY), "-Infinity"),
             (Value::Float32(0.1), "0.1"),
+            (Value::Float32(0.0001), "0.0001"),
+            (Value::Float32(0.000_099), "9.9e-05"),
             (Value::Float32(1e20), "1e+20"),
             (Value::Float32(1_234_567.0), "1.234567e+06"),
             (Value::Float32(999_999.0), "999999"),

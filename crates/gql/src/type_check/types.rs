@@ -234,6 +234,9 @@ pub fn infer_literal(v: &Value) -> Type {
         Value::Uuid(_) => Type::Scalar(ValueType::Uuid),
         Value::Inet(_) => Type::Scalar(ValueType::Inet),
         Value::Cidr(_) => Type::Scalar(ValueType::Cidr),
+        Value::Vector(vector) => Type::Scalar(ValueType::Vector {
+            dimensions: u64::try_from(vector.dimensions()).ok(),
+        }),
         Value::TsVector(_) => Type::Scalar(ValueType::TsVector),
         Value::TsQuery(_) => Type::Scalar(ValueType::TsQuery),
         Value::Json(_) => Type::Scalar(ValueType::Json),
@@ -477,8 +480,8 @@ pub fn is_temporal_vt(vt: &ValueType) -> bool {
     )
 }
 
-/// `vt`, which says nothing of how many digits of a second it keeps: what is computed of times may
-/// have any.
+/// `vt`, which says nothing of how many digits of a second it keeps, or numbers a vector has: what
+/// is computed of times and vectors may have any.
 #[must_use]
 pub fn of_any_precision(mut vt: ValueType) -> ValueType {
     match &mut vt {
@@ -486,6 +489,7 @@ pub fn of_any_precision(mut vt: ValueType) -> ValueType {
         | ValueType::ZonedTime { precision, .. }
         | ValueType::LocalDateTime { precision, .. }
         | ValueType::ZonedDateTime { precision, .. } => *precision = None,
+        ValueType::Vector { dimensions } => *dimensions = None,
         ValueType::NotNull(inner) => {
             let of = std::mem::replace(&mut **inner, ValueType::Null);
             **inner = of_any_precision(of);

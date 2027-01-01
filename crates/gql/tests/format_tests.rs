@@ -175,6 +175,8 @@ fn what_is_no_literal_is_formatted_as_the_cast_that_makes_it() {
         "RETURN CAST('10.0.0.0/8' AS CIDR)".to_owned(),
         "RETURN CAST('a:1' AS TSVECTOR)".to_owned(),
         "RETURN CAST('a' AS TSQUERY)".to_owned(),
+        "RETURN CAST('[1,2]' AS VECTOR(2))".to_owned(),
+        "RETURN CAST('[1,2]' AS VECTOR)".to_owned(),
     ] {
         let formatted = format_query(&source, &FormatOptions::default()).unwrap();
         let words: Vec<_> = formatted.split_whitespace().collect();

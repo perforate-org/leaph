@@ -1,6 +1,7 @@
 //! `CREATE INDEX` and `DROP INDEX`.
 
 use leaph_gql::ast::NullOrder;
+use leaph_gql::value::vector::Distance;
 
 use super::{Formula, OnExisting, Uniqueness};
 
@@ -83,6 +84,8 @@ pub enum Method {
     /// By what is in the arrays and documents of its columns (`gin`): by any entry or value there,
     /// or by several at once.
     Contents,
+    /// By how near the vector in its one column is to another (`hnsw` or `ivfflat`).
+    Nearest(Distance),
 }
 
 /// What of a document an index of [`Method::Contents`] has. Of an array it has the entries, whichever
