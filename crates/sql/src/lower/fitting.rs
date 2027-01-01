@@ -27,7 +27,7 @@ use crate::Location;
 use crate::catalog::ColumnType;
 use crate::error::{Among, Miswindow, Position, SqlError};
 use crate::label::within;
-use crate::literal::unbounded;
+use crate::literal::{spoken, unbounded};
 use crate::syntax::ast as sql;
 use crate::syntax::{called, operator};
 
@@ -323,6 +323,9 @@ fn fit_infix([left, right]: [Option<Said>; 2], sign: (&str, Location)) -> Result
 
 /// Why `spelt`, a quoted literal, says no `target`, if it does not.
 pub(super) fn unread(spelt: &str, target: &ValueType) -> Option<ExprEvaluationError> {
+    if spoken(spelt, target).is_some() {
+        return None;
+    }
     if within(target).is_some() || Said::of(target.clone()).is_none_or(|of| of.kind.is_text()) {
         return None;
     }

@@ -6,7 +6,8 @@
 //! `CREATE` declares for vertices or edges that are there already) matches the catalog in any
 //! case, like every other name SQL reads.
 
-use leaph_gql::ast::{Keyword, ValueType};
+use leaph_gql::Value;
+use leaph_gql::ast::{Expr, Keyword, ValueType};
 use leaph_gql::type_check::PropertySchema;
 
 use super::expr::Scope;
@@ -218,6 +219,7 @@ impl<'a> Own<'a> {
         }
         let row = Read::of_row(self.table.to_owned(), self.columns.clone());
         let value = Scope::new(&[row]).expr(&stated.value)?;
+        fit_lasting(&stated.value, &value)?;
         let reads = |column: &String| {
             stated.value.any(&|expr: &sql::Expr| {
                 matches!(&expr.kind, sql::ExprKind::Column { column: read, .. } if read.names(column))
@@ -229,6 +231,18 @@ impl<'a> Own<'a> {
             columns: columns.filter(|column| reads(column)).cloned().collect(),
             written: stated.written.clone(),
         })
+    }
+}
+
+/// Refuses a literal in `sql` that says a time by when it is read, where `value`, which it is, is
+/// kept to be worked out later: to PostgreSQL it is the time when it was kept.
+fn fit_lasting(sql: &sql::Expr, value: &Expr) -> Result<(), SqlError> {
+    let is_word = |expr: &sql::Expr| matches!(&expr.kind, sql::ExprKind::Literal(Value::Text(spelt)) if literal::is_spoken(spelt));
+    match sql.find(&is_word) {
+        Some(found) if literal::is_by_the_clock(value) => {
+            Err(SqlError::unsupported(Construct::Literal, found.at))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -575,14 +589,15 @@ pub(super) fn default(
                 fit_kept(value, (what, Position::Default))?;
             }
             let lowered = scope.expr(value)?;
-            let value = match value_type {
+            let kept = match value_type {
                 Some(value_type) => {
                     fit_default(name, value, value_type)?;
                     literal::said(lowered, value_type)
                 }
                 None => lowered,
             };
-            ColumnDefault::Value(Preset::new(value, written.clone()))
+            fit_lasting(value, &kept)?;
+            ColumnDefault::Value(Preset::new(kept, written.clone()))
         }
         sql::DefaultDef::Generated(generated) => ColumnDefault::Generated(*generated),
         sql::DefaultDef::Numbered(by, options, _) => {

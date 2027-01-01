@@ -10,7 +10,7 @@
 use leaph_gql::ast::{
     AggregateFunc, Expr, ExprKind, Keyword, SortDirection, Statement, ValueType, WindowFunction,
 };
-use leaph_gql::type_check::PropertySchema;
+use leaph_gql::type_check::{NoSchema, PropertySchema};
 use leaph_gql_planner::plan::PlanOp;
 use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema, explain_plan};
 use leaph_sql::catalog::SystemSchema;
@@ -954,6 +954,73 @@ const CALLS: &[(&str, &str)] = &[
     ("to_hex(age)", "to_hex(CAST(p.age AS INT64))"),
     ("to_char(age, '9')", "text_shaped(p.age, '9')"),
 ];
+
+/// Quoted literals that say a date or a time by when they are read.
+const SPOKEN: &[(&str, &str)] = &[
+    ("'today'::date", "CAST(CURRENT_DATE AS DATE)"),
+    ("DATE ' ToDay '", "CAST(CURRENT_DATE AS DATE)"),
+    ("'now'::date", "CAST(CURRENT_DATE AS DATE)"),
+    ("'now'::timestamp", "CAST(LOCAL_TIMESTAMP AS TIMESTAMP)"),
+    ("'today'::timestamp", "CAST(CURRENT_DATE AS TIMESTAMP)"),
+    ("'now'::timestamptz", "NOW"),
+    ("'now'::time", "CAST(LOCAL_TIME AS TIME WITHOUT TIME ZONE)"),
+    ("'now'::timetz", "CAST(CURRENT_TIME AS TIME WITH TIME ZONE)"),
+    ("now() > 'now'", "NOW > NOW"),
+    ("'now'::text", "CAST('now' AS STRING)"),
+    ("name = 'now'", "p.name = 'now'"),
+];
+
+#[test]
+fn words_say_a_time_by_when_they_are_read() {
+    for (sql, gql) in SPOKEN {
+        let gql = gql.replace("NOW", "CAST(CURRENT_TIMESTAMP AS TIMESTAMP WITH TIME ZONE)");
+        same(
+            &format!("SELECT {sql} AS n FROM person p"),
+            &format!("MATCH (p:person) RETURN {gql} AS n"),
+        );
+    }
+    for (word, op) in [("tomorrow", "Add"), ("yesterday", "Sub")] {
+        let (statement, _) = lowered(&format!("SELECT '{word}'::timestamp AS n FROM person p"));
+        let plan = build_statement_plan_with_schema(&statement, None, &People).unwrap();
+        let plan = said(&plan);
+        let moved = plan.contains(op) && plan.contains("Duration(0, 86400000000000)");
+        assert!(moved && plan.contains("CurrentDate"), "{word}: {plan}");
+    }
+    let error = refused("SELECT 'today'::time");
+    assert_eq!(
+        error.to_string(),
+        "invalid input syntax for type time: \"today\""
+    );
+}
+
+/// PostgreSQL keeps the time when it reads them, and not the words.
+#[test]
+fn no_words_are_kept_that_say_a_time() {
+    for kept in [
+        "DEFAULT 'today'",
+        "DEFAULT ('now'::date)",
+        "CHECK (day > 'yesterday')",
+    ] {
+        let error = refused(&format!("CREATE TABLE t (day DATE {kept})"));
+        assert!(
+            matches!(
+                error,
+                SqlError::Unsupported {
+                    construct: Construct::Literal,
+                    ..
+                }
+            ),
+            "{kept}: {error}"
+        );
+    }
+    for kept in [
+        "day DATE DEFAULT current_date, k TEXT DEFAULT 'today'",
+        "k TEXT CHECK (k <> 'now')",
+    ] {
+        let declared = leaph_sql::lower(&format!("CREATE TABLE t ({kept})"), &NoSchema);
+        assert!(declared.is_ok(), "{kept}: {declared:?}");
+    }
+}
 
 #[test]
 fn functions_are_called() {
