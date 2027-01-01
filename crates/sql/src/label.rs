@@ -66,7 +66,12 @@ pub(crate) fn labelled(value: Expr, of: &Enumeration) -> Expr {
     if matches!(&value.kind, ExprKind::Literal(value) if is_of(value, of)) {
         return value;
     }
-    Expr::new(call(PostgresFunction::Labelled, value, of))
+    let mut made = call(PostgresFunction::Labelled, value, of);
+    if let ExprKind::FunctionCall { args, .. } = &mut made {
+        let name = Value::Text(of.name().to_owned());
+        args.push(Expr::new(ExprKind::Literal(name)));
+    }
+    Expr::new(made)
 }
 
 /// The enumerated type that `declared` is, or that the entries of an array are of.

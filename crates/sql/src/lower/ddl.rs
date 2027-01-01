@@ -682,6 +682,7 @@ pub(crate) fn comment(
         sql::Commented::Type(name) => Commented::Type(name.folded.clone()),
         sql::Commented::Domain(name) => Commented::Domain(name.folded.clone()),
         sql::Commented::Schema(name) => Commented::Schema(name.clone()),
+        sql::Commented::Function(named) => Commented::Function(named.clone()),
     };
     let text = comment.text.clone().filter(|text| !text.is_empty());
     Ok(SchemaChange::Comment(Comment { on, text }))

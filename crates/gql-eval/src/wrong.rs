@@ -434,6 +434,8 @@ pub enum Unknown {
     Great(String),
     /// An hour that is not on a clock of twelve.
     Hour(i64),
+    /// A label, and the enumerated type that has none like it.
+    Label(String, String),
 }
 
 impl Unknown {
@@ -452,6 +454,9 @@ impl fmt::Display for Unknown {
                 write!(f, "unit \"{name}\" not supported for type {kind}")
             }
             Self::Encoding(name) => write!(f, "unrecognized encoding: \"{name}\""),
+            Self::Label(label, of) => {
+                write!(f, "invalid input value for enum {of}: \"{label}\"")
+            }
             Self::Digit(letter) => write!(f, "invalid hexadecimal digit: \"{letter}\""),
             Self::Placeholder(letter) => {
                 write!(f, "unrecognized format() type specifier \"{letter}\"")

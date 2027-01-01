@@ -206,17 +206,22 @@ fn a_text_is_a_label_or_is_refused_once_it_is_read() {
     for (sql, told) in [
         ("'ok'::mood", "'ok' AS mood"),
         ("'ok'::public.\"mood\"", "'ok' AS mood"),
-        ("CAST('nope' AS Mood)", "enum_in('nope', *) AS mood"),
         (
             "name::mood",
-            "enum_in(CAST(person.name AS STRING), *) AS name",
+            "enum_in(CAST(person.name AS STRING), *, 'mood') AS name",
         ),
-        ("m::mood", "enum_in(CAST(person.m AS STRING), *) AS m"),
+        (
+            "m::mood",
+            "enum_in(CAST(person.m AS STRING), *, 'mood') AS m",
+        ),
         (
             "ARRAY[name]::mood[]",
-            "enum_in(CAST([person.name] AS LIST<STRING>), *) AS \"array\"",
+            "enum_in(CAST([person.name] AS LIST<STRING>), *, 'mood') AS \"array\"",
         ),
-        ("NULL::mood", "enum_in(CAST(NULL AS STRING), *) AS mood"),
+        (
+            "NULL::mood",
+            "enum_in(CAST(NULL AS STRING), *, 'mood') AS mood",
+        ),
         ("enum_range('ok'::mood)", "* AS enum_range"),
         (
             "enum_range(NULL, 'ok'::mood)",
@@ -228,8 +233,16 @@ fn a_text_is_a_label_or_is_refused_once_it_is_read() {
         let told = format!("MATCH (person:person) RETURN {told}");
         assert_eq!(lowered(&format!("SELECT {sql} FROM person")), told, "{sql}");
     }
-    let compared = condition("m = 'nope'");
-    assert_eq!(compared, "m = enum_in('nope', *)");
+    for sql in [
+        "SELECT CAST('nope' AS Mood) FROM person",
+        "SELECT m FROM person WHERE m = 'nope'",
+        "SELECT '{ok,nope}'::mood[] FROM person",
+    ] {
+        let refused = refused(sql);
+        let told = refused.to_string();
+        assert_eq!(told, "invalid input value for enum mood: \"nope\"", "{sql}");
+        assert!(matches!(refused, SqlError::Unread { .. }), "{sql}");
+    }
     let shown = lowered("SELECT pg_typeof(m), pg_typeof(was) FROM person");
     assert!(
         shown.contains("'mood'") && shown.contains("'mood[]'"),

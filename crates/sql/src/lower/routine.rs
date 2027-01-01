@@ -10,7 +10,7 @@ use leaph_gql::type_check::types::is_string_vt;
 
 use super::ddl::fit_kept;
 use super::expr::{Scope, nullable};
-use super::fitting::is_kept_as;
+use super::fitting::{fit_quoted, is_kept_as};
 use super::function::{gives_rows, is_there};
 use super::subquery::{Given, Subqueries, is_aggregated};
 use super::table::Table;
@@ -314,6 +314,7 @@ impl Scope<'_> {
                 sql::Giving::Argument(place) => {
                     let missing = || SqlError::unsupported(Construct::Function, call.function.at);
                     let arg = args.get(*place).ok_or_else(missing)?;
+                    fit_quoted(arg, &nullable(param.value_type()))?;
                     // A column has what it says that it has.
                     let is_so = matches!(arg.bare().kind, sql::ExprKind::Column { .. })
                         && self.said_type(arg) == Some(nullable(param.value_type()));

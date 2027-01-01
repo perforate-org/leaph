@@ -10,10 +10,12 @@ use leaph_gql::format::{FormatOptions, format_program};
 use leaph_gql::parser::parse;
 use leaph_gql::type_check::PropertySchema;
 use leaph_sql::schema::{
-    CreateFunction, Dependents, DropFunction, OnMissing, OnView, SchemaChange, Volatility,
+    Commented, CreateFunction, Dependents, DropFunction, OnMissing, OnView, SchemaChange,
+    Volatility,
 };
 use leaph_sql::{
-    Effect, Lowered, Naming, OnNull, Parsed, Place, Placed, Routine, SqlError, Verb, View, Views,
+    Effect, Location, Lowered, Naming, OnNull, Parsed, Place, Placed, Routine, SqlError, Verb,
+    View, Views,
 };
 
 fn int() -> ValueType {
@@ -367,11 +369,11 @@ fn a_statement_says_which_functions_it_calls() {
         "SELECT public.named(1), 'twice(1)'"
     );
 
-    // Whoever knows of none hears of all that it may have to ask for.
+    // Whoever knows of none hears of all that may be its own.
     let other = "SELECT lower(named(a => 1)), s.named(2), make_interval(days => 2), x FROM named";
     let unheard = Parsed::with_views(other, &Host::default()).expect("a query");
     let called: Vec<_> = unheard.mentions().routines().collect();
-    assert_eq!(called, ["lower", "make_interval", "named", "s.named"]);
+    assert_eq!(called, ["named", "s.named"]);
 }
 
 #[test]
@@ -417,6 +419,38 @@ fn a_function_is_dropped_by_what_it_takes() {
     let drop = of("DROP FUNCTION f");
     assert_eq!(drop.missing(), OnMissing::Refuse);
     assert_eq!(drop.dependents(), Dependents::Refuse);
+}
+
+#[test]
+fn what_is_given_as_a_text_has_to_say_a_value_of_what_is_taken() {
+    let host =
+        Host::of(&["CREATE FUNCTION f(a int, b int) RETURNS int LANGUAGE sql AS 'SELECT b'"]);
+    for (sql, column) in [("SELECT f('x', 2)", 10), ("SELECT f(2, 'x')", 13)] {
+        let error = host.lowered(sql).expect_err("refused");
+        let told = "invalid input syntax for type integer: \"x\"";
+        assert_eq!(error.to_string(), told, "{sql}");
+        assert_eq!(error.at().map(Location::column), Some(column), "{sql}");
+    }
+}
+
+#[test]
+fn a_comment_may_be_on_a_function() {
+    for (named, takes) in [
+        ("f(a int, text)", Some(vec![int(), TEXT])),
+        ("s.f", None),
+        ("f()", Some(Vec::new())),
+    ] {
+        let sql = format!("COMMENT ON FUNCTION {named} IS 'what'");
+        let Ok(Lowered::Schema(SchemaChange::Comment(comment))) = Host::default().lowered(&sql)
+        else {
+            panic!("{sql}");
+        };
+        let Commented::Function(of) = comment.on() else {
+            panic!("{sql}");
+        };
+        let name = named.split_once('(').map_or(named, |(name, _)| name);
+        assert_eq!((of.name(), of.takes()), (name, takes.as_deref()));
+    }
 }
 
 #[test]
@@ -520,6 +554,15 @@ fn what_is_wrong_in_a_body_is_told_of_where_it_is() {
     let sql = "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $b$\nSELECT\n  a $b$";
     assert_eq!(at(sql), (3, 3));
     assert_eq!(at("CREATE FUNCTION f() RETURNS int RETURN a"), (1, 40));
+    for (body, column) in [
+        ("SELECT $2", 60),
+        ("SELECT $2 + 1", 60),
+        ("selec 1", 53),
+        ("SELECT 1 FROM", 66),
+    ] {
+        let sql = format!("CREATE FUNCTION f(int) RETURNS int LANGUAGE sql AS '{body}'");
+        assert_eq!(at(&sql), (1, column), "{body}");
+    }
 }
 
 #[test]

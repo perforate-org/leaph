@@ -336,7 +336,7 @@ impl Parser<'_> {
     }
 
     /// `ON {TABLE | INDEX | SEQUENCE | [MATERIALIZED] VIEW | TYPE | DOMAIN | SCHEMA} name IS …`,
-    /// `ON COLUMN table.column IS …` or `ON CONSTRAINT name ON table IS …`, after `COMMENT`.
+    /// `ON FUNCTION name [( type, … )] IS …`, `ON COLUMN table.column IS …` or `ON CONSTRAINT name ON table IS …`, after `COMMENT`.
     pub(super) fn comment(&mut self) -> Result<Comment, SqlError> {
         self.expect("on")?;
         let refused = self.unsupported(Construct::Statement);
@@ -365,6 +365,8 @@ impl Parser<'_> {
             Commented::Domain(self.own_name()?)
         } else if self.eat("schema") {
             Commented::Schema(self.catalog_name()?.folded)
+        } else if self.eat("function") {
+            Commented::Function(self.signature()?)
         } else {
             return Err(refused);
         };
