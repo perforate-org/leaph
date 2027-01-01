@@ -760,7 +760,7 @@ impl Parser<'_> {
     }
 
     /// One statement that does not begin with `WITH`.
-    fn statement(&mut self) -> Result<Statement, SqlError> {
+    pub(super) fn statement(&mut self) -> Result<Statement, SqlError> {
         if self.at_query() {
             Ok(Statement::Query(self.query()?))
         } else if let Some(change) = self.change()? {
@@ -1287,10 +1287,11 @@ impl Parser<'_> {
 
     /// A literal or a parameter.
     fn given(&mut self) -> Result<ExprKind, SqlError> {
+        let at = self.at();
         Ok(match self.bump() {
             Kind::Number(text) => ExprKind::Literal(number(&text)?),
             Kind::Text(text) => ExprKind::Literal(Value::Text(text)),
-            Kind::Parameter(name) if self.takes.is_some() => self.taken(name)?,
+            Kind::Parameter(name) if self.takes.is_some() => self.taken(name, at)?,
             Kind::Parameter(name) => match self.views.parameter(&name) {
                 Some(said) => ExprKind::Given(name, said),
                 None => ExprKind::Parameter(name),
@@ -1644,7 +1645,8 @@ impl Parser<'_> {
             "regclass" => Registry::Class,
             "regtype" => Registry::Type,
             "regnamespace" => Registry::Namespace,
-            "regproc" | "regprocedure" => Registry::Function,
+            "regproc" => Registry::Function,
+            "regprocedure" => Registry::Procedure,
             _ => return None,
         };
         self.source = Some(Source::System);

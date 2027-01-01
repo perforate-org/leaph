@@ -326,7 +326,8 @@ pub(super) fn unread(spelt: &str, target: &ValueType) -> Option<ExprEvaluationEr
     if spoken(spelt, target).is_some() {
         return None;
     }
-    if within(target).is_some() || Said::of(target.clone()).is_none_or(|of| of.kind.is_text()) {
+    let is_text = || Said::of(target.clone()).is_none_or(|of| of.kind.is_text());
+    if within(target).is_none() && is_text() {
         return None;
     }
     let read = eval_cast_expr(Value::Text(spelt.to_owned()), target);
@@ -342,7 +343,7 @@ pub(super) fn unread(spelt: &str, target: &ValueType) -> Option<ExprEvaluationEr
 }
 
 /// Refuses `sql` if it is a quoted literal that says no `target`.
-fn fit_quoted(sql: &sql::Expr, target: &ValueType) -> Result<(), SqlError> {
+pub(super) fn fit_quoted(sql: &sql::Expr, target: &ValueType) -> Result<(), SqlError> {
     let sql = sql.bare();
     let sql::ExprKind::Literal(Value::Text(spelt)) = &sql.kind else {
         return Ok(());

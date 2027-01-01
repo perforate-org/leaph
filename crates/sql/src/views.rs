@@ -9,6 +9,7 @@ use leaph_gql::postgres::quoted_name;
 
 use crate::catalog::OWN_SCHEMA;
 use crate::domain::Domain;
+use crate::lower::is_there;
 use crate::routine::Routine;
 
 /// The views and the enumerated types of a host, and what else it knows before a statement is read.
@@ -205,10 +206,11 @@ impl Mentions {
         self.types.iter().map(String::as_str)
     }
 
-    /// The names that it calls functions by, also in the functions of the host that it calls. Which
-    /// of them are the host's is for that to know: the others are ours, or there is none.
+    /// The names that it calls functions of the host by, also in those that it calls. Where there is
+    /// none of a name, there is none at all: none of ours has it.
     pub fn routines(&self) -> impl Iterator<Item = &str> {
-        self.routines.iter().map(String::as_str)
+        let all = self.routines.iter().map(String::as_str);
+        all.filter(|name| !is_there(Placed::name(name)))
     }
 
     /// `sql`, which says this, where each name of a table, a view or an enumerated type of the host

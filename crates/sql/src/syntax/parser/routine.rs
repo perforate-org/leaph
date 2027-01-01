@@ -185,22 +185,25 @@ impl Parser<'_> {
     /// `[IF EXISTS] name [( … )], … [CASCADE | RESTRICT]`, after `DROP FUNCTION`.
     pub(super) fn drop_function(&mut self) -> Result<DropFunction, SqlError> {
         let missing = self.if_exists();
-        let functions = self.list(|parser| {
-            let name = parser.host_name(Naming::Called)?.folded;
-            let takes = if parser.is_symbol(Symbol::Open) {
-                let (params, _) = parser.params()?;
-                let types = params.iter().map(|param| param.value_type().clone());
-                Some(types.collect())
-            } else {
-                None
-            };
-            Ok(Signature { name, takes })
-        })?;
+        let functions = self.list(Self::signature)?;
         Ok(DropFunction {
             functions,
             missing,
             dependents: self.dependents(),
         })
+    }
+
+    /// `name [( … )]`, a function that there is.
+    pub(super) fn signature(&mut self) -> Result<Signature, SqlError> {
+        let name = self.host_name(Naming::Called)?.folded;
+        let takes = if self.is_symbol(Symbol::Open) {
+            let (params, _) = self.params()?;
+            let types = params.iter().map(|param| param.value_type().clone());
+            Some(types.collect())
+        } else {
+            None
+        };
+        Ok(Signature { name, takes })
     }
 
     /// `( [IN] [name] type [{DEFAULT | =} value], … )`: what a function takes, and what each is by
@@ -438,7 +441,11 @@ impl Parser<'_> {
     fn only_query(&mut self) -> Result<(Box<Query>, String), SqlError> {
         let refused = self.unsupported(Construct::Function);
         if !self.at_query() {
-            return Err(refused);
+            let other = self.statement();
+            return Err(match other {
+                Err(why @ SqlError::Syntax { .. }) => why,
+                Ok(_) | Err(_) => refused,
+            });
         }
         let first = self.next;
         let query = self.query()?;
@@ -457,15 +464,14 @@ impl Parser<'_> {
     }
 
     /// What reads the value that is the number `name` of those that the function takes whose query
-    /// is read.
-    pub(super) fn taken(&self, name: String) -> Result<ExprKind, SqlError> {
+    /// is read, and that stands `at` there.
+    pub(super) fn taken(&self, name: String, at: Location) -> Result<ExprKind, SqlError> {
         let count = self.takes.as_ref().map_or(0, |takes| takes.count);
         let number = name
             .parse()
             .ok()
             .filter(|number| (1..=count).contains(number));
         if number.is_none() {
-            let at = self.at();
             return Err(SqlError::NoParameter { name, at });
         }
         Ok(ExprKind::Column {

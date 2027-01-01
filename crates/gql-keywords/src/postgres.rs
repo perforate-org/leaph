@@ -1822,6 +1822,12 @@ pub enum CatalogFunction {
     NamespaceNamed,
     /// The function that a text names: `'now'::regproc`.
     FunctionNamed,
+    /// The same, or NULL where there is none: `to_regproc(name)`.
+    FindFunction,
+    /// The function that a text names with what it takes: `'now()'::regprocedure`.
+    SignatureNamed,
+    /// The same, or NULL where there is none: `to_regprocedure(name)`.
+    FindSignature,
     /// The name of a table: `oid::regclass::text`.
     ClassName,
     /// The name of a type: `oid::regtype::text`.
@@ -1830,6 +1836,8 @@ pub enum CatalogFunction {
     NamespaceName,
     /// The name of a function: `oid::regproc::text`.
     FunctionName,
+    /// The same with what it takes: `oid::regprocedure::text`.
+    SignatureName,
     /// `format_type(type, modifier)`
     FormatType,
     /// `pg_get_userbyid(role)`
@@ -1858,6 +1866,8 @@ pub enum CatalogFunction {
     FunctionResult,
     /// `pg_get_function_arguments(function)`
     FunctionArguments,
+    /// `pg_get_function_identity_arguments(function)`
+    FunctionIdentity,
     /// `obj_description(object [, catalog])`
     ObjectDescription,
     /// `col_description(table, column)`
@@ -1898,10 +1908,14 @@ const CATALOG: &[(CatalogFunction, &[&str])] = &[
     (CatalogFunction::FindType, &["to_regtype"]),
     (CatalogFunction::NamespaceNamed, &["regnamespacein"]),
     (CatalogFunction::FunctionNamed, &["regprocin"]),
+    (CatalogFunction::FindFunction, &["to_regproc"]),
+    (CatalogFunction::SignatureNamed, &["regprocedurein"]),
+    (CatalogFunction::FindSignature, &["to_regprocedure"]),
     (CatalogFunction::ClassName, &["regclassout"]),
     (CatalogFunction::TypeName, &["regtypeout"]),
     (CatalogFunction::NamespaceName, &["regnamespaceout"]),
     (CatalogFunction::FunctionName, &["regprocout"]),
+    (CatalogFunction::SignatureName, &["regprocedureout"]),
     (CatalogFunction::FormatType, &["format_type"]),
     (CatalogFunction::RoleName, &["pg_get_userbyid"]),
     (CatalogFunction::Expression, &["pg_get_expr"]),
@@ -1923,10 +1937,11 @@ const CATALOG: &[(CatalogFunction, &[&str])] = &[
     (CatalogFunction::FunctionResult, &["pg_get_function_result"]),
     (
         CatalogFunction::FunctionArguments,
-        &[
-            "pg_get_function_arguments",
-            "pg_get_function_identity_arguments",
-        ],
+        &["pg_get_function_arguments"],
+    ),
+    (
+        CatalogFunction::FunctionIdentity,
+        &["pg_get_function_identity_arguments"],
     ),
     (
         CatalogFunction::ObjectDescription,
@@ -2394,7 +2409,10 @@ impl CatalogFunction {
             | Self::TypeNamed
             | Self::FindType
             | Self::NamespaceNamed
-            | Self::FunctionNamed => PostgresResult::Object,
+            | Self::FunctionNamed
+            | Self::FindFunction
+            | Self::SignatureNamed
+            | Self::FindSignature => PostgresResult::Object,
             Self::PartitionAncestors => PostgresResult::Objects,
             Self::DefaultPrivileges => PostgresResult::Texts,
             Self::IsVisible | Self::HasPrivilege | Self::IsPublishable => PostgresResult::Truth,
@@ -2404,6 +2422,7 @@ impl CatalogFunction {
             | Self::TypeName
             | Self::NamespaceName
             | Self::FunctionName
+            | Self::SignatureName
             | Self::FormatType
             | Self::RoleName
             | Self::Expression
@@ -2418,6 +2437,7 @@ impl CatalogFunction {
             | Self::FunctionDefinition
             | Self::FunctionResult
             | Self::FunctionArguments
+            | Self::FunctionIdentity
             | Self::ObjectDescription
             | Self::ColumnDescription
             | Self::EncodingName

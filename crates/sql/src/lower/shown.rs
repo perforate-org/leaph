@@ -230,6 +230,8 @@ impl Scope<'_> {
         match (function.name.as_str(), function.args.first()) {
             ("to_regclass", _) => Shown::Object(Registry::Class),
             ("to_regtype", _) => Shown::Object(Registry::Type),
+            ("to_regproc", _) => Shown::Object(Registry::Function),
+            ("to_regprocedure", _) => Shown::Object(Registry::Procedure),
             ("coalesce", _) => self.shown_of_any(function.args.iter().filter_map(value)),
             ("array_agg", Some(sql::Argument::Value(each))) => self.shown(each).of_all(NAMES),
             ("unnest", Some(sql::Argument::Value(array))) => self.shown(array).of_each(),
@@ -534,6 +536,7 @@ pub(super) fn object(name: Expr, registry: Registry) -> Expr {
         Registry::Type => CatalogFunction::TypeNamed,
         Registry::Namespace => CatalogFunction::NamespaceNamed,
         Registry::Function => CatalogFunction::FunctionNamed,
+        Registry::Procedure => CatalogFunction::SignatureNamed,
     };
     Expr::new(call(function.name(), vec![name]))
 }
@@ -545,5 +548,6 @@ const fn outward(registry: Registry) -> CatalogFunction {
         Registry::Type => CatalogFunction::TypeName,
         Registry::Namespace => CatalogFunction::NamespaceName,
         Registry::Function => CatalogFunction::FunctionName,
+        Registry::Procedure => CatalogFunction::SignatureName,
     }
 }
