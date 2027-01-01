@@ -53,29 +53,70 @@ fn a_block_hides_what_it_has_a_name_for() {
 }
 
 #[test]
+fn what_a_block_gives_is_of_its_own_variables() {
+    for (body, told) in [
+        (
+            "DECLARE a int := 7; BEGIN RETURN a; END",
+            "CAST(7 AS INT32)",
+        ),
+        (
+            "BEGIN DECLARE a int := 7; BEGIN RETURN a; END; RETURN 1; END",
+            "CAST(7 AS INT32)",
+        ),
+        (
+            "BEGIN IF a > 1 THEN DECLARE a int := 7; BEGIN RETURN a; END; END IF; RETURN a; END",
+            "CAST(LET __f0_s2 = CASE WHEN t.id > 1 THEN TRUE ELSE FALSE END, __f0_s3 = (NOT \
+             __f0_s2), __f0_s5 = CASE WHEN __f0_s2 THEN CAST(7 AS INT32) ELSE CAST(NULL AS \
+             INT32) END, __f0_s6 = CASE WHEN __f0_s2 THEN CAST(__f0_s5 AS INT32) ELSE NULL \
+             END IN CASE WHEN __f0_s2 THEN __f0_s6 WHEN __f0_s3 THEN CAST(t.id AS INT32) \
+             ELSE NULL END END AS INT32)",
+        ),
+    ] {
+        assert_eq!(called(body), told, "{body}");
+    }
+}
+
+#[test]
+fn a_variable_takes_no_text_that_is_longer_than_its_type() {
+    for (body, told) in [(
+        "DECLARE b varchar(3) := a; BEGIN RETURN length(b); END",
+        "CAST(LET __f0_s3 = CASE WHEN RTRIM(CAST(CAST(t.id AS STRING) AS VARCHAR(3))) <> \
+             RTRIM(CAST(t.id AS STRING)) THEN TRUE ELSE FALSE END, __f0_s4 = (NOT __f0_s3), \
+             __f0_s5 = CASE WHEN __f0_s3 THEN CAST(numeric_nearest(raise_exception('22001', \
+             'value too long for type character varying(3)', NULL, NULL)) AS INT32) ELSE \
+             NULL END, __f0_s6 = CASE WHEN __f0_s4 THEN CAST(CAST(t.id AS STRING) AS \
+             VARCHAR(3)) ELSE CAST(NULL AS VARCHAR(3)) END IN CASE WHEN __f0_s3 THEN __f0_s5 \
+             WHEN __f0_s4 THEN CAST(CHAR_LENGTH(__f0_s6) AS INT32) ELSE NULL END END AS \
+             INT32)",
+    )] {
+        assert_eq!(called(body), told, "{body}");
+    }
+}
+
+#[test]
 fn a_step_is_done_where_its_condition_holds() {
     for (body, told) in [
         (
             "BEGIN IF a > 1 THEN RETURN 1; END IF; RETURN 2; END",
-            "CAST(LET __f0_s2 = CASE WHEN t.id > 1 THEN TRUE ELSE FALSE END, __f0_s3 = NOT \
-             __f0_s2 IN CASE WHEN __f0_s2 THEN CAST(1 AS INT32) WHEN __f0_s3 THEN CAST(2 AS \
-             INT32) ELSE NULL END END AS INT32)",
+            "CAST(LET __f0_s2 = CASE WHEN t.id > 1 THEN TRUE ELSE FALSE END, __f0_s3 \
+             = (NOT __f0_s2) IN CASE WHEN __f0_s2 THEN CAST(1 AS INT32) WHEN __f0_s3 \
+             THEN CAST(2 AS INT32) ELSE NULL END END AS INT32)",
         ),
         (
             "DECLARE b int; BEGIN IF a > 1 THEN b := 1; ELSEIF a < 0 THEN b := 2; ELSE b := \
              3; END IF; RETURN b; END",
-            "CAST(LET __f0_s3 = CASE WHEN t.id > 1 THEN TRUE ELSE FALSE END, __f0_s4 = NOT \
-             __f0_s3, __f0_s5 = CASE WHEN __f0_s3 THEN CAST(1 AS INT32) ELSE CAST(NULL AS \
-             INT32) END, __f0_s6 = CASE WHEN __f0_s4 THEN CASE WHEN t.id < 0 THEN TRUE ELSE \
-             FALSE END ELSE FALSE END, __f0_s7 = __f0_s4 AND NOT __f0_s6, __f0_s8 = CASE \
-             WHEN __f0_s6 THEN CAST(2 AS INT32) ELSE __f0_s5 END, __f0_s9 = CASE WHEN \
-             __f0_s7 THEN CAST(3 AS INT32) ELSE __f0_s8 END IN CAST(__f0_s9 AS INT32) END \
-             AS INT32)",
+            "CAST(LET __f0_s3 = CASE WHEN t.id > 1 THEN TRUE ELSE FALSE END, __f0_s4 \
+             = (NOT __f0_s3), __f0_s5 = CASE WHEN __f0_s3 THEN CAST(1 AS INT32) ELSE \
+             CAST(NULL AS INT32) END, __f0_s6 = CASE WHEN __f0_s4 THEN CASE WHEN t.id \
+             < 0 THEN TRUE ELSE FALSE END ELSE FALSE END, __f0_s7 = (__f0_s4 AND NOT \
+             __f0_s6), __f0_s8 = CASE WHEN __f0_s6 THEN CAST(2 AS INT32) ELSE __f0_s5 \
+             END, __f0_s9 = CASE WHEN __f0_s7 THEN CAST(3 AS INT32) ELSE __f0_s8 END \
+             IN CAST(__f0_s9 AS INT32) END AS INT32)",
         ),
         (
             "BEGIN IF a > 1 THEN NULL; END IF; RETURN a; END",
-            "CAST(LET __f0_s2 = CASE WHEN t.id > 1 THEN TRUE ELSE FALSE END, __f0_s3 = NOT \
-             __f0_s2 IN CAST(t.id AS INT32) END AS INT32)",
+            "CAST(LET __f0_s2 = CASE WHEN t.id > 1 THEN TRUE ELSE FALSE END, __f0_s3 \
+             = (NOT __f0_s2) IN CAST(t.id AS INT32) END AS INT32)",
         ),
         ("BEGIN RETURN 1; a := 2; RETURN a; END", "CAST(1 AS INT32)"),
     ] {
@@ -89,20 +130,20 @@ fn a_case_without_an_else_fails_where_nothing_is_met() {
         (
             "BEGIN CASE a WHEN 1, 2 THEN RETURN 5; WHEN 3 THEN NULL; END CASE; RETURN 6; \
              END",
-            "CAST(LET __f0_s3 = CASE WHEN t.id IN (1, 2) THEN TRUE ELSE FALSE END, __f0_s4 \
-             = NOT __f0_s3, __f0_s5 = CASE WHEN __f0_s3 THEN CAST(5 AS INT32) ELSE NULL \
-             END, __f0_s6 = CASE WHEN __f0_s4 THEN CASE WHEN t.id IN (3) THEN TRUE ELSE \
-             FALSE END ELSE FALSE END, __f0_s7 = __f0_s4 AND NOT __f0_s6 IN CASE WHEN \
-             __f0_s3 THEN __f0_s5 WHEN __f0_s7 THEN \
-             CAST(numeric_nearest(raise_exception('20000', 'case not found', NULL, 'CASE \
-             statement is missing ELSE part.')) AS INT32) WHEN __f0_s6 THEN CAST(6 AS \
-             INT32) ELSE NULL END END AS INT32)",
+            "CAST(LET __f0_s3 = CASE WHEN t.id IN (1, 2) THEN TRUE ELSE FALSE END, \
+             __f0_s4 = (NOT __f0_s3), __f0_s5 = CASE WHEN __f0_s3 THEN CAST(5 AS \
+             INT32) ELSE NULL END, __f0_s6 = CASE WHEN __f0_s4 THEN CASE WHEN t.id IN \
+             (3) THEN TRUE ELSE FALSE END ELSE FALSE END, __f0_s7 = (__f0_s4 AND NOT \
+             __f0_s6) IN CASE WHEN __f0_s3 THEN __f0_s5 WHEN __f0_s7 THEN \
+             CAST(numeric_nearest(raise_exception('20000', 'case not found', NULL, \
+             'CASE statement is missing ELSE part.')) AS INT32) WHEN __f0_s6 THEN \
+             CAST(6 AS INT32) ELSE NULL END END AS INT32)",
         ),
         (
             "BEGIN CASE WHEN a = 1 THEN a := 2; ELSE END CASE; RETURN a; END",
-            "CAST(LET __f0_s2 = CASE WHEN t.id = 1 THEN TRUE ELSE FALSE END, __f0_s3 = NOT \
-             __f0_s2, __f0_s4 = CASE WHEN __f0_s2 THEN CAST(2 AS INT32) ELSE t.id END IN \
-             CAST(__f0_s4 AS INT32) END AS INT32)",
+            "CAST(LET __f0_s2 = CASE WHEN t.id = 1 THEN TRUE ELSE FALSE END, __f0_s3 \
+             = (NOT __f0_s2), __f0_s4 = CASE WHEN __f0_s2 THEN CAST(2 AS INT32) ELSE \
+             t.id END IN CAST(__f0_s4 AS INT32) END AS INT32)",
         ),
     ] {
         assert_eq!(called(body), told, "{body}");
@@ -148,18 +189,18 @@ fn a_variable_that_is_not_null_is_never_given_null() {
     for (body, told) in [(
         "DECLARE c int NOT NULL := 1; BEGIN c := a; RETURN c; END",
         "CAST(LET __f0_s3 = CASE WHEN CAST(1 AS INT32) IS NULL THEN TRUE ELSE FALSE \
-             END, __f0_s4 = NOT __f0_s3, __f0_s5 = CASE WHEN __f0_s3 THEN \
-             CAST(numeric_nearest(raise_exception('22004', 'null value cannot be assigned \
-             to variable \"c\" declared NOT NULL', NULL, NULL)) AS INT32) ELSE NULL END, \
-             __f0_s6 = CASE WHEN __f0_s4 THEN CAST(1 AS INT32) ELSE CAST(NULL AS INT32) \
-             END, __f0_s7 = CASE WHEN __f0_s4 THEN CAST(t.id AS INT32) ELSE NULL END, \
-             __f0_s8 = CASE WHEN __f0_s4 THEN CASE WHEN __f0_s7 IS NULL THEN TRUE ELSE \
-             FALSE END ELSE FALSE END, __f0_s9 = __f0_s4 AND NOT __f0_s8, __f0_s10 = CASE \
-             WHEN __f0_s8 THEN CAST(numeric_nearest(raise_exception('22004', 'null value \
-             cannot be assigned to variable \"c\" declared NOT NULL', NULL, NULL)) AS \
-             INT32) ELSE NULL END, __f0_s11 = CASE WHEN __f0_s9 THEN __f0_s7 ELSE __f0_s6 \
-             END IN CASE WHEN __f0_s3 THEN __f0_s5 WHEN __f0_s8 THEN __f0_s10 WHEN __f0_s9 \
-             THEN CAST(__f0_s11 AS INT32) ELSE NULL END END AS INT32)",
+         END, __f0_s4 = (NOT __f0_s3), __f0_s5 = CASE WHEN __f0_s3 THEN \
+         CAST(numeric_nearest(raise_exception('22004', 'null value cannot be assigned \
+         to variable \"c\" declared NOT NULL', NULL, NULL)) AS INT32) ELSE NULL END, \
+         __f0_s6 = CASE WHEN __f0_s4 THEN CAST(1 AS INT32) ELSE CAST(NULL AS INT32) \
+         END, __f0_s7 = CASE WHEN __f0_s4 THEN CAST(t.id AS INT32) ELSE NULL END, \
+         __f0_s8 = CASE WHEN __f0_s4 THEN CASE WHEN __f0_s7 IS NULL THEN TRUE ELSE \
+         FALSE END ELSE FALSE END, __f0_s9 = (__f0_s4 AND NOT __f0_s8), __f0_s10 = \
+         CASE WHEN __f0_s8 THEN CAST(numeric_nearest(raise_exception('22004', 'null \
+         value cannot be assigned to variable \"c\" declared NOT NULL', NULL, NULL)) \
+         AS INT32) ELSE NULL END, __f0_s11 = CASE WHEN __f0_s9 THEN __f0_s7 ELSE \
+         __f0_s6 END IN CASE WHEN __f0_s3 THEN __f0_s5 WHEN __f0_s8 THEN __f0_s10 WHEN \
+         __f0_s9 THEN CAST(__f0_s11 AS INT32) ELSE NULL END END AS INT32)",
     )] {
         assert_eq!(called(body), told, "{body}");
     }

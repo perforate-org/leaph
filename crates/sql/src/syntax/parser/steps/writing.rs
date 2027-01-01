@@ -1,13 +1,14 @@
 //! What a function in PL/pgSQL is made while it is read.
 
 use leaph_gql::Value;
-use leaph_gql::ast::ValueType;
+use leaph_gql::ast::{CmpOp, ValueType};
 use leaph_gql::chain::balanced;
 
 use crate::catalog::ColumnType;
 use crate::error::Location;
 use crate::syntax::ast::{
-    Branch, Expr, ExprKind, Name, Negation, Operator, Program, Query, SelectItem, Step, Type,
+    Branch, Expr, ExprKind, Function, Name, Negation, Operator, Program, Query, SelectItem,
+    Spelling, Step, Type,
 };
 
 /// Whether a query of `SELECT … INTO` gave a row: every function begins with one that is false.
@@ -137,6 +138,18 @@ pub(super) fn made(value: Expr, target: &ValueType) -> Expr {
     let at = value.at;
     let target = Type::Value(target.clone());
     expr(ExprKind::Cast(Box::new(value), target), at)
+}
+
+/// What the type `of` is called, if its texts have so many letters at most.
+fn bounded(of: &ValueType) -> Option<String> {
+    Some(match of {
+        ValueType::Varchar {
+            max_length: Some(most),
+            ..
+        } => format!("character varying({most})"),
+        ValueType::Char { length, .. } => format!("character({})", length.unwrap_or(1)),
+        _ => return None,
+    })
 }
 
 /// `CASE WHEN test THEN result … ELSE otherwise END`
@@ -388,9 +401,32 @@ impl Writing {
         self.end(raised);
     }
 
+    /// `value` as one of the type `of`: the path ends where that has no room for all of a text.
+    fn shortened(&mut self, of: &ValueType, value: Expr) -> Expr {
+        let Some(called) = bounded(of).filter(|_| self.path != Path::Never) else {
+            return made(value, of);
+        };
+        let at = value.at;
+        let text = ColumnType::Text.value_type();
+        let value = self.here(made(value, &text), null(at));
+        let whole = self.named(value, Some(text));
+        let short = || made(read(&whole, at), of);
+        // Spaces at its end are no loss.
+        let [left, right] = [short(), read(&whole, at)].map(|value| {
+            let function = Function::plain(at, Spelling::Call, "rtrim", vec![value]);
+            Box::new(expr(ExprKind::Function(function), at))
+        });
+        let differs = ExprKind::Binary(left, Operator::Compare(CmpOp::Ne), right);
+        let rest = self.part(expr(differs, at));
+        let message = format!("value too long for type {called}");
+        self.fail(Failure::new("22001", &message, at), at);
+        self.path = rest;
+        short()
+    }
+
     /// `value` as one that `variable` may have: the path ends where it may not.
     fn fitted(&mut self, variable: &Variable, value: Expr) -> Expr {
-        let value = made(value, &variable.value_type);
+        let value = self.shortened(&variable.value_type, value);
         if variable.nulls == Nulls::Any || self.path == Path::Never {
             return value;
         }
@@ -483,12 +519,13 @@ impl Writing {
         let mut ends = self.ends.into_iter().peekable();
         let (mut whens, mut last) = (Vec::new(), null(at));
         let mut left = self.steps.into_iter().enumerate().peekable();
-        loop {
+        'steps: loop {
             let place = left.peek().map(|(place, _)| *place);
             while let Some(end) = ends.next_if(|end| place.is_none_or(|place| end.after <= place)) {
                 let Path::Where(path) = end.path else {
+                    // Nothing that is left is done.
                     last = end.value;
-                    continue;
+                    break 'steps;
                 };
                 let at = end.value.at;
                 let mut value = end.value;
