@@ -543,31 +543,6 @@ fn test_search_where_equality_disjunction_across_properties_accepted_by_planner(
 }
 
 #[test]
-fn test_search_where_equality_disjunction_rejects_mixed_and_or() {
-    let err = plan_query_err(
-        "MATCH (d:Document) \
-         SEARCH d IN ( \
-           VECTOR INDEX document_embedding \
-           FOR $query \
-           WHERE (d.category = 1 OR d.category = 2) AND d.price >= 10 \
-           LIMIT 100 \
-         ) SCORE AS similarity \
-         RETURN d, similarity",
-    );
-    assert!(
-        err.to_string().contains("Unsupported")
-            || err
-                .to_string()
-                .contains("does not support this equality/range mixture")
-            || err.to_string().contains("equality/range mixture")
-            || err
-                .to_string()
-                .contains("must be an equality or range comparison"),
-        "mixed AND/OR disjunction must be rejected, got {err}"
-    );
-}
-
-#[test]
 fn test_search_where_mixed_equality_and_range_accepted_by_planner() {
     let plan = plan_query(
         "MATCH (d:Document) \
@@ -605,24 +580,6 @@ fn test_search_where_non_leading_mixed_equality_and_range_accepted_by_planner() 
     );
 }
 #[test]
-fn test_search_where_mixed_equality_and_range_rejects_same_property() {
-    let err = plan_query_err(
-        "MATCH (d:Document) \
-         SEARCH d IN ( \
-           VECTOR INDEX document_embedding \
-           FOR $query \
-           WHERE d.price = 50 AND d.price >= 10 \
-           LIMIT 100 \
-         ) SCORE AS similarity \
-         RETURN d, similarity",
-    );
-    assert!(
-        err.to_string().contains("distinct properties"),
-        "same-property mixed equality/range must be rejected, got {err}"
-    );
-}
-
-#[test]
 fn test_search_where_mixed_equality_plus_two_sided_range_accepted_by_planner() {
     let plan = plan_query(
         "MATCH (d:Document) \
@@ -657,24 +614,6 @@ fn test_search_where_non_leading_mixed_equality_plus_two_sided_range_accepted_by
     assert!(
         filter.is_some(),
         "accepted non-leading equality plus two-sided range filter must be preserved in the plan"
-    );
-}
-
-#[test]
-fn test_search_where_mixed_equality_plus_two_sided_range_rejects_same_property() {
-    let err = plan_query_err(
-        "MATCH (d:Document) \
-         SEARCH d IN ( \
-           VECTOR INDEX document_embedding \
-           FOR $query \
-           WHERE d.price = 5 AND d.price >= 10 AND d.price < 100 \
-           LIMIT 100 \
-         ) SCORE AS similarity \
-         RETURN d, similarity",
-    );
-    assert!(
-        err.to_string().contains("distinct properties"),
-        "same-property equality plus two-sided range must be rejected, got {err}"
     );
 }
 
@@ -799,78 +738,6 @@ fn test_search_where_two_sided_range_non_leading_accepted_by_planner() {
 }
 
 #[test]
-fn test_search_where_two_sided_range_rejects_different_properties() {
-    let err = plan_query_err(
-        "MATCH (d:Document) \
-         SEARCH d IN ( \
-           VECTOR INDEX document_embedding \
-           FOR $query \
-           WHERE d.price >= 10 AND d.score < 100 \
-           LIMIT 100 \
-         ) SCORE AS similarity \
-         RETURN d, similarity",
-    );
-    assert!(
-        err.to_string().contains("same property"),
-        "different-property ranges must be rejected, got {err}"
-    );
-}
-
-#[test]
-fn test_search_where_two_sided_range_rejects_two_lower_bounds() {
-    let err = plan_query_err(
-        "MATCH (d:Document) \
-         SEARCH d IN ( \
-           VECTOR INDEX document_embedding \
-           FOR $query \
-           WHERE d.price >= 10 AND d.price > 5 \
-           LIMIT 100 \
-         ) SCORE AS similarity \
-         RETURN d, similarity",
-    );
-    assert!(
-        err.to_string().contains("lower bound"),
-        "two lower bounds must be rejected, got {err}"
-    );
-}
-
-#[test]
-fn test_search_where_two_sided_range_rejects_two_upper_bounds() {
-    let err = plan_query_err(
-        "MATCH (d:Document) \
-         SEARCH d IN ( \
-           VECTOR INDEX document_embedding \
-           FOR $query \
-           WHERE d.price < 100 AND d.price <= 50 \
-           LIMIT 100 \
-         ) SCORE AS similarity \
-         RETURN d, similarity",
-    );
-    assert!(
-        err.to_string().contains("upper bound"),
-        "two upper bounds must be rejected, got {err}"
-    );
-}
-
-#[test]
-fn test_search_where_two_sided_range_rejects_equality_plus_range() {
-    let err = plan_query_err(
-        "MATCH (d:Document) \
-         SEARCH d IN ( \
-           VECTOR INDEX document_embedding \
-           FOR $query \
-           WHERE d.price >= 10 AND d.price = 50 \
-           LIMIT 100 \
-         ) SCORE AS similarity \
-         RETURN d, similarity",
-    );
-    assert!(
-        err.to_string().contains("distinct properties"),
-        "same-property equality-plus-range must be rejected, got {err}"
-    );
-}
-
-#[test]
 fn test_search_where_equality_filter_is_accepted_by_planner() {
     let plan = plan_query(
         "MATCH (d:Document) \
@@ -965,24 +832,6 @@ fn test_search_where_non_leading_equality_conjunction_accepted_by_planner() {
 }
 
 #[test]
-fn test_search_where_equality_conjunction_rejects_duplicate_property() {
-    let err = plan_query_err(
-        "MATCH (d:Document) \
-         SEARCH d IN ( \
-           VECTOR INDEX document_embedding \
-           FOR $query \
-           WHERE d.category = 1 AND d.category = 2 \
-           LIMIT 100 \
-         ) SCORE AS similarity \
-         RETURN d, similarity",
-    );
-    assert!(
-        err.to_string().contains("distinct properties"),
-        "duplicate property conjuncts must be rejected, got {err}"
-    );
-}
-
-#[test]
 fn test_search_where_same_property_heterogeneous_disjunction_accepted_by_planner() {
     let plan = plan_query(
         "MATCH (d:Document) \
@@ -1007,21 +856,41 @@ fn test_search_where_same_property_heterogeneous_disjunction_accepted_by_planner
 }
 
 #[test]
-fn test_search_where_conjunction_rejects_other_binding() {
-    let err = plan_query_err(
-        "MATCH (d:Document) \
-         SEARCH d IN ( \
-           VECTOR INDEX document_embedding \
-           FOR $query \
-           WHERE d.category = 1 AND d.tenant_id = a.tenant_id \
-           LIMIT 100 \
-         ) SCORE AS similarity \
-         RETURN d, similarity",
-    );
-    assert!(
-        err.to_string().contains("literal or parameter"),
-        "non-literal second operand must be rejected, got {err}"
-    );
+fn test_search_where_reads_the_searched_variable_alone() {
+    let asked = |condition: &str| {
+        format!(
+            "MATCH (a:Author)-[:WROTE]->(d:Document) \
+             SEARCH d IN (VECTOR INDEX e FOR $q WHERE {condition} LIMIT 10) SCORE AS s RETURN d, s"
+        )
+    };
+    for condition in [
+        "d.a = $a OR d.b <> 1 AND d.a > d.b",
+        "d.a + 1 > 2 AND d.a < 9 AND d.a < 8",
+        "NOT d.hidden",
+    ] {
+        let plan = plan_query(&asked(condition));
+        assert!(search_filter_from_plan(&plan).is_some(), "{condition}");
+    }
+    for condition in ["a.name = 'x'", "d.author = a.name"] {
+        let refused = plan_query_err(&asked(condition)).to_string();
+        assert!(refused.contains("variable `d` and no other"), "{refused}");
+    }
+}
+
+/// The nearest are of the rows that the search is given: what a later statement leaves out is
+/// left out of them.
+#[test]
+fn test_a_filter_after_a_search_stays_after_it() {
+    let text = "MATCH (d:Document) WHERE d.kind = 1 \
+                SEARCH d IN (VECTOR INDEX e FOR $q LIMIT 10) SCORE AS s \
+                MATCH (d)-[:BY]->(a) WHERE d.shown = 2 RETURN a, s";
+    let plan = plan_query(text);
+    let is_search = |op: &PlanOp| matches!(op, PlanOp::Search { .. });
+    let ops = plan.ops();
+    let searched = ops.iter().position(is_search).unwrap();
+    let is_filter = |op: &PlanOp| matches!(op, PlanOp::PropertyFilter { .. });
+    assert!(ops[..searched].iter().any(is_filter), "{ops:?}");
+    assert!(ops[searched..].iter().any(is_filter), "{ops:?}");
 }
 
 #[test]

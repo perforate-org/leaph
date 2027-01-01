@@ -16,4 +16,5 @@ pub use fusion::{apply_ev_fusion, apply_late_project};
 pub use limit::{apply_limit_pushdown, apply_topk_fusion};
 pub use predicate::apply_predicate_reordering;
 pub use shortest_path::apply_shortest_path_binding_pruning;
+pub(crate) use vars::all_variables_eq;
 pub use vars::{collect_variables, collect_variables_ref};

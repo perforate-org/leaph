@@ -602,18 +602,6 @@ pub(crate) fn flatten_conjunction(expr: &Expr) -> Vec<Expr> {
     }
 }
 
-/// Flatten OR chains into individual predicates.
-pub(super) fn flatten_disjunction(expr: &Expr) -> Vec<Expr> {
-    match &expr.kind {
-        ExprKind::Or(left, right) => {
-            let mut result = flatten_disjunction(left);
-            result.extend(flatten_disjunction(right));
-            result
-        }
-        _ => vec![expr.clone()],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
