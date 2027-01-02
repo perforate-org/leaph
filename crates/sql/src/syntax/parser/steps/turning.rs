@@ -246,8 +246,7 @@ impl Parser<'_> {
         let at = self.at();
         let array = self.expr()?;
         self.expect("loop")?;
-        let array = writing.here(array, null(at));
-        let array = writing.named(array, None);
+        let array = writing.once(array);
         let missing = ExprKind::IsNull(Box::new(read(&array, at)), Negation::Plain);
         let message = "FOREACH expression must not be null";
         writing.fail_where(expr(missing, at), Failure::new("22004", message, at));
@@ -366,7 +365,8 @@ impl Parser<'_> {
             return writing.named(value, Some(eight_bytes()));
         }
         let value = made(value, &ColumnType::Int4.value_type());
-        let value = writing.here(made(value, &eight_bytes()), null(at));
+        let value = writing.tried(made(value, &eight_bytes()), Some(eight_bytes()));
+        let value = writing.here(value, null(at));
         let name = writing.named(value, Some(eight_bytes()));
         let missing = ExprKind::IsNull(Box::new(read(&name, at)), Negation::Plain);
         let message = format!("{what} of FOR loop cannot be null");

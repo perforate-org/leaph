@@ -96,6 +96,14 @@ pub(crate) enum Caught {
 }
 
 impl Caught {
+    /// What [`Self::Others`] is not for: `query_canceled` and `assert_failure`.
+    pub(crate) const BUT_OTHERS: [&str; 2] = ["57014", "P0004"];
+
+    /// What all states begin with that `named` is for, if it is one for a class of them.
+    pub(crate) fn class_of(named: &str) -> Option<&str> {
+        named.strip_suffix("000")
+    }
+
     /// What PostgreSQL calls `name`, if it does.
     pub(crate) fn named(name: &str) -> Option<Self> {
         if name == "others" {
@@ -111,14 +119,11 @@ impl Caught {
 
     fn is(&self, state: &str) -> bool {
         match self {
-            // `query_canceled` and `assert_failure`.
-            Self::Others => !matches!(state, "57014" | "P0004"),
+            Self::Others => !Self::BUT_OTHERS.contains(&state),
             // One that ends so is all of its class.
             Self::States(states) => states.iter().any(|named| {
-                named == state
-                    || named
-                        .strip_suffix("000")
-                        .is_some_and(|class| state.starts_with(class))
+                let class = Self::class_of(named);
+                named == state || class.is_some_and(|class| state.starts_with(class))
             }),
         }
     }

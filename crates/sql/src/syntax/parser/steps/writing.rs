@@ -1,11 +1,15 @@
 //! What a function in PL/pgSQL is made while it is read.
 
+mod guarding;
+
 use std::collections::BTreeSet;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{CmpOp, ValueType};
 use leaph_gql::chain::balanced;
 
+use self::guarding::Guard;
+pub(super) use self::guarding::{Said, any};
 use super::TEXT;
 use super::settled::Told;
 use crate::catalog::ColumnType;
@@ -18,6 +22,9 @@ use crate::syntax::ast::{
 
 /// Whether a query of `SELECT … INTO` gave a row: every function begins with one that is false.
 pub(super) const FOUND: &str = "found";
+
+/// How many rows the last statement gave or changed, in a function that asks for that.
+const ROWS: &str = "\u{1}rows";
 
 /// What the names begin with that no text can say.
 const OWN: char = '\u{1}';
@@ -160,6 +167,8 @@ pub(super) struct Writing {
     given: Option<Given>,
     /// The variables that are rows.
     rows: Vec<Row>,
+    /// What is told of the errors that are being handled, the last caught last.
+    handling: Vec<Said>,
 }
 
 /// A variable that is a row.
@@ -196,6 +205,8 @@ enum Around {
         left: String,
         use_of: Use,
     },
+    /// The steps of a block with `EXCEPTION` that come before that.
+    Guarded(Guard),
 }
 
 /// Whether anything gives a name another value than its first.
@@ -236,8 +247,10 @@ pub(super) enum Leap {
 
 /// An error that a function ends with.
 pub(super) struct Failure {
-    pub(super) state: String,
-    pub(super) message: Expr,
+    pub(super) state: Expr,
+    /// What is said where there is no message.
+    pub(super) called: String,
+    pub(super) message: Option<Expr>,
     pub(super) detail: Option<Expr>,
     pub(super) hint: Option<Expr>,
 }
@@ -255,6 +268,11 @@ pub(super) fn text(text: &str, at: Location) -> Expr {
 /// NULL.
 pub(super) const fn null(at: Location) -> Expr {
     expr(ExprKind::Literal(Value::Null), at)
+}
+
+/// This number.
+const fn number(number: i64, at: Location) -> Expr {
+    expr(ExprKind::Literal(Value::Int64(number)), at)
 }
 
 const fn yes(at: Location) -> Expr {
@@ -319,8 +337,9 @@ impl Failure {
     /// The one with `state` that says `message`, `at` this place.
     pub(super) fn new(state: &str, message: &str, at: Location) -> Self {
         Self {
-            state: state.to_owned(),
-            message: text(message, at),
+            state: text(state, at),
+            called: message.to_owned(),
+            message: None,
             detail: None,
             hint: None,
         }
@@ -335,16 +354,15 @@ impl Failure {
         }
     }
 
-    /// What fails with it.
-    fn raised(self, at: Location) -> Expr {
+    /// What there is to say of it.
+    fn said(self, at: Location) -> [Expr; 4] {
         let or_null = |said: Option<Expr>| said.unwrap_or_else(|| null(at));
-        let said = [
-            text(&self.state, at),
-            self.message,
+        [
+            self.state,
+            self.message.unwrap_or_else(|| text(&self.called, at)),
             or_null(self.detail),
             or_null(self.hint),
-        ];
-        expr(ExprKind::Raise(Box::new(said)), at)
+        ]
     }
 }
 
@@ -369,6 +387,7 @@ impl Writing {
             around: Vec::new(),
             given: None,
             rows: Vec::new(),
+            handling: Vec::new(),
         };
         writing.begin(FOUND.to_owned(), ColumnType::Truth.value_type(), no(at));
         for (name, value_type) in takes {
@@ -549,6 +568,7 @@ impl Writing {
     pub(super) fn once(&mut self, value: Expr) -> String {
         let at = value.at;
         let told = self.told.text(&value).map(str::to_owned);
+        let value = self.tried(value, None);
         let value = self.here(value, null(at));
         let name = self.named(value, None);
         self.told.tell(&name, told);
@@ -570,7 +590,9 @@ impl Writing {
             return Path::Never;
         }
         let at = holds.at;
-        let holds = self.here(either(holds, yes(at), no(at)), no(at));
+        let truth = Some(ColumnType::Truth.value_type());
+        let holds = self.tried(either(holds, yes(at), no(at)), truth);
+        let holds = self.here(holds, no(at));
         Path::Where(self.named(holds, Some(ColumnType::Truth.value_type())))
     }
 
@@ -631,6 +653,12 @@ impl Writing {
     /// Goes the way of `arms` that is gone where `holds` holds: what is given is where the others
     /// are.
     pub(super) fn enter(&mut self, arms: &mut Arms, holds: Expr) -> Rest {
+        let truth = Some(ColumnType::Truth.value_type());
+        let before = self.path.clone();
+        let holds = self.tried(holds, truth);
+        if self.path != before {
+            arms.passage = Passage::Parted;
+        }
         let rest = self.part(holds);
         arms.begun = self.path.clone();
         Rest(rest)
@@ -657,6 +685,12 @@ impl Writing {
 
     /// Ends the path with `value`, which is of the type that the function gives.
     pub(super) fn end(&mut self, value: Expr) {
+        let value = self.tried(value, Some(self.returns.clone()));
+        self.stop(value);
+    }
+
+    /// The same of a value, or an error, that nobody here catches.
+    fn stop(&mut self, value: Expr) {
         if self.is_turning() {
             self.end_in_loop(value);
             return;
@@ -682,20 +716,15 @@ impl Writing {
         self.fail_where(either(holds, no(at), yes(at)), failure);
     }
 
-    /// Ends the path with `failure`.
-    pub(super) fn fail(&mut self, failure: Failure, at: Location) {
-        let raised = made(failure.raised(at), &self.returns);
-        self.end(raised);
-    }
-
     /// `value` as one of the type `of`: the path ends where that has no room for all of a text.
     fn shortened(&mut self, of: &ValueType, value: Expr) -> Expr {
         let Some(called) = bounded(of).filter(|_| self.path != Path::Never) else {
-            return made(value, of);
+            return self.tried(made(value, of), Some(of.clone()));
         };
         let at = value.at;
         let text = ColumnType::Text.value_type();
-        let value = self.here(made(value, &text), null(at));
+        let value = self.tried(made(value, &text), Some(text.clone()));
+        let value = self.here(value, null(at));
         let whole = self.named(value, Some(text));
         let short = || made(read(&whole, at), of);
         // Spaces at its end are no loss.
@@ -757,7 +786,11 @@ impl Writing {
 
     /// Has only the first `count` variables, of which some were `hidden`.
     pub(super) fn forget(&mut self, count: usize, hidden: Vec<Hidden>, at: Location) {
-        self.variables.truncate(count);
+        let gone = self.variables.drain(count.min(self.variables.len())..);
+        let gone: Vec<_> = gone.map(|variable| variable.name).collect();
+        if !gone.is_empty() {
+            self.steps.push(Step::Forget(gone));
+        }
         for Hidden { variable, value } in hidden {
             self.put(&variable.name, Some(variable.value_type), read(&value, at));
         }
@@ -779,6 +812,9 @@ impl Writing {
         if self.path == Path::Never {
             return Vec::new();
         }
+        if self.is_guarded() && query.values().is_some() {
+            return self.computed(*query);
+        }
         self.narrow(&mut query);
         query.items.push(SelectItem::Expr {
             expr: yes(at),
@@ -790,9 +826,88 @@ impl Writing {
             names: names.iter().chain([&found]).cloned().collect(),
             query,
         });
-        let is_there = ExprKind::IsNull(Box::new(read(&found, at)), Negation::Negated);
-        self.find(expr(is_there, at));
+        self.tell_found(
+            || {
+                let found = Box::new(read(&found, at));
+                expr(ExprKind::IsNull(found, Negation::Negated), at)
+            },
+            at,
+        );
         names
+    }
+
+    /// Notes whether the last statement gave a row, which is the only one.
+    fn tell_found(&mut self, is_there: impl Fn() -> Expr, at: Location) {
+        self.tell_rows(either(is_there(), number(1, at), number(0, at)));
+        self.find(is_there());
+    }
+
+    /// The names of the values of `query`, which computes them of no rows.
+    fn computed(&mut self, query: Query) -> Vec<String> {
+        let at = query.at;
+        let holds = query
+            .filter
+            .map(|holds| self.once(either(holds, yes(at), no(at))));
+        let is_there = || {
+            holds
+                .as_ref()
+                .map_or_else(|| yes(at), |holds| read(holds, at))
+        };
+        let mut names = Vec::with_capacity(query.items.len());
+        for item in query.items {
+            if let SelectItem::Expr { expr: value, .. } = item {
+                let value = match &holds {
+                    Some(holds) => either(read(holds, at), value, null(at)),
+                    None => value,
+                };
+                names.push(self.once(value));
+            }
+        }
+        self.tell_found(is_there, at);
+        names
+    }
+
+    /// Has the function know how many rows its last statement gave or changed.
+    pub(super) fn count_rows_told(&mut self, at: Location) {
+        self.begin(
+            ROWS.to_owned(),
+            ColumnType::Int8.value_type(),
+            number(0, at),
+        );
+    }
+
+    /// How many that are, if it knows.
+    pub(super) fn rows(&self, at: Location) -> Option<Expr> {
+        self.is_telling_rows().then(|| read(ROWS, at))
+    }
+
+    /// Whether it is to know.
+    pub(super) fn is_telling_rows(&self) -> bool {
+        self.variable(ROWS).is_some()
+    }
+
+    /// Notes that they are `count`.
+    fn tell_rows(&mut self, count: Expr) {
+        if self.is_telling_rows() {
+            let at = count.at;
+            let count = self.here(count, read(ROWS, at));
+            self.put(ROWS, Some(ColumnType::Int8.value_type()), count);
+        }
+    }
+
+    /// Begins to handle an error, of which this is `said`.
+    pub(super) fn handle(&mut self, said: Said) {
+        self.handling.push(said);
+    }
+
+    /// Is done with that.
+    pub(super) fn handled(&mut self) {
+        let _said = self.handling.pop();
+    }
+
+    /// What is told of the error that is being handled.
+    pub(super) fn handling(&self) -> Option<&Said> {
+        self.handling.last()
     }
 
     /// Has `query` find nothing where the path does not lead.
@@ -827,14 +942,15 @@ impl Writing {
             Path::Where(path) => Some(path.clone()),
         };
         let asks = asks.filter(|()| !self.is_declared_after(1, FOUND));
-        let count = (asks.is_some() || !variables.is_empty()).then(|| self.name());
+        let asked = asks.is_some() || self.is_telling_rows();
+        let count = (asked || !variables.is_empty()).then(|| self.name());
         let returned = change.returning_mut();
         if count.is_some() {
-            let number = SelectItem::Expr {
+            let told = SelectItem::Expr {
                 expr: read(ROW_NUMBER, at),
                 alias: None,
             };
-            returned.items.insert(0, number);
+            returned.items.insert(0, told);
         }
         let names: Vec<_> = variables.iter().map(|_| self.name()).collect();
         self.steps.push(Step::Change {
@@ -847,13 +963,14 @@ impl Writing {
             return;
         };
         let more_than = |least: i64| {
-            let least = Box::new(expr(ExprKind::Literal(Value::Int64(least)), at));
+            let least = Box::new(number(least, at));
             let over = Operator::Compare(CmpOp::Gt);
             expr(
                 ExprKind::Binary(Box::new(read(&count, at)), over, least),
                 at,
             )
         };
+        self.tell_rows(read(&count, at));
         if asks.is_some() {
             let value = self.here(more_than(0), read(FOUND, at));
             self.put(FOUND, Some(ColumnType::Truth.value_type()), value);
@@ -972,7 +1089,7 @@ impl Writing {
     fn turning(&self) -> Option<&Turning> {
         match self.around.last() {
             Some(Around::Loop(turning)) => Some(turning),
-            Some(Around::Block { .. }) | None => None,
+            Some(Around::Block { .. } | Around::Guarded(_)) | None => None,
         }
     }
 
@@ -1050,6 +1167,7 @@ impl Writing {
         let place = self.around.iter().rposition(|around| match around {
             Around::Loop(turning) => label.is_none() || turning.label == label,
             Around::Block { label: own, .. } => label.as_ref() == Some(own),
+            Around::Guarded(_) => false,
         });
         let (Some(place), Some(found)) =
             (place, place.and_then(|place| self.around.get_mut(place)))
@@ -1062,7 +1180,7 @@ impl Writing {
         };
         let flag: Option<(String, fn(Location) -> Expr)> = match (found, leap) {
             (Around::Loop(turning), Leap::Exit) => Some((turning.again.clone(), no)),
-            (Around::Loop(_), Leap::Continue) => None,
+            (Around::Loop(_), Leap::Continue) | (Around::Guarded(_), _) => None,
             (Around::Block { left, use_of, .. }, Leap::Exit) => {
                 *use_of = Use::Some;
                 Some((left.clone(), yes))
@@ -1151,14 +1269,14 @@ impl Writing {
         let given = given.flat_map(|given| [&given.value, &given.ended]);
         let mut kept = given.chain(self.around.iter().filter_map(|around| match around {
             Around::Loop(turning) => Some(&turning.gone),
-            Around::Block { .. } => None,
+            Around::Block { .. } | Around::Guarded(_) => None,
         }));
         if record.is_none() && kept.any(|kept| kept == name) {
             return true;
         }
         let before = self.around.iter().filter_map(|around| match around {
             Around::Loop(turning) => Some(&turning.before),
-            Around::Block { .. } => None,
+            Around::Block { .. } | Around::Guarded(_) => None,
         });
         let mut before = before.chain([&self.steps]).flatten();
         before.any(|step| gives(step).any(|own| own.record.as_ref() == record && own.name == name))
@@ -1187,10 +1305,12 @@ impl Writing {
                 } => vec![name.clone()],
                 Step::Loop { records, .. } => records.clone(),
                 Step::Take { .. }
+                | Step::Attempt { .. }
                 | Step::Bind { .. }
                 | Step::Fetch { .. }
                 | Step::Change { .. }
-                | Step::Collect { .. } => Vec::new(),
+                | Step::Collect { .. }
+                | Step::Forget(_) => Vec::new(),
             };
             for name in more {
                 let stays = matches!(self.row(&name), Some(Columns::Given(Stays::Whole)));
@@ -1226,14 +1346,16 @@ impl Writing {
             self.fail_where(is(CmpOp::Eq, 0), none);
             self.fail_where(is(CmpOp::Gt, 1), Failure::several(at));
         }
+        self.tell_rows(read(&count, at));
         self.find(is(CmpOp::Gt, 0));
-        self.take(by, &rows, expr(ExprKind::Literal(Value::Int64(1)), at));
+        self.take(by, &rows, number(1, at));
     }
 
     /// Asks for all rows of `query`, and for nothing that they have.
     pub(super) fn perform_all(&mut self, query: Box<Query>) {
         let at = query.at;
         let (_, count) = self.counted(query);
+        self.tell_rows(read(&count, at));
         self.find(is_count(&count, (CmpOp::Gt, 0), at));
     }
 
@@ -1309,6 +1431,11 @@ impl Writing {
         } else {
             "control reached end of function without RETURN"
         };
+        // Nothing comes after these that could go by a name.
+        let last_end = self.ends.last().map_or(0, |end| end.after);
+        while self.steps.len() > last_end && matches!(self.steps.last(), Some(Step::Forget(_))) {
+            let _last = self.steps.pop();
+        }
         self.fail(Failure::new("2F005", message, at), at);
         let mut steps = Vec::with_capacity(self.steps.len());
         let mut ends = self.ends.into_iter().peekable();
@@ -1374,7 +1501,7 @@ pub(super) enum Strict {
 
 /// Whether what the name `count` has is to the number as `than` says.
 fn is_count(count: &str, (than, number): (CmpOp, i64), at: Location) -> Expr {
-    let number = Box::new(expr(ExprKind::Literal(Value::Int64(number)), at));
+    let number = Box::new(self::number(number, at));
     let count = Box::new(read(count, at));
     let kind = ExprKind::Binary(count, Operator::Compare(than), number);
     expr(kind, at)
@@ -1415,6 +1542,19 @@ fn gives(step: &Step) -> impl Iterator<Item = Carried> {
             name: name.clone(),
             value_type: value_type.clone(),
         }],
+        Step::Attempt {
+            came,
+            name,
+            value_type,
+            ..
+        } => {
+            let value = Carried {
+                record: None,
+                name: name.clone(),
+                value_type: value_type.clone(),
+            };
+            vec![named(came), value]
+        }
         Step::Fetch { names, .. } => names.iter().map(named).collect(),
         Step::Change { names, count, .. } => names.iter().chain(count).map(named).collect(),
         Step::Loop { carried, .. } => carried.clone(),
@@ -1423,6 +1563,7 @@ fn gives(step: &Step) -> impl Iterator<Item = Carried> {
             Taken::Record(_) => Vec::new(),
             Taken::Each(names) => names.iter().map(named).collect(),
         },
+        Step::Forget(_) => Vec::new(),
     };
     given.into_iter()
 }

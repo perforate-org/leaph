@@ -157,10 +157,12 @@ impl Steps<'_> {
                     let carried = [carried.as_slice(), of_records.as_slice()].concat();
                     self.turn(again, &carried, (steps, records))?;
                 }
-                sql::Step::Bind { .. }
+                sql::Step::Attempt { .. }
+                | sql::Step::Bind { .. }
                 | sql::Step::Fetch { .. }
                 | sql::Step::Collect { .. }
-                | sql::Step::Take { .. } => {}
+                | sql::Step::Take { .. }
+                | sql::Step::Forget(_) => {}
             }
         }
         let after = steps.get(first..).unwrap_or_default();

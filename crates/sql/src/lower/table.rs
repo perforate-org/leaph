@@ -633,6 +633,13 @@ impl Table {
         }
     }
 
+    /// Has none of these columns any more.
+    pub(crate) fn forget(&mut self, names: &[String]) {
+        if let Source::Derived { columns, .. } = &mut self.source {
+            columns.retain(|own| !names.contains(&own.name));
+        }
+    }
+
     /// Has what reads each of its columns, of rows that are bound already, be what `settled` makes
     /// of it.
     pub(super) fn settle(&mut self, mut settled: impl FnMut(&str, &mut Expr)) {

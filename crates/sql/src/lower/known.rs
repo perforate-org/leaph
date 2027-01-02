@@ -247,9 +247,11 @@ impl Scope<'_> {
             #[cfg(feature = "cypher")]
             sql::ExprKind::Quantified { .. } | sql::ExprKind::Like { .. } => Known::truth(),
             sql::ExprKind::Row(_) | sql::ExprKind::Tuple(_) => Known::of(text()),
-            sql::ExprKind::Literal(_) | sql::ExprKind::Parameter(_) | sql::ExprKind::Raise(_) => {
-                Known::default()
-            }
+            sql::ExprKind::Told(..) => Known::of(text()),
+            sql::ExprKind::Attempt(_)
+            | sql::ExprKind::Literal(_)
+            | sql::ExprKind::Parameter(_)
+            | sql::ExprKind::Raise(_) => Known::default(),
             sql::ExprKind::Given(_, said) => Known::of(said.clone()),
         }
     }

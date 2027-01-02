@@ -691,6 +691,17 @@ impl<'a> Scope<'a> {
             sql::ExprKind::Over(over) => self.over(over, sql),
             sql::ExprKind::Routine(call) => self.called(call, sql),
             sql::ExprKind::Program(program) => self.program(program, sql),
+            sql::ExprKind::Attempt(value) => {
+                let value = vec![self.expr(value)?];
+                Ok(call(PostgresFunction::Attempt.name(), value))
+            }
+            sql::ExprKind::Told(came, field) => {
+                let (came, _) = self.column(None, &sql::Name::quoted(came))?;
+                Ok(ExprKind::PropertyAccess {
+                    expr: Box::new(came),
+                    property: field.name().to_owned(),
+                })
+            }
             sql::ExprKind::Raise(said) => {
                 let said = said.iter().map(|one| self.expr(one));
                 let said = said.collect::<Result<_, _>>()?;

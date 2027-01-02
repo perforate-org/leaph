@@ -30,6 +30,7 @@ use leaph_gql::Value;
 use leaph_gql::postgres::{PostgresFunction, TimeField, quoted_name};
 use leaph_gql::spelling::Kind;
 
+use crate::attempt::attempted;
 use crate::json::integer;
 use crate::scalar::{ExprEvaluationError, cast_to_decimal, eval_quotient_expr};
 use crate::wrong::{Raised, Unknown};
@@ -230,6 +231,7 @@ fn of_null(
             Err(Raised::of([state, message, detail, hint])
                 .map_or(INVALID, |why| ExprEvaluationError::Raised(Box::new(why))))
         }
+        (PostgresFunction::Attempt, [value]) => Ok(attempted(Ok(value.clone()))),
         (PostgresFunction::Present, [value, _]) => domain::present(value),
         (PostgresFunction::Keeping, [value, _, _, Value::List(kept)]) => {
             domain::keeping(value, kept)

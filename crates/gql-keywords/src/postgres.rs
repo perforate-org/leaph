@@ -11,6 +11,48 @@ use std::ops::RangeInclusive;
 pub use field::TimeField;
 pub use words::quoted_name;
 
+/// What the record has that [`PostgresFunction::Attempt`] gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a client is told of an error by these and no others"
+)]
+pub enum Attempted {
+    /// The value, if it is one.
+    Value,
+    /// The state of the error: five letters.
+    State,
+    /// What it says.
+    Message,
+    /// What there is to say beside that.
+    Detail,
+    /// What may be done about it.
+    Hint,
+}
+
+impl Attempted {
+    /// Each of them.
+    pub const ALL: [Self; 5] = [
+        Self::Value,
+        Self::State,
+        Self::Message,
+        Self::Detail,
+        Self::Hint,
+    ];
+
+    /// The name of the field.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Value => "value",
+            Self::State => "state",
+            Self::Message => "message",
+            Self::Detail => "detail",
+            Self::Hint => "hint",
+        }
+    }
+}
+
 /// A function of values alone: of arrays, texts or the bits of an integer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[expect(
@@ -38,6 +80,9 @@ pub enum PostgresFunction {
     /// A state of five letters, a text, and more of it, and a hint, which may be NULL: no value,
     /// but the error that says that. It is what `RAISE EXCEPTION` comes to.
     Raised,
+    /// A value, or the error that there is in place of one, as a record of what [`Attempted`] names:
+    /// it does not fail. It is what a block with `EXCEPTION` computes its values by.
+    Attempt,
     /// How many elements an array has, and an error where two are alike: `MERGE` changes no row
     /// twice.
     Unrepeated,
@@ -521,6 +566,12 @@ const FUNCTIONS: &[(
         "raise_exception",
         4..=4,
         PostgresResult::Text,
+    ),
+    (
+        PostgresFunction::Attempt,
+        "attempt",
+        1..=1,
+        PostgresResult::Any,
     ),
     (
         PostgresFunction::Unrepeated,
