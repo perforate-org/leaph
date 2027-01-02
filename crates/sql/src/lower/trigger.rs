@@ -5,19 +5,27 @@ use leaph_gql::ast::{Expr, ExprKind, ValueType, WhenClause};
 use leaph_gql::token::Span;
 use leaph_gql_planner::collect_expr_variables;
 
+use leaph_gql::type_check::PropertySchema;
+
 use super::ddl::fit_kept;
 use super::expr::Scope;
 use super::shown::Look;
+use super::staged::series;
 use super::table::{Column, Presence, Table};
 use super::variable;
 use crate::error::{Construct, Mistrigger, Position, Sought, SqlError, Unreadable};
-use crate::schema::{CreateTrigger, Firing, Reaction, TriggerEvent, Version};
+use crate::schema::{CreateTrigger, Does, Firing, Level, Reaction, Timing, TriggerEvent, Version};
 use crate::syntax::ast as sql;
 use crate::views::Placed;
 
-/// The row `version` of a table with these `columns`, when `event` is done to it.
-fn row(version: Version, columns: &[(String, ValueType)], event: TriggerEvent) -> Table {
-    let is_there = event.has(version);
+/// The row `version` of a table with these `columns`, when `event` is done to it, if that is so for
+/// each row.
+fn row(
+    version: Version,
+    columns: &[(String, ValueType)],
+    (level, event): (Level, TriggerEvent),
+) -> Table {
+    let is_there = level == Level::Row && event.has(version);
     let columns = columns.iter().map(|(name, value_type)| {
         let read = if is_there {
             variable(Reaction::variable(version, name))
@@ -95,10 +103,16 @@ fn of_record(why: SqlError) -> SqlError {
 /// The condition `when` of a row that `scope` has, to which `event` is done.
 fn condition(
     when: &sql::FormulaDef,
-    event: TriggerEvent,
+    (level, event): (Level, TriggerEvent),
     scope: Scope<'_>,
 ) -> Result<Expr, SqlError> {
     let value = &when.value;
+    if level == Level::Statement
+        && let Some(found) = value.find(&|one| Version::ALL.iter().any(|row| reads(one, *row)))
+    {
+        let why = Mistrigger::AbsentAtAll;
+        return Err(SqlError::Trigger { at: found.at, why });
+    }
     let mut absent = Version::ALL.into_iter().filter(|one| !event.has(*one));
     let read = absent.find_map(|record| Some((record, value.find(&|one| reads(one, record))?)));
     if let Some((record, found)) = read {
@@ -118,8 +132,10 @@ fn firing(
     create: &sql::CreateTrigger,
     columns: &[(String, ValueType)],
     fires: &sql::Fires,
+    schema: &dyn PropertySchema,
 ) -> Result<Firing, SqlError> {
     let event = fires.event;
+    let sql::Framing { timing, level, .. } = create.frame;
     let mut of: Vec<String> = Vec::new();
     for name in &fires.of {
         let found = columns.iter().find(|(column, _)| name.names(column));
@@ -141,14 +157,24 @@ fn firing(
             at: create.called,
         });
     };
+    let rows = Version::ALL.map(|version| row(version, columns, (level, event)));
+    let scope = Scope::new(&rows);
+    let when = create.when.as_ref();
+    let when = when.map(|when| condition(when, (level, event), scope));
+    let when = when.transpose()?;
+    if timing == Timing::After {
+        let does = series((program, when), (columns, rows), schema).map_err(of_record)?;
+        return Ok(Firing {
+            event,
+            columns: of,
+            does: Does::Series(Box::new(does)),
+        });
+    }
     if program.has_call() {
         return Err(SqlError::unsupported(Construct::Trigger, program.at));
     }
-    let rows = Version::ALL.map(|version| row(version, columns, event));
-    let scope = Scope::new(&rows);
     let mut value = scope.expr(program).map_err(of_record)?;
-    if let Some(when) = &create.when {
-        let holds = condition(when, event, scope)?;
+    if let Some(holds) = when {
         let as_it_is = Expr::new(ExprKind::RecordLiteral(Vec::new()));
         value = either(holds, value, as_it_is);
     }
@@ -161,24 +187,30 @@ fn firing(
     Ok(Firing {
         event,
         columns: of,
-        does: Reaction {
+        does: Does::Row(Reaction {
             reads: reads.collect(),
             value,
-        },
+        }),
     })
 }
 
 /// The schema change that `CREATE TRIGGER` makes.
-pub(crate) fn create(create: &sql::CreateTrigger) -> Result<CreateTrigger, SqlError> {
+pub(crate) fn create(
+    create: &sql::CreateTrigger,
+    schema: &dyn PropertySchema,
+) -> Result<CreateTrigger, SqlError> {
     let Some(columns) = &create.columns else {
         let table = Placed::name(&create.table.folded).to_owned();
         return Err(SqlError::UnknownTable(table));
     };
     let firings = create.fires.iter();
-    let firings = firings.map(|fires| firing(create, columns, fires));
+    let firings = firings.map(|fires| firing(create, columns, fires, schema));
     Ok(CreateTrigger {
         name: create.name.clone(),
         table: create.table.folded.clone(),
+        timing: create.frame.timing,
+        level: create.frame.level,
+        tables: create.frame.tables.clone(),
         firings: firings.collect::<Result<_, _>>()?,
         when: create.when.as_ref().map(|when| when.written.clone()),
         function: create.function.clone(),

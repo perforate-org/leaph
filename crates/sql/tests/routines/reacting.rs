@@ -3,14 +3,15 @@
 use leaph_gql::ast::Expr;
 use leaph_gql::format::{FormatOptions, format_expr};
 use leaph_sql::schema::{
-    CreateTrigger, Dependents, OnMissing, OnView, SchemaChange, TriggerEvent, Version,
+    CreateTrigger, Dependents, Does, Firing, OnMissing, OnView, Reaction, SchemaChange,
+    TriggerEvent, Version,
 };
 use leaph_sql::{Effect, Lowered, Parsed, Verb};
 
 use super::{Host, TWICE};
 
 /// `f()`, which a trigger calls and which does what `body` says.
-fn of(body: &str) -> String {
+pub(super) fn of(body: &str) -> String {
     format!("CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $${body}$$")
 }
 
@@ -22,7 +23,7 @@ fn made(body: &str, sql: &str) -> CreateTrigger {
     }
 }
 
-fn spelt(expr: &Expr) -> String {
+pub(super) fn spelt(expr: &Expr) -> String {
     format_expr(expr, &FormatOptions::default()).expect("GQL has it")
 }
 
@@ -34,7 +35,15 @@ fn done(event: &str, body: &str) -> String {
     let [firing] = made.firings() else {
         panic!("{sql}: {made:?}");
     };
-    spelt(firing.does().value())
+    spelt(made_of(firing).value())
+}
+
+/// What `firing` makes of a row before it is written.
+fn made_of(firing: &Firing) -> &Reaction {
+    match firing.does() {
+        Does::Row(row) => row,
+        Does::Series(series) => panic!("{series:?}"),
+    }
 }
 
 #[test]
@@ -135,7 +144,7 @@ fn a_trigger_says_what_it_is() {
     let firings: Vec<_> = made
         .firings()
         .iter()
-        .map(|one| (one.event(), one.columns().join(","), one.does().reads()))
+        .map(|one| (one.event(), one.columns().join(","), made_of(one).reads()))
         .collect();
     let reads = [(Version::New, "id".to_owned())];
     assert_eq!(
@@ -147,7 +156,7 @@ fn a_trigger_says_what_it_is() {
     );
     for firing in made.firings() {
         assert_eq!(
-            spelt(firing.does().value()),
+            spelt(made_of(firing).value()),
             "CASE WHEN \"new.id\" > 1 THEN {name: CAST('x' AS STRING)} ELSE {} END"
         );
     }
@@ -202,8 +211,7 @@ fn a_trigger_is_dropped_of_its_table() {
 }
 
 /// What is refused of a trigger that does too much.
-const TOO_MUCH: &str = "a trigger that does more than make a row another before it is written is \
-                        not supported yet";
+const TOO_MUCH: &str = "a trigger that does this is not supported yet";
 
 #[test]
 fn what_no_trigger_can_be_is_refused() {
@@ -271,7 +279,6 @@ fn what_no_trigger_can_be_is_refused() {
             format!("BEFORE UPDATE {row} EXECUTE FUNCTION twice()"),
             "function twice() does not exist",
         ),
-        (format!("AFTER UPDATE {row} EXECUTE FUNCTION f()"), TOO_MUCH),
         (
             format!("INSTEAD OF UPDATE {row} EXECUTE FUNCTION f()"),
             TOO_MUCH,
@@ -291,7 +298,7 @@ fn what_no_trigger_can_be_is_refused() {
         (
             "BEFORE UPDATE ON t REFERENCING OLD TABLE AS o FOR EACH ROW EXECUTE FUNCTION f()"
                 .to_owned(),
-            TOO_MUCH,
+            "transition table name can only be specified for an AFTER trigger",
         ),
         (
             format!("BEFORE UPDATE {row} EXECUTE f()"),
@@ -345,8 +352,6 @@ fn what_no_function_of_a_trigger_can_be_is_refused() {
                 .to_owned(),
             "this function is not supported yet",
         ),
-        (of("BEGIN NEW.id = (SELECT 1); RETURN NEW; END"), TOO_MUCH),
-        (of("BEGIN SELECT 1 INTO NEW.id; RETURN NEW; END"), TOO_MUCH),
         (of("BEGIN NEW = OLD; RETURN NEW; END"), TOO_MUCH),
         (of("BEGIN RETURN 1; END"), TOO_MUCH),
         (of("BEGIN RETURN COALESCE(1, NEW); END"), TOO_MUCH),
@@ -357,6 +362,16 @@ fn what_no_function_of_a_trigger_can_be_is_refused() {
     ] {
         let told = host.refused(&sql);
         assert!(told.starts_with(why), "{sql}: {told}");
+    }
+    // Only a trigger says whether it is called before a row is written.
+    for body in [
+        "BEGIN NEW.id = (SELECT 1); RETURN NEW; END",
+        "BEGIN SELECT 1 INTO NEW.id; RETURN NEW; END",
+        "BEGIN DELETE FROM t; RETURN NEW; END",
+    ] {
+        let sql = "CREATE TRIGGER a BEFORE UPDATE ON t FOR EACH ROW EXECUTE FUNCTION f()";
+        let told = Host::of(&[&of(body)]).refused(sql);
+        assert!(told.starts_with(TOO_MUCH), "{body}: {told}");
     }
     // What columns there are is for the table of a trigger to say.
     for body in [

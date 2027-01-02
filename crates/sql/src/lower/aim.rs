@@ -63,7 +63,7 @@ impl<'q, 'n> Aim<'q, 'n> {
 
     /// What the values that are set may read.
     pub(super) fn scope(&self) -> Scope<'_> {
-        Scope::new(&self.tables).lowering(&self.asking)
+        Scope::nested(&self.tables, self.nest.outer).lowering(&self.asking)
     }
 
     /// The statements that bind each row of the table to `own`, its variable, once; the values

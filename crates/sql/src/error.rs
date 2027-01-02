@@ -1150,9 +1150,7 @@ impl fmt::Display for Construct {
             Self::View => "a view that asks for what differs from one client to the next",
             Self::Type => "a type that is no ENUM",
             Self::Policy => "a policy, for which there is GRANT … ON table WHERE condition TO …,",
-            Self::Trigger => {
-                "a trigger that does more than make a row another before it is written"
-            }
+            Self::Trigger => "a trigger that does this",
         })
     }
 }
@@ -1182,6 +1180,8 @@ pub enum Misroutine {
     NoBody,
     /// It does not say which language that is in.
     NoLanguage,
+    /// One of its steps returns something, and does not say to what.
+    NoDestination,
     /// It says something twice.
     Twice,
     /// It takes two values of this name.
@@ -1247,6 +1247,22 @@ pub enum Mistrigger {
         /// What there is not then.
         record: Version,
     },
+    /// Its condition reads a row, where it is called for none.
+    AbsentAtAll,
+    /// It names a row by something else than `OLD` and `NEW`.
+    NoRowNamed,
+    /// It names the table of all rows that are this twice.
+    TableTwice(Version),
+    /// It names a table of all rows before there is one.
+    TableBefore,
+    /// It names a table of rows that there are none of on its event.
+    TableAbsent(Version),
+    /// It names a table of all rows that several events are done to.
+    TableOfSeveral,
+    /// It names a table of all rows where it is about some columns.
+    TableOfColumns,
+    /// It names both of those tables the same.
+    TablesAlike,
     /// The `record` has no column called `field`.
     NoField {
         /// The row.
@@ -1271,6 +1287,34 @@ impl fmt::Display for Mistrigger {
                 event.name(),
                 record.name().to_ascii_uppercase()
             ),
+            Self::AbsentAtAll => {
+                f.write_str("statement trigger's WHEN condition cannot reference column values")
+            }
+            Self::NoRowNamed => {
+                f.write_str("ROW variable naming in the REFERENCING clause is not supported")
+            }
+            Self::TableTwice(version) => {
+                let version = version.name().to_ascii_uppercase();
+                write!(f, "{version} TABLE cannot be specified multiple times")
+            }
+            Self::TableBefore => {
+                f.write_str("transition table name can only be specified for an AFTER trigger")
+            }
+            Self::TableAbsent(Version::Old) => {
+                f.write_str("OLD TABLE can only be specified for a DELETE or UPDATE trigger")
+            }
+            Self::TableAbsent(Version::New) => {
+                f.write_str("NEW TABLE can only be specified for an INSERT or UPDATE trigger")
+            }
+            Self::TableOfSeveral => f.write_str(
+                "transition tables cannot be specified for triggers with more than one event",
+            ),
+            Self::TableOfColumns => {
+                f.write_str("transition tables cannot be specified for triggers with column lists")
+            }
+            Self::TablesAlike => {
+                f.write_str("OLD TABLE name and NEW TABLE name cannot be the same")
+            }
             Self::NoField { record, field } => {
                 write!(f, "record \"{}\" has no field \"{field}\"", record.name())
             }
@@ -1302,6 +1346,7 @@ impl fmt::Display for Misroutine {
         match self {
             Self::NoBody => f.write_str("no function body specified"),
             Self::NoLanguage => f.write_str("no language specified"),
+            Self::NoDestination => f.write_str("query has no destination for result data"),
             Self::Defaulted { declared, of } => {
                 write!(
                     f,

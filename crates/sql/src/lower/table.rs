@@ -625,6 +625,16 @@ impl Table {
         }
     }
 
+    /// Has what reads each of its columns, of rows that are bound already, be what `settled` makes
+    /// of it.
+    pub(super) fn settle(&mut self, mut settled: impl FnMut(&str, &mut Expr)) {
+        if let Source::Derived { columns, .. } = &mut self.source {
+            for column in columns {
+                settled(&column.name, &mut column.read);
+            }
+        }
+    }
+
     /// Whether what reads one of the columns of rows that are bound already reads a variable that
     /// `is_it`.
     pub(super) fn reads(&self, is_it: &dyn Fn(&str) -> bool) -> bool {

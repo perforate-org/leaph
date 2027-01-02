@@ -74,6 +74,18 @@ pub(super) struct Common {
     size: Size,
 }
 
+impl Common {
+    /// The rows that are called `name`, by their place among those that are there already.
+    pub(super) fn there(name: String, place: usize) -> Self {
+        Self {
+            name,
+            columns: Vec::new(),
+            rows: Named::Returned(place),
+            size: Size::default(),
+        }
+    }
+}
+
 /// What is read by a name that `WITH` gives.
 #[derive(Debug)]
 enum Named {

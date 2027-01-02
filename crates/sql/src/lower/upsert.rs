@@ -108,7 +108,7 @@ pub(super) fn upsert(
         } => {
             let key = key.as_ref().ok_or_else(refused)?;
             let update = |tables: &[Table; 2], asking: &Subqueries<'_>| {
-                let scope = Scope::new(tables).lowering(asking);
+                let scope = Scope::nested(tables, nest.outer).lowering(asking);
                 let [table, _] = tables;
                 let set = dml::assigned(table, assignments, scope, schema)?;
                 let filter = filter.as_ref();

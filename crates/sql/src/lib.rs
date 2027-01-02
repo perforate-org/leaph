@@ -145,7 +145,7 @@ mod sets;
 mod syntax;
 mod views;
 
-pub use aims::{Aims, Fed, OnCommit};
+pub use aims::{Aims, Doing, Fed, OnCommit};
 pub use copying::{
     CopyColumns, CopyHeader, CopyLayout, CopyMarks, CopyQuotes, CopyStatement, CopyWay,
 };
@@ -496,6 +496,21 @@ impl Parsed {
     #[must_use]
     pub const fn aims(&self) -> &Aims {
         &self.aims
+    }
+
+    /// What it does to which tables, for a host that has something done after that whether or not
+    /// there were rows: an `INSERT … ON CONFLICT DO UPDATE` does two things.
+    #[must_use]
+    pub fn doings(&self) -> Vec<Doing> {
+        let asides = self.whole.asides.iter().filter_map(|aside| match aside {
+            syntax::ast::Aside::Change(change) => Some(change),
+            syntax::ast::Aside::Query(_) => None,
+        });
+        let mut doings: Vec<_> = asides.flat_map(|change| change.doings()).collect();
+        if let syntax::ast::Statement::Change(change) = &self.whole.statement {
+            doings.extend(change.doings());
+        }
+        doings
     }
 
     /// What it says to do.

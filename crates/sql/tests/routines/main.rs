@@ -5,10 +5,11 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
+mod after;
 mod reacting;
 mod steps;
 
-use leaph_gql::ast::{Enumeration, Keyword, ValueType};
+use leaph_gql::ast::{Enumeration, Keyword, Statement, ValueType};
 use leaph_gql::format::{FormatOptions, format_program};
 use leaph_gql::parser::parse;
 use leaph_gql::type_check::PropertySchema;
@@ -32,12 +33,12 @@ const TEXT: ValueType = ValueType::String {
     max_length: None,
 };
 
-/// `t(id int, name text)`
+/// `t(id int, name text)`, and `log` with the same
 struct Tables;
 
 impl PropertySchema for Tables {
     fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)> {
-        if labels != ["t"] {
+        if labels != ["t"] && labels != ["log"] {
             return Vec::new();
         }
         vec![
@@ -47,7 +48,12 @@ impl PropertySchema for Tables {
     }
 
     fn node_labels(&self) -> Vec<String> {
-        vec!["t".to_owned()]
+        vec!["t".to_owned(), "log".to_owned()]
+    }
+
+    fn node_unique_keys(&self, label: &str) -> Vec<Vec<String>> {
+        let keys = (label == "log").then(|| vec!["id".to_owned()]);
+        keys.into_iter().collect()
     }
 
     fn edge_property_types(&self, _: &str) -> Vec<(String, ValueType, bool)> {
@@ -129,12 +135,7 @@ impl Host {
         let Ok(Lowered::Gql { statement, .. }) = lowered else {
             panic!("{sql}: {lowered:?}");
         };
-        let mut program = parse("RETURN 1").expect("a program");
-        if let Some(body) = &mut program.transaction_activity.as_mut().expect("one").body {
-            body.first = statement;
-        }
-        let told = format_program(&program, &FormatOptions::default()).expect("GQL has it");
-        told.split_whitespace().collect::<Vec<_>>().join(" ")
+        printed(statement)
     }
 
     /// What the one column of `SELECT {sql} FROM t` is in GQL.
@@ -144,6 +145,16 @@ impl Host {
         let (value, _) = after.rsplit_once(" AS ").expect("a name");
         value.to_owned()
     }
+}
+
+/// `statement` on one line.
+fn printed(statement: Statement) -> String {
+    let mut program = parse("RETURN 1").expect("a program");
+    if let Some(body) = &mut program.transaction_activity.as_mut().expect("one").body {
+        body.first = statement;
+    }
+    let told = format_program(&program, &FormatOptions::default()).expect("GQL has it");
+    told.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 const TWICE: &str =
