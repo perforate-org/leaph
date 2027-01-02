@@ -1,5 +1,6 @@
 //! Parser utilities: the [`Parser`] struct and token-matching helpers.
 
+use super::parts::Parts;
 use crate::chain::MAX_HEIGHT;
 use crate::error::GqlError;
 use crate::token::{Span, Spanned, Token};
@@ -19,6 +20,7 @@ pub struct Parser<'a> {
     depth: usize,
     /// How high the trees are of the expressions that the innermost of them has parsed.
     height: usize,
+    pub(super) parts: Parts,
     /// The language the tokens are written in.
     #[cfg(feature = "opencypher")]
     language: crate::lexer::Language,
@@ -50,6 +52,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             depth: 0,
             height: 0,
+            parts: Parts::default(),
             #[cfg(feature = "opencypher")]
             language: crate::lexer::Language::Gql,
             #[cfg(feature = "opencypher")]

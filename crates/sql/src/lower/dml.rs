@@ -33,6 +33,7 @@ use super::fitting::fit_column;
 use super::from::From;
 use super::merge::merge;
 use super::returning::{Ended, Fate, Returning, Rows};
+use super::several;
 use super::subquery::Subqueries;
 use super::table::{EdgeRow, LabelRow, Sight, Table, Written};
 #[cfg(feature = "cypher")]
@@ -114,11 +115,8 @@ fn insert(
             .collect::<Result<_, SqlError>>()?
     };
     unique(&column_names(&columns), &insert.columns)?;
-    let Values {
-        mut parts,
-        rows: given,
-        beside,
-    } = given(insert, (&table, &columns), nest)?;
+    let mut values = given(insert, (&table, &columns), nest)?;
+    let beside = std::mem::take(&mut values.beside);
     let tables: Vec<Table> = iter::once(table.clone()).chain(beside).collect();
     #[cfg(feature = "cypher")]
     let fate = upsert::fate(&table, insert.conflict.as_deref());
@@ -131,9 +129,17 @@ fn insert(
     #[cfg(feature = "cypher")]
     if let Some(conflict) = insert.conflict.as_deref() {
         let conflict = (conflict, insert.overriding, returning.was());
-        parts.extend(upsert::upsert(table, conflict, (&columns, given), nest)?);
+        let Values {
+            mut parts, rows, ..
+        } = values;
+        parts.extend(upsert::upsert(table, conflict, (&columns, rows), nest)?);
         return Ok(Changed::by(parts, returning));
     }
+    let Values {
+        mut parts,
+        rows: given,
+        ..
+    } = values.into_one((&table, &columns), nest.schema)?;
     let labelling = columns.iter().any(|column| matches!(column, Written::Id));
     let mut vertices = Vec::with_capacity(given.len());
     let mut labelled = Vec::new();
@@ -150,7 +156,7 @@ fn insert(
                 Written::Property(name) => properties.push(PropertySetting {
                     span: Span::DUMMY,
                     name: name.clone(),
-                    value: table.stored(name, value),
+                    value,
                 }),
                 Written::Src | Written::Dst => {
                     return Err(SqlError::NotLabel(table.name().to_owned()));
@@ -171,6 +177,31 @@ fn insert(
         table.into_insert(vertices, insert.overriding, returning.rows())?
     });
     Ok(Changed::by(parts, returning))
+}
+
+impl Values {
+    /// These, the values of `columns` of `table`, as those of one row that is bound to each, if
+    /// they can be.
+    ///
+    /// Where they cannot, and each row finds vertices of its own, there may be only so many: they
+    /// are all found side by side.
+    fn into_one(
+        mut self,
+        (table, columns): (&Table, &[Written]),
+        schema: &dyn PropertySchema,
+    ) -> Result<Self, SqlError> {
+        let (bound, rows) = several::as_one(table, &table.with_types(columns, schema), self.rows);
+        self.parts.extend(bound);
+        self.rows = rows;
+        let found = columns
+            .iter()
+            .filter(|column| column.names_vertex())
+            .count();
+        if self.rows.len() > 1 && self.rows.len().saturating_mul(found) > From::MOST {
+            return Err(SqlError::TooManyTables { most: From::MOST });
+        }
+        Ok(self)
+    }
 }
 
 /// The names `columns` are written by, as SQL names them.
@@ -209,7 +240,7 @@ fn edge_insert(
         mut parts,
         rows: given,
         beside,
-    } = given(insert, (&table, &columns), nest)?;
+    } = given(insert, (&table, &columns), nest)?.into_one((&table, &columns), nest.schema)?;
     let tables: Vec<Table> = iter::once(table.clone()).chain(beside).collect();
     let given_back = (&insert.table, &Fate::Added, tables.as_slice());
     let returning = Returning::of(returned, rows, given_back, nest)?;
@@ -228,7 +259,7 @@ fn edge_insert(
                     Written::Property(name) => properties.push(PropertySetting {
                         span: Span::DUMMY,
                         name: name.clone(),
-                        value: table.stored(name, value),
+                        value,
                     }),
                     Written::Id => {
                         return Err(SqlError::ImplicitColumnWrite {
@@ -701,10 +732,22 @@ fn given(
         }),
         None => Ok(Values {
             parts,
-            rows,
+            rows: stored(table, columns, rows),
             beside,
         }),
     }
+}
+
+/// `rows`, each value as the one of `columns` of `table` that it is for keeps it.
+fn stored(table: &Table, columns: &[Written], mut rows: Vec<Given>) -> Vec<Given> {
+    for row in &mut rows {
+        for (column, value) in columns.iter().zip(row) {
+            if let Written::Property(name) = column {
+                *value = value.take().map(|value| table.stored(name, value));
+            }
+        }
+    }
+    rows
 }
 
 /// The values of `row` in `scope`.

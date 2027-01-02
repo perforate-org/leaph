@@ -597,7 +597,8 @@ fn a_row_may_have_the_number_that_it_gives() {
     ];
     for (said, overriding) in ways {
         for (into, rows, count) in [
-            ("person (id, name)", "VALUES (1, 'a'), (2, 'b')", 2),
+            ("person (id, name)", "VALUES (1, 'a'), (2, 'b')", 1),
+            ("person (id, name)", "VALUES (1, 'a'), (2, DEFAULT)", 2),
             ("person", "SELECT 1, 'a', 2, 'Oslo'", 1),
             ("person", "DEFAULT VALUES", 1),
             ("lives_in (src, dst, since)", "VALUES (1, 'Oslo', 3)", 1),

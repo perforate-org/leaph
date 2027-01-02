@@ -474,6 +474,14 @@ impl Written {
             Self::Property(property) => property,
         }
     }
+
+    /// Whether what it is given is the name of a vertex, which is to be found.
+    pub(crate) const fn names_vertex(&self) -> bool {
+        match self {
+            Self::Id | Self::Src | Self::Dst => true,
+            Self::Property(_) => false,
+        }
+    }
 }
 
 /// One row of an `INSERT` that adds a label to an existing vertex: the value naming it by its
@@ -1097,6 +1105,28 @@ impl Table {
             }) if !self.is_edge() => Ok(Written::Id),
             Some(_) | None => self.property(column).map(Written::Property),
         }
+    }
+
+    /// `columns`, each with the type of what it is given, where one is known.
+    pub(crate) fn with_types<'w>(
+        &self,
+        columns: &'w [Written],
+        schema: &dyn PropertySchema,
+    ) -> Vec<(&'w Written, Option<ValueType>)> {
+        let ends = match &self.source {
+            Source::Edge { label, .. } => endpoint_labels(schema, label),
+            Source::Label { .. } | Source::Graph { .. } | Source::Derived { .. } => {
+                (Vec::new(), Vec::new())
+            }
+        };
+        let type_of = |column: &Written| match column {
+            Written::Property(property) => self.type_of_property(property).cloned(),
+            Written::Id => Some(schema.element_id_type()),
+            Written::Src => type_of_name(schema, &ends.0),
+            Written::Dst => type_of_name(schema, &ends.1),
+        };
+        let typed = columns.iter().map(|column| (column, type_of(column)));
+        typed.collect()
     }
 
     /// The statements that insert one edge per row: one `OPTIONAL MATCH` binds every row's
@@ -2389,6 +2419,25 @@ fn node_path(variable: &str, labels: &[String]) -> PathPattern {
         }),
         extensions: Vec::new(),
     }
+}
+
+/// The type of what names a vertex that has one of `labels`, as [`names_vertex`] has it, unless it
+/// is of several.
+fn type_of_name(schema: &dyn PropertySchema, labels: &[String]) -> Option<ValueType> {
+    let of_label = |label: &String| {
+        let Some(key) = schema.node_key(label) else {
+            return Some(schema.element_id_type());
+        };
+        let declared = schema.node_property_types(std::slice::from_ref(label));
+        let declared = declared.into_iter().find(|(name, ..)| *name == key);
+        declared.map(|(_, declared, _)| declared)
+    };
+    let Some((first, rest)) = labels.split_first() else {
+        return Some(schema.element_id_type());
+    };
+    let first = of_label(first)?;
+    let is_it = |label| of_label(label).as_ref() == Some(&first);
+    rest.iter().all(is_it).then_some(first)
 }
 
 /// That the vertex bound to `variable`, which has one of `labels`, is the one `value` names:

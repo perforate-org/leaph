@@ -15,28 +15,24 @@
 use leaph_gql::Value;
 use leaph_gql::ast::{
     CallProcedureStatement, CmpOp, ConflictAction, ConflictKey, Expr, ExprKind, InsertConflict,
-    ObjectName, Overriding, PropertySetting, SetItem, SimpleQueryStatement, ValueType, YieldItem,
+    ObjectName, Overriding, PropertySetting, SetItem, SimpleQueryStatement, YieldItem,
 };
 use leaph_gql::token::Span;
-use leaph_gql::type_check::types::is_string_vt;
 use leaph_gql::type_check::{Arbiter, PropertySchema};
 use leaph_gql_planner::Given;
 
 use super::ddl::Own;
-use super::expr::{Scope, compare, nullable};
+use super::expr::{Scope, compare};
 use super::fresh::Fresh;
 use super::returning::Fate;
+use super::several::{self, spelt, typed};
 use super::subquery::Subqueries;
 use super::table::{Presence, Table, Written};
 use super::window::reads;
-use super::{Nest, dml, returning, variable};
+use super::{Nest, dml, variable};
 use crate::error::{Construct, Position, SqlError};
-use crate::literal;
 use crate::schema::{BEFORE_INSERT, BEFORE_INSERT_ROW};
 use crate::syntax::ast as sql;
-
-/// The variable that several rows are bound to.
-const ROW: &str = "__row";
 
 /// The variable that what triggers made of a row is bound to.
 const MADE: &str = "__made";
@@ -79,7 +75,8 @@ pub(super) fn upsert(
     let key = conflict.key.as_ref();
     let key = key.map(|key| Key::of(&table, label, key, schema));
     let key = key.transpose()?;
-    let (bound, given) = one_row(&table, &names, rows).ok_or_else(refused)?;
+    let (bound, rows) = several::as_one(&table, &table.with_types(columns, schema), rows);
+    let given = one_row(&table, names, rows).ok_or_else(refused)?;
     let name = label;
     let label = std::slice::from_ref(label);
     let (fresh, defaults) = Fresh::apart(schema.node_property_defaults(label));
@@ -294,51 +291,20 @@ impl Key {
     }
 }
 
-/// The value that each of `names` has in any of `rows`, and the statement that binds the rows if
-/// they are several; a name that is left to its default has none. `None` if some of the rows leave
-/// it to that and others do not.
+/// The value that each of `names`, columns of `table`, has in the only one of `rows`; a name that
+/// is left to its default has none. `None` if there are more rows.
 fn one_row(
     table: &Table,
-    names: &[String],
-    rows: Vec<dml::Given>,
-) -> Option<(Option<SimpleQueryStatement>, Vec<(String, Expr)>)> {
-    let stored = |row: dml::Given| {
-        let values = names.iter().zip(row);
-        let values = values.filter_map(|(name, value)| Some((name, table.stored(name, value?))));
-        let values = values.map(|(name, value)| {
-            let value = spelt(value, table.type_of_property(name));
-            (name.clone(), value)
-        });
-        values.collect::<Vec<_>>()
-    };
-    let mut rows: Vec<_> = rows.into_iter().map(stored).collect();
-    if rows.len() <= 1 {
-        return Some((None, rows.pop().unwrap_or_default()));
-    }
-    let named = |row: &[(String, Expr)]| row.iter().map(|(name, _)| name.clone()).collect();
-    let first: Vec<String> = named(rows.first()?);
-    if rows.iter().any(|row| {
-        let names: Vec<String> = named(row);
-        names != first
-    }) {
-        return None;
-    }
-    let entry = |row: Vec<(String, Expr)>| {
-        let fields = row.into_iter().map(|(name, value)| {
-            let value = typed(value, table.type_of_property(&name));
-            (name, value)
-        });
-        Expr::new(ExprKind::RecordLiteral(fields.collect()))
-    };
-    let bound = returning::each(ROW.to_owned(), rows.into_iter().map(entry).collect());
-    let reads = first.into_iter().map(|name| {
-        let read = ExprKind::PropertyAccess {
-            expr: Box::new(variable(ROW.to_owned())),
-            property: name.clone(),
-        };
-        (name, Expr::new(read))
+    names: Vec<String>,
+    mut rows: Vec<dml::Given>,
+) -> Option<Vec<(String, Expr)>> {
+    let row = rows.pop().unwrap_or_default();
+    let values = names.into_iter().zip(row);
+    let values = values.filter_map(|(name, value)| {
+        let value = spelt(value?, table.type_of_property(&name));
+        Some((name, value))
     });
-    Some((Some(bound), reads.collect()))
+    rows.is_empty().then(|| values.collect())
 }
 
 /// The name of `column`, if it was declared.
@@ -450,34 +416,6 @@ fn excluded(table: &Table, values: &[(String, Expr)], unfilled: Vec<(String, Exp
         (name, value)
     });
     table.bound("excluded".to_owned(), values.collect())
-}
-
-/// `value`, or what it says as the type `declared` of the column it is for if it is a quoted literal
-/// yet: whoever keeps it reads it, but not what looks for it or reads it before.
-fn spelt(value: Expr, declared: Option<&ValueType>) -> Expr {
-    match declared.map(nullable).filter(|held| !is_string_vt(held)) {
-        Some(declared) if matches!(value.kind, ExprKind::Literal(Value::Text(_))) => {
-            literal::told(value, declared)
-        }
-        Some(_) | None => value,
-    }
-}
-
-/// `value` with the type `declared` of the column it is for, if nothing else tells that a
-/// parameter has it.
-fn typed(value: Expr, declared: Option<&ValueType>) -> Expr {
-    let Some(target) = declared.filter(|_| matches!(value.kind, ExprKind::Parameter(_))) else {
-        return value;
-    };
-    let target = if let ValueType::NotNull(inner) = target {
-        inner.as_ref()
-    } else {
-        target
-    };
-    Expr::new(ExprKind::Cast {
-        expr: Box::new(value),
-        target: target.clone(),
-    })
 }
 
 /// `given`, and the `defaults` of the columns that it says nothing of.
