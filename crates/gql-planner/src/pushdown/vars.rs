@@ -22,7 +22,6 @@ fn collect_free_variables(expr: &leaph_gql::ast::Expr, f: &mut dyn FnMut(&str)) 
     if let ExprKind::Variable(v) = &expr.kind {
         f(v);
     }
-    #[cfg(feature = "cypher")]
     if let Some(scope) = crate::expr_children::element_scope(expr) {
         for_each_immediate_child_expr(expr, |child| {
             if scope.is_outer(child) {

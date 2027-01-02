@@ -442,6 +442,17 @@ pub fn map_immediate_children_expr(expr: &Expr, mut map_child: impl FnMut(&Expr)
             list: Box::new(map_child(list)),
             step: Box::new(map_child(step)),
         },
+        ExprKind::Iterate {
+            variable,
+            init,
+            condition,
+            step,
+        } => ExprKind::Iterate {
+            variable: variable.clone(),
+            init: Box::new(map_child(init)),
+            condition: Box::new(map_child(condition)),
+            step: Box::new(map_child(step)),
+        },
         #[cfg(feature = "cypher")]
         ExprKind::ListSlice { list, from, to } => ExprKind::ListSlice {
             list: Box::new(map_child(list)),
@@ -511,7 +522,6 @@ fn substitute_unexpanded<'a>(
     }
     // The element variable of a list comprehension or predicate hides an alias of the same name
     // in its body.
-    #[cfg(feature = "cypher")]
     if let Some(scope) = crate::expr_children::element_scope(expr)
         && scope
             .variables

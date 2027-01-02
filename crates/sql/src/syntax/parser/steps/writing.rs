@@ -9,11 +9,11 @@ use leaph_gql::chain::balanced;
 use super::TEXT;
 use super::settled::Told;
 use crate::catalog::ColumnType;
-use crate::error::Location;
+use crate::error::{Location, Misroutine, SqlError};
 use crate::schema::{Timing, TriggerEvent, Version};
 use crate::syntax::ast::{
-    Branch, Change as Changing, Expr, ExprKind, Function, Name, Negation, Operator, Program,
-    Qualifier, Query, ROW_NUMBER, SelectItem, Spelling, Step, Type,
+    Branch, Carried, Change as Changing, Expr, ExprKind, Function, Name, Negation, Operator,
+    Program, Qualifier, Query, ROW_NUMBER, SelectItem, Spelling, Step, Taken, Type,
 };
 
 /// Whether a query of `SELECT … INTO` gave a row: every function begins with one that is false.
@@ -143,6 +143,60 @@ pub(super) struct Writing {
     added_to: BTreeSet<String>,
     /// What is known before it is called.
     told: Told,
+    /// What the steps are in that are read, the outermost first.
+    around: Vec<Around>,
+    /// What it comes to within a loop, if it has come to an end there.
+    given: Option<Given>,
+    /// The names of the variables that are rows of any columns.
+    rows: Vec<String>,
+}
+
+/// What `EXIT` goes out of.
+enum Around {
+    Loop(Turning),
+    /// A block that has a name.
+    Block {
+        label: String,
+        /// The name of whether the path ended on going out of it.
+        left: String,
+        use_of: Use,
+    },
+}
+
+/// Whether anything gives a name another value than its first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    None,
+    Some,
+}
+
+/// A loop of which the steps are read.
+struct Turning {
+    label: Option<String>,
+    /// The steps before it.
+    before: Vec<Step>,
+    /// What leads to it.
+    path: Path,
+    /// The name of whether there is another turn.
+    again: String,
+    /// The name of whether the path ended on going out of more than it.
+    gone: String,
+    use_of: Use,
+}
+
+/// What a function comes to within a loop, and the name of whether it has.
+struct Given {
+    value: String,
+    ended: String,
+}
+
+/// Where `EXIT` and `CONTINUE` go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Leap {
+    /// Past the end.
+    Exit,
+    /// To the next turn.
+    Continue,
 }
 
 /// An error that a function ends with.
@@ -268,6 +322,9 @@ impl Writing {
             records: None,
             added_to: BTreeSet::new(),
             told: Told::default(),
+            around: Vec::new(),
+            given: None,
+            rows: Vec::new(),
         };
         writing.begin(FOUND.to_owned(), ColumnType::Truth.value_type(), no(at));
         for (name, value_type) in takes {
@@ -432,13 +489,13 @@ impl Writing {
     }
 
     /// A name that nothing has yet.
-    fn name(&mut self) -> String {
+    pub(super) fn name(&mut self) -> String {
         self.made = self.made.saturating_add(1);
         format!("{OWN}{}", self.made)
     }
 
     /// The name of `value`, which is computed here.
-    fn named(&mut self, value: Expr, value_type: Option<ValueType>) -> String {
+    pub(super) fn named(&mut self, value: Expr, value_type: Option<ValueType>) -> String {
         let name = self.name();
         self.put(&name, value_type, value);
         name
@@ -455,7 +512,7 @@ impl Writing {
     }
 
     /// `value` where the path leads, and `otherwise` elsewhere.
-    fn here(&self, value: Expr, otherwise: Expr) -> Expr {
+    pub(super) fn here(&self, value: Expr, otherwise: Expr) -> Expr {
         match &self.path {
             Path::Always => value,
             Path::Never => otherwise,
@@ -556,11 +613,23 @@ impl Writing {
 
     /// Ends the path with `value`, which is of the type that the function gives.
     pub(super) fn end(&mut self, value: Expr) {
+        if self.is_turning() {
+            self.end_in_loop(value);
+            return;
+        }
         let path = std::mem::replace(&mut self.path, Path::Never);
         if path != Path::Never {
             let after = self.steps.len();
             self.ends.push(End { path, value, after });
         }
+    }
+
+    /// Ends the path with `failure` where `holds` does.
+    pub(super) fn fail_where(&mut self, holds: Expr, failure: Failure) {
+        let at = holds.at;
+        let rest = self.part(holds);
+        self.fail(failure, at);
+        self.path = rest;
     }
 
     /// Ends the path with `failure`.
@@ -660,13 +729,7 @@ impl Writing {
         if self.path == Path::Never {
             return Vec::new();
         }
-        if let Path::Where(path) = &self.path {
-            let path = read(path, at);
-            query.filter = Some(match query.filter.take() {
-                Some(own) => both(path, own),
-                None => path,
-            });
-        }
+        self.narrow(&mut query);
         query.items.push(SelectItem::Expr {
             expr: yes(at),
             alias: None,
@@ -684,6 +747,17 @@ impl Writing {
             self.put(FOUND, Some(ColumnType::Truth.value_type()), value);
         }
         names
+    }
+
+    /// Has `query` find nothing where the path does not lead.
+    fn narrow(&self, query: &mut Query) {
+        if let Path::Where(path) = &self.path {
+            let path = read(path, query.at);
+            query.filter = Some(match query.filter.take() {
+                Some(own) => both(path, own),
+                None => path,
+            });
+        }
     }
 
     /// Asks for what the first row of `query` has, and lets go of it.
@@ -749,6 +823,344 @@ impl Writing {
         self.path = rest;
         for (variable, name) in variables.iter().zip(&names) {
             self.assign(variable, read(name, at));
+        }
+    }
+
+    /// Whether the steps are in a loop.
+    fn is_turning(&self) -> bool {
+        let mut around = self.around.iter();
+        around.any(|around| matches!(around, Around::Loop(_)))
+    }
+
+    /// Has a variable called `name` that is a row of any columns.
+    pub(super) fn declare_row(&mut self, name: String) {
+        self.rows.push(name);
+    }
+
+    /// Whether `name` is one.
+    pub(super) fn is_row(&self, name: &str) -> bool {
+        self.rows.iter().any(|row| row == name)
+    }
+
+    /// Gives the flag `name` the truth `value` where the path leads.
+    fn flag(&mut self, name: &str, value: fn(Location) -> Expr, at: Location) {
+        let value = self.here(value(at), read(name, at));
+        self.put(name, Some(ColumnType::Truth.value_type()), value);
+    }
+
+    /// Begins a block called `label`.
+    pub(super) fn open(&mut self, label: String, at: Location) {
+        let left = self.named(no(at), Some(ColumnType::Truth.value_type()));
+        self.around.push(Around::Block {
+            label,
+            left,
+            use_of: Use::None,
+        });
+    }
+
+    /// Comes to the end of that, which is `at` this place.
+    pub(super) fn close(&mut self, at: Location) {
+        if let Some(Around::Block {
+            left,
+            use_of: Use::Some,
+            ..
+        }) = self.around.pop()
+        {
+            let path = std::mem::replace(&mut self.path, Path::Never);
+            self.path = self.joined(vec![path, Path::Where(left)], at);
+        }
+    }
+
+    /// Begins a loop called `label`, whose first turn is where `first` is true.
+    pub(super) fn turn(&mut self, label: Option<String>, first: Expr) {
+        let at = first.at;
+        let first = self.here(first, no(at));
+        let again = self.named(first, Some(ColumnType::Truth.value_type()));
+        let gone = self.name();
+        let path = self.path.clone();
+        if path != Path::Never {
+            self.path = Path::Always;
+        }
+        self.around.push(Around::Loop(Turning {
+            label,
+            before: std::mem::take(&mut self.steps),
+            path,
+            again,
+            gone,
+            use_of: Use::None,
+        }));
+    }
+
+    /// The innermost loop, if that is the innermost that the steps are in.
+    fn turning(&self) -> Option<&Turning> {
+        match self.around.last() {
+            Some(Around::Loop(turning)) => Some(turning),
+            Some(Around::Block { .. }) | None => None,
+        }
+    }
+
+    /// Goes out of the loop that has just begun a turn where `holds` does not hold.
+    pub(super) fn turn_while(&mut self, holds: Expr) {
+        let at = holds.at;
+        let rest = self.part(holds);
+        let taken = std::mem::replace(&mut self.path, rest);
+        if let Some(again) = self.turning().map(|turning| turning.again.clone()) {
+            self.flag(&again, no, at);
+        }
+        self.path = taken;
+    }
+
+    /// Comes to the end of a turn, wherever that led.
+    pub(super) fn turn_over(&mut self) {
+        if self.turning().is_some_and(|one| one.path != Path::Never) {
+            self.path = Path::Always;
+        }
+    }
+
+    /// Has the number called `counter` be `next` and the loop go on if `more` is true, at the end
+    /// of a turn that does not go out of it.
+    pub(super) fn count_on(&mut self, counter: &str, more: Expr, next: Expr) {
+        let Some(again) = self.turning().map(|turning| turning.again.clone()) else {
+            return;
+        };
+        let at = more.at;
+        let more = both(read(&again, at), more);
+        self.put(&again, Some(ColumnType::Truth.value_type()), more);
+        let next = either(read(&again, at), next, read(counter, at));
+        self.put(counter, Some(ColumnType::Int8.value_type()), next);
+    }
+
+    /// Ends the path with `value` as what the function comes to, in a loop or several.
+    fn end_in_loop(&mut self, value: Expr) {
+        if self.path == Path::Never {
+            return;
+        }
+        let at = value.at;
+        let (into, ended) = match &self.given {
+            Some(given) => (given.value.clone(), given.ended.clone()),
+            None => (self.name(), self.name()),
+        };
+        let value = self.here(value, read(&into, at));
+        self.put(&into, Some(self.returns.clone()), value);
+        self.flag(&ended, yes, at);
+        self.given = Some(Given { value: into, ended });
+        self.go_out(0, at);
+        self.path = Path::Never;
+    }
+
+    /// Goes out of each loop after the first `count` that the steps are in, and on from there.
+    fn go_out(&mut self, count: usize, at: Location) {
+        let mut flags = Vec::new();
+        for around in self.around.iter_mut().skip(count) {
+            if let Around::Loop(turning) = around {
+                turning.use_of = Use::Some;
+                flags.push((turning.again.clone(), turning.gone.clone()));
+            }
+        }
+        for (again, gone) in flags {
+            self.flag(&again, no, at);
+            self.flag(&gone, yes, at);
+        }
+    }
+
+    /// Goes to the end of what is called `label`, or of the innermost loop, or to its next turn.
+    pub(super) fn leap(
+        &mut self,
+        leap: Leap,
+        (label, at): (Option<String>, Location),
+    ) -> Result<(), SqlError> {
+        let refused = |why| SqlError::Routine { at, why };
+        let place = self.around.iter().rposition(|around| match around {
+            Around::Loop(turning) => label.is_none() || turning.label == label,
+            Around::Block { label: own, .. } => label.as_ref() == Some(own),
+        });
+        let (Some(place), Some(found)) =
+            (place, place.and_then(|place| self.around.get_mut(place)))
+        else {
+            return Err(refused(match (label, leap) {
+                (Some(label), _) => Misroutine::NoLabel(label),
+                (None, Leap::Exit) => Misroutine::NoLoop("exit"),
+                (None, Leap::Continue) => Misroutine::NoLoop("continue"),
+            }));
+        };
+        let flag: Option<(String, fn(Location) -> Expr)> = match (found, leap) {
+            (Around::Loop(turning), Leap::Exit) => Some((turning.again.clone(), no)),
+            (Around::Loop(_), Leap::Continue) => None,
+            (Around::Block { left, use_of, .. }, Leap::Exit) => {
+                *use_of = Use::Some;
+                Some((left.clone(), yes))
+            }
+            (Around::Block { label, .. }, Leap::Continue) => {
+                return Err(refused(Misroutine::NoTurns(label.clone())));
+            }
+        };
+        if self.path == Path::Never {
+            return Ok(());
+        }
+        self.go_out(place.saturating_add(1), at);
+        if let Some((name, value)) = flag {
+            self.flag(&name, value, at);
+        }
+        self.path = Path::Never;
+        Ok(())
+    }
+
+    /// The same where `holds` does.
+    pub(super) fn leap_where(
+        &mut self,
+        leap: Leap,
+        (label, at): (Option<String>, Location),
+        holds: Expr,
+    ) -> Result<(), SqlError> {
+        let rest = self.part(holds);
+        self.leap(leap, (label, at))?;
+        self.path = rest;
+        Ok(())
+    }
+
+    /// Comes to the end of the innermost loop, which is `at` this place.
+    pub(super) fn turned(&mut self, at: Location) {
+        let Some(Around::Loop(turning)) = self.around.pop() else {
+            return;
+        };
+        let steps = std::mem::replace(&mut self.steps, turning.before);
+        self.path = turning.path;
+        if self.path == Path::Never {
+            return;
+        }
+        let truth = || Some(ColumnType::Truth.value_type());
+        let gone = (turning.use_of == Use::Some).then_some(turning.gone);
+        if let Some(gone) = &gone {
+            self.put(gone, truth(), no(at));
+        }
+        let given = if self.is_turning() {
+            None
+        } else {
+            self.given.take()
+        };
+        if let Some(given) = &given {
+            let nothing = made(null(at), &self.returns);
+            self.put(&given.value, Some(self.returns.clone()), nothing);
+            self.put(&given.ended, truth(), no(at));
+        }
+        let carried = self.carried(&steps);
+        self.steps.push(Step::Loop {
+            again: turning.again,
+            carried,
+            steps,
+        });
+        if let Some(gone) = gone {
+            let stays = expr(ExprKind::Not(Box::new(read(&gone, at))), at);
+            let stays = self.here(stays, no(at));
+            self.path = Path::Where(self.named(stays, truth()));
+        }
+        if let Some(given) = given {
+            self.ends.push(End {
+                path: Path::Where(given.ended),
+                value: read(&given.value, at),
+                after: self.steps.len(),
+            });
+        }
+    }
+
+    /// Whether `name`, of `record` if that is one, had a value before the steps that are read.
+    fn is_there(&self, record: Option<Version>, name: &str) -> bool {
+        if record.is_some() {
+            return true;
+        }
+        let given = self.given.iter();
+        let given = given.flat_map(|given| [&given.value, &given.ended]);
+        let mut kept = given.chain(self.around.iter().filter_map(|around| match around {
+            Around::Loop(turning) => Some(&turning.gone),
+            Around::Block { .. } => None,
+        }));
+        if kept.any(|kept| kept == name) {
+            return true;
+        }
+        let before = self.around.iter().filter_map(|around| match around {
+            Around::Loop(turning) => Some(&turning.before),
+            Around::Block { .. } => None,
+        });
+        let mut before = before.chain([&self.steps]).flatten();
+        before.any(|step| gives(step).any(|own| own.record.is_none() && own.name == name))
+    }
+
+    /// What `steps` give a value that had one before.
+    fn carried(&self, steps: &[Step]) -> Vec<Carried> {
+        let mut carried: Vec<Carried> = Vec::new();
+        for given in steps.iter().flat_map(gives) {
+            let is_same = |one: &Carried| one.record == given.record && one.name == given.name;
+            if !carried.iter().any(is_same) && self.is_there(given.record, &given.name) {
+                carried.push(given);
+            }
+        }
+        carried
+    }
+
+    /// Asks for all rows of `query`: the name of the list of them.
+    pub(super) fn collect(&mut self, mut query: Box<Query>) -> String {
+        let rows = self.name();
+        if self.path != Path::Never {
+            self.narrow(&mut query);
+            self.steps.push(Step::Collect {
+                rows: rows.clone(),
+                query,
+            });
+        }
+        rows
+    }
+
+    /// Leaves `variables` what they are where the one called `holds` is true, and makes them NULL
+    /// elsewhere.
+    pub(super) fn keep_where(&mut self, holds: &str, variables: &[Variable], at: Location) {
+        for variable in variables {
+            let kept = either(read(holds, at), variable.read(at), null(at));
+            self.assign(variable, kept);
+        }
+    }
+
+    /// Has [`FOUND`] be what is called `first`: whether a loop had a turn.
+    pub(super) fn find(&mut self, first: &str, at: Location) {
+        if !self.is_declared_after(1, FOUND) {
+            let value = self.here(read(first, at), read(FOUND, at));
+            self.put(FOUND, Some(ColumnType::Truth.value_type()), value);
+        }
+    }
+
+    /// Has `by` have the row of `rows` that is at this `place`, from 1.
+    pub(super) fn take(&mut self, by: &Receiving, rows: &str, place: Expr) {
+        if self.path == Path::Never {
+            return;
+        }
+        let at = place.at;
+        let rows = rows.to_owned();
+        match by {
+            Receiving::Row(name) => {
+                let by = Taken::Record(name.clone());
+                let path = match &self.path {
+                    Path::Where(path) => Some(path.clone()),
+                    Path::Always | Path::Never => None,
+                };
+                self.steps.push(Step::Take {
+                    by,
+                    path,
+                    rows,
+                    place,
+                });
+            }
+            Receiving::Each(variables) => {
+                let names: Vec<_> = variables.iter().map(|_| self.name()).collect();
+                let by = Taken::Each(names.clone());
+                self.steps.push(Step::Take {
+                    by,
+                    path: None,
+                    rows,
+                    place,
+                });
+                for (variable, name) in variables.iter().zip(&names) {
+                    self.assign(variable, read(name, at));
+                }
+            }
         }
     }
 
@@ -820,4 +1232,42 @@ pub(super) struct Rest(Path);
 pub(super) struct Hidden {
     variable: Variable,
     value: String,
+}
+
+/// What has each row that a loop goes through.
+pub(super) enum Receiving {
+    /// A variable of this name that is a row of any columns.
+    Row(String),
+    /// These, one value each.
+    Each(Vec<Variable>),
+}
+
+/// What `step` gives a value.
+fn gives(step: &Step) -> impl Iterator<Item = Carried> {
+    let named = |name: &String| Carried {
+        record: None,
+        name: name.clone(),
+        value_type: None,
+    };
+    let given = match step {
+        Step::Bind {
+            record,
+            name,
+            value_type,
+            ..
+        } => vec![Carried {
+            record: *record,
+            name: name.clone(),
+            value_type: value_type.clone(),
+        }],
+        Step::Fetch { names, .. } => names.iter().map(named).collect(),
+        Step::Change { names, count, .. } => names.iter().chain(count).map(named).collect(),
+        Step::Loop { carried, .. } => carried.clone(),
+        Step::Collect { rows, .. } => vec![named(rows)],
+        Step::Take { by, .. } => match by {
+            Taken::Record(_) => Vec::new(),
+            Taken::Each(names) => names.iter().map(named).collect(),
+        },
+    };
+    given.into_iter()
 }

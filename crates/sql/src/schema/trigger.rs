@@ -253,12 +253,37 @@ impl Ask {
 
 /// One of the things that a trigger does one after the other.
 #[derive(Clone, Debug, PartialEq)]
-#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+#[expect(clippy::exhaustive_enums, reason = "there is no fourth")]
 pub enum Stage {
     /// Something is computed of what is known of the row alone.
     Reckon(Reckoning),
     /// The graph is asked or changed.
     Ask(Box<Ask>),
+    /// Some are done again and again.
+    Loop(Turns),
+}
+
+/// Stages that are done again and again for what is known of a row, for as long as one of the
+/// fields of that is true before.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turns {
+    pub(crate) again: String,
+    pub(crate) stages: Vec<Stage>,
+}
+
+impl Turns {
+    /// The field.
+    #[must_use]
+    pub fn again(&self) -> &str {
+        &self.again
+    }
+
+    /// The stages, each of which sees what the one before it did, and the first what the last did
+    /// in the turn before.
+    #[must_use]
+    pub fn stages(&self) -> &[Stage] {
+        &self.stages
+    }
 }
 
 /// What a trigger does once a statement is over, for each of the rows or once: what is known is a

@@ -40,6 +40,11 @@ fn told(stage: &Stage) -> String {
     let ask = match stage {
         Stage::Reckon(reckoning) => return reckoned(reckoning),
         Stage::Ask(ask) => ask,
+        Stage::Loop(turns) => {
+            let stages: Vec<_> = turns.stages().iter().map(told).collect();
+            let again = turns.again().replace('\u{1}', "'");
+            return format!("while {again} {{ {} }}", stages.join("; "));
+        }
     };
     let act = match ask.act() {
         Act::Look => "look".to_owned(),
@@ -395,4 +400,68 @@ fn what_is_for_other_events_and_tables_is_nothing() {
          ELSE DELETE FROM log; END IF; RETURN NULL; END"
     );
     assert!(done("INSERT", &body).len() > 2, "{body}");
+}
+
+#[test]
+fn what_a_loop_does_is_done_again_and_again() {
+    let body = "BEGIN FOR i IN 1..3 LOOP INSERT INTO log VALUES (i, NEW.name); END LOOP; \
+                RETURN NULL; END";
+    let stages = done("INSERT", body);
+    let [before, turns] = stages.as_slice() else {
+        panic!("{stages:#?}");
+    };
+    // What goes on from turn to turn is put down before the first, whatever it is.
+    assert_eq!(
+        before,
+        "[] LET __p12 = (1 <= 3) IN {\"own.'1\": 1, \"own.'5\": __p12} END"
+    );
+    let added = each(&["new.name", "own.i"]);
+    assert_eq!(
+        *turns,
+        format!(
+            "while own.'5 {{ [own.'1] {{\"own.i\": CAST(\"own.'1\" AS INT32)}}; add log \
+             [new.name,own.i] {added} INSERT (:\"log\" {{id: numeric_nearest(\"own.i\"), name: \
+             \"new.name\"}}) -> []; [own.'1,own.'5] LET __p2 = (\"own.'5\" AND \"own.'1\" <= \
+             CAST(3 - 1 AS INT64)), __p3 = CASE WHEN __p2 THEN CAST(\"own.'1\" + 1 AS INT64) \
+             ELSE \"own.'1\" END IN {{\"own.'1\": __p3, \"own.'5\": __p2}} END }}"
+        )
+    );
+}
+
+#[test]
+fn a_loop_takes_the_rows_that_there_were_before_it() {
+    let body = "DECLARE r record; n int := 0; BEGIN FOR r IN SELECT id, name FROM log LOOP \
+                UPDATE log SET name = r.name WHERE id = r.id + 1; n := n + 1; END LOOP; \
+                INSERT INTO log VALUES (n, 'x'); RETURN NULL; END";
+    let stages = done("INSERT", body);
+    let [rows, turns, .., last] = stages.as_slice() else {
+        panic!("{stages:#?}");
+    };
+    assert!(rows.starts_with("look [__n] "), "{rows}");
+    assert!(
+        rows.contains("COLLECT_LIST([{c0: __q0_0, c1: __q0_1}])"),
+        "{rows}"
+    );
+    let row = "{\"own.r'.id\": __p0.c0, \"own.r'.name\": __p0.c1}";
+    assert!(turns.contains(row), "{turns}");
+    assert!(
+        turns.contains("; change [own.r'.id,own.r'.name] "),
+        "{turns}"
+    );
+    assert!(last.starts_with("add log [own.n] "), "{last}");
+}
+
+#[test]
+fn a_loop_in_a_loop_begins_anew_with_each_turn() {
+    let body = "BEGIN FOR i IN 1..2 LOOP FOR j IN i..2 LOOP INSERT INTO log VALUES (j, 'x'); \
+                END LOOP; END LOOP; RETURN NULL; END";
+    let stages = done("INSERT", body);
+    let [_, turns, _] = stages.as_slice() else {
+        panic!("{stages:#?}");
+    };
+    let (before, within) = turns.split_once(" { ").expect("a loop");
+    let (begun, within) = within.split_once("; while ").expect("another");
+    assert!(before.starts_with("while own."), "{before}");
+    let (again, _) = within.split_once(' ').expect("its condition");
+    assert!(begun.contains(&format!("\"{again}\": ")), "{begun}");
 }

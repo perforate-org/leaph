@@ -8,6 +8,7 @@
 //! function comes to there: of all ends, one is reached.
 
 mod settled;
+mod turning;
 mod writing;
 
 use leaph_gql::Value;
@@ -15,7 +16,7 @@ use leaph_gql::ast::ValueType;
 use leaph_gql::chain::{balanced, height_of};
 
 use self::writing::{
-    Arms, Change, FOUND, Failure, Nulls, Records, Variable, Writing, expr, made, null, text,
+    Arms, Change, FOUND, Failure, Leap, Nulls, Records, Variable, Writing, expr, made, null, text,
 };
 use super::query::selected;
 use super::reacting::{Frame, is_argv};
@@ -40,10 +41,12 @@ enum Ahead {
 
 /// What begins a step that is not read.
 const UNREAD: &[&str] = &[
-    "assert", "call", "close", "commit", "continue", "delete", "execute", "exit", "fetch", "for",
-    "foreach", "get", "insert", "loop", "merge", "move", "open", "perform", "rollback", "update",
-    "while",
+    "assert", "call", "close", "commit", "delete", "execute", "fetch", "get", "insert", "merge",
+    "move", "open", "perform", "rollback", "update",
 ];
+
+/// What begins a step that may have a name.
+const NAMED: &[&str] = &["begin", "declare", "for", "foreach", "loop", "while"];
 
 /// Whether `kind` is the name of whether the last statement did anything.
 fn is_found(kind: &Kind) -> bool {
@@ -127,7 +130,8 @@ impl Parser<'_> {
 
     /// All of a text, which `writing` is made.
     fn only_steps(&mut self, mut writing: Writing) -> Result<Program, SqlError> {
-        self.steps_of_block(&mut writing)?;
+        let label = self.label_before()?;
+        self.steps_of_block(&mut writing, label.as_ref())?;
         let at = self.at();
         let _said = self.eat_symbol(Symbol::Semicolon);
         if !matches!(self.kind(0), Kind::End) {
@@ -136,8 +140,15 @@ impl Parser<'_> {
         Ok(writing.finish(at))
     }
 
-    /// `[DECLARE …] BEGIN …; END`
-    fn steps_of_block(&mut self, writing: &mut Writing) -> Result<(), SqlError> {
+    /// `[DECLARE …] BEGIN …; END [label]` of a block that has this `label`, if it has one.
+    fn steps_of_block(
+        &mut self,
+        writing: &mut Writing,
+        label: Option<&String>,
+    ) -> Result<(), SqlError> {
+        if let Some(label) = label {
+            writing.open(label.clone(), self.at());
+        }
         let outside = writing.count();
         let mut hidden = Vec::new();
         if self.eat("declare") {
@@ -154,6 +165,10 @@ impl Parser<'_> {
         }
         let at = self.at();
         self.expect("end")?;
+        self.end_label(label)?;
+        if label.is_some() {
+            writing.close(at);
+        }
         writing.forget(outside, hidden, at);
         Ok(())
     }
@@ -173,6 +188,12 @@ impl Parser<'_> {
         }
         if self.is_any(&["alias", "cursor", "no", "scroll"]) {
             return Err(self.unsupported(Construct::Clause));
+        }
+        if self.is_word(0, "record") && matches!(self.kind(1), Kind::Symbol(Symbol::Semicolon)) {
+            self.bump();
+            self.bump();
+            writing.declare_row(name);
+            return Ok(None);
         }
         let change = if self.eat("constant") {
             Change::None
@@ -235,8 +256,13 @@ impl Parser<'_> {
             }
             let value = self.expr()?;
             writing.assign(&variable, value);
-        } else if self.is_any(&["begin", "declare"]) {
-            self.deeper(|parser| parser.steps_of_block(writing))?;
+        } else if self.at_label() || self.is_any(NAMED) {
+            let label = self.label_before()?;
+            self.labelled(writing, label.as_ref())?;
+        } else if self.eat("exit") {
+            self.leap(writing, Leap::Exit, at)?;
+        } else if self.eat("continue") {
+            self.leap(writing, Leap::Continue, at)?;
         } else if self.eat("if") {
             self.ways_of_if(writing)?;
         } else if self.eat("case") {
@@ -261,7 +287,7 @@ impl Parser<'_> {
             self.performed(writing)?;
         } else if self.is_any(&["select", "with"]) {
             self.selected_into(writing)?;
-        } else if self.is_any(UNREAD) || self.is_symbol(Symbol::Lt) {
+        } else if self.is_any(UNREAD) {
             return Err(self.unsupported(Construct::Statement));
         } else if !self.eat("null") {
             return Err(self.error("a statement"));
@@ -397,6 +423,12 @@ impl Parser<'_> {
         while !matches!(self.kind(0), Kind::End) && (within > 0 || !self.is_any(ends)) {
             if self.is_any(&["begin", "case", "if", "loop"]) {
                 within = within.saturating_add(1);
+            } else if self.eat("exit") || self.eat("continue") {
+                // Its `WHEN` is of no `CASE`.
+                while !matches!(self.kind(0), Kind::End | Kind::Symbol(Symbol::Semicolon)) {
+                    self.bump();
+                }
+                continue;
             } else if self.eat("end") {
                 within = within.saturating_sub(1);
                 if !self.is_any(&["case", "if", "loop"]) {

@@ -1901,6 +1901,8 @@ pub enum FixpointRows {
     Every,
     /// Those that no row made before is the same as.
     Distinct,
+    /// Those alone that came last, before no more came of them.
+    Last,
 }
 
 /// A YIELD item: identifier [AS alias].

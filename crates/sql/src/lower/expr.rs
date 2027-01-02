@@ -213,10 +213,10 @@ impl<'a> Scope<'a> {
         self.subqueries
     }
 
-    /// This scope, lowering the subqueries of its expressions where `other` does.
-    pub(super) const fn asking_as(self, other: Scope<'a>) -> Self {
+    /// This scope, lowering the subqueries of its expressions into `asking`, if they are.
+    pub(super) const fn asking_in(self, asking: Option<&'a Subqueries<'a>>) -> Self {
         Self {
-            subqueries: other.subqueries,
+            subqueries: asking,
             ..self
         }
     }
