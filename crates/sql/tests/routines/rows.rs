@@ -1,5 +1,7 @@
 //! Functions in PL/pgSQL that give rows: `RETURN QUERY`, `RETURN NEXT` and a row of a table.
 
+use leaph_sql::Parsed;
+
 use super::Host;
 
 /// `f(x int)`, which does what `body` says and gives what `returns` says.
@@ -120,6 +122,9 @@ fn a_function_that_returns_a_row_gives_one() {
          SELECT * INTO r FROM t; RETURN r; END",
     );
     says(&told, &["OPTIONAL CALL", "UNION ALL", "LIMIT 1"]);
+    let host = Host::of(&[&of("t", "BEGIN RETURN NULL; END")]);
+    let parsed = Parsed::with_views("SELECT * FROM f(2)", &host).expect("it is read");
+    assert_eq!(parsed.mentions().types().collect::<Vec<_>>(), ["t"]);
     let told = rows("t", "BEGIN IF x > 1 THEN RETURN NULL; END IF; END");
     says(&told, &["control reached end of function without RETURN"]);
 }

@@ -848,6 +848,8 @@ impl Parser<'_> {
         let given = given.collect::<Result<_, _>>()?;
         let count = routine.params().len();
         if let Row::Table(table) = routine.returns().row() {
+            // Its columns are read, though what the function does may not read its rows.
+            let _new = self.mentions.types.insert(table.clone());
             let _new = self.mentions.tables.insert(table.clone());
         }
         let (query, mut words, all) = self.inside(routine.query(), |parser| {
