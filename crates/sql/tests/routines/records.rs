@@ -104,7 +104,7 @@ fn what_reads_no_table_is_computed_in_place() {
     for (body, told) in [
         ("SELECT a + 1 INTO x; RETURN x;", "t.id + 1"),
         ("SELECT a + 1, a + 2 INTO x, y; RETURN x * y;", "t.id + 2"),
-        ("PERFORM a / 0; RETURN a;", "t.id / 0"),
+        ("PERFORM a / 0; RETURN a;", "int8div(t.id, 0)"),
         (
             "SELECT a + 1 INTO x WHERE a > 5; RETURN x;",
             "CASE WHEN __f0_s",
