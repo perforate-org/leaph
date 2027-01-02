@@ -2324,6 +2324,22 @@ impl Formatter<'_> {
                 ),
                 ATOM,
             ),
+            ExprKind::Iterate {
+                variable,
+                init,
+                condition,
+                step,
+            } => (
+                format!(
+                    "iterate({} = {} {} {} | {})",
+                    self.ident(variable),
+                    self.expr(init)?,
+                    self.kw("WHILE"),
+                    self.expr(condition)?,
+                    self.expr(step)?
+                ),
+                ATOM,
+            ),
             #[cfg(feature = "cypher")]
             ExprKind::ListSlice { list, from, to } => (
                 format!(

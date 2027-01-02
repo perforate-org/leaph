@@ -883,6 +883,29 @@ impl Parser<'_> {
         self.at_keyword("ALL")
     }
 
+    /// `iterate(variable = init WHILE condition | step)`, which comes next.
+    fn parse_iterate(&mut self, start: usize) -> Result<Expr, GqlError> {
+        self.advance(); // iterate
+        self.advance(); // (
+        let variable = self.expect_ident()?;
+        self.expect_token(&Token::Eq)?;
+        let init = Box::new(self.parse_expr()?);
+        self.expect_keyword("WHILE")?;
+        let condition = Box::new(self.parse_expr()?);
+        self.expect_token(&Token::Pipe)?;
+        let step = Box::new(self.parse_expr()?);
+        self.expect_token(&Token::RParen)?;
+        Ok(Expr {
+            span: self.span_since(start),
+            kind: ExprKind::Iterate {
+                variable,
+                init,
+                condition,
+                step,
+            },
+        })
+    }
+
     fn parse_keyword_or_var_primary(&mut self, start: usize) -> Result<Expr, GqlError> {
         // all|any|none|single( x IN list WHERE predicate ) (Cypher extension)
         // reduce( acc = init, x IN list | step ) (Cypher extension)
@@ -917,6 +940,17 @@ impl Parser<'_> {
                     step,
                 },
             });
+        }
+        // iterate( x = init WHILE condition | step ) (extension)
+        if self.at_keyword("ITERATE")
+            && self.peek_ahead(1) == Some(&Token::LParen)
+            && matches!(
+                self.peek_ahead(2),
+                Some(Token::Ident(_) | Token::QuotedIdent(_))
+            )
+            && self.peek_ahead(3) == Some(&Token::Eq)
+        {
+            return self.parse_iterate(start);
         }
         #[cfg(feature = "cypher")]
         if let Some(quantifier) = self.at_list_predicate() {

@@ -1152,6 +1152,7 @@ fn format_op(op: &PlanOp) -> String {
             let kept = match kept {
                 FixpointRows::Every => "",
                 FixpointRows::Distinct => " DISTINCT",
+                FixpointRows::Last => " LAST",
             };
             format!(
                 "Fixpoint{kept} [{}] of {newest} [{}]",

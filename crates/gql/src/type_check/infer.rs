@@ -135,6 +135,8 @@ pub(crate) fn infer_expr(env: &TypeEnv<'_>, expr: &Expr) -> Type {
         // The step may change the accumulator's type, so the result is not inferred.
         #[cfg(feature = "cypher")]
         ExprKind::Reduce { .. } => Type::Unknown,
+        // What it is at first says nothing of what it comes to.
+        ExprKind::Iterate { .. } => Type::Unknown,
         #[cfg(feature = "cypher")]
         ExprKind::ListPredicate { .. } => Type::Scalar(ValueType::Bool {
             keyword: Keyword::new("BOOL"),

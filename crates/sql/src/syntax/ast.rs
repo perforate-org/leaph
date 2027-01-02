@@ -1705,16 +1705,82 @@ pub(crate) enum Step {
         /// The name of how many rows it returns, if that is asked for.
         count: Option<String>,
     },
+    /// Steps that are taken again and again, for as long as the value of a name is true before.
+    Loop {
+        /// The name, which is one of `carried`.
+        again: String,
+        /// The names whose values the steps give, and that they or what comes after find as they
+        /// were left.
+        carried: Vec<Carried>,
+        /// The steps.
+        steps: Vec<Self>,
+    },
+    /// All rows of a query, one of which [`Self::Take`] has each time.
+    Collect {
+        /// The name of the list of them.
+        rows: String,
+        /// The query.
+        query: Box<Query>,
+    },
+    /// One of the rows that [`Self::Collect`] has found.
+    Take {
+        /// What has its values.
+        by: Taken,
+        /// The name of whether it is taken, if that is not always so.
+        path: Option<String>,
+        /// The name of the list of the rows.
+        rows: String,
+        /// Its place among them, from 1.
+        place: Expr,
+    },
+}
+
+/// What goes on from one turn of a [`Step::Loop`] to the next.
+#[derive(Clone, Debug)]
+pub(crate) struct Carried {
+    /// The row of which it is a column, if it is one.
+    pub(crate) record: Option<Version>,
+    /// The name.
+    pub(crate) name: String,
+    /// The type of the value, unless it is for that to say.
+    pub(crate) value_type: Option<ValueType>,
+}
+
+/// What has the values of a row that is taken.
+#[derive(Debug)]
+pub(crate) enum Taken {
+    /// The record of this name, whose columns they are.
+    Record(String),
+    /// These names, each one of them, in order.
+    Each(Vec<String>),
+}
+
+impl Step {
+    /// Whether it does something to a table.
+    pub(crate) fn changes(&self) -> bool {
+        match self {
+            Self::Bind { .. } | Self::Fetch { .. } | Self::Collect { .. } | Self::Take { .. } => {
+                false
+            }
+            Self::Change { .. } => true,
+            Self::Loop { steps, .. } => steps.iter().any(Self::changes),
+        }
+    }
+
+    /// Whether something is asked for before the row is there that reads what it gives.
+    pub(crate) fn has_call(&self) -> bool {
+        match self {
+            Self::Bind { value, .. } | Self::Take { place: value, .. } => value.has_call(),
+            Self::Fetch { .. } | Self::Change { .. } | Self::Collect { .. } => true,
+            Self::Loop { steps, .. } => steps.iter().any(Self::has_call),
+        }
+    }
 }
 
 impl Program {
     /// Whether something is asked for before the row is there that reads what it comes to.
     pub(crate) fn has_call(&self) -> bool {
-        self.value.has_call()
-            || self.steps.iter().any(|step| match step {
-                Step::Bind { value, .. } => value.has_call(),
-                Step::Fetch { .. } | Step::Change { .. } => true,
-            })
+        self.value.has_call() || self.steps.iter().any(Step::has_call)
     }
 }
 

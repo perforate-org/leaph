@@ -211,12 +211,10 @@ impl<'a> Subqueries<'a> {
 
     /// Adds `binding` to what is there before the row that reads it.
     pub(super) fn bind(&self, binding: LetBinding) {
-        self.calls
-            .borrow_mut()
-            .push(SimpleQueryStatement::Let(LetStatement {
-                span: Span::DUMMY,
-                bindings: vec![binding],
-            }));
+        self.ask(SimpleQueryStatement::Let(LetStatement {
+            span: Span::DUMMY,
+            bindings: vec![binding],
+        }));
     }
 
     /// The number of the next.
@@ -469,6 +467,35 @@ impl<'a> Subqueries<'a> {
         Ok(ExprKind::Coalesce(vec![variable(format!("__q{n}")), none]))
     }
 
+    /// The list of all rows of `query` inside `outer`, a record for each, and what its columns are
+    /// called and known for: the fields of a record are [`field`]s in their order.
+    pub(super) fn all_rows(
+        &self,
+        query: &sql::Query,
+        outer: Scope<'_>,
+    ) -> Result<(Expr, Vec<(String, Look)>), SqlError> {
+        let n = self.take();
+        let prefix = format!("__q{n}_");
+        let called = Called::Numbered(prefix.clone());
+        let Queried { body, headings, .. } = query_in(query, self.nest(&outer, n), called)?;
+        let headings = headings.into_iter();
+        let headings: Vec<_> = headings.map(|one| (one.name, one.look)).collect();
+        let fields = (0..headings.len()).map(|place| {
+            let value = variable(format!("{prefix}{place}"));
+            (field(place), value)
+        });
+        let row = Expr::new(ExprKind::RecordLiteral(fields.collect()));
+        self.collect(vec![super::call(body, Presence::Required)], n, row);
+        let none = Expr::new(ExprKind::ListLiteral(Vec::new()));
+        let rows = ExprKind::Coalesce(vec![variable(format!("__q{n}")), none]);
+        Ok((Expr::new(rows), headings))
+    }
+
+    /// Adds `statement`, which binds what is read after it.
+    pub(super) fn ask(&self, statement: SimpleQueryStatement) {
+        self.calls.borrow_mut().push(statement);
+    }
+
     /// Adds the call that collects `value` of `rows`, for subquery `n`.
     fn collect(&self, rows: Vec<SimpleQueryStatement>, n: usize, value: Expr) {
         let one = Expr::new(ExprKind::ListLiteral(vec![value]));
@@ -594,6 +621,11 @@ impl<'a> Subqueries<'a> {
         };
         self.calls.borrow_mut().push(super::call(body, presence));
     }
+}
+
+/// The field of a record that has the value at this `place` of a row, from 0.
+pub(super) fn field(place: usize) -> String {
+    format!("c{place}")
 }
 
 /// The values that `query` selects, unless one of them stands for all columns of a table.

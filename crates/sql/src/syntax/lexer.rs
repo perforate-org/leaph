@@ -60,6 +60,8 @@ pub(crate) enum Symbol {
     Comma,
     /// `.`
     Dot,
+    /// `..`, which only a loop of PL/pgSQL has between two numbers.
+    DotDot,
     /// `;`
     Semicolon,
     /// `*`
@@ -374,7 +376,8 @@ impl Lexer<'_> {
             self.digits(&mut text, 10);
         } else {
             self.more_digits(&mut text, 10);
-            if self.eat('.') {
+            // Two are no part of a number.
+            if self.peek_second() != Some('.') && self.eat('.') {
                 text.push('.');
                 self.digits(&mut text, 10);
             }
@@ -568,6 +571,7 @@ impl Lexer<'_> {
             '(' => Symbol::Open,
             ')' => Symbol::Close,
             ',' => Symbol::Comma,
+            '.' if self.eat('.') => Symbol::DotDot,
             '.' => Symbol::Dot,
             ';' => Symbol::Semicolon,
             '*' => Symbol::Star,

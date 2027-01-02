@@ -58,7 +58,7 @@ pub(crate) use self::sequence::{Anew, End, Options};
 pub use self::trigger::{
     Act, Ask, BEFORE_INSERT, BEFORE_INSERT_ROW, CreateTrigger, Does, DropTrigger, Firing, Level,
     Reaction, Reckoning, Series, Stage, TRIGGERED_ROW, TRIGGERED_ROWS, TRIGGERED_TABLES, Timing,
-    TriggerEvent, Version,
+    TriggerEvent, Turns, Version,
 };
 pub use self::truncate::{Numbering, Truncate};
 pub use self::view::{CreateView, OnView, RefreshView};

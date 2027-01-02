@@ -84,6 +84,9 @@ Silent semantic degradation is not a class: a parsed clause either changes the p
   holding `x IN list`, and `RETURN all(x IN …)` is the predicate, not `RETURN ALL`.
 - The `cypher` feature adds `reduce(acc = init, x IN list | step)`: `step` runs once per element
   with `acc` bound to the value so far and `x` to the element, both in `step` only.
+- `iterate(x = init WHILE condition | step)`: `x` is `init` at first and then what `step` comes to,
+  for as long as `condition` is true; the whole is what `x` is at last. `x` is bound in
+  `condition` and `step` only. It is what a loop of a PL/pgSQL function becomes.
 - The `cypher` feature names Cypher's string and list functions as `ast::CypherFunction`:
   `replace`, `split`, `substring` (start counted from 0), `reverse` (string or list), `keys`,
   `properties`, `range` (end inclusive), `head`, `last` and `tail`. They stay ordinary function

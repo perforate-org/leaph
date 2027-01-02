@@ -451,6 +451,7 @@ fn is_movable(expr: &Expr) -> bool {
         | ExprKind::ExistsSubquery(_)
         | ExprKind::ExistsPattern(_)
         | ExprKind::ValueSubquery(_)
+        | ExprKind::Iterate { .. }
         | ExprKind::LetIn { .. } => false,
         #[cfg(feature = "cypher")]
         ExprKind::ListComprehension { .. }

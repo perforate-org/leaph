@@ -1215,6 +1215,21 @@ pub enum Misroutine {
     Redeclared(String),
     /// It does not say what this variable is at first, which is `NOT NULL`.
     Unset(String),
+    /// `EXIT` or `CONTINUE`, which this is, is in no loop.
+    NoLoop(&'static str),
+    /// What is to have each row that a loop goes through is no variable.
+    NoRow,
+    /// It goes to what has this name, and is in nothing that does.
+    NoLabel(String),
+    /// It goes on with the next turn of a block, of this name, which has none.
+    NoTurns(String),
+    /// What `END` says the name `said` of is called `label`, if anything.
+    EndLabel {
+        /// What it is called where it begins.
+        label: Option<String>,
+        /// What it is called where it ends.
+        said: String,
+    },
     /// The rows that it gives are not those of `declared`.
     Row {
         /// The name of the type that it says.
@@ -1366,6 +1381,32 @@ impl fmt::Display for Misroutine {
             Self::Unset(name) => write!(
                 f,
                 "variable \"{name}\" must have a default value, since it's declared NOT NULL"
+            ),
+            Self::NoLoop("exit") => {
+                f.write_str("EXIT cannot be used outside a loop, unless it has a label")
+            }
+            Self::NoLoop(_) => f.write_str("CONTINUE cannot be used outside a loop"),
+            Self::NoRow => f.write_str(
+                "loop variable of loop over rows must be a record variable or list of scalar \
+                 variables",
+            ),
+            Self::NoLabel(name) => write!(
+                f,
+                "there is no label \"{name}\" attached to any block or loop enclosing this \
+                 statement"
+            ),
+            Self::NoTurns(name) => {
+                write!(f, "block label \"{name}\" cannot be used in CONTINUE")
+            }
+            Self::EndLabel { label: None, said } => {
+                write!(f, "end label \"{said}\" specified for unlabeled block")
+            }
+            Self::EndLabel {
+                label: Some(label),
+                said,
+            } => write!(
+                f,
+                "end label \"{said}\" differs from block's label \"{label}\""
             ),
             Self::Returned { declared, .. } | Self::Row { declared, .. } => write!(
                 f,
