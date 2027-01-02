@@ -15,7 +15,7 @@ use leaph_gql::postgres::{Attempted, PostgresFunction};
 use leaph_gql::token::Span;
 
 use self::given::Parts;
-pub(super) use self::given::given_rows;
+pub(super) use self::given::{given_rows, listed_rows};
 use super::expr::{Scope, nullable};
 use super::function::{call, gives_rows};
 use super::returning::each_of;
@@ -108,6 +108,7 @@ fn taken(steps: &[sql::Step]) -> Vec<&str> {
         | sql::Step::Attempt { .. }
         | sql::Step::Bind { .. }
         | sql::Step::Fetch { .. }
+        | sql::Step::Call { .. }
         | sql::Step::Change { .. }
         | sql::Step::Collect { .. }
         | sql::Step::Give { .. }
@@ -158,6 +159,36 @@ impl<'a> Names<'a> {
             gives: None,
             found: Rc::default(),
         }
+    }
+
+    /// The same, where steps give rows of these `columns`, each to the end of a list.
+    pub(super) fn giving(self, columns: Vec<(String, ValueType)>) -> Self {
+        Self {
+            gives: Some(Parts::of_list(columns)),
+            ..self
+        }
+    }
+
+    /// Has the list `name`, which `read` reads, have rows of these `columns`.
+    pub(super) fn have_list(
+        &mut self,
+        (name, read): (&str, Expr),
+        columns: &[(String, ValueType)],
+    ) -> Result<(), SqlError> {
+        let columns = columns.iter().map(|(name, value_type)| {
+            let look = Look {
+                value_type: Some(nullable(value_type)),
+                ..Look::PLAIN
+            };
+            (name.clone(), look)
+        });
+        self.lists.push((name.to_owned(), columns.collect()));
+        let column = Column {
+            name: name.to_owned(),
+            read,
+            look: Look::PLAIN,
+        };
+        self.give(None, vec![column])
     }
 
     /// Those that the steps of `program` give, and the `parts` of the rows that it gives, inside
@@ -362,7 +393,9 @@ impl<'a> Names<'a> {
                 self.give(None, columns)
             }
             // Only what comes after a statement does something to another table.
-            sql::Step::Change { .. } => Err(SqlError::unsupported(Construct::Statement, sql.at)),
+            sql::Step::Call { .. } | sql::Step::Change { .. } => {
+                Err(SqlError::unsupported(Construct::Statement, sql.at))
+            }
             sql::Step::Collect { rows, query } => {
                 let (list, columns) = self.list_of(query, asking, sql)?;
                 self.lists.push((rows.clone(), columns));

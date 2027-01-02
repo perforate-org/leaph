@@ -1418,6 +1418,7 @@ impl Writing {
                 | Step::Attempt { .. }
                 | Step::Bind { .. }
                 | Step::Fetch { .. }
+                | Step::Call { .. }
                 | Step::Change { .. }
                 | Step::Collect { .. }
                 | Step::Give { .. }
@@ -1603,6 +1604,7 @@ impl Writing {
             reads: self.added_to,
             gives: self.records.map(|records| records.gives),
             rows: self.gives.map(Gives::into_columns),
+            list: None,
         }
     }
 }
@@ -1653,6 +1655,7 @@ fn has_row(step: &Step, record: &str) -> bool {
         | Step::Attempt { .. }
         | Step::Bind { .. }
         | Step::Fetch { .. }
+        | Step::Call { .. }
         | Step::Change { .. }
         | Step::Collect { .. }
         | Step::Give { .. }
@@ -1693,6 +1696,7 @@ fn gives(step: &Step) -> impl Iterator<Item = Carried> {
         }
         Step::Fetch { names, .. } => names.iter().map(named).collect(),
         Step::Change { names, count, .. } => names.iter().chain(count).map(named).collect(),
+        Step::Call { gives, .. } => vec![named(gives.name())],
         Step::Loop { carried, .. } => carried.clone(),
         Step::Collect { rows, .. } => vec![named(rows)],
         Step::Take { by, .. } => match by {

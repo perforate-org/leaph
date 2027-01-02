@@ -95,7 +95,7 @@ struct Values {
 
 /// The tables that have the values of `routine`, which `reads` read: by their names, and by their
 /// numbers.
-fn tables(routine: &Routine, reads: &[Expr]) -> [Table; 2] {
+pub(super) fn tables(routine: &Routine, reads: &[Expr]) -> [Table; 2] {
     let params = routine.params().iter().zip(reads);
     let named = params.clone().filter_map(|(param, read)| {
         let name = param.name()?.to_owned();
@@ -563,7 +563,7 @@ impl Scope<'_> {
     }
 
     /// The values that `call` gives to `way`, and where those stand that are written in the call.
-    fn given(
+    pub(super) fn given(
         self,
         call: &sql::Called,
         way: &sql::Way,

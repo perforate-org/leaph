@@ -10,10 +10,13 @@
 //!
 //! Only what a later stage reads is put down.
 
-use std::cell::Cell;
+mod calling;
+
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::iter;
 
+use leaph_gql::Value;
 use leaph_gql::ast::{
     Expr, ExprKind, LetBinding, LetStatement, ResultStatement, SimpleQueryStatement, Statement,
 };
@@ -48,10 +51,14 @@ const COMPUTED: &str = "__p";
 /// How long a text is taken to be of which so much may be made.
 const LENGTH: usize = 1 << 20;
 
-/// What the field is called that the variable `name` is.
-fn own(name: &str) -> String {
-    format!("own.{name}")
-}
+/// What the fields begin with that are the variables of the function that is called first.
+const OWN: &str = "own.";
+
+/// What those begin with of each that it calls, before the number of the call.
+const WITHIN: &str = "own.\u{1}c";
+
+/// What is before the number of what a call gives.
+const GIVEN: &str = "\u{1}$";
 
 /// A stage before it is known what of it is read.
 enum Made {
@@ -66,33 +73,49 @@ enum Made {
     Loop(Vec<String>, Vec<Self>),
 }
 
-/// The field that has `carried`.
-fn field_of(carried: &sql::Carried) -> String {
-    match &carried.record {
-        None => own(&carried.name),
-        Some(sql::Record::Of(version)) => Reaction::variable(*version, &carried.name),
-        Some(sql::Record::Own(record)) => of_record(record, &carried.name),
+impl Made {
+    /// What computes these `fields`, which ask for what is `asking`.
+    fn of(asking: Subqueries<'_>, fields: Vec<(String, Expr)>) -> Self {
+        let parts = asking.into_calls();
+        if parts.is_empty() {
+            Self::Reckon(Vec::new(), fields)
+        } else {
+            Self::Look(parts, fields)
+        }
     }
 }
 
-/// What the field is called that is the column `name` of the variable `record`.
-fn of_record(record: &str, name: &str) -> String {
-    own(&format!("{record}\u{1}.{name}"))
+/// What is the same of all functions whose stages are made together.
+struct Shared<'a> {
+    schema: &'a dyn PropertySchema,
+    tally: Tally,
+    /// The tables of all rows as they were and as they are, if a trigger has them.
+    all: Vec<Held>,
+    /// What is refused where something of it cannot be.
+    construct: Construct,
+    /// How many calls there are so far.
+    calls: Cell<usize>,
+    /// The fields that are to be computed whether or not anything reads them, as they may be errors.
+    told: RefCell<BTreeSet<String>>,
+    /// The tables that the functions read which are called.
+    looks_at: RefCell<BTreeSet<String>>,
 }
 
-/// What is known of a row as far as the steps are taken.
+/// What is known of a row as far as the steps of a function are taken.
 struct Steps<'a> {
+    shared: &'a Shared<'a>,
     /// The function.
     sql: &'a sql::Expr,
     program: &'a sql::Program,
-    schema: &'a dyn PropertySchema,
-    tally: Tally,
-    /// The tables of all rows as they were and as they are.
-    all: [Held; 2],
+    /// What its fields begin with.
+    prefix: String,
     /// What has the variables, and then the row as it was and as it is.
     names: Names<'a>,
     made: Vec<Made>,
 }
+
+/// What a function comes to, and the field that has it unless it is always the same.
+type Last<'l> = (&'l sql::Expr, String);
 
 /// Whether `read` is the same wherever it stands: no row says what it is.
 fn is_fixed(read: &Expr) -> bool {
@@ -107,7 +130,21 @@ fn is_fixed(read: &Expr) -> bool {
     }
 }
 
-impl Steps<'_> {
+impl<'a> Shared<'a> {
+    /// What the steps of a function that `construct` is the whole of have in common, where a trigger
+    /// has `all` rows.
+    fn new(schema: &'a dyn PropertySchema, all: Vec<Held>, construct: Construct) -> Self {
+        Self {
+            schema,
+            tally: Tally::of(None, &BTreeSet::new(), LENGTH),
+            all,
+            construct,
+            calls: Cell::new(0),
+            told: RefCell::default(),
+            looks_at: RefCell::default(),
+        }
+    }
+
     fn nest<'n>(&'n self, outer: Option<&'n Scope<'n>>) -> Nest<'n> {
         Nest {
             schema: self.schema,
@@ -119,15 +156,45 @@ impl Steps<'_> {
             merged: None,
         }
     }
+}
+
+impl Steps<'_> {
+    /// What the field is called that the variable `name` is.
+    fn own(&self, name: &str) -> String {
+        format!("{}{name}", self.prefix)
+    }
+
+    /// What the field is called that is the column `name` of the variable `record`.
+    fn of_record(&self, record: &str, name: &str) -> String {
+        self.own(&format!("{record}\u{1}.{name}"))
+    }
+
+    /// The field that has `carried`.
+    fn field_of(&self, carried: &sql::Carried) -> String {
+        match &carried.record {
+            None => self.own(&carried.name),
+            Some(sql::Record::Of(version)) => Reaction::variable(*version, &carried.name),
+            Some(sql::Record::Own(record)) => self.of_record(record, &carried.name),
+        }
+    }
+
+    /// Whether `read` is the same for as long as this function goes on: no row says what it is, or
+    /// it is what this was given or what another gave that it called.
+    fn is_kept(&self, read: &Expr) -> bool {
+        let is_others = |name: &str| {
+            name.contains(GIVEN) || name.starts_with(WITHIN) && !name.starts_with(&self.prefix)
+        };
+        is_fixed(read) || matches!(&read.kind, ExprKind::Variable(name) if is_others(name))
+    }
 
     /// Takes `steps`, and has the value that the function comes to after the `last`, if it is
-    /// there, and the fields that are `carried` on whatever they are.
+    /// there, and the fields that are `carried` on whatever they are: what reads that value.
     fn all(
         &mut self,
         steps: &[sql::Step],
-        last: Option<&sql::Expr>,
+        last: Option<Last<'_>>,
         carried: &[sql::Carried],
-    ) -> Result<(), SqlError> {
+    ) -> Result<Option<Expr>, SqlError> {
         let mut first = 0_usize;
         for (place, step) in steps.iter().enumerate() {
             if !step.changes() {
@@ -142,8 +209,12 @@ impl Steps<'_> {
                     names,
                     count,
                 } => {
-                    self.reckon(before, None, &[])?;
+                    let _last = self.reckon(before, None, &[])?;
                     self.change(change, path.as_ref(), (names, count.as_ref()))?;
+                }
+                sql::Step::Call { path, call, gives } => {
+                    let _last = self.reckon(before, None, &[])?;
+                    self.call(call, path.as_ref(), gives)?;
                 }
                 sql::Step::Loop {
                     again,
@@ -151,7 +222,7 @@ impl Steps<'_> {
                     records,
                     steps,
                 } => {
-                    self.reckon(before, None, carried)?;
+                    let _last = self.reckon(before, None, carried)?;
                     self.find(again, records, steps)?;
                     let of_records = self.names.carried(again, records);
                     let carried = [carried.as_slice(), of_records.as_slice()].concat();
@@ -183,7 +254,7 @@ impl Steps<'_> {
         }
         if !self.names.is_found(again) {
             let (names, made) = (self.names.clone(), std::mem::take(&mut self.made));
-            self.all(steps, None, &[])?;
+            let _last = self.all(steps, None, &[])?;
             self.made = made;
             let after = std::mem::replace(&mut self.names, names);
             self.names.find(again, records, &after);
@@ -191,7 +262,7 @@ impl Steps<'_> {
         let mut fields = Vec::new();
         for one in self.names.carried(again, records) {
             let read = self.names.column(one.record.as_ref(), &one.name)?.read;
-            let field = field_of(&one);
+            let field = self.field_of(&one);
             if !matches!(&read.kind, ExprKind::Variable(own) if *own == field) {
                 fields.push((field, read));
             }
@@ -213,33 +284,35 @@ impl Steps<'_> {
             if let Some(value_type) = &one.value_type {
                 column.look.value_type = Some(nullable(value_type));
             }
-            column.read = variable(field_of(one));
+            column.read = variable(self.field_of(one));
             self.names.give(one.record.as_ref(), vec![column])?;
         }
         self.names.forget(steps, records);
         let after = self.names.clone();
         let before = std::mem::take(&mut self.made);
-        self.all(steps, None, carried)?;
+        let _last = self.all(steps, None, carried)?;
         let made = std::mem::replace(&mut self.made, before);
         self.names = after;
-        let fields = iter::once(own(again)).chain(carried.iter().map(field_of));
+        let fields =
+            iter::once(self.own(again)).chain(carried.iter().map(|one| self.field_of(one)));
         self.made.push(Made::Loop(fields.collect(), made));
         Ok(())
     }
 
     /// Has the names that `steps` give, the first of which is the one of number `first`; the
-    /// value that the function comes to, after the last; and the fields that are `carried` on.
+    /// value that the function comes to, after the last; and the fields that are `carried` on: what
+    /// reads that value.
     fn reckon(
         &mut self,
         (first, steps): (usize, &[sql::Step]),
-        last: Option<&sql::Expr>,
+        last: Option<Last<'_>>,
         carried: &[sql::Carried],
-    ) -> Result<(), SqlError> {
+    ) -> Result<Option<Expr>, SqlError> {
         let asks = steps.iter().any(sql::Step::has_call);
-        let asks = asks || last.is_some_and(sql::Expr::has_call);
+        let asks = asks || last.as_ref().is_some_and(|(last, _)| last.has_call());
         let names = Names::new(&self.program.name, Vec::new(), None);
         let mut names = std::mem::replace(&mut self.names, names);
-        let asking = Subqueries::new(self.nest(None));
+        let asking = Subqueries::new(self.shared.nest(None));
         let mut bound = if asks {
             Bound::Before(&asking)
         } else {
@@ -255,26 +328,31 @@ impl Steps<'_> {
             names.step(step, computing)?;
         }
         let mut fields = Vec::new();
-        if let Some(last) = last {
+        let last = last.map(|(last, field)| {
             fit(last)?;
-            let value = names.scope(Some(&asking)).expr(last)?;
+            let value = names.scope(Some(&asking)).expr(last);
+            let mut value = value.map_err(|why| names.of_record(why))?;
             if !is_fixed(&value) {
-                fields.push((own(ROW_NUMBER), value));
+                let read = variable(field.clone());
+                fields.push((field, std::mem::replace(&mut value, read)));
             }
-        }
+            Ok::<_, SqlError>(value)
+        });
+        let last = last.transpose()?;
         for table in names.tables() {
             let of = table.name().to_owned();
-            let version = Version::ALL.into_iter().find(|one| one.name() == of);
+            let mut all = Version::ALL.into_iter();
+            let version = all.find(|one| self.program.gives.is_some() && one.name() == of);
             let is_own = of == self.program.name;
             table.settle(|name, read| {
                 let field = match version {
-                    _ if is_own => own(name),
+                    _ if is_own => self.own(name),
                     Some(version) => Reaction::variable(version, name),
-                    None => of_record(&of, name),
+                    None => self.of_record(&of, name),
                 };
                 let is_it = matches!(&read.kind, ExprKind::Variable(own) if *own == field);
-                let is_carried = || carried.iter().any(|one| field_of(one) == field);
-                if name != ROW_NUMBER && !is_it && (!is_fixed(read) || is_carried()) {
+                let is_carried = || carried.iter().any(|one| self.field_of(one) == field);
+                if name != ROW_NUMBER && !is_it && (!self.is_kept(read) || is_carried()) {
                     let value = std::mem::replace(read, variable(field.clone()));
                     fields.push((field, value));
                 }
@@ -286,7 +364,7 @@ impl Steps<'_> {
         };
         self.names = names;
         self.made.push(made);
-        Ok(())
+        Ok(last)
     }
 
     /// Does `change` where `path` is true, and has its `names` and the `count` from then on.
@@ -296,18 +374,19 @@ impl Steps<'_> {
         path: Option<&String>,
         (names, count): (&[String], Option<&String>),
     ) -> Result<(), SqlError> {
+        let path = path.map(|path| self.path_of(path)).transpose()?.flatten();
         let scope = self.names.scope(None);
-        let nest = self.nest(Some(&scope));
-        self.tally.read_own()?;
+        let nest = self.shared.nest(Some(&scope));
+        self.shared.tally.read_own()?;
         let changed = dml::change(change, change.returning(), nest, Rows::Any)?;
         let ended = changed.ending(|selected| selected.number("__r"));
         if !ended.before.is_empty() {
             // What is asked beside the rows that it returns is not told apart by what they are of.
-            return Err(SqlError::unsupported(Construct::Trigger, self.sql.at));
+            return Err(SqlError::unsupported(self.shared.construct, self.sql.at));
         }
         let act = match change {
             sql::Change::Insert(insert) if change.only_adds() => {
-                let table = Table::changed(&insert.table, self.schema)?;
+                let table = Table::changed(&insert.table, self.shared.schema)?;
                 match table.vertex_label() {
                     Some(label) => Act::Add(label.clone()),
                     None => Act::Change,
@@ -318,11 +397,10 @@ impl Steps<'_> {
             | sql::Change::Delete(_)
             | sql::Change::Merge(_) => Act::Change,
         };
-        let path = path.map(|path| own(path));
-        let gives: Vec<_> = names.iter().map(|name| own(name)).collect();
+        let gives: Vec<_> = names.iter().map(|name| self.own(name)).collect();
         let mut ask = ask(ended.body.left.parts, ended.body.left.result, act);
         ask.path = path;
-        ask.count = count.map(|count| own(count));
+        ask.count = count.map(|count| self.own(count));
         ask.gives = gives;
         ask.doings = change.doings();
         let found = names.iter().zip(ended.headings.into_iter().skip(1));
@@ -334,7 +412,7 @@ impl Steps<'_> {
         let found = found.chain(count.map(|count| (count, whole)));
         let found = found.map(|(name, look)| Column {
             name: name.clone(),
-            read: variable(own(name)),
+            read: variable(self.own(name)),
             look,
         });
         let found = found.collect();
@@ -343,6 +421,22 @@ impl Steps<'_> {
         }
         self.made.push(Made::Change(Box::new(ask)));
         Ok(())
+    }
+
+    /// The field that the variable `path` is, whose value is known to be a truth, or nothing if it is
+    /// true in any case.
+    fn path_of(&mut self, path: &str) -> Result<Option<String>, SqlError> {
+        let read = self.names.column(None, path)?.read;
+        Ok(match read.kind {
+            ExprKind::Literal(Value::Bool(true)) => None,
+            ExprKind::Variable(field) => Some(field),
+            _ => {
+                let field = self.own(path);
+                self.made
+                    .push(Made::Reckon(Vec::new(), vec![(field.clone(), read)]));
+                Some(field)
+            }
+        })
     }
 }
 
@@ -475,6 +569,16 @@ fn reckoning(bindings: Vec<LetBinding>, mut value: Expr) -> Reckoning {
     }
 }
 
+/// The table that has the variables of `program`, before any is there, and the number of the row.
+fn variables(program: &sql::Program) -> Table {
+    let number = Column {
+        name: ROW_NUMBER.to_owned(),
+        read: variable(TRIGGERED_ROW.to_owned()),
+        look: Look::PLAIN,
+    };
+    Table::of_columns(program.name.clone(), vec![number])
+}
+
 /// What the function `sql` does for a row of these `columns` that is `rows`, as it was and as it
 /// is, where `when` is true.
 pub(super) fn series(
@@ -485,7 +589,7 @@ pub(super) fn series(
     let sql::ExprKind::Program(program) = &sql.kind else {
         return Err(SqlError::unsupported(Construct::Trigger, sql.at));
     };
-    let all = TRIGGERED_TABLES.map(|table| Held {
+    let all = TRIGGERED_TABLES.into_iter().map(|table| Held {
         holder: Holder::Parameter(Cell::new(false)),
         variable: table.to_owned(),
         columns: columns
@@ -500,36 +604,33 @@ pub(super) fn series(
             })
             .collect(),
     });
-    let number = Column {
-        name: ROW_NUMBER.to_owned(),
-        read: variable(TRIGGERED_ROW.to_owned()),
-        look: Look::PLAIN,
-    };
-    let variables = Table::of_columns(program.name.clone(), vec![number]);
+    let shared = Shared::new(schema, all.collect(), Construct::Trigger);
     let mut steps = Steps {
+        shared: &shared,
         sql,
         program,
-        schema,
-        tally: Tally::of(None, &BTreeSet::new(), LENGTH),
-        all,
+        prefix: OWN.to_owned(),
         names: Names::new(
             &program.name,
-            iter::once(variables).chain(rows).collect(),
+            iter::once(variables(program)).chain(rows).collect(),
             None,
         ),
         made: Vec::new(),
     };
-    steps.all(&program.steps, Some(&program.value), &[])?;
-    if steps.tally.clone().into_source() != crate::Source::Own {
+    let last = steps.own(ROW_NUMBER);
+    let _goes_on = steps.all(&program.steps, Some((&program.value, last.clone())), &[])?;
+    let made = steps.made;
+    if shared.tally.clone().into_source() != crate::Source::Own {
         return Err(SqlError::unsupported(Construct::Trigger, sql.at));
     }
-    let tables = Version::ALL.into_iter().zip(&steps.all);
+    let tables = Version::ALL.into_iter().zip(&shared.all);
     let tables: Vec<_> = tables
         .filter(|(_, table)| table.is_read())
         .map(|(version, _)| version)
         .collect();
-    let mut read = BTreeSet::from([own(ROW_NUMBER)]);
-    let stages = kept(steps.made, &mut read);
+    let mut read = shared.told.take();
+    let _new = read.insert(last);
+    let stages = kept(made, &mut read);
     let when = when.map(|when| reckoning(Vec::new(), when));
     read.extend(when.iter().flat_map(|when| when.reads.iter().cloned()));
     let fields = Version::ALL.into_iter().flat_map(|version| {
@@ -537,11 +638,13 @@ pub(super) fn series(
         names.map(move |name| (version, name.clone()))
     });
     let reads = fields.filter(|(version, name)| read.contains(&Reaction::variable(*version, name)));
+    let mut looks_at = shared.looks_at.take();
+    looks_at.extend(program.reads.iter().cloned());
     Ok(Series {
         reads: reads.collect(),
         tables,
         when,
-        looks_at: program.reads.clone(),
+        looks_at,
         stages,
     })
 }

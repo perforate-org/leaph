@@ -96,6 +96,7 @@ pub(super) fn table(
             rows
         }
         sql::DerivedRows::Given(program) => steps::given_rows(program, (nest, table.at), n)?,
+        sql::DerivedRows::Listed(list, columns) => steps::listed_rows((list, columns), nest, n)?,
         sql::DerivedRows::Records(function, columns) => {
             name = name.or_else(|| Some(function.name.clone()));
             of_records(function, columns, nest, n)?

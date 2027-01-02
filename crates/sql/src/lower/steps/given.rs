@@ -109,7 +109,39 @@ pub(in crate::lower) fn given_rows(
     Ok((crate::lower::call(body, Presence::Required), columns))
 }
 
+/// The statement that binds the rows of the `list` whose steps are around it, number `n` of the
+/// subqueries, and their `columns`.
+pub(in crate::lower) fn listed_rows(
+    (list, columns): (&str, &[(String, ValueType)]),
+    nest: Nest<'_>,
+    n: usize,
+) -> Result<derived::Bound, SqlError> {
+    let around = Scope::nested(&[], nest.outer);
+    let (rows, _) = around.column(None, &sql::Name::quoted(list))?;
+    let each = format!("__d{n}");
+    let columns = columns.iter().enumerate();
+    let columns = columns.map(|(place, (name, value_type))| Column {
+        name: name.clone(),
+        read: property(&each, field(place)),
+        look: Look {
+            value_type: Some(nullable(value_type)),
+            ..Look::PLAIN
+        },
+    });
+    let columns = columns.collect();
+    Ok((each_of(each, rows), columns))
+}
+
 impl Parts {
+    /// What gives rows of these `columns`, which come to the end of a list.
+    pub(super) const fn of_list(columns: Vec<(String, ValueType)>) -> Self {
+        Self {
+            prefix: String::new(),
+            columns,
+            all: Vec::new(),
+        }
+    }
+
     /// What the variable is called that has column `place`.
     fn variable(&self, place: usize) -> String {
         format!("{}{place}", self.prefix)
