@@ -161,7 +161,8 @@ impl Steps<'_> {
                 | sql::Step::Bind { .. }
                 | sql::Step::Fetch { .. }
                 | sql::Step::Collect { .. }
-                | sql::Step::Take { .. } => {}
+                | sql::Step::Take { .. }
+                | sql::Step::Forget(_) => {}
             }
         }
         let after = steps.get(first..).unwrap_or_default();

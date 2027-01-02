@@ -248,7 +248,9 @@ pub(super) enum Leap {
 /// An error that a function ends with.
 pub(super) struct Failure {
     pub(super) state: Expr,
-    pub(super) message: Expr,
+    /// What is said where there is no message.
+    pub(super) called: String,
+    pub(super) message: Option<Expr>,
     pub(super) detail: Option<Expr>,
     pub(super) hint: Option<Expr>,
 }
@@ -336,7 +338,8 @@ impl Failure {
     pub(super) fn new(state: &str, message: &str, at: Location) -> Self {
         Self {
             state: text(state, at),
-            message: text(message, at),
+            called: message.to_owned(),
+            message: None,
             detail: None,
             hint: None,
         }
@@ -356,7 +359,7 @@ impl Failure {
         let or_null = |said: Option<Expr>| said.unwrap_or_else(|| null(at));
         [
             self.state,
-            self.message,
+            self.message.unwrap_or_else(|| text(&self.called, at)),
             or_null(self.detail),
             or_null(self.hint),
         ]
@@ -783,7 +786,11 @@ impl Writing {
 
     /// Has only the first `count` variables, of which some were `hidden`.
     pub(super) fn forget(&mut self, count: usize, hidden: Vec<Hidden>, at: Location) {
-        self.variables.truncate(count);
+        let gone = self.variables.drain(count.min(self.variables.len())..);
+        let gone: Vec<_> = gone.map(|variable| variable.name).collect();
+        if !gone.is_empty() {
+            self.steps.push(Step::Forget(gone));
+        }
         for Hidden { variable, value } in hidden {
             self.put(&variable.name, Some(variable.value_type), read(&value, at));
         }
@@ -1302,7 +1309,8 @@ impl Writing {
                 | Step::Bind { .. }
                 | Step::Fetch { .. }
                 | Step::Change { .. }
-                | Step::Collect { .. } => Vec::new(),
+                | Step::Collect { .. }
+                | Step::Forget(_) => Vec::new(),
             };
             for name in more {
                 let stays = matches!(self.row(&name), Some(Columns::Given(Stays::Whole)));
@@ -1423,6 +1431,11 @@ impl Writing {
         } else {
             "control reached end of function without RETURN"
         };
+        // Nothing comes after these that could go by a name.
+        let last_end = self.ends.last().map_or(0, |end| end.after);
+        while self.steps.len() > last_end && matches!(self.steps.last(), Some(Step::Forget(_))) {
+            let _last = self.steps.pop();
+        }
         self.fail(Failure::new("2F005", message, at), at);
         let mut steps = Vec::with_capacity(self.steps.len());
         let mut ends = self.ends.into_iter().peekable();
@@ -1550,6 +1563,7 @@ fn gives(step: &Step) -> impl Iterator<Item = Carried> {
             Taken::Record(_) => Vec::new(),
             Taken::Each(names) => names.iter().map(named).collect(),
         },
+        Step::Forget(_) => Vec::new(),
     };
     given.into_iter()
 }

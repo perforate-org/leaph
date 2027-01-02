@@ -5,8 +5,8 @@ use leaph_gql::Value;
 use leaph_gql::ast::CmpOp;
 use leaph_gql::postgres::Attempted;
 
-use super::writing::{Change, Nulls, Said, Variable, Writing, any, expr, text};
-use super::{Kind, Parser, Symbol, TEXT, call};
+use super::writing::{Change, Failure, Nulls, Said, Variable, Writing, any, expr, null, text};
+use super::{Kind, NO_HANDLER, Parser, Symbol, TEXT, call};
 use crate::error::{Construct, Location, SqlError};
 use crate::session::Caught;
 use crate::syntax::ast::{Expr, ExprKind, Negation, Operator};
@@ -14,6 +14,14 @@ use crate::syntax::lexer::Token;
 
 /// Where the steps of a block end.
 const ENDS: &[&str] = &["when", "end"];
+
+/// What `GET DIAGNOSTICS` is of.
+enum Asked {
+    /// The last statement.
+    Last,
+    /// The error that was caught, if one was.
+    Error(Option<Said>),
+}
 
 /// Whether the state of what was `said` is one of those that `caught` names.
 fn is_one_of(caught: &[Caught], said: &Said, at: Location) -> Expr {
@@ -128,21 +136,25 @@ impl Parser<'_> {
 
     /// `[CURRENT | STACKED] DIAGNOSTICS variable { = | := } item [, …]` after `GET`.
     pub(super) fn diagnosed(&mut self, writing: &mut Writing) -> Result<(), SqlError> {
-        let refused = self.unsupported(Construct::Clause);
-        let said = if self.eat("stacked") {
-            Some(writing.handling().cloned().ok_or(refused)?)
+        let at = self.at();
+        let asked = if self.eat("stacked") {
+            Asked::Error(writing.handling().cloned())
         } else {
             let _said = self.eat("current");
-            None
+            Asked::Last
         };
         self.expect("diagnostics")?;
+        if matches!(asked, Asked::Error(None)) {
+            let message = "GET STACKED DIAGNOSTICS cannot be used outside an exception handler";
+            writing.fail(Failure::new(NO_HANDLER, message, at), at);
+        }
         loop {
             let at = self.at();
             let variable = self.assigned(writing)?;
             if !self.at_assignment() {
                 return Err(self.error("="));
             }
-            let value = self.item(writing, said.as_ref(), at)?;
+            let value = self.item(writing, &asked, at)?;
             writing.assign(&variable, value);
             if !self.eat_symbol(Symbol::Comma) {
                 return Ok(());
@@ -150,15 +162,10 @@ impl Parser<'_> {
         }
     }
 
-    /// What may be asked of the error of which this is `said`, or else of the last statement.
-    fn item(
-        &mut self,
-        writing: &Writing,
-        said: Option<&Said>,
-        at: Location,
-    ) -> Result<Expr, SqlError> {
+    /// What may be asked of what is `asked`.
+    fn item(&mut self, writing: &Writing, asked: &Asked, at: Location) -> Result<Expr, SqlError> {
         let refused = self.unsupported(Construct::Clause);
-        let Some(said) = said else {
+        let Asked::Error(said) = asked else {
             self.expect("row_count")?;
             return writing.rows(at).ok_or(refused);
         };
@@ -171,6 +178,9 @@ impl Parser<'_> {
         let item = all.into_iter().find(|(item, _)| self.is_word(0, item));
         let (_, field) = item.ok_or(refused)?;
         self.bump();
+        let Some(said) = said else {
+            return Ok(null(at));
+        };
         Ok(call(
             "coalesce",
             vec![said.read(field, at), text("", at)],

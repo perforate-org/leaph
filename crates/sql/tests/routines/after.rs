@@ -421,9 +421,9 @@ fn what_a_loop_does_is_done_again_and_again() {
         format!(
             "while own.'5 {{ [own.'1] {{\"own.i\": CAST(\"own.'1\" AS INT32)}}; add log \
              [new.name,own.i] {added} INSERT (:\"log\" {{id: numeric_nearest(\"own.i\"), name: \
-             \"new.name\"}}) -> []; [own.'1,own.'5] LET __p2 = (\"own.'5\" AND \"own.'1\" <= \
-             CAST(3 - 1 AS INT64)), __p3 = CASE WHEN __p2 THEN CAST(\"own.'1\" + 1 AS INT64) \
-             ELSE \"own.'1\" END IN {{\"own.'1\": __p3, \"own.'5\": __p2}} END }}"
+             \"new.name\"}}) -> []; [own.'1,own.'5] LET __p3 = (\"own.'5\" AND \"own.'1\" <= \
+             CAST(3 - 1 AS INT64)), __p4 = CASE WHEN __p3 THEN CAST(\"own.'1\" + 1 AS INT64) \
+             ELSE \"own.'1\" END IN {{\"own.'1\": __p4, \"own.'5\": __p3}} END }}"
         )
     );
 }

@@ -106,7 +106,6 @@ fn an_error_is_asked_what_it_says() {
         &[".state, '')", ".message, '')", ".detail, '')", ".hint, '')"],
     );
     for body in [
-        "DECLARE s text; BEGIN GET STACKED DIAGNOSTICS s = MESSAGE_TEXT; RETURN 1; END",
         "DECLARE s text; BEGIN RETURN 1; EXCEPTION WHEN others THEN \
          GET STACKED DIAGNOSTICS s = PG_EXCEPTION_CONTEXT; RETURN 1; END",
         "DECLARE s text; BEGIN GET DIAGNOSTICS s = PG_CONTEXT; RETURN 1; END",
@@ -123,8 +122,33 @@ fn an_error_may_be_raised_again() {
          EXCEPTION WHEN division_by_zero THEN RETURN 0; END",
     );
     assert_eq!(told.matches("raise_exception").count(), 1, "{told}");
-    // Nothing is left to raise anywhere else.
-    let _why = refused("BEGIN RAISE; RETURN 1; END");
+    // Nothing is left to raise anywhere else, nor to ask.
+    says(
+        &value("BEGIN RAISE; END"),
+        &["'0Z002', 'RAISE without parameters cannot"],
+    );
+    says(
+        &value("DECLARE s text; BEGIN GET STACKED DIAGNOSTICS s = MESSAGE_TEXT; RETURN 1; END"),
+        &["'0Z002', 'GET STACKED DIAGNOSTICS cannot"],
+    );
+    // One without a message says what it is called.
+    for (raise, said) in [
+        ("USING ERRCODE = '22012'", "'22012', '22012'"),
+        (
+            "USING ERRCODE = 'check_violation'",
+            "'23514', 'check_violation'",
+        ),
+        (
+            "unique_violation USING HINT = 'x'",
+            "'23505', 'unique_violation'",
+        ),
+        ("USING HINT = 'x'", "'P0001', 'P0001'"),
+    ] {
+        says(
+            &value(&format!("BEGIN RAISE EXCEPTION {raise}; END")),
+            &[said],
+        );
+    }
 }
 
 #[test]
@@ -200,4 +224,32 @@ fn a_trigger_changes_nothing_that_would_have_to_be_undone() {
                   INSERT INTO log VALUES (1); RETURN NULL; EXCEPTION WHEN others THEN RETURN NULL; \
                   END$$";
     let _why = host.refused(change);
+}
+
+#[test]
+fn a_name_is_for_the_steps_of_its_block() {
+    for (body, name) in [
+        (
+            "BEGIN DECLARE b int := 1; BEGIN NULL; END; RETURN b; END",
+            "b",
+        ),
+        (
+            "BEGIN BEGIN NULL; EXCEPTION WHEN others THEN NULL; END; RETURN length(SQLERRM); END",
+            "sqlerrm",
+        ),
+        (
+            "BEGIN FOR i IN 1..2 LOOP NULL; END LOOP; RETURN i; END",
+            "i",
+        ),
+    ] {
+        says(
+            &refused(body),
+            &[&format!("column \"{name}\" does not exist")],
+        );
+    }
+    // One of an outer block is what it was.
+    says(
+        &value("DECLARE b int := 4; BEGIN DECLARE b int := 7; BEGIN NULL; END; RETURN b; END"),
+        &["CAST(4 AS INT32)"],
+    );
 }

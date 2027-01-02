@@ -1768,6 +1768,8 @@ pub(crate) enum Step {
         /// Its place among them, from 1.
         place: Expr,
     },
+    /// Nothing goes by these names from here on that a step before gave them.
+    Forget(Vec<String>),
 }
 
 /// A row whose columns steps give a value.
@@ -1817,7 +1819,8 @@ impl Step {
             | Self::Bind { .. }
             | Self::Fetch { .. }
             | Self::Collect { .. }
-            | Self::Take { .. } => false,
+            | Self::Take { .. }
+            | Self::Forget(_) => false,
             Self::Change { .. } => true,
             Self::Loop { steps, .. } => steps.iter().any(Self::changes),
         }
@@ -1835,6 +1838,7 @@ impl Step {
             }),
             Self::Change { .. } | Self::Collect { .. } => true,
             Self::Loop { steps, .. } => steps.iter().any(Self::has_call),
+            Self::Forget(_) => false,
         }
     }
 }

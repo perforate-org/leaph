@@ -63,6 +63,9 @@ const CHANGES: &[&str] = &["insert", "update", "delete"];
 /// The state of what `RAISE` says without one.
 const RAISED: &str = "P0001";
 
+/// The state of what is only for the steps after `EXCEPTION`.
+const NO_HANDLER: &str = "0Z002";
+
 /// A text as long as any.
 const TEXT: ValueType = ValueType::String {
     min_length: None,
@@ -648,13 +651,14 @@ impl Parser<'_> {
         let mut failure = if let Kind::Text(said) = self.kind(0).clone() {
             self.bump();
             Failure {
-                message: self.message(&said, at)?,
+                message: Some(self.message(&said, at)?),
                 ..Failure::new(RAISED, "", at)
             }
         } else if self.is_word(0, "using") {
             Failure::new(RAISED, RAISED, at)
         } else if self.is_symbol(Symbol::Semicolon) {
-            return Err(self.unsupported(Construct::Clause));
+            let message = "RAISE without parameters cannot be used outside an exception handler";
+            Failure::new(NO_HANDLER, message, at)
         } else if self.eat("sqlstate") {
             let Kind::Text(state) = self.kind(0).clone() else {
                 return Err(self.error("a state"));
@@ -694,6 +698,7 @@ impl Parser<'_> {
                 return Err(self.unsupported(Construct::Clause));
             };
             let at = self.at();
+            let called = state.clone();
             let state = match state_of(&state) {
                 Some(state) => {
                     self.bump();
@@ -702,11 +707,12 @@ impl Parser<'_> {
                 None => self.state(state)?,
             };
             failure.state = text(&state, at);
+            failure.called = called;
             return Ok(());
         }
         let value = made(self.expr()?, &TEXT);
         match option.as_str() {
-            "message" => failure.message = value,
+            "message" => failure.message = Some(value),
             "detail" => failure.detail = Some(value),
             "hint" => failure.hint = Some(value),
             _ => return Err(refused),
@@ -715,7 +721,7 @@ impl Parser<'_> {
     }
 
     /// Moves past the text that says this `state`, if it is one.
-    fn state(&mut self, state: String) -> Result<String, SqlError> {
+    pub(super) fn state(&mut self, state: String) -> Result<String, SqlError> {
         let is_one = |letter: u8| letter.is_ascii_uppercase() || letter.is_ascii_digit();
         if state.len() != 5 || !state.bytes().all(is_one) {
             return Err(self.error("a state"));
@@ -794,7 +800,8 @@ impl Parser<'_> {
         let mut failure = Failure::new("P0004", "assertion failed", at);
         if self.eat_symbol(Symbol::Comma) {
             let message = made(self.expr()?, &TEXT);
-            failure.message = call("coalesce", vec![message, failure.message], at);
+            let or = text(&failure.called, at);
+            failure.message = Some(call("coalesce", vec![message, or], at));
         }
         writing.fail_unless(holds, failure);
         Ok(())

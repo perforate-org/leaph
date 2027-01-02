@@ -103,7 +103,8 @@ fn taken(steps: &[sql::Step]) -> Vec<&str> {
         | sql::Step::Bind { .. }
         | sql::Step::Fetch { .. }
         | sql::Step::Change { .. }
-        | sql::Step::Collect { .. } => Vec::new(),
+        | sql::Step::Collect { .. }
+        | sql::Step::Forget(_) => Vec::new(),
     });
     taken.collect()
 }
@@ -301,6 +302,16 @@ impl<'a> Names<'a> {
             } => {
                 let value = (value, value_type.as_ref());
                 self.attempt((came, name), value, (computed, bound, asking))
+            }
+            sql::Step::Forget(names) => {
+                let own = self
+                    .tables
+                    .iter_mut()
+                    .find(|table| table.name() == self.own);
+                if let Some(own) = own {
+                    own.forget(names);
+                }
+                Ok(())
             }
             sql::Step::Fetch { names, query } if let Some(values) = query.values() => {
                 let values = names.iter().zip(values);

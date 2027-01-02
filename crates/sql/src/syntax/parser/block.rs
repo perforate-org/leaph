@@ -68,8 +68,7 @@ impl Parser<'_> {
             let Kind::Text(state) = self.kind(0).clone() else {
                 return Err(self.error("a state"));
             };
-            self.bump();
-            return Ok(Caught::States(vec![state]));
+            return Ok(Caught::States(vec![self.state(state)?]));
         }
         let name = self.name()?;
         Caught::named(&name).ok_or(SqlError::NoCondition(name))
