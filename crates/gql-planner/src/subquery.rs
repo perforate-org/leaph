@@ -718,7 +718,6 @@ fn has_query(expr: &Expr) -> bool {
 
 /// Whether `expr` has variables that only a part of it sees.
 fn has_variables(expr: &Expr) -> bool {
-    #[cfg(feature = "cypher")]
     if crate::expr_children::element_scope(expr).is_some() {
         return true;
     }

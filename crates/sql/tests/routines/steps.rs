@@ -310,7 +310,8 @@ fn what_no_steps_can_be_is_refused() {
         assert_eq!(refused(body), why, "{body}");
     }
     for body in [
-        "BEGIN FOR i IN 1..2 LOOP NULL; END LOOP; END",
+        "BEGIN FOR a IN EXECUTE 'SELECT 1' LOOP NULL; END LOOP; END",
+        "BEGIN FOREACH a SLICE 1 IN ARRAY ARRAY[1] LOOP NULL; END LOOP; END",
         "BEGIN PERFORM 1; RETURN 1; END",
         "BEGIN SELECT 1 INTO STRICT a; RETURN 1; END",
         "BEGIN SELECT id INTO a FROM t LIMIT $1; RETURN 1; END",

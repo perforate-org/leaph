@@ -137,3 +137,24 @@ fn a_plan_of_it_is_carried_whole() {
     };
     assert_eq!(ops(&carried[0]), ops(&plan));
 }
+
+#[test]
+fn what_goes_on_is_bound_in_what_it_goes_on_by() {
+    let text = "iterate(s = s.a WHILE s < k | s + j)";
+    let iterate = parser::parse_expr(text).unwrap();
+    let read = leaph_gql_planner::collect_expr_variables(&iterate);
+    assert_eq!(read, ["j", "k", "s"]);
+    for (query, is_fine) in [
+        ("RETURN iterate(s = 1 WHILE s < 9 | s + 1) AS t", true),
+        ("RETURN iterate(s = s WHILE s < 9 | s + 1) AS t", false),
+        ("RETURN iterate(s = 1 WHILE r < 9 | s + 1) AS t", false),
+        ("RETURN iterate(s = 1 WHILE s < 9 | r + 1) AS t", false),
+        (
+            "RETURN iterate(s = 1 WHILE s < 9 | s + 1) AS t, s AS u",
+            false,
+        ),
+    ] {
+        let program = parser::parse(query).unwrap();
+        assert_eq!(validate::validate(&program).is_ok(), is_fine, "{query}");
+    }
+}

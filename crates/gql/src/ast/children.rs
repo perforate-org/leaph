@@ -260,6 +260,16 @@ pub fn for_each_immediate_child_expr(expr: &Expr, mut visit: impl FnMut(&Expr)) 
             visit(list);
             visit(step);
         }
+        ExprKind::Iterate {
+            init,
+            condition,
+            step,
+            ..
+        } => {
+            visit(init);
+            visit(condition);
+            visit(step);
+        }
         #[cfg(feature = "cypher")]
         ExprKind::ListSlice { list, from, to } => {
             visit(list);

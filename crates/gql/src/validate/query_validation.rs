@@ -1425,6 +1425,17 @@ pub(super) fn expr_is_group_compatible(expr: &Expr, group_items: &[Expr]) -> boo
                 && expr_is_group_compatible(list, group_items)
                 && expr_is_group_compatible(step, &inner)
         }
+        ExprKind::Iterate {
+            variable,
+            init,
+            condition,
+            step,
+        } => {
+            let inner = [group_items, &[Expr::var(variable)]].concat();
+            expr_is_group_compatible(init, group_items)
+                && expr_is_group_compatible(condition, &inner)
+                && expr_is_group_compatible(step, &inner)
+        }
         #[cfg(feature = "cypher")]
         ExprKind::ListSlice { list, from, to } => {
             expr_is_group_compatible(list, group_items)

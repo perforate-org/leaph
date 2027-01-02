@@ -886,6 +886,13 @@ fn merging_properties_renders_plus_equals() {
     );
 }
 
+#[test]
+fn iterate_renders() {
+    let iterate = "iterate(s = {n: k} WHILE s.n < 10 | LET m = s.n + 1 IN {n: m} END) AS t";
+    let formatted = round_trip(&format!("LET k = 1 RETURN {iterate}"));
+    assert!(formatted.contains(iterate), "{formatted}");
+}
+
 #[cfg(feature = "cypher")]
 #[test]
 fn reduce_renders() {

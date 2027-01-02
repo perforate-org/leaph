@@ -42,7 +42,6 @@ pub(super) fn introduce_variable(
 
 /// `scope` with `variable` bound too: the scope of a list comprehension's or list predicate's
 /// body.
-#[cfg(feature = "cypher")]
 fn scope_with(scope: &RapidHashSet<String>, variable: &str) -> RapidHashSet<String> {
     let mut inner = scope.clone();
     inner.insert(variable.to_owned());
@@ -282,6 +281,17 @@ pub(super) fn validate_expr(
             validate_expr(init, scope, graph_scope)?;
             validate_expr(list, scope, graph_scope)?;
             let inner = scope_with(&scope_with(scope, accumulator), variable);
+            validate_expr(step, &inner, graph_scope)
+        }
+        ExprKind::Iterate {
+            variable,
+            init,
+            condition,
+            step,
+        } => {
+            validate_expr(init, scope, graph_scope)?;
+            let inner = scope_with(scope, variable);
+            validate_expr(condition, &inner, graph_scope)?;
             validate_expr(step, &inner, graph_scope)
         }
         #[cfg(feature = "cypher")]

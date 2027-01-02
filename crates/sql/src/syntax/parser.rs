@@ -1104,6 +1104,7 @@ impl Parser<'_> {
             | Symbol::CloseArray
             | Symbol::Comma
             | Symbol::Dot
+            | Symbol::DotDot
             | Symbol::Semicolon
             | Symbol::Prefix(_)
             | Symbol::Colon

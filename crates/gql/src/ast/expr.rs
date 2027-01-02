@@ -571,6 +571,15 @@ pub enum ExprKind {
         list: Box<Expr>,
         step: Box<Expr>,
     },
+    /// `iterate(variable = init WHILE condition | step)` (extension): `variable` is `init` at first,
+    /// and what `step` comes to for as long as `condition` is true of it. Both read it, and nothing
+    /// else does; the whole is what it is at last.
+    Iterate {
+        variable: String,
+        init: Box<Expr>,
+        condition: Box<Expr>,
+        step: Box<Expr>,
+    },
     /// Record literal: { key: value, ... }
     RecordLiteral(Vec<(String, Expr)>),
     /// Keyworded record constructor: RECORD { key: value, ... }

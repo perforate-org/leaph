@@ -3,21 +3,25 @@
 //! When adding an `ExprKind` with children, update the table test below in the same PR.
 
 pub use leaph_gql::ast::for_each_immediate_child_expr;
-#[cfg(feature = "cypher")]
 use leaph_gql::ast::{Expr, ExprKind};
 
-/// The variables a list comprehension, list predicate or `reduce` binds in its body, and the
-/// children read in the enclosing scope (the list, and `reduce`'s initial value). Every other
+/// The variables a list comprehension, list predicate, `reduce` or `iterate` binds in its body, and
+/// the children read in the enclosing scope (the list, and the initial value). Every other
 /// child is the body, where the variables are bound. `None` for any other expression.
-#[cfg(feature = "cypher")]
 #[must_use]
 pub fn element_scope(expr: &Expr) -> Option<ElementScope<'_>> {
     match &expr.kind {
+        ExprKind::Iterate { variable, init, .. } => Some(ElementScope {
+            variables: vec![variable],
+            outer: vec![init],
+        }),
+        #[cfg(feature = "cypher")]
         ExprKind::ListComprehension { variable, list, .. }
         | ExprKind::ListPredicate { variable, list, .. } => Some(ElementScope {
             variables: vec![variable],
             outer: vec![list],
         }),
+        #[cfg(feature = "cypher")]
         ExprKind::Reduce {
             accumulator,
             init,
@@ -33,7 +37,6 @@ pub fn element_scope(expr: &Expr) -> Option<ElementScope<'_>> {
 }
 
 /// See [`element_scope`].
-#[cfg(feature = "cypher")]
 pub struct ElementScope<'a> {
     /// The variables the body binds.
     pub variables: Vec<&'a str>,
@@ -41,7 +44,6 @@ pub struct ElementScope<'a> {
     pub outer: Vec<&'a Expr>,
 }
 
-#[cfg(feature = "cypher")]
 impl ElementScope<'_> {
     /// Whether `child` is read in the enclosing scope rather than in the body.
     #[must_use]
