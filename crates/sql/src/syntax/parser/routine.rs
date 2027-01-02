@@ -102,7 +102,7 @@ pub(super) fn at_most(many: i64, mut query: Box<Query>) -> Box<Query> {
     let asks_less = query.limit.as_ref().is_some_and(
         |limit| matches!(limit.count.kind, ExprKind::Literal(Value::Int64(own)) if own < many),
     );
-    if asks_less || query.value().is_some() {
+    if asks_less || query.values().is_some() {
         return query;
     }
     query.limit = Some(Limit {

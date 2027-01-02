@@ -75,6 +75,7 @@ use self::placing::placed;
 use self::recursive::Around;
 use self::returning::Rows;
 use self::shown::{Look, Shown};
+pub(crate) use self::steps::is_of_rows;
 use self::subquery::Subqueries;
 use self::table::{Naming, Presence};
 use self::tally::Tally;

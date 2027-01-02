@@ -99,6 +99,28 @@ fn what_is_performed_is_done_for_every_row() {
     }
 }
 
+#[test]
+fn what_reads_no_table_is_computed_in_place() {
+    for (body, told) in [
+        ("SELECT a + 1 INTO x; RETURN x;", "t.id + 1"),
+        ("SELECT a + 1, a + 2 INTO x, y; RETURN x * y;", "t.id + 2"),
+        ("PERFORM a / 0; RETURN a;", "t.id / 0"),
+        (
+            "SELECT a + 1 INTO x WHERE a > 5; RETURN x;",
+            "CASE WHEN __f0_s",
+        ),
+    ] {
+        let gql = asked(&format!("DECLARE x int; y int; BEGIN {body} END"));
+        assert!(!gql.contains("CALL"), "{body}: {gql}");
+        assert!(gql.contains(told), "{body}: {gql}");
+    }
+    // What is made of several rows asks for them.
+    for body in ["SELECT count(*) INTO a", "PERFORM generate_series(1, a)"] {
+        let gql = asked(&format!("BEGIN {body}; RETURN a; END"));
+        assert!(gql.contains("CALL"), "{body}: {gql}");
+    }
+}
+
 /// One that says nothing of what there is.
 struct Silent;
 

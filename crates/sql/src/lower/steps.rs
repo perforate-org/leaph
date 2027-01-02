@@ -7,7 +7,7 @@ use std::rc::Rc;
 use leaph_gql::Value;
 use leaph_gql::ast::{
     Expr, ExprKind, FixpointRows, FixpointStatement, LetBinding, ResultStatement,
-    SimpleQueryStatement,
+    SimpleQueryStatement, ValueType,
 };
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
@@ -21,7 +21,7 @@ use super::subquery::{Subqueries, field, is_aggregated};
 use super::table::{Column, Table};
 use super::trigger::either;
 use super::{filter_statement as filter, linear, return_item, returning_items, variable};
-use crate::error::{Construct, Misroutine, SqlError};
+use crate::error::{Construct, Misroutine, Position, SqlError};
 use crate::schema::Version;
 use crate::syntax::ast as sql;
 
@@ -46,12 +46,14 @@ impl Bound<'_> {
     }
 }
 
+/// Whether `value` is made of several rows, or several are made of it.
+pub(crate) fn is_of_rows(value: &sql::Expr) -> bool {
+    is_aggregated(value) || gives_rows(value) || matches!(value.kind, sql::ExprKind::Over(_))
+}
+
 /// Refuses `value` if it is one of several rows, which there are none of.
 pub(super) fn fit(value: &sql::Expr) -> Result<(), SqlError> {
-    let of_rows = value.find(&|one| {
-        is_aggregated(one) || gives_rows(one) || matches!(one.kind, sql::ExprKind::Over(_))
-    });
-    match of_rows {
+    match value.find(&is_of_rows) {
         Some(one) => Err(SqlError::unsupported(Construct::Function, one.at)),
         None => Ok(()),
     }
@@ -282,21 +284,40 @@ impl<'a> Names<'a> {
                 value,
             } => {
                 fit(value)?;
-                let inside = self.scope(asking);
-                let own = value_type.as_ref().map(nullable);
-                let own = own.or_else(|| inside.said_type(value));
-                let look = Look {
-                    value_type: own.or_else(|| of_literal(value)),
-                    ..Look::PLAIN
-                };
-                let read = inside.expr(value);
-                let mut read = read.map_err(|why| self.of_record(why))?;
+                let (mut read, look) = self.value((value, value_type.as_ref()), asking)?;
                 if !is_read(&read) {
                     let value = variable(computed.clone());
                     bound.push(binding(computed, std::mem::replace(&mut read, value)));
                 }
                 let name = name.clone();
                 self.give(record.as_ref(), vec![Column { name, read, look }])
+            }
+            sql::Step::Fetch { names, query } if let Some(values) = query.values() => {
+                let holds = match &query.filter {
+                    Some(filter) => {
+                        let holds = self.scope(asking).truth(filter, Position::Where)?;
+                        let name = format!("{computed}_w");
+                        bound.push(binding(name.clone(), holds));
+                        Some(variable(name))
+                    }
+                    None => None,
+                };
+                let mut columns = Vec::with_capacity(names.len());
+                for (place, (name, value)) in names.iter().zip(values).enumerate() {
+                    let (mut read, look) = self.value((value, None), asking)?;
+                    if let Some(holds) = &holds {
+                        let nothing = Expr::new(ExprKind::Literal(Value::Null));
+                        read = either(holds.clone(), read, nothing);
+                    }
+                    if !is_read(&read) {
+                        let own = format!("{computed}_f{place}");
+                        let value = variable(own.clone());
+                        bound.push(binding(own, std::mem::replace(&mut read, value)));
+                    }
+                    let name = name.clone();
+                    columns.push(Column { name, read, look });
+                }
+                self.give(None, columns)
             }
             sql::Step::Fetch { names, query } => {
                 let inside = self.scope(asking);
@@ -354,6 +375,23 @@ impl<'a> Names<'a> {
                 self.turn(&turning, computing)
             }
         }
+    }
+
+    /// What reads `value`, and what is known of it: that it is of this type, if that is said.
+    fn value<'s>(
+        &'s self,
+        (value, value_type): (&sql::Expr, Option<&ValueType>),
+        asking: Option<&'s Subqueries<'s>>,
+    ) -> Result<(Expr, Look), SqlError> {
+        let inside = self.scope(asking);
+        let own = value_type.map(nullable);
+        let own = own.or_else(|| inside.said_type(value));
+        let look = Look {
+            value_type: own.or_else(|| of_literal(value)),
+            ..Look::PLAIN
+        };
+        let read = inside.expr(value);
+        Ok((read.map_err(|why| self.of_record(why))?, look))
     }
 
     /// Takes `steps`, those of a loop that computes what begins with `computed`.
