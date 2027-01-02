@@ -9,6 +9,7 @@ use leaph_gql::ast::ValueType;
 use super::query::{every_row_of, selected};
 use super::spoken::is_by_name;
 use super::{Kind, Parser, Symbol, Token};
+use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, Misroutine, Mistrigger, Sought, SqlError};
 use crate::routine::{Language, NUMBERED, OnNull, Param, Returns, Routine, Row, Rows};
 use crate::schema::{self, DropFunction, OnView, Signature, Volatility};
@@ -17,7 +18,7 @@ use crate::syntax::ast::{
     Ordinality, Over, Qualifier, Query, Reach, SelectItem, Spelling, TableRef, TableSource, Ties,
     Type, Way, Window, WindowSpec,
 };
-use crate::views::{Naming, Placed};
+use crate::views::{Knowledge, Naming, Placed};
 
 /// What begins the words that say more of a value than its type.
 const AFTER_TYPE: &[&str] = &["default"];
@@ -341,7 +342,10 @@ impl Parser<'_> {
         }
         let row = match self.type_or_table()? {
             TypeOr::Value(value_type) => Row::Value(value_type),
-            TypeOr::Table(table) => Row::Table(table),
+            TypeOr::Table(table) => {
+                let _new = self.mentions.tables.insert(table.clone());
+                Row::Table(table)
+            }
         };
         Ok(Returns::new(row, rows))
     }
@@ -367,12 +371,23 @@ impl Parser<'_> {
         }
     }
 
-    /// `[schema.]table`, as the host calls it.
+    /// `[schema.]table`, as the host calls it, whose rows are of a type of its name.
     fn table_there(&mut self) -> Result<String, SqlError> {
         let named = self.graph_and_label()?;
-        let table = self.placed_table(named)?;
-        let _new = self.mentions.tables.insert(table.label.folded.clone());
-        Ok(table.label.folded)
+        self.table_called(named)
+    }
+
+    /// The same of the table `named`.
+    fn table_called(&mut self, named: (Option<String>, Name)) -> Result<String, SqlError> {
+        let label = self.placed_table(named)?.label.folded;
+        let _new = self.mentions.types.insert(label.clone());
+        Ok(label)
+    }
+
+    /// The columns of `table`, if the host has one that it calls that: none where it says nothing.
+    fn columns_of(&self, table: &str) -> Option<Vec<(String, ValueType)>> {
+        let columns = self.views.columns(table);
+        columns.or_else(|| (self.views.knowledge() == Knowledge::Nothing).then(Vec::new))
     }
 
     /// How many tokens the name takes that comes next, whose parts a `.` comes between, if `%` and
@@ -397,7 +412,7 @@ impl Parser<'_> {
     pub(super) fn columns_there(&mut self) -> Result<Vec<(String, ValueType)>, SqlError> {
         let first = self.next;
         let table = self.table_there()?;
-        let columns = self.views.columns(&table);
+        let columns = self.columns_of(&table);
         columns.ok_or_else(|| SqlError::UnknownTable(self.kept_since(first)))
     }
 
@@ -414,20 +429,25 @@ impl Parser<'_> {
         self.expect_symbol(Symbol::Dot, ".")?;
         let (schema, said) = (named.0.clone(), named.1.folded.clone());
         let column = self.name()?;
-        let label = self.placed_table(named)?.label.folded;
-        let _new = self.mentions.tables.insert(label.clone());
-        let Some(columns) = self.views.columns(&label) else {
+        let label = self.table_called(named)?;
+        let Some(columns) = self.columns_of(&label) else {
             let said = schema.into_iter().chain([said]).collect::<Vec<_>>();
             return Err(SqlError::UnknownTable(said.join(".")));
         };
         let mut columns = columns.into_iter();
         let found = columns.find(|(own, _)| own.eq_ignore_ascii_case(&column));
-        let (_, value_type) = found.ok_or(SqlError::UnknownColumn {
-            table: Some(said),
-            column,
-            sought: Sought::Within,
-            at: Some(at),
-        })?;
+        let value_type = match found {
+            Some((_, value_type)) => value_type,
+            None if self.views.knowledge() == Knowledge::Nothing => ColumnType::Text.value_type(),
+            None => {
+                return Err(SqlError::UnknownColumn {
+                    table: Some(said),
+                    column,
+                    sought: Sought::Within,
+                    at: Some(at),
+                });
+            }
+        };
         self.copied();
         Ok(value_type)
     }

@@ -30,6 +30,7 @@ use crate::session::Caught;
 use crate::syntax::ast::{
     Expr, ExprKind, Function, Negation, Operator, Program, Query, SelectItem, Spelling,
 };
+use crate::views::Knowledge;
 
 /// Whether another way of several may be taken.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -461,6 +462,11 @@ impl Parser<'_> {
         let refused = |why| SqlError::Routine { at, why };
         let whole = self.unsupported(Construct::Clause);
         let name = self.name()?;
+        let is_of_row = self.is_symbol(Symbol::Dot);
+        if is_of_row && self.views.knowledge() == Knowledge::Nothing {
+            self.bump();
+            return Ok(Variable::untold(name, self.name()?));
+        }
         if let Some(columns) = writing.row(&name) {
             let Columns::Known(columns) = columns else {
                 return Err(whole);
@@ -827,12 +833,19 @@ impl Parser<'_> {
         }
         self.next = begun;
         let query = self.query()?;
-        // All of its rows are asked for what each of them does.
-        let does = query.items.iter().any(SelectItem::has_call) && !query.from.is_empty();
-        if does || !is_lessened(&query) || query.items.iter().any(|item| item.expr().is_none()) {
-            return Err(SqlError::unsupported(Construct::Clause, query.at));
+        // What is computed of a row may fail, and so all of them are asked for.
+        let is_computed = query
+            .items
+            .iter()
+            .filter_map(SelectItem::expr)
+            .any(|expr| !matches!(expr.kind, ExprKind::Column { .. } | ExprKind::Literal(_)));
+        let has_first = is_lessened(&query) && (!is_computed || query.from.is_empty());
+        let is_told = query.items.iter().all(|item| item.expr().is_some());
+        if has_first && is_told {
+            writing.perform(first_of(query));
+        } else {
+            writing.perform_all(if has_first { first_of(query) } else { query });
         }
-        writing.perform(first_of(query));
         Ok(())
     }
 

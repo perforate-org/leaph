@@ -52,6 +52,17 @@ pub(super) struct Variable {
 }
 
 impl Variable {
+    /// The column `field` of the variable `record`, of which nothing else is known.
+    pub(super) fn untold(record: String, field: String) -> Self {
+        Self {
+            record: Some(Record::Own(record)),
+            name: field,
+            value_type: TEXT,
+            change: Change::Any,
+            nulls: Nulls::Any,
+        }
+    }
+
     /// What it is now.
     fn read(&self, at: Location) -> Expr {
         let Some(record) = &self.record else {
@@ -779,12 +790,8 @@ impl Writing {
             names: names.iter().chain([&found]).cloned().collect(),
             query,
         });
-        // A parameter of that name is another.
-        if !self.is_declared_after(1, FOUND) {
-            let is_there = ExprKind::IsNull(Box::new(read(&found, at)), Negation::Negated);
-            let value = self.here(expr(is_there, at), read(FOUND, at));
-            self.put(FOUND, Some(ColumnType::Truth.value_type()), value);
-        }
+        let is_there = ExprKind::IsNull(Box::new(read(&found, at)), Negation::Negated);
+        self.find(expr(is_there, at));
         names
     }
 
@@ -1212,27 +1219,31 @@ impl Writing {
     /// `strict`, there has to be one row, and the query gives no more than two.
     pub(super) fn receive(&mut self, by: &Receiving, query: Box<Query>, strict: Strict) {
         let at = query.at;
-        let rows = self.collect(query);
-        let count = Function::plain(at, Spelling::Call, "cardinality", vec![read(&rows, at)]);
-        let count = self.once(expr(ExprKind::Function(count), at));
-        let number = |value| Box::new(expr(ExprKind::Literal(Value::Int64(value)), at));
-        let is = |than, value| {
-            let count = Box::new(read(&count, at));
-            expr(
-                ExprKind::Binary(count, Operator::Compare(than), number(value)),
-                at,
-            )
-        };
+        let (rows, count) = self.counted(query);
+        let is = |than, number| is_count(&count, (than, number), at);
         if strict == Strict::One {
             let none = Failure::new("P0002", "query returned no rows", at);
             self.fail_where(is(CmpOp::Eq, 0), none);
             self.fail_where(is(CmpOp::Gt, 1), Failure::several(at));
         }
-        if !self.is_declared_after(1, FOUND) {
-            let value = self.here(is(CmpOp::Gt, 0), read(FOUND, at));
-            self.put(FOUND, Some(ColumnType::Truth.value_type()), value);
-        }
-        self.take(by, &rows, *number(1));
+        self.find(is(CmpOp::Gt, 0));
+        self.take(by, &rows, expr(ExprKind::Literal(Value::Int64(1)), at));
+    }
+
+    /// Asks for all rows of `query`, and for nothing that they have.
+    pub(super) fn perform_all(&mut self, query: Box<Query>) {
+        let at = query.at;
+        let (_, count) = self.counted(query);
+        self.find(is_count(&count, (CmpOp::Gt, 0), at));
+    }
+
+    /// Asks for all rows of `query`: the names of the list of them and of how many there are.
+    fn counted(&mut self, query: Box<Query>) -> (String, String) {
+        let at = query.at;
+        let rows = self.collect(query);
+        let count = Function::plain(at, Spelling::Call, "cardinality", vec![read(&rows, at)]);
+        let count = self.once(expr(ExprKind::Function(count), at));
+        (rows, count)
     }
 
     /// Leaves `variables` what they are where the one called `holds` is true, and makes them NULL
@@ -1244,10 +1255,12 @@ impl Writing {
         }
     }
 
-    /// Has [`FOUND`] be what is called `first`: whether a loop had a turn.
-    pub(super) fn find(&mut self, first: &str, at: Location) {
+    /// Has [`FOUND`] be whether `is_there`: what was asked for last, or a turn of a loop.
+    /// A parameter of that name is another.
+    pub(super) fn find(&mut self, is_there: Expr) {
         if !self.is_declared_after(1, FOUND) {
-            let value = self.here(read(first, at), read(FOUND, at));
+            let at = is_there.at;
+            let value = self.here(is_there, read(FOUND, at));
             self.put(FOUND, Some(ColumnType::Truth.value_type()), value);
         }
     }
@@ -1357,6 +1370,14 @@ pub(super) enum Strict {
     Any,
     /// `STRICT`
     One,
+}
+
+/// Whether what the name `count` has is to the number as `than` says.
+fn is_count(count: &str, (than, number): (CmpOp, i64), at: Location) -> Expr {
+    let number = Box::new(expr(ExprKind::Literal(Value::Int64(number)), at));
+    let count = Box::new(read(count, at));
+    let kind = ExprKind::Binary(count, Operator::Compare(than), number);
+    expr(kind, at)
 }
 
 /// Where the ways of [`Arms`] are that are not gone yet.

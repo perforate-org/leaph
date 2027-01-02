@@ -1,5 +1,8 @@
 //! Records, what is asked for with `INTO`, and what has to be true.
 
+use leaph_gql::ast::Enumeration;
+use leaph_sql::{Knowledge, Parsed, View, Views};
+
 use super::{Host, TWICE};
 
 /// `f(a int)`, which does what `body` says and returns an `int`.
@@ -78,6 +81,57 @@ fn what_is_performed_says_whether_it_found_a_row() {
     );
     assert!(told.contains("OPTIONAL CALL { MATCH (__t1_t:t)"), "{told}");
     assert!(told.contains("__q1_1 IS NOT NULL"), "{told}");
+}
+
+#[test]
+fn what_is_performed_is_done_for_every_row() {
+    for (body, first) in [
+        ("PERFORM twice(id) FROM t", false),
+        ("PERFORM 1 / id FROM t LIMIT 5", false),
+        ("PERFORM id, 'x' FROM t", true),
+        ("PERFORM * FROM t", true),
+        ("PERFORM 1 FROM t LIMIT 5", true),
+    ] {
+        let told = asked(&format!(
+            "BEGIN {body}; IF FOUND THEN RETURN 1; END IF; RETURN 2; END"
+        ));
+        assert_eq!(told.contains("LIMIT 1 }"), first, "{body}: {told}");
+    }
+}
+
+/// One that says nothing of what there is.
+struct Silent;
+
+impl Views for Silent {
+    fn view(&self, _: &str) -> Option<View> {
+        None
+    }
+
+    fn enumeration(&self, name: &str) -> Option<Enumeration> {
+        Some(Enumeration::new(name.to_owned(), Vec::new()))
+    }
+
+    fn knowledge(&self) -> Knowledge {
+        Knowledge::Nothing
+    }
+}
+
+#[test]
+fn any_table_may_be_there_where_nothing_is_told() {
+    for body in [
+        "DECLARE x made.id%TYPE; BEGIN RETURN x; END",
+        "DECLARE x made%ROWTYPE; BEGIN x.one := 1; RETURN x.one; END",
+        "DECLARE x made; BEGIN SELECT * INTO x FROM other; x.one := x.two; RETURN x.one; END",
+    ] {
+        let parsed = Parsed::with_views(&of(body), &Silent);
+        let parsed = parsed.unwrap_or_else(|why| panic!("{body}: {why}"));
+        let types: Vec<_> = parsed.mentions().types().collect();
+        assert_eq!(types, ["made"], "{body}");
+        assert!(
+            parsed.mentions().tables().all(|name| name == "other"),
+            "{body}"
+        );
+    }
 }
 
 #[test]

@@ -301,7 +301,7 @@ impl Parser<'_> {
         count.go_on(writing, at);
         writing.turned(at);
         if self.tokens.iter().any(|token| is_found(&token.kind)) {
-            writing.find(&first, at);
+            writing.find(read(&first, at));
         }
         Ok(first)
     }
