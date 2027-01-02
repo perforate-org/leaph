@@ -8,6 +8,7 @@
 //! function comes to there: of all ends, one is reached.
 
 mod catching;
+mod rows;
 mod settled;
 mod turning;
 mod writing;
@@ -16,6 +17,7 @@ use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
 use leaph_gql::chain::{balanced, height_of};
 
+pub(super) use self::writing::Gives;
 use self::writing::{
     Arms, Change, Columns, FOUND, Failure, Leap, Nulls, Receiving, Records, Stays, Strict,
     Variable, Writing, expr, made, null, text,
@@ -103,6 +105,20 @@ impl Parser<'_> {
             .map(|program| alone(program, begun))
     }
 
+    /// The same of one that gives rows, as `gives` says: what gives those.
+    pub(super) fn program_of_rows(
+        &mut self,
+        name: &str,
+        takes: Vec<(String, ValueType)>,
+        gives: Gives,
+    ) -> Result<Program, SqlError> {
+        let begun = self.at();
+        let truth = ColumnType::Truth.value_type();
+        let mut writing = Writing::new((name.to_owned(), begun), takes, truth);
+        writing.give_rows(gives, begun);
+        self.only_steps(writing)
+    }
+
     /// The query of the same of one that a trigger calls, of which none is known.
     pub(super) fn unmet_program(&mut self, name: &str) -> Result<Box<Query>, SqlError> {
         let at = self.at();
@@ -141,6 +157,9 @@ impl Parser<'_> {
             |token: &Token| matches!(&token.kind, Kind::Word(word) if word == "row_count");
         if self.tokens.iter().any(is_row_count) {
             writing.count_rows_told(self.at());
+        }
+        if self.tokens.iter().any(|token| is_found(&token.kind)) {
+            writing.ask_found();
         }
         let label = self.label_before()?;
         self.steps_of_block(&mut writing, label.as_ref())?;
@@ -393,8 +412,8 @@ impl Parser<'_> {
         } else if self.eat("case") {
             self.ways_of_case(writing, at)?;
         } else if self.eat("return") {
-            if self.is_any(&["next", "query"]) {
-                return Err(self.unsupported(Construct::Clause));
+            if self.returned_rows(writing, at)? {
+                return Ok(());
             }
             if let Some(event) = writing.event() {
                 let given = self.given_back(event)?;
@@ -874,7 +893,7 @@ impl Parser<'_> {
         if has_first && is_told {
             writing.perform(first_of(query));
         } else {
-            writing.perform_all(if has_first { first_of(query) } else { query });
+            let _rows = writing.perform_all(if has_first { first_of(query) } else { query });
         }
         Ok(())
     }

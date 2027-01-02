@@ -1,5 +1,6 @@
 //! What a function in PL/pgSQL is made while it is read.
 
+mod giving;
 mod guarding;
 
 use std::collections::BTreeSet;
@@ -8,6 +9,8 @@ use leaph_gql::Value;
 use leaph_gql::ast::{CmpOp, ValueType};
 use leaph_gql::chain::balanced;
 
+pub(in super::super) use self::giving::Gives;
+pub(super) use self::giving::Of;
 use self::guarding::Guard;
 pub(super) use self::guarding::{Said, any};
 use super::TEXT;
@@ -169,6 +172,10 @@ pub(super) struct Writing {
     rows: Vec<Row>,
     /// What is told of the errors that are being handled, the last caught last.
     handling: Vec<Said>,
+    /// What rows it gives, if it gives rows.
+    gives: Option<Gives>,
+    /// Whether its text has the word that says if the last statement did anything.
+    asks: Option<()>,
 }
 
 /// A variable that is a row.
@@ -228,6 +235,8 @@ struct Turning {
     /// The name of whether the path ended on going out of more than it.
     gone: String,
     use_of: Use,
+    /// The list that the rows come to which its steps give, if they give any.
+    list: Option<String>,
 }
 
 /// What a function comes to within a loop, and the name of whether it has.
@@ -275,7 +284,7 @@ const fn number(number: i64, at: Location) -> Expr {
     expr(ExprKind::Literal(Value::Int64(number)), at)
 }
 
-const fn yes(at: Location) -> Expr {
+pub(super) const fn yes(at: Location) -> Expr {
     expr(ExprKind::Literal(Value::Bool(true)), at)
 }
 
@@ -388,6 +397,8 @@ impl Writing {
             given: None,
             rows: Vec::new(),
             handling: Vec::new(),
+            gives: None,
+            asks: None,
         };
         writing.begin(FOUND.to_owned(), ColumnType::Truth.value_type(), no(at));
         for (name, value_type) in takes {
@@ -876,6 +887,11 @@ impl Writing {
         );
     }
 
+    /// Notes that it asks whether its last statement did anything.
+    pub(super) const fn ask_found(&mut self) {
+        self.asks = Some(());
+    }
+
     /// How many that are, if it knows.
     pub(super) fn rows(&self, at: Location) -> Option<Expr> {
         self.is_telling_rows().then(|| read(ROWS, at))
@@ -1082,6 +1098,7 @@ impl Writing {
             again,
             gone,
             use_of: Use::None,
+            list: None,
         }));
     }
 
@@ -1233,6 +1250,9 @@ impl Writing {
         } else {
             self.given.take()
         };
+        if let Some(list) = &turning.list {
+            self.put(list, None, null(at));
+        }
         if let Some(given) = &given {
             let nothing = made(null(at), &self.returns);
             self.put(&given.value, Some(self.returns.clone()), nothing);
@@ -1257,6 +1277,9 @@ impl Writing {
                 value: read(&given.value, at),
                 after: self.steps.len(),
             });
+        }
+        if let Some(list) = turning.list {
+            self.give_list(list, at);
         }
     }
 
@@ -1310,6 +1333,7 @@ impl Writing {
                 | Step::Fetch { .. }
                 | Step::Change { .. }
                 | Step::Collect { .. }
+                | Step::Give { .. }
                 | Step::Forget(_) => Vec::new(),
             };
             for name in more {
@@ -1351,12 +1375,13 @@ impl Writing {
         self.take(by, &rows, number(1, at));
     }
 
-    /// Asks for all rows of `query`, and for nothing that they have.
-    pub(super) fn perform_all(&mut self, query: Box<Query>) {
+    /// Asks for all rows of `query`, and for nothing that they have: the name of the list of them.
+    pub(super) fn perform_all(&mut self, query: Box<Query>) -> String {
         let at = query.at;
-        let (_, count) = self.counted(query);
+        let (rows, count) = self.counted(query);
         self.tell_rows(read(&count, at));
         self.find(is_count(&count, (CmpOp::Gt, 0), at));
+        rows
     }
 
     /// Asks for all rows of `query`: the names of the list of them and of how many there are.
@@ -1436,7 +1461,11 @@ impl Writing {
         while self.steps.len() > last_end && matches!(self.steps.last(), Some(Step::Forget(_))) {
             let _last = self.steps.pop();
         }
-        self.fail(Failure::new("2F005", message, at), at);
+        if self.gives_any_number() {
+            self.end(yes(at));
+        } else {
+            self.fail(Failure::new("2F005", message, at), at);
+        }
         let mut steps = Vec::with_capacity(self.steps.len());
         let mut ends = self.ends.into_iter().peekable();
         let (mut whens, mut last) = (Vec::new(), null(at));
@@ -1486,6 +1515,7 @@ impl Writing {
             value,
             reads: self.added_to,
             gives: self.records.map(|records| records.gives),
+            rows: self.gives.map(Gives::into_columns),
         }
     }
 }
@@ -1563,6 +1593,7 @@ fn gives(step: &Step) -> impl Iterator<Item = Carried> {
             Taken::Record(_) => Vec::new(),
             Taken::Each(names) => names.iter().map(named).collect(),
         },
+        Step::Give { into, .. } => into.iter().map(named).collect(),
         Step::Forget(_) => Vec::new(),
     };
     given.into_iter()

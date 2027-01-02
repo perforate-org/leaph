@@ -1,5 +1,7 @@
 //! What a function in PL/pgSQL comes to: each of its steps reads what those before it gave.
 
+mod given;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -12,6 +14,8 @@ use leaph_gql::ast::{
 use leaph_gql::postgres::{Attempted, PostgresFunction};
 use leaph_gql::token::Span;
 
+use self::given::Parts;
+pub(super) use self::given::given_rows;
 use super::expr::{Scope, nullable};
 use super::function::{call, gives_rows};
 use super::returning::each_of;
@@ -70,6 +74,8 @@ pub(super) struct Names<'a> {
     lists: Vec<(String, Vec<(String, Look)>)>,
     /// What encloses the function.
     outer: Option<&'a Scope<'a>>,
+    /// The rows that it gives, if it gives rows.
+    gives: Option<Parts>,
     /// The columns that records have by the end of a turn, for each loop by the name that says
     /// whether it goes on: a loop in another is taken more often than once.
     found: Rc<RefCell<Found>>,
@@ -104,6 +110,7 @@ fn taken(steps: &[sql::Step]) -> Vec<&str> {
         | sql::Step::Fetch { .. }
         | sql::Step::Change { .. }
         | sql::Step::Collect { .. }
+        | sql::Step::Give { .. }
         | sql::Step::Forget(_) => Vec::new(),
     });
     taken.collect()
@@ -120,6 +127,15 @@ fn property(of: &str, name: String) -> Expr {
 /// The record of these `fields`.
 fn record(fields: Vec<(String, Expr)>) -> Expr {
     Expr::new(ExprKind::RecordLiteral(fields))
+}
+
+/// What reads the list called `name`, which is bound to `computed`.
+fn listed(name: &str, computed: String) -> Column {
+    Column {
+        name: name.to_owned(),
+        read: variable(computed),
+        look: Look::PLAIN,
+    }
 }
 
 const fn binding(variable: String, value: Expr) -> LetBinding {
@@ -139,8 +155,33 @@ impl<'a> Names<'a> {
             tables,
             lists: Vec::new(),
             outer,
+            gives: None,
             found: Rc::default(),
         }
+    }
+
+    /// Those that the steps of `program` give, and the `parts` of the rows that it gives, inside
+    /// `outer`. What is bound once is bound in `bound` by names that begin with `prefix`.
+    fn of(
+        program: &'a sql::Program,
+        (prefix, bound): (&str, &mut Bound<'a>),
+        (outer, parts): (Option<&'a Scope<'a>>, Option<Parts>),
+        sql: &sql::Expr,
+    ) -> Result<Self, SqlError> {
+        let own = Table::of_columns(program.name.clone(), Vec::new());
+        let mut names = Self::new(&program.name, vec![own], outer);
+        names.gives = parts;
+        let asking = outer.and_then(|outer| outer.asking());
+        for (place, step) in program.steps.iter().enumerate() {
+            let computing = Computing {
+                computed: format!("{prefix}s{place}"),
+                bound,
+                asking,
+                sql,
+            };
+            names.step(step, computing)?;
+        }
+        Ok(names)
     }
 
     /// The scope of them.
@@ -285,14 +326,8 @@ impl<'a> Names<'a> {
                 value_type,
                 value,
             } => {
-                fit(value)?;
-                let (mut read, look) = self.value((value, value_type.as_ref()), asking)?;
-                if !is_read(&read) {
-                    let value = variable(computed.clone());
-                    bound.push(binding(computed, std::mem::replace(&mut read, value)));
-                }
-                let name = name.clone();
-                self.give(record.as_ref(), vec![Column { name, read, look }])
+                let value = (value, value_type.as_ref());
+                self.bind((record.as_ref(), name), value, (computed, bound, asking))
             }
             sql::Step::Attempt {
                 came,
@@ -329,16 +364,10 @@ impl<'a> Names<'a> {
             // Only what comes after a statement does something to another table.
             sql::Step::Change { .. } => Err(SqlError::unsupported(Construct::Statement, sql.at)),
             sql::Step::Collect { rows, query } => {
-                let inside = self.scope(asking);
-                let (list, columns) = inside.subqueries(sql)?.all_rows(query, inside)?;
-                bound.push(binding(computed.clone(), list));
-                let list = Column {
-                    name: rows.clone(),
-                    read: variable(computed),
-                    look: Look::PLAIN,
-                };
+                let (list, columns) = self.list_of(query, asking, sql)?;
                 self.lists.push((rows.clone(), columns));
-                self.give(None, vec![list])
+                bound.push(binding(computed.clone(), list));
+                self.give(None, vec![listed(rows, computed)])
             }
             sql::Step::Take {
                 by,
@@ -346,11 +375,22 @@ impl<'a> Names<'a> {
                 rows,
                 place,
             } => {
-                let list = self.column(None, rows)?.read;
                 let place = self.scope(asking).expr(place)?;
-                let row = call(PostgresFunction::Element.name(), vec![list, place]);
-                bound.push(binding(computed.clone(), Expr::new(row)));
+                let row = self.row_of(rows, place)?;
+                bound.push(binding(computed.clone(), row));
                 self.take(by, path.as_deref(), (rows, &computed))
+            }
+            sql::Step::Give {
+                by,
+                into,
+                path,
+                rows,
+            } => {
+                let given = (*by, path.as_deref(), rows);
+                match into {
+                    Some(list) => self.add_to((list, computed), given, (bound, asking)),
+                    None => self.give_rows(given, asking),
+                }
             }
             sql::Step::Loop {
                 again,
@@ -373,6 +413,24 @@ impl<'a> Names<'a> {
                 self.turn(&turning, computing)
             }
         }
+    }
+
+    /// Has the name `name` of `record`, or of the function's own, be `value`, of this type if that
+    /// is said.
+    fn bind<'s>(
+        &mut self,
+        (record, name): (Option<&sql::Record>, &str),
+        value: (&sql::Expr, Option<&ValueType>),
+        (computed, bound, asking): (String, &mut Bound<'s>, Option<&'s Subqueries<'s>>),
+    ) -> Result<(), SqlError> {
+        fit(value.0)?;
+        let (mut read, look) = self.value(value, asking)?;
+        if !is_read(&read) {
+            let value = variable(computed.clone());
+            bound.push(binding(computed, std::mem::replace(&mut read, value)));
+        }
+        let name = name.to_owned();
+        self.give(record, vec![Column { name, read, look }])
     }
 
     /// Computes `value`, of this type if that is said, or what there is to tell of the error that
@@ -470,6 +528,24 @@ impl<'a> Names<'a> {
             self.step(step, computing)?;
         }
         Ok(())
+    }
+
+    /// The list of all rows of `query`, and what its columns are called and known for.
+    fn list_of<'s>(
+        &'s self,
+        query: &sql::Query,
+        asking: Option<&'s Subqueries<'s>>,
+        sql: &sql::Expr,
+    ) -> Result<(Expr, Vec<(String, Look)>), SqlError> {
+        let inside = self.scope(asking);
+        inside.subqueries(sql)?.all_rows(query, inside)
+    }
+
+    /// The row of the list `rows` that is at this `place`.
+    fn row_of(&self, rows: &str, place: Expr) -> Result<Expr, SqlError> {
+        let list = self.column(None, rows)?.read;
+        let row = call(PostgresFunction::Element.name(), vec![list, place]);
+        Ok(Expr::new(row))
     }
 
     /// Has `by` have the columns of the row of the list `rows` that `row` is, where what is called
@@ -677,17 +753,7 @@ impl Scope<'_> {
             let mut free = prefixes.filter(|prefix| !self.reads(&|name| name.starts_with(prefix)));
             (Bound::Here(Vec::new()), free.next().unwrap_or_default())
         };
-        let own = Table::of_columns(program.name.clone(), Vec::new());
-        let mut names = Names::new(&program.name, vec![own], Some(&self));
-        for (place, step) in program.steps.iter().enumerate() {
-            let computing = Computing {
-                computed: format!("{prefix}s{place}"),
-                bound: &mut bound,
-                asking: self.asking(),
-                sql,
-            };
-            names.step(step, computing)?;
-        }
+        let names = Names::of(program, (&prefix, &mut bound), (Some(&self), None), sql)?;
         fit(&program.value)?;
         let inside = names.scope(self.asking());
         let value = inside.expr(&program.value);

@@ -17,7 +17,7 @@ use leaph_gql::postgres::{Attempted, Drawn};
 
 use crate::aims::Doing;
 use crate::domain::Ruled;
-use crate::error::{Location, Misrecursion, SqlError};
+use crate::error::{Giver, Location, Misrecursion, SqlError};
 use crate::lower::is_of_rows;
 use crate::routine::{Routine, Rows};
 use crate::schema::{Level, OnView, Timing, TriggerEvent, Version};
@@ -1687,6 +1687,22 @@ pub(crate) struct Program {
     /// The columns of `NEW` that it gives a value, if it is what a trigger calls: what it comes to
     /// is whether that goes on with the row.
     pub(crate) gives: Option<Vec<String>>,
+    /// The columns of the rows that it gives, if it gives rows: what it comes to is TRUE then, or
+    /// an error.
+    pub(crate) rows: Option<Vec<(String, ValueType)>>,
+}
+
+/// Rows that a function gives.
+#[derive(Debug)]
+pub(crate) enum Yield {
+    /// Those of a query.
+    Query(Box<Query>),
+    /// One of these values.
+    Values(Vec<Expr>),
+    /// One that is the record of this name.
+    Record(String),
+    /// Those of the list of this name.
+    Rows(String),
 }
 
 /// The name of the number that tells the row from others that a trigger calls a function for: no
@@ -1768,6 +1784,18 @@ pub(crate) enum Step {
         /// Its place among them, from 1.
         place: Expr,
     },
+    /// The function gives rows, after those that it gave before.
+    Give {
+        /// What gives them, and where that stands.
+        by: (Giver, Location),
+        /// The name of the list that they come to the end of, in a loop: the function gives those
+        /// once that is done.
+        into: Option<String>,
+        /// The name of what is true where it gives them, if it does not give them everywhere.
+        path: Option<String>,
+        /// The rows.
+        rows: Yield,
+    },
     /// Nothing goes by these names from here on that a step before gave them.
     Forget(Vec<String>),
 }
@@ -1820,6 +1848,7 @@ impl Step {
             | Self::Fetch { .. }
             | Self::Collect { .. }
             | Self::Take { .. }
+            | Self::Give { .. }
             | Self::Forget(_) => false,
             Self::Change { .. } => true,
             Self::Loop { steps, .. } => steps.iter().any(Self::changes),
@@ -1838,6 +1867,11 @@ impl Step {
             }),
             Self::Change { .. } | Self::Collect { .. } => true,
             Self::Loop { steps, .. } => steps.iter().any(Self::has_call),
+            Self::Give { rows, .. } => match rows {
+                Yield::Query(_) => true,
+                Yield::Values(values) => values.iter().any(Expr::has_call),
+                Yield::Record(_) | Yield::Rows(_) => false,
+            },
             Self::Forget(_) => false,
         }
     }
@@ -1922,6 +1956,8 @@ pub(crate) enum DerivedRows {
     Functions(Vec<Function>, Ordinality),
     /// What a function of the host's gives.
     Routine(Box<Called>),
+    /// What a function in PL/pgSQL gives.
+    Given(Box<Program>),
     /// The objects of a document, whose fields are these columns:
     /// `jsonb_to_recordset(…) AS alias (column type, …)`.
     Records(Function, Vec<(Name, ValueType)>),

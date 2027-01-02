@@ -491,6 +491,17 @@ impl<'a> Subqueries<'a> {
         Ok((Expr::new(rows), headings))
     }
 
+    /// The statement that binds the rows of `query` inside `outer`, and their columns.
+    pub(super) fn every_row(
+        &self,
+        query: &sql::Query,
+        outer: Scope<'_>,
+    ) -> Result<derived::Bound, SqlError> {
+        let n = self.take();
+        let (rows, columns, _) = derived::of_one(query, self.nest(&outer, n), n)?;
+        Ok((rows, columns))
+    }
+
     /// Adds `statement`, which binds what is read after it.
     pub(super) fn ask(&self, statement: SimpleQueryStatement) {
         self.calls.borrow_mut().push(statement);

@@ -113,7 +113,7 @@ fn tables(routine: &Routine, reads: &[Expr]) -> [Table; 2] {
 }
 
 /// The type `value_type` as PostgreSQL calls it.
-fn spelt(value_type: &ValueType) -> String {
+pub(super) fn spelt(value_type: &ValueType) -> String {
     type_name(&nullable(value_type)).unwrap_or_else(|| "unknown".to_owned())
 }
 
