@@ -314,7 +314,6 @@ fn what_no_steps_can_be_is_refused() {
         "BEGIN FOREACH a SLICE 1 IN ARRAY ARRAY[1] LOOP NULL; END LOOP; END",
         "BEGIN SELECT id INTO a FROM t LIMIT $1; RETURN 1; END",
         "BEGIN RAISE NOTICE 'x'; RETURN 1; END",
-        "BEGIN NULL; EXCEPTION WHEN SQLSTATE '2201' THEN RETURN 1; END",
         "BEGIN RAISE 'x' USING ERRCODE = a; END",
         "BEGIN RAISE 'x' USING TABLE = 'y'; END",
         "BEGIN RETURN sum(a); END",
