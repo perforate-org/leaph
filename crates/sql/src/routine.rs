@@ -9,6 +9,12 @@ use leaph_gql::ast::ValueType;
 /// can name.
 pub(crate) const NUMBERED: &str = "$";
 
+/// What the type is taken for that has no values.
+static VOID: ValueType = ValueType::String {
+    min_length: None,
+    max_length: None,
+};
+
 /// What a function of a host makes of a NULL that it is given.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "PostgreSQL has these two")]
@@ -91,6 +97,8 @@ pub enum Row {
     Columns(Vec<(String, ValueType)>),
     /// What a row is of the table that the host calls so.
     Table(String),
+    /// Nothing (`void`), which is read as a text that is empty.
+    Void,
     /// What a trigger makes of the row that it is called for (`trigger`).
     Trigger,
 }
@@ -141,6 +149,7 @@ impl Returns {
                 [(_, value_type)] => Some(value_type),
                 _ => None,
             },
+            Row::Void => Some(&VOID),
             Row::Table(_) | Row::Trigger => None,
         }
     }

@@ -60,7 +60,8 @@ impl Parser<'_> {
                 if self.is_word(0, "execute") {
                     return Err(self.unsupported(Construct::Statement));
                 }
-                let query = self.query()?;
+                let mut query = self.query()?;
+                writing.call_in_query(&mut query)?;
                 writing.give_query(at, query);
             }
         }
@@ -90,7 +91,7 @@ impl Parser<'_> {
             return Err(self.error("an expression"));
         }
         if of == Of::Values {
-            let value = self.expr()?;
+            let value = self.valued(writing)?;
             writing.give_values(by, vec![value]);
             return Ok(());
         }
@@ -104,7 +105,7 @@ impl Parser<'_> {
             return Ok(());
         }
         let refused = self.unsupported(Construct::Clause);
-        let value = self.expr()?;
+        let value = self.valued(writing)?;
         // Before the tables are known, a variable that is a row of one is not seen to be.
         let is_unknown = self.views.knowledge() == Knowledge::Nothing;
         if is_unknown || matches!(value.kind, ExprKind::Literal(Value::Null)) {

@@ -112,6 +112,13 @@
 //! is done only where a condition holds is a `CASE`. What a trigger does to a row before it is
 //! written is one such expression too, a [`schema::Reaction`], for the host to compute of each row.
 //!
+//! One that changes tables is no expression. A query whose items call such, or whose only table is
+//! of one, is [`Lowered::Calls`]: a query of what each row gives them, the [`schema::Stage`]s that
+//! the host goes through for those rows, and a query of what came of it. Each row goes through all
+//! of them before the next one does, which a host need not keep to where no stage reads what
+//! another changes ([`Calls::looks_at`]). A call of such a one anywhere else in a statement is
+//! refused, as what it does would depend on how the statement is planned.
+//!
 //! Joined tables bind one after another, in the order that seems to read the fewest rows and not
 //! always the one written, by one `MATCH` each (`OPTIONAL MATCH` for a `LEFT JOIN`, an
 //! `OPTIONAL CALL` where it adds several tables, and a `CALL` for a `FULL JOIN`), and each
@@ -128,6 +135,7 @@
 //! [`CopyStatement`], which gives the statements that find and add the rows.
 
 mod aims;
+mod calls;
 pub mod catalog;
 mod copying;
 mod domain;
@@ -146,6 +154,7 @@ mod syntax;
 mod views;
 
 pub use aims::{Aims, Doing, Fed, OnCommit};
+pub use calls::{Calls, Given};
 pub use copying::{
     CopyColumns, CopyHeader, CopyLayout, CopyMarks, CopyQuotes, CopyStatement, CopyWay,
 };
@@ -191,6 +200,8 @@ pub enum Lowered {
         /// Whose tables it reads.
         source: Source,
     },
+    /// Calls functions that do something to tables.
+    Calls(Box<Calls>),
     /// Changes the schema.
     Schema(schema::SchemaChange),
     /// Says who may do what.
@@ -517,7 +528,7 @@ impl Parsed {
     #[must_use]
     pub const fn verb(&self) -> Verb {
         match &self.whole.statement {
-            syntax::ast::Statement::Query(_) => Verb::Select,
+            syntax::ast::Statement::Query(_) | syntax::ast::Statement::Calls(_) => Verb::Select,
             syntax::ast::Statement::Change(change) => match &**change {
                 syntax::ast::Change::Insert(_) => Verb::Insert,
                 syntax::ast::Change::Update(_) => Verb::Update,
@@ -683,7 +694,7 @@ impl Parsed {
     #[must_use]
     pub const fn returns(&self) -> bool {
         match &self.whole.statement {
-            syntax::ast::Statement::Query(_) => true,
+            syntax::ast::Statement::Query(_) | syntax::ast::Statement::Calls(_) => true,
             syntax::ast::Statement::Change(change) => !change.returning().is_empty(),
             syntax::ast::Statement::CreateTable(_)
             | syntax::ast::Statement::FillTable(_)
@@ -751,24 +762,27 @@ impl Parsed {
             (self.rows, self.source.clone()),
             &self.mentions.fields,
         )?;
-        let Lowered::Gql {
-            statement,
-            columns,
-            source,
-        } = stated.lowered
-        else {
-            return Ok(Shape::default());
-        };
-        let schema = match source {
-            Source::Own | Source::Both(_) => schema,
-            Source::System => &catalog::SystemSchema,
-        };
-        let program = program(statement);
         let told = self.parameters.iter().filter_map(|(name, said)| {
             let said = said.as_ref()?;
             Some((name.clone(), Type::from_value_type(said)))
         });
-        let mut parameters = guess_parameter_types_with_schema(&program, schema, told.collect());
+        let told = told.collect();
+        let (mut parameters, columns, types) = match stated.lowered {
+            Lowered::Gql {
+                statement,
+                columns,
+                source,
+            } => {
+                let (parameters, types) = inferred(statement, (schema, &source), told);
+                (parameters, columns, types)
+            }
+            Lowered::Calls(calls) => {
+                let parameters = calls.parameters(schema, told);
+                let types = calls.columns.iter().map(|_| Type::Unknown).collect();
+                (parameters, calls.columns, types)
+            }
+            Lowered::Schema(_) | Lowered::Granting(_) => return Ok(Shape::default()),
+        };
         for lock in &self.locks {
             if !lock.keys.is_empty() {
                 let keys = Self::of(&lock.keys)?.shape(schema)?;
@@ -778,14 +792,9 @@ impl Parsed {
         for name in self.parameters.keys() {
             let _known = parameters.entry(name.clone()).or_insert(Type::Unknown);
         }
-        let block = program.transaction_activity.as_ref();
-        let block = block.and_then(|activity| activity.body.as_ref());
-        let types = block.map(|block| {
-            infer_statement_block_output_types_with_parameters(block, schema, &parameters)
-        });
-        let types = types.into_iter().flatten().zip(stated.looks);
-        let columns = columns.into_iter().zip(types);
-        let columns = columns.map(|(name, ((_, inferred), look))| Column {
+        let looks = stated.headings.into_iter().map(lower::Heading::into_look);
+        let columns = columns.into_iter().zip(types.into_iter().zip(looks));
+        let columns = columns.map(|(name, (inferred, look))| Column {
             name,
             system: look.shown.own(),
             value_type: column_type(inferred, look.value_type),
@@ -797,6 +806,28 @@ impl Parsed {
             columns: columns.collect(),
         })
     }
+}
+
+/// The types of the parameters of `statement`, where those are `told` which are known, and of what
+/// it returns: it reads tables of `schema`, or those of its source.
+pub(crate) fn inferred(
+    statement: Statement,
+    (schema, source): (&dyn PropertySchema, &Source),
+    told: BTreeMap<String, Type>,
+) -> (BTreeMap<String, Type>, Vec<Type>) {
+    let schema = match source {
+        Source::Own | Source::Both(_) => schema,
+        Source::System => &catalog::SystemSchema,
+    };
+    let program = program(statement);
+    let parameters = guess_parameter_types_with_schema(&program, schema, told);
+    let block = program.transaction_activity.as_ref();
+    let block = block.and_then(|activity| activity.body.as_ref());
+    let types = block.map(|block| {
+        infer_statement_block_output_types_with_parameters(block, schema, &parameters)
+    });
+    let types = types.into_iter().flatten().map(|(_, of)| of);
+    (parameters, types.collect())
 }
 
 /// The type of a column that is `inferred` of the GQL, and that SQL has `said`.
@@ -887,6 +918,11 @@ pub fn to_gql(sql: &str, schema: &dyn PropertySchema) -> Result<Statement, SqlEr
                 Some(name) => Err(SqlError::DuplicateColumn(name)),
                 None => Ok(statement),
             }
+        }
+        // It is no one statement.
+        Lowered::Calls(_) => {
+            let at = Location::START;
+            Err(SqlError::unsupported(Construct::Function, at))
         }
         Lowered::Schema(_) => Err(SqlError::SchemaStatement),
         Lowered::Granting(_) => Err(SqlError::GrantStatement),

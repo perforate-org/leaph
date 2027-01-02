@@ -41,7 +41,7 @@ impl Gives {
             Row::Value(value_type) => (vec![(String::new(), value_type.clone())], Of::Values),
             Row::Columns(columns) => (columns.clone(), Of::Variables),
             Row::Table(_) => (columns, Of::Table),
-            Row::Trigger => return None,
+            Row::Void | Row::Trigger => return None,
         };
         let is_value = of == Of::Values && returns.rows() == Rows::First;
         (!is_value).then(|| Self {
@@ -95,15 +95,18 @@ impl Writing {
     }
 
     /// The name of the list that the rows come to which are given here, if they come to one: that
-    /// of the innermost loop.
+    /// of the innermost loop, or that of the whole.
     fn list(&mut self) -> Option<String> {
         let name = self.name();
         let mut around = self.around.iter_mut().rev();
         let turning = around.find_map(|around| match around {
             Around::Loop(turning) => Some(turning),
             Around::Block { .. } | Around::Guarded(_) => None,
-        })?;
-        Some(turning.list.get_or_insert(name).clone())
+        });
+        match turning {
+            Some(turning) => Some(turning.list.get_or_insert(name).clone()),
+            None => self.list.clone(),
+        }
     }
 
     /// Gives `rows`, as the step `by` says, where the path leads.
@@ -145,7 +148,7 @@ impl Writing {
         if is_asked {
             let rows = self.perform_all(query);
             self.give_by(by, Yield::Rows(rows));
-        } else if self.is_turning() {
+        } else if self.is_turning() || self.list.is_some() {
             let rows = self.collect(query);
             self.give_by(by, Yield::Rows(rows));
         } else {

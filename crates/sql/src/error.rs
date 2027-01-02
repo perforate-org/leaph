@@ -1255,6 +1255,8 @@ pub enum Misroutine {
     },
     /// A step gives rows, and the function is not one that gives any number of them.
     NoSet(Giver),
+    /// What gives nothing returns a value.
+    Void,
     /// `RETURN` says what the function comes to, which gives rows by other steps.
     Set,
     /// `RETURN NEXT` says what it gives, which is what the columns of the function are then.
@@ -1507,6 +1509,7 @@ impl fmt::Display for Misroutine {
                 f.write_str("cannot use RETURN QUERY in a non-SETOF function")
             }
             Self::NoSet(_) => f.write_str("cannot use RETURN NEXT in a non-SETOF function"),
+            Self::Void => f.write_str("RETURN cannot have a parameter in function returning void"),
             Self::Set => f.write_str("RETURN cannot have a parameter in function returning set"),
             Self::Told => {
                 f.write_str("RETURN NEXT cannot have a parameter in function with OUT parameters")

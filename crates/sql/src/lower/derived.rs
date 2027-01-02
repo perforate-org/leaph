@@ -96,6 +96,7 @@ pub(super) fn table(
             rows
         }
         sql::DerivedRows::Given(program) => steps::given_rows(program, (nest, table.at), n)?,
+        sql::DerivedRows::Listed(list, columns) => steps::listed_rows((list, columns), nest, n)?,
         sql::DerivedRows::Records(function, columns) => {
             name = name.or_else(|| Some(function.name.clone()));
             of_records(function, columns, nest, n)?
@@ -189,7 +190,7 @@ pub(super) fn of_one(
 /// The columns that `headings` are of, which are bound to `prefix` and the number of each.
 fn bound_to(prefix: &str, headings: Vec<Heading>) -> Vec<Column> {
     let columns = headings.into_iter().enumerate();
-    let columns = columns.map(|(index, Heading { name, look })| Column {
+    let columns = columns.map(|(index, Heading { name, look, .. })| Column {
         name,
         read: variable(format!("{prefix}{index}")),
         look,

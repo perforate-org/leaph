@@ -136,7 +136,7 @@ impl Parser<'_> {
             self.turns(writing)?;
         } else if self.eat("while") {
             writing.turn(label.cloned(), yes());
-            let holds = self.expr()?;
+            let holds = self.valued(writing)?;
             self.expect("loop")?;
             writing.turn_while(holds);
             self.turns(writing)?;
@@ -183,7 +183,8 @@ impl Parser<'_> {
             // It could be what a table is called.
             token.kind = Kind::Symbol(Symbol::Semicolon);
         }
-        let query = self.query()?;
+        let mut query = self.query()?;
+        writing.call_in_query(&mut query)?;
         let at = query.at;
         self.expect_symbol(Symbol::Semicolon, "LOOP")?;
         let rows = writing.collect(query);
@@ -244,7 +245,7 @@ impl Parser<'_> {
         self.expect("in")?;
         self.expect("array")?;
         let at = self.at();
-        let array = self.expr()?;
+        let array = self.valued(writing)?;
         self.expect("loop")?;
         let array = writing.once(array);
         let missing = ExprKind::IsNull(Box::new(read(&array, at)), Negation::Plain);
@@ -319,13 +320,13 @@ impl Parser<'_> {
         } else {
             Way::Up
         };
-        let from = self.expr()?;
+        let from = self.valued(writing)?;
         let from = Self::bound(writing, from, "lower bound");
         self.expect_symbol(Symbol::DotDot, "..")?;
-        let last = self.expr()?;
+        let last = self.valued(writing)?;
         let last = Self::bound(writing, last, "upper bound");
         let by = if self.eat("by") {
-            let by = self.expr()?;
+            let by = self.valued(writing)?;
             let by = Self::bound(writing, by, "BY value");
             let none = Operator::Compare(CmpOp::Le);
             let none = binary(read(&by, at), none, number(0, at));
@@ -388,7 +389,7 @@ impl Parser<'_> {
             (Some(self.label()?), at)
         };
         if self.eat("when") {
-            let holds = self.expr()?;
+            let holds = self.valued(writing)?;
             return writing.leap_where(leap, label, holds);
         }
         writing.leap(leap, label)

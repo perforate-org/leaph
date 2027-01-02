@@ -15,14 +15,14 @@ use leaph_gql::postgres::{Attempted, PostgresFunction};
 use leaph_gql::token::Span;
 
 use self::given::Parts;
-pub(super) use self::given::given_rows;
+pub(super) use self::given::{given_rows, listed_rows};
 use super::expr::{Scope, nullable};
 use super::function::{call, gives_rows};
 use super::returning::each_of;
 use super::routine::{is_read, of_literal};
 use super::shown::Look;
 use super::subquery::{Subqueries, field, is_aggregated};
-use super::table::{Column, Table};
+use super::table::{Column, Presence, Table};
 use super::trigger::either;
 use super::{filter_statement as filter, linear, return_item, returning_items, variable};
 use crate::error::{Construct, Misroutine, Position, SqlError};
@@ -108,6 +108,7 @@ fn taken(steps: &[sql::Step]) -> Vec<&str> {
         | sql::Step::Attempt { .. }
         | sql::Step::Bind { .. }
         | sql::Step::Fetch { .. }
+        | sql::Step::Call { .. }
         | sql::Step::Change { .. }
         | sql::Step::Collect { .. }
         | sql::Step::Give { .. }
@@ -138,6 +139,12 @@ fn listed(name: &str, computed: String) -> Column {
     }
 }
 
+/// The record `name`, of these `columns`. It is its name that says which: a variable of the
+/// function may be called the same as one of them.
+fn row_called(name: String, columns: Vec<Column>) -> Table {
+    Table::of_columns(name, columns).listed(Presence::Required)
+}
+
 const fn binding(variable: String, value: Expr) -> LetBinding {
     LetBinding {
         span: Span::DUMMY,
@@ -158,6 +165,36 @@ impl<'a> Names<'a> {
             gives: None,
             found: Rc::default(),
         }
+    }
+
+    /// The same, where steps give rows of these `columns`, each to the end of a list.
+    pub(super) fn giving(self, columns: Vec<(String, ValueType)>) -> Self {
+        Self {
+            gives: Some(Parts::of_list(columns)),
+            ..self
+        }
+    }
+
+    /// Has the list `name`, which `read` reads, have rows of these `columns`.
+    pub(super) fn have_list(
+        &mut self,
+        (name, read): (&str, Expr),
+        columns: &[(String, ValueType)],
+    ) -> Result<(), SqlError> {
+        let columns = columns.iter().map(|(name, value_type)| {
+            let look = Look {
+                value_type: Some(nullable(value_type)),
+                ..Look::PLAIN
+            };
+            (name.clone(), look)
+        });
+        self.lists.push((name.to_owned(), columns.collect()));
+        let column = Column {
+            name: name.to_owned(),
+            read,
+            look: Look::PLAIN,
+        };
+        self.give(None, vec![column])
     }
 
     /// Those that the steps of `program` give, and the `parts` of the rows that it gives, inside
@@ -260,7 +297,7 @@ impl<'a> Names<'a> {
                 }
             }
             self.tables.retain(|table| table.name() != record);
-            self.tables.push(Table::of_columns(record, own));
+            self.tables.push(row_called(record, own));
         }
         let carried = records.iter().flat_map(|record| {
             self.record(record).iter().map(|column| sql::Carried {
@@ -282,7 +319,7 @@ impl<'a> Names<'a> {
         if let Some(table) = self.tables.iter_mut().find(|table| table.name() == of) {
             table.give(found);
         } else if let Some(sql::Record::Own(name)) = row {
-            self.tables.push(Table::of_columns(name.clone(), found));
+            self.tables.push(row_called(name.clone(), found));
         } else {
             // The row that a trigger is for is another from here on.
             let named = sql::Qualifier::implied(of);
@@ -305,6 +342,14 @@ impl<'a> Names<'a> {
         let (read, name) = scope.column(Some(&of), &sql::Name::quoted(name))?;
         let look = Look::PLAIN;
         Ok(Column { name, read, look })
+    }
+
+    /// Has none of its own variables be called one of these `names` from here on.
+    fn forget_own(&mut self, names: &[String]) {
+        let mut tables = self.tables.iter_mut();
+        if let Some(own) = tables.find(|table| table.name() == self.own) {
+            own.forget(names);
+        }
     }
 
     /// Takes `step`.
@@ -339,13 +384,7 @@ impl<'a> Names<'a> {
                 self.attempt((came, name), value, (computed, bound, asking))
             }
             sql::Step::Forget(names) => {
-                let own = self
-                    .tables
-                    .iter_mut()
-                    .find(|table| table.name() == self.own);
-                if let Some(own) = own {
-                    own.forget(names);
-                }
+                self.forget_own(names);
                 Ok(())
             }
             sql::Step::Fetch { names, query } if let Some(values) = query.values() => {
@@ -362,7 +401,9 @@ impl<'a> Names<'a> {
                 self.give(None, columns)
             }
             // Only what comes after a statement does something to another table.
-            sql::Step::Change { .. } => Err(SqlError::unsupported(Construct::Statement, sql.at)),
+            sql::Step::Call { .. } | sql::Step::Change { .. } => {
+                Err(SqlError::unsupported(Construct::Statement, sql.at))
+            }
             sql::Step::Collect { rows, query } => {
                 let (list, columns) = self.list_of(query, asking, sql)?;
                 self.lists.push((rows.clone(), columns));
@@ -606,7 +647,7 @@ impl<'a> Names<'a> {
                 column.read = either(path.clone(), read, other);
             }
         }
-        self.tables.push(Table::of_columns(record.clone(), columns));
+        self.tables.push(row_called(record.clone(), columns));
         Ok(())
     }
 

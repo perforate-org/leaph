@@ -55,6 +55,8 @@ impl Aside {
 pub(crate) enum Statement {
     /// `SELECT …`
     Query(Box<Query>),
+    /// The same of one that calls a function which does something to a table.
+    Calls(Box<Calls>),
     /// `INSERT`, `UPDATE` or `DELETE`
     Change(Box<Change>),
     /// `CREATE [EDGE] TABLE …`
@@ -640,7 +642,42 @@ pub(crate) struct Query {
     pub(crate) offset: Option<Expr>,
 }
 
+/// `SELECT f(x), … FROM …` or `SELECT … FROM f(x)`, where the function does something to a table.
+#[derive(Debug)]
+pub(crate) struct Calls {
+    /// What it reads before, if that is anything: what is done is done for each row of it.
+    pub(crate) given: Option<Box<Query>>,
+    /// What is done.
+    pub(crate) program: Program,
+    /// What gives the rows of the answer that come of one of those, of what is known of that after.
+    /// What an item of [`Self::given`] gives as it is are the columns of a table that is called as
+    /// [`Self::item`] says.
+    pub(crate) answer: Box<Query>,
+}
+
+impl Calls {
+    /// The name of the table of what the item at this place gives.
+    pub(crate) fn item(place: usize) -> String {
+        format!("\u{1}item{place}")
+    }
+}
+
 impl Query {
+    /// What it says of its rows and of what it makes of them, outside of its tables.
+    pub(crate) fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        let grouped = self.group_by.iter().flat_map(|group_by| &group_by.keys);
+        let limit = self.limit.as_ref().map(|limit| &limit.count);
+        let items = self.items.iter().filter_map(SelectItem::expr);
+        items
+            .chain(&self.distinct_on)
+            .chain(&self.filter)
+            .chain(grouped)
+            .chain(&self.having)
+            .chain(self.order_by.iter().map(|key| &key.expr))
+            .chain(limit)
+            .chain(&self.offset)
+    }
+
     /// The values that it computes, if it is `SELECT value, …`, with a `WHERE` or without, and no
     /// more: it gives one row then, or none.
     pub(crate) fn values(&self) -> Option<Vec<&Expr>> {
@@ -1272,6 +1309,79 @@ impl Expr {
                 .collect(),
         }
     }
+
+    /// The expressions directly inside this one, outside subqueries, to have others stand for them.
+    pub(crate) fn children_mut(&mut self) -> Vec<&mut Self> {
+        match &mut self.kind {
+            ExprKind::Column { .. }
+            | ExprKind::Row(_)
+            | ExprKind::Literal(_)
+            | ExprKind::Parameter(_)
+            | ExprKind::Given(..)
+            | ExprKind::Told(..)
+            | ExprKind::Exists(_)
+            | ExprKind::Subquery(_)
+            | ExprKind::Program(_)
+            | ExprKind::Rows(_) => Vec::new(),
+            ExprKind::Attempt(value) => vec![value],
+            ExprKind::Raise(said) => said.iter_mut().collect(),
+            ExprKind::Paren(inner)
+            | ExprKind::Not(inner)
+            | ExprKind::Unary(_, inner)
+            | ExprKind::IsNull(inner, _)
+            | ExprKind::IsTruth(inner, ..)
+            | ExprKind::Cast(inner, _)
+            | ExprKind::InQuery(inner, ..) => vec![&mut **inner],
+            ExprKind::Binary(left, _, right)
+            | ExprKind::Element(left, right)
+            | ExprKind::Alike(left, right)
+            | ExprKind::IsDistinct(left, right, _) => {
+                vec![&mut **left, &mut **right]
+            }
+            ExprKind::Array(entries) | ExprKind::Tuple(entries) => entries.iter_mut().collect(),
+            ExprKind::InList(inner, list, _) => std::iter::once(&mut **inner).chain(list).collect(),
+            ExprKind::Between {
+                expr, low, high, ..
+            } => vec![&mut **expr, &mut **low, &mut **high],
+            ExprKind::Function(function) => function.exprs_mut().collect(),
+            ExprKind::Routine(call) => call.function.exprs_mut().collect(),
+            ExprKind::Over(over) => {
+                let Over { function, window } = &mut **over;
+                let mut exprs: Vec<_> = function.exprs_mut().collect();
+                if let Window::Written(spec) = window {
+                    exprs.extend(&mut spec.partition_by);
+                    exprs.extend(spec.order_by.iter_mut().map(|key| &mut key.expr));
+                }
+                exprs
+            }
+            ExprKind::Case {
+                operand,
+                whens,
+                otherwise,
+            } => operand
+                .as_deref_mut()
+                .into_iter()
+                .chain(
+                    whens
+                        .iter_mut()
+                        .flat_map(|when| [&mut when.test, &mut when.result]),
+                )
+                .chain(otherwise.as_deref_mut())
+                .collect(),
+            #[cfg(feature = "cypher")]
+            ExprKind::Quantified { left, array, .. } => vec![&mut **left, &mut **array],
+            #[cfg(feature = "cypher")]
+            ExprKind::Like {
+                expr,
+                pattern,
+                escape,
+                ..
+            } => [&mut **expr, &mut **pattern]
+                .into_iter()
+                .chain(escape.as_deref_mut())
+                .collect(),
+        }
+    }
 }
 
 /// A name the catalog resolves: a label or a column.
@@ -1616,6 +1726,16 @@ impl Function {
         args.chain(self.order_by.iter().map(|key| &key.expr))
             .chain(self.filter.as_deref())
     }
+
+    /// The same, to have others stand for them.
+    pub(crate) fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        let args = self.args.iter_mut().filter_map(|arg| match arg {
+            Argument::Star => None,
+            Argument::Value(value) => Some(value),
+        });
+        args.chain(self.order_by.iter_mut().map(|key| &mut key.expr))
+            .chain(self.filter.as_deref_mut())
+    }
 }
 
 /// `function(…)`, where the host has functions of that name.
@@ -1628,6 +1748,11 @@ pub(crate) struct Called {
 }
 
 impl Called {
+    /// Whether it may do something to a table.
+    pub(crate) fn writes(&self) -> bool {
+        self.ways.iter().any(Way::writes)
+    }
+
     /// Whether what it gives is a value, or several, and no row of columns.
     pub(crate) fn gives_values(&self) -> bool {
         let mut ways = self.ways.iter();
@@ -1664,6 +1789,36 @@ impl Way {
         }
     }
 
+    /// What it does, if it says so in steps.
+    pub(crate) fn program(&self) -> Option<&Program> {
+        Self::does(&self.query)
+    }
+
+    /// What a function does whose text comes to this `query`, if it says so in steps.
+    pub(crate) fn does(query: &Query) -> Option<&Program> {
+        if let [item] = query.from.as_slice()
+            && let TableSource::Derived {
+                rows: DerivedRows::Given(program),
+                ..
+            } = &item.first.source
+        {
+            return Some(program);
+        }
+        let mut value = query.value()?;
+        while let ExprKind::Cast(inner, _) = &value.kind {
+            value = inner;
+        }
+        let ExprKind::Program(program) = &value.kind else {
+            return None;
+        };
+        Some(program)
+    }
+
+    /// Whether it does something to a table.
+    pub(crate) fn writes(&self) -> bool {
+        self.program().is_some_and(Program::changes)
+    }
+
     /// Whether what it gives is asked for before the row that reads it is.
     fn has_call(&self) -> bool {
         self.value().is_none_or(Expr::has_call)
@@ -1693,6 +1848,8 @@ pub(crate) struct Program {
     /// The columns of the rows that it gives, if it gives rows: what it comes to is TRUE then, or
     /// an error.
     pub(crate) rows: Option<Vec<(String, ValueType)>>,
+    /// The name of the list that all of these come to, if they come to one.
+    pub(crate) list: Option<String>,
 }
 
 /// Rows that a function gives.
@@ -1711,6 +1868,10 @@ pub(crate) enum Yield {
 /// The name of the number that tells the row from others that a trigger calls a function for: no
 /// text can say it.
 pub(crate) const ROW_NUMBER: &str = "\u{1}row";
+
+/// The name of whether a function is called at all that does something to a table: what calls it is
+/// as often a part of what is not done.
+pub(crate) const CALLED: &str = "\u{1}called";
 
 /// What gives names to values. From there on a name is what the last gives that gives it.
 #[derive(Debug)]
@@ -1799,8 +1960,35 @@ pub(crate) enum Step {
         /// The rows.
         rows: Yield,
     },
+    /// A function is called that does something to a table.
+    Call {
+        /// The name of what is true where it is called, if it is not called everywhere.
+        path: Option<String>,
+        /// The call.
+        call: Box<Called>,
+        /// What has what it gives.
+        gives: Gains,
+    },
     /// Nothing goes by these names from here on that a step before gave them.
     Forget(Vec<String>),
+}
+
+/// What has what a function gives that [`Step::Call`] calls.
+#[derive(Clone, Debug)]
+pub(crate) enum Gains {
+    /// This name has the value, which is NULL where it is not called.
+    Value(String),
+    /// This name has the list of the rows.
+    Rows(String),
+}
+
+impl Gains {
+    /// The name.
+    pub(crate) fn name(&self) -> &String {
+        match self {
+            Self::Value(name) | Self::Rows(name) => name,
+        }
+    }
 }
 
 /// A row whose columns steps give a value.
@@ -1853,7 +2041,7 @@ impl Step {
             | Self::Take { .. }
             | Self::Give { .. }
             | Self::Forget(_) => false,
-            Self::Change { .. } => true,
+            Self::Call { .. } | Self::Change { .. } => true,
             Self::Loop { steps, .. } => steps.iter().any(Self::changes),
         }
     }
@@ -1868,7 +2056,7 @@ impl Step {
                 let mut all = values.into_iter().chain(&query.filter);
                 all.any(Expr::has_call)
             }),
-            Self::Change { .. } | Self::Collect { .. } => true,
+            Self::Call { .. } | Self::Change { .. } | Self::Collect { .. } => true,
             Self::Loop { steps, .. } => steps.iter().any(Self::has_call),
             Self::Give { rows, .. } => match rows {
                 Yield::Query(_) => true,
@@ -1881,6 +2069,11 @@ impl Step {
 }
 
 impl Program {
+    /// Whether it does something to a table.
+    pub(crate) fn changes(&self) -> bool {
+        self.steps.iter().any(Step::changes)
+    }
+
     /// Whether something is asked for before the row is there that reads what it comes to.
     pub(crate) fn has_call(&self) -> bool {
         self.value.has_call() || self.steps.iter().any(Step::has_call)
@@ -1961,6 +2154,8 @@ pub(crate) enum DerivedRows {
     Routine(Box<Called>),
     /// What a function in PL/pgSQL gives.
     Given(Box<Program>),
+    /// Those of the list of this name, which have these columns.
+    Listed(String, Vec<(String, ValueType)>),
     /// The objects of a document, whose fields are these columns:
     /// `jsonb_to_recordset(…) AS alias (column type, …)`.
     Records(Function, Vec<(Name, ValueType)>),

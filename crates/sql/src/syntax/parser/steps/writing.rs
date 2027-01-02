@@ -1,5 +1,6 @@
 //! What a function in PL/pgSQL is made while it is read.
 
+mod calling;
 mod giving;
 mod guarding;
 
@@ -11,6 +12,7 @@ use leaph_gql::chain::balanced;
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 
+pub(super) use self::calling::{is_query, is_writing};
 pub(in super::super) use self::giving::Gives;
 pub(super) use self::giving::Of;
 use self::guarding::Guard;
@@ -176,6 +178,10 @@ pub(super) struct Writing {
     handling: Vec<Said>,
     /// What rows it gives, if it gives rows.
     gives: Option<Gives>,
+    /// The list that all of these come to, if they come to one.
+    list: Option<String>,
+    /// Whether it comes to nothing (`void`).
+    comes_to_nothing: Option<()>,
     /// Whether its text has the word that says if the last statement did anything.
     asks: Option<()>,
 }
@@ -400,6 +406,8 @@ impl Writing {
             rows: Vec::new(),
             handling: Vec::new(),
             gives: None,
+            list: None,
+            comes_to_nothing: None,
             asks: None,
         };
         writing.begin(FOUND.to_owned(), ColumnType::Truth.value_type(), no(at));
@@ -962,6 +970,16 @@ impl Writing {
         );
     }
 
+    /// Has it come to nothing, which is the text that is empty.
+    pub(super) const fn come_to_nothing(&mut self) {
+        self.comes_to_nothing = Some(());
+    }
+
+    /// Whether it does.
+    pub(super) const fn comes_to_nothing(&self) -> bool {
+        self.comes_to_nothing.is_some()
+    }
+
     /// Notes that it asks whether its last statement did anything.
     pub(super) const fn ask_found(&mut self) {
         self.asks = Some(());
@@ -1418,6 +1436,7 @@ impl Writing {
                 | Step::Attempt { .. }
                 | Step::Bind { .. }
                 | Step::Fetch { .. }
+                | Step::Call { .. }
                 | Step::Change { .. }
                 | Step::Collect { .. }
                 | Step::Give { .. }
@@ -1550,6 +1569,8 @@ impl Writing {
         }
         if self.gives_any_number() {
             self.end(yes(at));
+        } else if self.comes_to_nothing() {
+            self.end(text("", at));
         } else {
             self.fail(Failure::new("2F005", message, at), at);
         }
@@ -1603,6 +1624,7 @@ impl Writing {
             reads: self.added_to,
             gives: self.records.map(|records| records.gives),
             rows: self.gives.map(Gives::into_columns),
+            list: self.list,
         }
     }
 }
@@ -1653,6 +1675,7 @@ fn has_row(step: &Step, record: &str) -> bool {
         | Step::Attempt { .. }
         | Step::Bind { .. }
         | Step::Fetch { .. }
+        | Step::Call { .. }
         | Step::Change { .. }
         | Step::Collect { .. }
         | Step::Give { .. }
@@ -1693,6 +1716,7 @@ fn gives(step: &Step) -> impl Iterator<Item = Carried> {
         }
         Step::Fetch { names, .. } => names.iter().map(named).collect(),
         Step::Change { names, count, .. } => names.iter().chain(count).map(named).collect(),
+        Step::Call { gives, .. } => vec![named(gives.name())],
         Step::Loop { carried, .. } => carried.clone(),
         Step::Collect { rows, .. } => vec![named(rows)],
         Step::Take { by, .. } => match by {

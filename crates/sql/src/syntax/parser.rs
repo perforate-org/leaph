@@ -35,7 +35,7 @@ mod view;
 mod window;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use leaph_decimal::Decimal;
@@ -362,6 +362,8 @@ struct Parser<'s> {
     names: Names,
     /// What the function is given whose query is read, if it is one's.
     takes: Option<Takes>,
+    /// The texts of the functions that are known to do something to a table.
+    writers: BTreeSet<String>,
     /// How many texts of the host have been read.
     texts: u32,
     /// What the statement calls the table that it makes, and what the host does.
@@ -422,6 +424,7 @@ impl<'s> Parser<'s> {
             known: Known::new(),
             names: Names::Asked,
             takes: None,
+            writers: BTreeSet::new(),
             texts: 0,
             made: None,
             next: 0,
@@ -743,7 +746,8 @@ impl Parser<'_> {
             length: self.sql.len(),
         };
         self.aims.fed = self.fed(&whole, first);
-        self.made_table(whole, first)
+        let whole = self.made_table(whole, first)?;
+        self.called(whole)
     }
 
     /// `INSERT …`, `UPDATE …`, `DELETE …` or `MERGE …`, if one comes next.
@@ -1798,12 +1802,14 @@ impl Parser<'_> {
             parser.names = Names::Kept;
             parser.size = outside.size;
             parser.recursions = outside.recursions;
+            parser.writers = std::mem::take(&mut outside.writers);
             let found = read(&mut parser)?;
             if !matches!(parser.kind(0), Kind::End) {
                 return Err(parser.trailing());
             }
             outside.source = outside.source.take().or(parser.source);
             outside.size = parser.size;
+            outside.writers = parser.writers;
             outside.recursions = parser.recursions;
             outside.texts = parser.texts;
             outside.drawn = outside.drawn.saturating_add(parser.drawn);
