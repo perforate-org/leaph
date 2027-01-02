@@ -184,7 +184,7 @@ fn check(
     let read = (0..params.len()).map(|place| variable(0, place));
     let tables = tables(routine, &read.collect::<Vec<_>>());
     if let Some(program) = sql::Way::does(query).filter(|program| program.changes()) {
-        return staged::check((program, query.at), tables, schema);
+        return staged::check((program, query.at), &tables, schema);
     }
     let asking = Subqueries::new(nest);
     let scope = Scope::new(&tables).lowering(&asking);
@@ -346,6 +346,25 @@ fn columns_of(
     }
 }
 
+/// What reads each of the values that are `given` to the function that is number `n` of the
+/// subqueries, and what has those that are computed.
+fn read_once(given: Vec<(Expr, Option<Location>)>, n: usize) -> (Vec<Expr>, Vec<LetBinding>) {
+    let mut bindings = Vec::new();
+    let reads = given.into_iter().enumerate().map(|(place, (value, _))| {
+        if is_read(&value) {
+            return value;
+        }
+        let name = format!("__d{n}_f{place}");
+        bindings.push(LetBinding {
+            span: Span::DUMMY,
+            variable: name.clone(),
+            value,
+        });
+        Expr::new(ExprKind::Variable(name))
+    });
+    (reads.collect(), bindings)
+}
+
 /// The statement that binds the rows that `call` gives, number `n` of the subqueries, and their
 /// columns. The only value of each is called by the `alias` of the table, if it has no name.
 pub(super) fn rows(
@@ -361,21 +380,7 @@ pub(super) fn rows(
         return Err(SqlError::unsupported(Construct::Function, at));
     }
     let returns = way.routine.returns();
-    let mut bindings = Vec::new();
-    let given = scope.given(call, way)?.into_iter().enumerate();
-    let reads = given.map(|(place, (value, _))| {
-        if is_read(&value) {
-            return value;
-        }
-        let name = format!("__d{n}_f{place}");
-        bindings.push(LetBinding {
-            span: Span::DUMMY,
-            variable: name.clone(),
-            value,
-        });
-        Expr::new(ExprKind::Variable(name))
-    });
-    let reads: Vec<_> = reads.collect();
+    let (reads, bindings) = read_once(scope.given(call, way)?, n);
     let tables = tables(&way.routine, &reads);
     let inside = Scope::new(&tables);
     let inside = Nest {

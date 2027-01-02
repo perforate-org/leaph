@@ -434,16 +434,16 @@ impl Steps<'_> {
     /// true in any case.
     fn path_of(&mut self, path: &str) -> Result<Option<String>, SqlError> {
         let read = self.names.column(None, path)?.read;
-        Ok(match read.kind {
-            ExprKind::Literal(Value::Bool(true)) => None,
-            ExprKind::Variable(field) => Some(field),
-            _ => {
-                let field = self.own(path);
-                self.made
-                    .push(Made::Reckon(Vec::new(), vec![(field.clone(), read)]));
-                Some(field)
-            }
-        })
+        if read.kind == ExprKind::Literal(Value::Bool(true)) {
+            return Ok(None);
+        }
+        if let ExprKind::Variable(field) = read.kind {
+            return Ok(Some(field));
+        }
+        let field = self.own(path);
+        self.made
+            .push(Made::Reckon(Vec::new(), vec![(field.clone(), read)]));
+        Ok(Some(field))
     }
 }
 

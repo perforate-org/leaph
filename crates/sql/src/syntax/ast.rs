@@ -1771,10 +1771,10 @@ impl Way {
         while let ExprKind::Cast(inner, _) = &value.kind {
             value = inner;
         }
-        match &value.kind {
-            ExprKind::Program(program) => Some(program),
-            _ => None,
-        }
+        let ExprKind::Program(program) = &value.kind else {
+            return None;
+        };
+        Some(program)
     }
 
     /// Whether it does something to a table.

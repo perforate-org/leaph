@@ -47,12 +47,12 @@ fn nothing() -> Expr {
 /// nothing: `given` has what it is given.
 pub(in crate::lower) fn check(
     (program, at): (&sql::Program, Location),
-    given: [Table; 2],
+    given: &[Table; 2],
     schema: &dyn PropertySchema,
 ) -> Result<(), SqlError> {
     let shared = Shared::new(schema, Vec::new(), Construct::Function);
     let is_called = Expr::new(ExprKind::Literal(Value::Bool(true)));
-    let outer = Scope::new(&given);
+    let outer = Scope::new(given);
     let nothing = sql::Expr {
         kind: sql::ExprKind::Literal(Value::Null),
         at,

@@ -338,6 +338,14 @@ impl<'a> Names<'a> {
         Ok(Column { name, read, look })
     }
 
+    /// Has none of its own variables be called one of these `names` from here on.
+    fn forget_own(&mut self, names: &[String]) {
+        let mut tables = self.tables.iter_mut();
+        if let Some(own) = tables.find(|table| table.name() == self.own) {
+            own.forget(names);
+        }
+    }
+
     /// Takes `step`.
     pub(super) fn step(
         &mut self,
@@ -370,13 +378,7 @@ impl<'a> Names<'a> {
                 self.attempt((came, name), value, (computed, bound, asking))
             }
             sql::Step::Forget(names) => {
-                let own = self
-                    .tables
-                    .iter_mut()
-                    .find(|table| table.name() == self.own);
-                if let Some(own) = own {
-                    own.forget(names);
-                }
+                self.forget_own(names);
                 Ok(())
             }
             sql::Step::Fetch { names, query } if let Some(values) = query.values() => {
