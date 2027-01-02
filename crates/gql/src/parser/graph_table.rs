@@ -29,7 +29,7 @@ impl Parser<'_> {
         };
         self.expect_keyword("COLUMNS")?;
         self.expect_token(&Token::LParen)?;
-        let columns = self.comma_list(Self::parse_return_item)?;
+        let columns = self.list_of_columns(Self::parse_return_item)?;
         self.expect_token(&Token::RParen)?;
         Ok(GraphTable {
             span: self.span_since(start),
