@@ -9,7 +9,7 @@ use leaph_gql::ast::ValueType;
 use super::query::{every_row_of, selected};
 use super::spoken::is_by_name;
 use super::{Kind, Parser, Symbol, Token};
-use crate::error::{Construct, Location, Misroutine, Mistrigger, SqlError};
+use crate::error::{Construct, Location, Misroutine, Mistrigger, Sought, SqlError};
 use crate::routine::{Language, NUMBERED, OnNull, Param, Returns, Routine, Row, Rows};
 use crate::schema::{self, DropFunction, OnView, Signature, Volatility};
 use crate::syntax::ast::{
@@ -38,6 +38,14 @@ fn by_names(params: &[Param]) -> Vec<(String, ValueType)> {
         Some((name, param.value_type().clone()))
     });
     named.collect()
+}
+
+/// What a name is of.
+pub(super) enum TypeOr {
+    /// A type.
+    Value(ValueType),
+    /// A table, as the host calls it.
+    Table(String),
 }
 
 /// What `CREATE FUNCTION` says of a function beside what it takes and gives.
@@ -84,17 +92,21 @@ pub(super) fn is_lessened(query: &Query) -> bool {
 }
 
 /// `query`, of whose rows only the first is asked for.
-pub(super) fn first_of(mut query: Box<Query>) -> Box<Query> {
-    let asks_none = query
-        .limit
-        .as_ref()
-        .is_some_and(|limit| matches!(limit.count.kind, ExprKind::Literal(Value::Int64(0))));
-    if asks_none || query.value().is_some() {
+pub(super) fn first_of(query: Box<Query>) -> Box<Query> {
+    at_most(1, query)
+}
+
+/// `query`, of whose rows only so `many` are asked for.
+pub(super) fn at_most(many: i64, mut query: Box<Query>) -> Box<Query> {
+    let asks_less = query.limit.as_ref().is_some_and(
+        |limit| matches!(limit.count.kind, ExprKind::Literal(Value::Int64(own)) if own < many),
+    );
+    if asks_less || query.value().is_some() {
         return query;
     }
     query.limit = Some(Limit {
         count: Expr {
-            kind: ExprKind::Literal(Value::Int64(1)),
+            kind: ExprKind::Literal(Value::Int64(many)),
             at: query.at,
         },
         ties: Ties::Left,
@@ -327,27 +339,97 @@ impl Parser<'_> {
         if self.eat("trigger") {
             return Ok(Returns::new(Row::Trigger, rows));
         }
+        let row = match self.type_or_table()? {
+            TypeOr::Value(value_type) => Row::Value(value_type),
+            TypeOr::Table(table) => Row::Table(table),
+        };
+        Ok(Returns::new(row, rows))
+    }
+
+    /// The type of a value, or a table that the host has if there is no such type.
+    pub(super) fn type_or_table(&mut self) -> Result<TypeOr, SqlError> {
         let first = self.next;
         // A token is taken by whoever reads it, and this may be read as a table.
         let name: Vec<_> = self.tokens.iter().skip(first).take(3).cloned().collect();
-        let row = match self.type_of_value() {
-            Ok(value_type) => Row::Value(value_type),
+        match self.type_of_value() {
+            Ok(value_type) => Ok(TypeOr::Value(value_type)),
             Err(why @ SqlError::NoType { .. }) => {
                 let after = std::mem::replace(&mut self.next, first);
                 for (token, own) in self.tokens.iter_mut().skip(first).zip(name) {
                     *token = own;
                 }
-                let named = self.graph_and_label()?;
-                if self.next != after {
-                    return Err(why);
+                match self.table_there() {
+                    Ok(table) if self.next == after => Ok(TypeOr::Table(table)),
+                    Ok(_) | Err(_) => Err(why),
                 }
-                let table = self.placed_table(named).map_err(|_| why)?;
-                let _new = self.mentions.tables.insert(table.label.folded.clone());
-                Row::Table(table.label.folded)
             }
-            Err(why) => return Err(why),
+            Err(why) => Err(why),
+        }
+    }
+
+    /// `[schema.]table`, as the host calls it.
+    fn table_there(&mut self) -> Result<String, SqlError> {
+        let named = self.graph_and_label()?;
+        let table = self.placed_table(named)?;
+        let _new = self.mentions.tables.insert(table.label.folded.clone());
+        Ok(table.label.folded)
+    }
+
+    /// How many tokens the name takes that comes next, whose parts a `.` comes between, if `%` and
+    /// the `word` come after it.
+    pub(super) fn is_copied(&self, word: &str) -> Option<usize> {
+        let mut after = 1_usize;
+        while matches!(self.kind(after), Kind::Symbol(Symbol::Dot)) {
+            after = after.saturating_add(2);
+        }
+        let is_it = matches!(self.kind(after), Kind::Symbol(Symbol::Percent))
+            && self.is_word(after.saturating_add(1), word);
+        is_it.then_some(after)
+    }
+
+    /// Moves past `%` and the word after it.
+    pub(super) fn copied(&mut self) {
+        self.bump();
+        self.bump();
+    }
+
+    /// The columns of `[schema.]table`, which the host has.
+    pub(super) fn columns_there(&mut self) -> Result<Vec<(String, ValueType)>, SqlError> {
+        let first = self.next;
+        let table = self.table_there()?;
+        let columns = self.views.columns(&table);
+        columns.ok_or_else(|| SqlError::UnknownTable(self.kept_since(first)))
+    }
+
+    /// The type of `[schema.]table.column`, before `%TYPE`.
+    fn type_of_column(&mut self, parts: usize) -> Result<ValueType, SqlError> {
+        let at = self.at();
+        let named = if parts > 3 {
+            let schema = self.catalog_name()?.folded;
+            self.expect_symbol(Symbol::Dot, ".")?;
+            (Some(schema), self.catalog_name()?)
+        } else {
+            (None, self.catalog_name()?)
         };
-        Ok(Returns::new(row, rows))
+        self.expect_symbol(Symbol::Dot, ".")?;
+        let (schema, said) = (named.0.clone(), named.1.folded.clone());
+        let column = self.name()?;
+        let label = self.placed_table(named)?.label.folded;
+        let _new = self.mentions.tables.insert(label.clone());
+        let Some(columns) = self.views.columns(&label) else {
+            let said = schema.into_iter().chain([said]).collect::<Vec<_>>();
+            return Err(SqlError::UnknownTable(said.join(".")));
+        };
+        let mut columns = columns.into_iter();
+        let found = columns.find(|(own, _)| own.eq_ignore_ascii_case(&column));
+        let (_, value_type) = found.ok_or(SqlError::UnknownColumn {
+            table: Some(said),
+            column,
+            sought: Sought::Within,
+            at: Some(at),
+        })?;
+        self.copied();
+        Ok(value_type)
     }
 
     /// The rows of the function that is called `name`, as a table, of the `schema` if that is said, whose `(`
@@ -402,6 +484,9 @@ impl Parser<'_> {
 
     /// The type of a value that a function takes or gives.
     pub(super) fn type_of_value(&mut self) -> Result<ValueType, SqlError> {
+        if let Some(parts) = self.is_copied("type").filter(|parts| *parts > 1) {
+            return self.type_of_column(parts);
+        }
         let refused = self.unsupported(Construct::Type);
         match self.postfix_type()? {
             Type::Value(value_type) => Ok(value_type),

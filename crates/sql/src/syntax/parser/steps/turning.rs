@@ -8,7 +8,8 @@ use leaph_gql::Value;
 use leaph_gql::ast::{BinaryOp, CmpOp, ValueType};
 
 use super::writing::{
-    Change, Failure, Hidden, Leap, Nulls, Receiving, Variable, Writing, expr, made, null, read,
+    Change, Columns, Failure, Hidden, Leap, Nulls, Receiving, Variable, Writing, expr, made, null,
+    read,
 };
 use super::{Kind, Parser, Symbol, call, is_found};
 use crate::catalog::ColumnType;
@@ -201,14 +202,19 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// What has each row that a loop goes through: the names before `IN`.
-    fn receiving(&mut self, writing: &Writing) -> Result<Receiving, SqlError> {
+    /// What has a row: the names before the `IN` of a loop that goes through several, or after
+    /// `INTO`.
+    pub(super) fn receiving(&mut self, writing: &Writing) -> Result<Receiving, SqlError> {
         if let Kind::Word(name) | Kind::Quoted(name) = self.kind(0)
-            && writing.is_row(name)
+            && !matches!(self.kind(1), Kind::Symbol(Symbol::Dot))
+            && let Some(columns) = writing.row(name)
         {
-            let name = name.clone();
+            let by = match columns {
+                Columns::Known(columns) => Receiving::Each(columns.clone()),
+                Columns::Given(_) => Receiving::Row(name.clone()),
+            };
             self.bump();
-            return Ok(Receiving::Row(name));
+            return Ok(by);
         }
         let at = self.at();
         if let Kind::Word(name) | Kind::Quoted(name) = self.kind(0)

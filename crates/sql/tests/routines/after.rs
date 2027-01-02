@@ -465,3 +465,17 @@ fn a_loop_in_a_loop_begins_anew_with_each_turn() {
     let (again, _) = within.split_once(' ').expect("its condition");
     assert!(begun.contains(&format!("\"{again}\": ")), "{begun}");
 }
+
+#[test]
+fn a_record_is_asked_for_after_the_loop_that_gives_it_a_row() {
+    let body = "DECLARE r record; BEGIN FOR i IN 1..3 LOOP SELECT id, name INTO r FROM log \
+                WHERE id = i; UPDATE log SET name = 'y' WHERE id = i; END LOOP; \
+                INSERT INTO log VALUES (9, r.name); RETURN NULL; END";
+    let stages = done("INSERT", body);
+    let [_, before, turns, last] = stages.as_slice() else {
+        panic!("{stages:#?}");
+    };
+    assert_eq!(before, "[] {\"own.r'.id\": NULL, \"own.r'.name\": NULL}");
+    assert!(turns.contains(",own.r'.id,own.r'.name]; "), "{turns}");
+    assert!(last.starts_with("add log [own.r'.name] "), "{last}");
+}

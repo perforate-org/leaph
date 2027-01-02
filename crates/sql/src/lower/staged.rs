@@ -68,10 +68,16 @@ enum Made {
 
 /// The field that has `carried`.
 fn field_of(carried: &sql::Carried) -> String {
-    carried.record.map_or_else(
-        || own(&carried.name),
-        |of| Reaction::variable(of, &carried.name),
-    )
+    match &carried.record {
+        None => own(&carried.name),
+        Some(sql::Record::Of(version)) => Reaction::variable(*version, &carried.name),
+        Some(sql::Record::Own(record)) => of_record(record, &carried.name),
+    }
+}
+
+/// What the field is called that is the column `name` of the variable `record`.
+fn of_record(record: &str, name: &str) -> String {
+    own(&format!("{record}\u{1}.{name}"))
 }
 
 /// What is known of a row as far as the steps are taken.
@@ -142,10 +148,14 @@ impl Steps<'_> {
                 sql::Step::Loop {
                     again,
                     carried,
+                    records,
                     steps,
                 } => {
                     self.reckon(before, None, carried)?;
-                    self.turn(again, carried, steps)?;
+                    self.find(again, records, steps)?;
+                    let of_records = self.names.carried(again, records);
+                    let carried = [carried.as_slice(), of_records.as_slice()].concat();
+                    self.turn(again, &carried, (steps, records))?;
                 }
                 sql::Step::Bind { .. }
                 | sql::Step::Fetch { .. }
@@ -157,22 +167,53 @@ impl Steps<'_> {
         self.reckon((first, after), last, carried)
     }
 
-    /// Takes the `steps` of a loop, which something is changed by, for as long as `again` is true.
+    /// Has the columns be known that `records` have by the end of a turn of the loop that goes on
+    /// for as long as `again` is true, whose turns take `steps`, and puts down what they are before.
+    fn find(
+        &mut self,
+        again: &str,
+        records: &[String],
+        steps: &[sql::Step],
+    ) -> Result<(), SqlError> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        if !self.names.is_found(again) {
+            let (names, made) = (self.names.clone(), std::mem::take(&mut self.made));
+            self.all(steps, None, &[])?;
+            self.made = made;
+            let after = std::mem::replace(&mut self.names, names);
+            self.names.find(again, records, &after);
+        }
+        let mut fields = Vec::new();
+        for one in self.names.carried(again, records) {
+            let read = self.names.column(one.record.as_ref(), &one.name)?.read;
+            let field = field_of(&one);
+            if !matches!(&read.kind, ExprKind::Variable(own) if *own == field) {
+                fields.push((field, read));
+            }
+        }
+        self.made.push(Made::Reckon(Vec::new(), fields));
+        Ok(())
+    }
+
+    /// Takes the `steps` of a loop, which something is changed by, for as long as `again` is true:
+    /// what is `carried` goes on from turn to turn, and so do the `records` among that.
     fn turn(
         &mut self,
         again: &str,
         carried: &[sql::Carried],
-        steps: &[sql::Step],
+        (steps, records): (&[sql::Step], &[String]),
     ) -> Result<(), SqlError> {
         for one in carried {
-            let mut column = self.names.column(one.record, &one.name)?;
+            let mut column = self.names.column(one.record.as_ref(), &one.name)?;
             if let Some(value_type) = &one.value_type {
                 column.look.value_type = Some(nullable(value_type));
             }
             column.read = variable(field_of(one));
-            self.names.give(one.record, vec![column])?;
+            self.names.give(one.record.as_ref(), vec![column])?;
         }
-        self.names.forget(steps);
+        self.names.forget(steps, records);
         let after = self.names.clone();
         let before = std::mem::take(&mut self.made);
         self.all(steps, None, carried)?;
@@ -226,7 +267,7 @@ impl Steps<'_> {
                 let field = match version {
                     _ if is_own => own(name),
                     Some(version) => Reaction::variable(version, name),
-                    None => own(&format!("{of}\u{1}.{name}")),
+                    None => of_record(&of, name),
                 };
                 let is_it = matches!(&read.kind, ExprKind::Variable(own) if *own == field);
                 let is_carried = || carried.iter().any(|one| field_of(one) == field);

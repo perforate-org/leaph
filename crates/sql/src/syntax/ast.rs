@@ -1678,7 +1678,7 @@ pub(crate) enum Step {
     /// `name` is `value`.
     Bind {
         /// The row of which it is a column, if it is one.
-        record: Option<Version>,
+        record: Option<Record>,
         /// The name.
         name: String,
         /// The type of the value, unless it is for that to say.
@@ -1712,6 +1712,9 @@ pub(crate) enum Step {
         /// The names whose values the steps give, and that they or what comes after find as they
         /// were left.
         carried: Vec<Carried>,
+        /// The records that [`Self::Take`] has be a row in there, and that go on from turn to turn
+        /// as well.
+        records: Vec<String>,
         /// The steps.
         steps: Vec<Self>,
     },
@@ -1735,11 +1738,30 @@ pub(crate) enum Step {
     },
 }
 
+/// A row whose columns steps give a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Record {
+    /// One that a trigger is called for.
+    Of(Version),
+    /// The variable of this name.
+    Own(String),
+}
+
+impl Record {
+    /// What the function calls it.
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Of(version) => version.name(),
+            Self::Own(name) => name,
+        }
+    }
+}
+
 /// What goes on from one turn of a [`Step::Loop`] to the next.
 #[derive(Clone, Debug)]
 pub(crate) struct Carried {
     /// The row of which it is a column, if it is one.
-    pub(crate) record: Option<Version>,
+    pub(crate) record: Option<Record>,
     /// The name.
     pub(crate) name: String,
     /// The type of the value, unless it is for that to say.
