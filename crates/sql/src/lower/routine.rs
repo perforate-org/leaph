@@ -22,7 +22,7 @@ use super::table::{Column, Presence, Table};
 use super::tally::Tally;
 use super::type_name::type_name;
 use super::window::reads;
-use super::{Around, Naming, Nest, filter_statement, linear, return_item, returning_items};
+use super::{Around, Naming, Nest, filter_statement, linear, return_item, returning_items, staged};
 use crate::Source;
 use crate::catalog::ColumnType;
 use crate::error::{
@@ -183,10 +183,16 @@ fn check(
     }
     let read = (0..params.len()).map(|place| variable(0, place));
     let tables = tables(routine, &read.collect::<Vec<_>>());
+    if let Some(program) = sql::Way::does(query).filter(|program| program.changes()) {
+        return staged::check((program, query.at), tables, schema);
+    }
     let asking = Subqueries::new(nest);
     let scope = Scope::new(&tables).lowering(&asking);
-    let (Row::Value(returns), Rows::First) = (routine.returns().row(), routine.returns().rows())
-    else {
+    let returns = match (routine.returns().row(), routine.returns().rows()) {
+        (Row::Value(_) | Row::Void, Rows::First) => routine.returns().value_type(),
+        _ => None,
+    };
+    let Some(returns) = returns else {
         return check_rows(create, scope, nest);
     };
     let why = |of| SqlError::Routine {
@@ -250,6 +256,7 @@ fn check_rows(
             .value_type()
             .map_or_else(|| "record".to_owned(), spelt),
         Row::Table(table) => Placed::name(table).to_owned(),
+        Row::Void => "void".to_owned(),
         Row::Trigger => "trigger".to_owned(),
     };
     let is_value = returns.value_type().is_some();
@@ -305,6 +312,7 @@ fn columns_of(
     let named = |(name, value_type): &(String, ValueType)| (Some(name.clone()), value_type.clone());
     match returns.row() {
         Row::Value(value_type) => Ok(vec![(None, value_type.clone())]),
+        Row::Void => Ok(vec![(None, ColumnType::Text.value_type())]),
         Row::Columns(columns) => Ok(columns.iter().map(named).collect()),
         Row::Trigger => Err(SqlError::Trigger {
             at,
@@ -348,6 +356,10 @@ pub(super) fn rows(
     let asking = Subqueries::new(nest);
     let scope = Scope::nested(&[], nest.outer).lowering(&asking);
     let way = scope.way(call)?;
+    if way.writes() {
+        let at = call.function.at;
+        return Err(SqlError::unsupported(Construct::Function, at));
+    }
     let returns = way.routine.returns();
     let mut bindings = Vec::new();
     let given = scope.given(call, way)?.into_iter().enumerate();
@@ -524,6 +536,10 @@ impl Scope<'_> {
         let alone = way.value();
         let returns = way.routine.returns();
         let refused = || SqlError::unsupported(Construct::Function, call.function.at);
+        if way.writes() {
+            // It is not where a step could do it.
+            return Err(refused());
+        }
         let of = returns.value_type().ok_or_else(refused)?;
         let Values { reads, bindings } = self.routine_values(call, way)?;
         let tables = tables(&way.routine, &reads);

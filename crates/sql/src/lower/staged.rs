@@ -12,6 +12,8 @@
 
 mod calling;
 
+pub(super) use self::calling::check;
+
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::iter;
@@ -34,6 +36,7 @@ use super::subquery::Subqueries;
 use super::table::{Column, Naming, Table};
 use super::tally::Tally;
 use super::{Nest, dml, linear, return_item, returning_items, variable};
+use crate::catalog::ColumnType;
 use crate::error::{Construct, SqlError};
 use crate::schema::{
     Act, Ask, Reaction, Reckoning, Series, Stage, TRIGGERED_ROW, TRIGGERED_ROWS, TRIGGERED_TABLES,
@@ -352,7 +355,11 @@ impl Steps<'_> {
                 };
                 let is_it = matches!(&read.kind, ExprKind::Variable(own) if *own == field);
                 let is_carried = || carried.iter().any(|one| self.field_of(one) == field);
-                if name != ROW_NUMBER && !is_it && (!self.is_kept(read) || is_carried()) {
+                if name != ROW_NUMBER
+                    && name != sql::CALLED
+                    && !is_it
+                    && (!self.is_kept(read) || is_carried())
+                {
                     let value = std::mem::replace(read, variable(field.clone()));
                     fields.push((field, value));
                 }
@@ -406,7 +413,7 @@ impl Steps<'_> {
         let found = names.iter().zip(ended.headings.into_iter().skip(1));
         let found = found.map(|(name, heading)| (name, heading.look));
         let whole = Look {
-            value_type: Some(crate::catalog::ColumnType::Int8.value_type()),
+            value_type: Some(ColumnType::Int8.value_type()),
             ..Look::PLAIN
         };
         let found = found.chain(count.map(|count| (count, whole)));
@@ -570,13 +577,23 @@ fn reckoning(bindings: Vec<LetBinding>, mut value: Expr) -> Reckoning {
 }
 
 /// The table that has the variables of `program`, before any is there, and the number of the row.
-fn variables(program: &sql::Program) -> Table {
+/// If that depends on something, `is_called` is whether the function is called at all.
+fn variables(program: &sql::Program, is_called: Option<Expr>) -> Table {
     let number = Column {
         name: ROW_NUMBER.to_owned(),
         read: variable(TRIGGERED_ROW.to_owned()),
         look: Look::PLAIN,
     };
-    Table::of_columns(program.name.clone(), vec![number])
+    let is_called = is_called.map(|read| Column {
+        name: sql::CALLED.to_owned(),
+        read,
+        look: Look {
+            value_type: Some(ColumnType::Truth.value_type()),
+            ..Look::PLAIN
+        },
+    });
+    let columns = iter::once(number).chain(is_called).collect();
+    Table::of_columns(program.name.clone(), columns)
 }
 
 /// What the function `sql` does for a row of these `columns` that is `rows`, as it was and as it
@@ -612,7 +629,7 @@ pub(super) fn series(
         prefix: OWN.to_owned(),
         names: Names::new(
             &program.name,
-            iter::once(variables(program)).chain(rows).collect(),
+            iter::once(variables(program, None)).chain(rows).collect(),
             None,
         ),
         made: Vec::new(),

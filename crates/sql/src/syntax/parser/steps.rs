@@ -26,6 +26,7 @@ use super::query::selected;
 use super::reacting::{Frame, is_argv};
 use super::routine::{TypeOr, at_most, first_of, is_lessened};
 use super::{Kind, Parser, Symbol};
+use crate::Effect;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, Misroutine, Mistrigger, SqlError};
 use crate::schema::{TriggerEvent, Version};
@@ -100,7 +101,26 @@ impl Parser<'_> {
         returns: &ValueType,
     ) -> Result<Box<Query>, SqlError> {
         let begun = self.at();
-        let writing = Writing::new((name.to_owned(), begun), takes, returns.clone());
+        let mut writing = Writing::new((name.to_owned(), begun), takes, returns.clone());
+        if self.is_waiting() {
+            writing.wait(begun);
+        }
+        self.only_steps(writing)
+            .map(|program| alone(program, begun))
+    }
+
+    /// The same of one that gives nothing.
+    pub(super) fn program_of_nothing(
+        &mut self,
+        name: &str,
+        takes: Vec<(String, ValueType)>,
+    ) -> Result<Box<Query>, SqlError> {
+        let begun = self.at();
+        let mut writing = Writing::new((name.to_owned(), begun), takes, TEXT);
+        writing.come_to_nothing();
+        if self.is_waiting() {
+            writing.wait(begun);
+        }
         self.only_steps(writing)
             .map(|program| alone(program, begun))
     }
@@ -116,6 +136,9 @@ impl Parser<'_> {
         let truth = ColumnType::Truth.value_type();
         let mut writing = Writing::new((name.to_owned(), begun), takes, truth);
         writing.give_rows(gives, begun);
+        if self.is_waiting() {
+            writing.wait(begun);
+        }
         self.only_steps(writing)
     }
 
@@ -144,11 +167,14 @@ impl Parser<'_> {
             let texts = ColumnType::Texts.value_type();
             writing.begin("tg_argv".to_owned(), texts.clone(), made(arguments, &texts));
         }
-        let mut program = self.only_steps(writing)?;
-        let only_added_to = program.reads.clone();
-        program.reads.clone_from(&self.mentions.tables);
-        self.mentions.tables.extend(only_added_to);
-        Ok(program)
+        self.only_steps(writing)
+    }
+
+    /// Computes `value` as far as its calls do something to a table, which they do here.
+    fn valued(&mut self, writing: &mut Writing) -> Result<Expr, SqlError> {
+        let mut value = self.expr()?;
+        writing.call_in(&mut [&mut value])?;
+        Ok(value)
     }
 
     /// All of a text, which `writing` is made.
@@ -168,7 +194,14 @@ impl Parser<'_> {
         if !matches!(self.kind(0), Kind::End) {
             return Err(self.trailing());
         }
-        Ok(writing.finish(at))
+        let is_reacting = writing.is_reacting();
+        let mut program = writing.finish(at);
+        if is_reacting || program.changes() {
+            let only_added_to = program.reads.clone();
+            program.reads.clone_from(&self.mentions.tables);
+            self.mentions.tables.extend(only_added_to);
+        }
+        Ok(program)
     }
 
     /// `[DECLARE …] BEGIN …; END [label]` of a block that has this `label`, if it has one.
@@ -269,7 +302,7 @@ impl Parser<'_> {
             Nulls::Any
         };
         let value = if self.eat("default") || self.at_assignment() {
-            self.expr()?
+            self.valued(writing)?
         } else if nulls == Nulls::None {
             return Err(refused(Misroutine::Unset(name)));
         } else {
@@ -414,7 +447,11 @@ impl Parser<'_> {
                 let given = self.given_back(event)?;
                 writing.give(given, at);
             } else {
-                let value = made(self.expr()?, writing.returns());
+                let value = if writing.comes_to_nothing() {
+                    self.returned_nothing()?
+                } else {
+                    made(self.valued(writing)?, writing.returns())
+                };
                 writing.end(value);
             }
         } else if self.eat("get") {
@@ -428,7 +465,7 @@ impl Parser<'_> {
             }
             let failure = self.failure(at)?;
             writing.fail(failure, at);
-        } else if writing.is_reacting() && self.is_any(CHANGES) {
+        } else if self.is_any(CHANGES) {
             self.changed(writing)?;
         } else if self.eat("assert") {
             self.asserted(writing, at)?;
@@ -442,6 +479,16 @@ impl Parser<'_> {
             return Err(self.error("a statement"));
         }
         Ok(())
+    }
+
+    /// What a function comes to that gives nothing, after its `RETURN`.
+    fn returned_nothing(&self) -> Result<Expr, SqlError> {
+        let at = self.at();
+        if self.is_symbol(Symbol::Semicolon) {
+            return Ok(text("", at));
+        }
+        let why = Misroutine::Void;
+        Err(SqlError::Routine { at, why })
     }
 
     /// Which row comes next, if one does.
@@ -486,7 +533,7 @@ impl Parser<'_> {
     fn given_value(&mut self, writing: &mut Writing) -> Result<(), SqlError> {
         if let Some((record, field)) = self.field_given(writing)? {
             self.expect_assignment()?;
-            let value = self.expr()?;
+            let value = self.valued(writing)?;
             writing.assign_field(record, field, value);
             return Ok(());
         }
@@ -497,7 +544,7 @@ impl Parser<'_> {
             places.push(self.part()?);
         }
         self.expect_assignment()?;
-        let value = self.expr()?;
+        let value = self.valued(writing)?;
         if places.is_empty() || self.views.knowledge() == Knowledge::Nothing {
             writing.assign(&variable, value);
             return Ok(());
@@ -585,7 +632,7 @@ impl Parser<'_> {
         let mut ahead = Ahead::Some;
         loop {
             if ahead == Ahead::Some {
-                let holds = self.expr()?;
+                let holds = self.valued(writing)?;
                 self.expect("then")?;
                 ahead = self.one_way((writing, &mut arms), holds, ENDS)?;
             } else {
@@ -666,7 +713,7 @@ impl Parser<'_> {
         let sought = if self.is_word(0, "when") {
             None
         } else {
-            Some(self.expr()?)
+            Some(self.valued(writing)?)
         };
         let sought = sought.map(|sought| writing.once(sought));
         let mut arms = writing.arms();
@@ -675,9 +722,9 @@ impl Parser<'_> {
         loop {
             if ahead == Ahead::Some {
                 let holds = match &sought {
-                    None => self.expr()?,
+                    None => self.valued(writing)?,
                     Some(sought) => {
-                        let any = self.list(Self::expr)?;
+                        let any = self.list(|parser| parser.valued(writing))?;
                         let sought = Box::new(writing::read(sought, at));
                         expr(ExprKind::InList(sought, any, Negation::Plain), at)
                     }
@@ -834,7 +881,8 @@ impl Parser<'_> {
         let into = self.place_of("into", begun).ok_or(refused)?;
         let (by, strict) = self.received_by(writing, into)?;
         self.next = begun;
-        let query = self.query()?;
+        let mut query = self.query()?;
+        writing.call_in_query(&mut query)?;
         if !is_lessened(&query) {
             return Err(SqlError::unsupported(Construct::Clause, query.at));
         }
@@ -860,7 +908,7 @@ impl Parser<'_> {
 
     /// `condition [, message]` after `ASSERT`, which is `at` this place.
     fn asserted(&mut self, writing: &mut Writing, at: Location) -> Result<(), SqlError> {
-        let holds = self.expr()?;
+        let holds = self.valued(writing)?;
         let mut failure = Failure::new("P0004", "assertion failed", at);
         if self.eat_symbol(Symbol::Comma) {
             let message = made(self.expr()?, &TEXT);
@@ -924,7 +972,8 @@ impl Parser<'_> {
             token.kind = Kind::Word("select".to_owned());
         }
         self.next = begun;
-        let query = self.query()?;
+        let mut query = self.query()?;
+        writing.call_in_query(&mut query)?;
         // What is computed of a row may fail, and so all of them are asked for.
         let is_computed = query
             .items
@@ -966,6 +1015,7 @@ impl Parser<'_> {
             return Err(self.error("a statement"));
         };
         let own = std::mem::replace(&mut self.mentions.tables, others);
+        self.effect = Effect::Writes;
         if change.only_adds() {
             writing.add_to(own);
         } else {

@@ -19,7 +19,7 @@ fn made(body: &str, sql: &str) -> CreateTrigger {
 }
 
 /// The only one of its series.
-fn series(made: &CreateTrigger) -> &Series {
+pub(super) fn series(made: &CreateTrigger) -> &Series {
     match made.firings() {
         [firing] => match firing.does() {
             Does::Series(series) => series,
@@ -36,7 +36,7 @@ fn reckoned(reckoning: &Reckoning) -> String {
 }
 
 /// What a stage does, on one line.
-fn told(stage: &Stage) -> String {
+pub(super) fn told(stage: &Stage) -> String {
     let ask = match stage {
         Stage::Reckon(reckoning) => return reckoned(reckoning),
         Stage::Ask(ask) => ask,
@@ -78,7 +78,7 @@ fn done(event: &str, body: &str) -> Vec<String> {
 }
 
 /// `FOR` each row, of which these fields are read.
-fn each(fields: &[&str]) -> String {
+pub(super) fn each(fields: &[&str]) -> String {
     let fields = fields.iter().map(|field| match *field {
         "__n" => "__n = __row.__n".to_owned(),
         field => format!("\"{field}\" = __row.\"{field}\""),

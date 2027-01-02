@@ -9,15 +9,15 @@ use leaph_gql::ast::ValueType;
 use super::query::{every_row_of, selected};
 use super::spoken::is_by_name;
 use super::steps::Gives;
-use super::{Kind, Parser, Symbol, Token};
+use super::{Kind, Mentions, Parser, Symbol, Token};
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, Misroutine, Mistrigger, Sought, SqlError};
 use crate::routine::{Language, NUMBERED, OnNull, Param, Returns, Routine, Row, Rows};
 use crate::schema::{self, DropFunction, OnView, Signature, Volatility};
 use crate::syntax::ast::{
     Called, CreateFunction, DerivedRows, Expr, ExprKind, FormulaDef, Function, Giving, Limit, Name,
-    Ordinality, Over, Qualifier, Query, Reach, SelectItem, Spelling, TableRef, TableSource, Ties,
-    Type, Way, Window, WindowSpec,
+    Ordinality, Over, Program, Qualifier, Query, Reach, SelectItem, Spelling, TableRef,
+    TableSource, Ties, Type, Way, Window, WindowSpec,
 };
 use crate::views::{Knowledge, Naming, Placed};
 
@@ -25,12 +25,22 @@ use crate::views::{Knowledge, Naming, Placed};
 const AFTER_TYPE: &[&str] = &["default"];
 
 /// What is returned that is no row that the function says itself.
-const NO_ROW: &[&str] = &["record", "void"];
+const NO_ROW: &[&str] = &["record"];
 
 /// What the function is given whose query is read.
 pub(super) struct Takes {
     /// How many values.
     count: usize,
+    when: When,
+}
+
+/// When a function does what it does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum When {
+    /// Whenever it is read.
+    Read,
+    /// Where it is called, which something says that has a name.
+    Called,
 }
 
 /// What a function takes, by the names that it has for that.
@@ -186,6 +196,7 @@ impl Parser<'_> {
         let returns = self.returns()?;
         self.takes = Some(Takes {
             count: params.len(),
+            when: When::Read,
         });
         let options = self.function_options()?;
         let refused = |why| SqlError::Routine { at, why };
@@ -212,6 +223,9 @@ impl Parser<'_> {
             if !params.is_empty() {
                 return refused(Mistrigger::Takes);
             }
+        }
+        if *returns.row() == Row::Void && language == Language::Sql {
+            return Err(SqlError::unsupported(Construct::Function, at));
         }
         let body = match options.body.ok_or_else(|| refused(Misroutine::NoBody))? {
             Does::Here(_) if is_in_steps => return Err(refused(Misroutine::Inline)),
@@ -335,11 +349,14 @@ impl Parser<'_> {
         } else {
             Rows::First
         };
-        if self.is_any(NO_ROW) || rows == Rows::All && self.is_word(0, "trigger") {
+        if self.is_any(NO_ROW) || rows == Rows::All && self.is_any(&["trigger", "void"]) {
             return Err(self.unsupported(Construct::Function));
         }
         if self.eat("trigger") {
             return Ok(Returns::new(Row::Trigger, rows));
+        }
+        if self.eat("void") {
+            return Ok(Returns::new(Row::Void, rows));
         }
         let row = match self.type_or_table()? {
             TypeOr::Value(value_type) => Row::Value(value_type),
@@ -648,7 +665,11 @@ impl Parser<'_> {
                 token.at = token.at.within(start);
             }
             parser.depth = outside.depth;
-            parser.takes = Some(Takes { count });
+            parser.takes = Some(Takes {
+                count,
+                when: When::Read,
+            });
+            parser.writers = std::mem::take(&mut outside.writers);
             let (query, kept) = read(&mut parser)?;
             if !matches!(parser.kind(0), Kind::End) {
                 return Err(parser.trailing());
@@ -659,6 +680,7 @@ impl Parser<'_> {
             if is_of_session {
                 return Err(SqlError::unsupported(Construct::Function, start));
             }
+            outside.writers = parser.writers;
             Ok((query, kept, parser.mentions))
         })?;
         let own = &mut self.mentions;
@@ -711,8 +733,33 @@ impl Parser<'_> {
             let query = self.unmet_program(name)?;
             return Ok((query, self.kept_since(0)));
         }
-        let query = self.steps_of(name, (params, returns))?;
+        let tokens = self.tokens.clone();
+        let words = self.mentions.words.clone();
+        let mut query = self.steps_of(name, (params, returns))?;
+        if Way::does(&query).is_some_and(Program::changes) {
+            self.tokens = tokens;
+            self.next = 0;
+            self.mentions = Mentions {
+                words,
+                ..Mentions::default()
+            };
+            self.wait();
+            query = self.steps_of(name, (params, returns))?;
+        }
         Ok((query, self.kept_since(0)))
+    }
+
+    /// Has the function that is read do nothing unless it is called.
+    fn wait(&mut self) {
+        if let Some(takes) = &mut self.takes {
+            takes.when = When::Called;
+        }
+    }
+
+    /// Whether it does.
+    pub(super) fn is_waiting(&self) -> bool {
+        let takes = self.takes.as_ref();
+        takes.is_some_and(|takes| takes.when == When::Called)
     }
 
     /// The query of the steps of a function called `name`, which takes `params`.
@@ -731,6 +778,7 @@ impl Parser<'_> {
         let takes = by_names(params);
         match (Gives::new(returns, columns), returns.row()) {
             (None, Row::Value(value_type)) => self.program(name, takes, value_type),
+            (None, Row::Void) => self.program_of_nothing(name, takes),
             (None, _) => Err(self.unsupported(Construct::Function)),
             (Some(gives), _) => {
                 let program = self.program_of_rows(name, takes, gives)?;
@@ -846,16 +894,37 @@ impl Parser<'_> {
             }),
         });
         let given = given.collect::<Result<_, _>>()?;
-        let count = routine.params().len();
         if let Row::Table(table) = routine.returns().row() {
             // Its columns are read, though what the function does may not read its rows.
             let _new = self.mentions.types.insert(table.clone());
             let _new = self.mentions.tables.insert(table.clone());
         }
+        // What it does to a table it only does where it is called.
+        let text = format!("{} {}", routine.name(), routine.query());
+        let is_known = self.writers.contains(&text);
+        let when = if is_known { When::Called } else { When::Read };
+        let mut query = self.queried(&routine, when)?;
+        if !is_known && Way::does(&query).is_some_and(Program::changes) {
+            let _new = self.writers.insert(text);
+            query = self.queried(&routine, When::Called)?;
+        }
+        Ok(Way {
+            query: returning(query, routine.returns())?,
+            routine,
+            given,
+        })
+    }
+
+    /// The query that `routine` is, which does `when` what it does.
+    fn queried(&mut self, routine: &Routine, when: When) -> Result<Box<Query>, SqlError> {
+        let count = routine.params().len();
         let (query, mut words, all) = self.inside(routine.query(), |parser| {
-            parser.takes = Some(Takes { count });
+            parser.takes = Some(Takes { count, when });
             let query = match (routine.language(), routine.returns().row()) {
-                (Language::Plpgsql, Row::Value(_) | Row::Columns(_) | Row::Table(_)) => {
+                (
+                    Language::Plpgsql,
+                    Row::Value(_) | Row::Columns(_) | Row::Table(_) | Row::Void,
+                ) => {
                     let name = Placed::name(routine.name());
                     parser.steps_of(name, (routine.params(), routine.returns()))?
                 }
@@ -866,11 +935,7 @@ impl Parser<'_> {
         })?;
         self.mentions.words.append(&mut words);
         self.mentions.all = self.mentions.all.or(all);
-        Ok(Way {
-            query: returning(query, routine.returns())?,
-            routine,
-            given,
-        })
+        Ok(query)
     }
 }
 

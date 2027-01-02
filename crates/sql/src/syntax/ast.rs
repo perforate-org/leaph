@@ -1691,7 +1691,7 @@ impl Function {
     }
 
     /// The same, to have others stand for them.
-    fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+    pub(crate) fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
         let args = self.args.iter_mut().filter_map(|arg| match arg {
             Argument::Star => None,
             Argument::Value(value) => Some(value),
@@ -1754,7 +1754,12 @@ impl Way {
 
     /// What it does, if it says so in steps.
     pub(crate) fn program(&self) -> Option<&Program> {
-        if let [item] = self.query.from.as_slice()
+        Self::does(&self.query)
+    }
+
+    /// What a function does whose text comes to this `query`, if it says so in steps.
+    pub(crate) fn does(query: &Query) -> Option<&Program> {
+        if let [item] = query.from.as_slice()
             && let TableSource::Derived {
                 rows: DerivedRows::Given(program),
                 ..
@@ -1762,7 +1767,7 @@ impl Way {
         {
             return Some(program);
         }
-        let mut value = self.query.value()?;
+        let mut value = query.value()?;
         while let ExprKind::Cast(inner, _) = &value.kind {
             value = inner;
         }
@@ -1773,7 +1778,7 @@ impl Way {
     }
 
     /// Whether it does something to a table.
-    fn writes(&self) -> bool {
+    pub(crate) fn writes(&self) -> bool {
         self.program().is_some_and(Program::changes)
     }
 

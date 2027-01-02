@@ -13,6 +13,7 @@ mod reacting;
 mod records;
 mod rows;
 mod steps;
+mod writing;
 
 use leaph_gql::ast::{Enumeration, Keyword, Statement, ValueType};
 use leaph_gql::format::{FormatOptions, format_program};

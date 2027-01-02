@@ -5,10 +5,10 @@
 
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ExprKind};
+use leaph_gql::type_check::PropertySchema;
 
-use super::{GIVEN, Made, Shared, Steps, WITHIN, is_fixed, variables};
-use crate::catalog::ColumnType;
-use crate::error::{Construct, SqlError};
+use super::{GIVEN, Made, OWN, Shared, Steps, WITHIN, is_fixed, variables};
+use crate::error::{Construct, Location, SqlError};
 use crate::lower::expr::{Scope, nullable};
 use crate::lower::shown::Look;
 use crate::lower::steps::Names;
@@ -17,7 +17,7 @@ use crate::lower::table::{Column, Table};
 use crate::lower::trigger::either;
 use crate::lower::{routine, variable};
 use crate::routine::OnNull;
-use crate::syntax::ast::{self as sql, CALLED};
+use crate::syntax::ast as sql;
 
 /// What is put down before what a function does that is called.
 #[derive(Default)]
@@ -28,7 +28,8 @@ struct Given {
 impl Given {
     /// What reads `value` from then on, which the field `name` has unless it is always the same.
     fn put(&mut self, name: String, value: Expr) -> Expr {
-        if is_fixed(&value) {
+        // The names of what calls it are what they are for as long as it goes on.
+        if is_fixed(&value) || matches!(value.kind, ExprKind::Variable(_)) {
             return value;
         }
         let read = variable(name.clone());
@@ -40,6 +41,41 @@ impl Given {
 /// Nothing, as the value of what is not called.
 fn nothing() -> Expr {
     Expr::new(ExprKind::Literal(Value::Null))
+}
+
+/// Refuses what `program`, whose text begins `at` this place, does if a call of it could come to
+/// nothing: `given` has what it is given.
+pub(in crate::lower) fn check(
+    (program, at): (&sql::Program, Location),
+    given: [Table; 2],
+    schema: &dyn PropertySchema,
+) -> Result<(), SqlError> {
+    let shared = Shared::new(schema, Vec::new(), Construct::Function);
+    let is_called = Expr::new(ExprKind::Literal(Value::Bool(true)));
+    let outer = Scope::new(&given);
+    let nothing = sql::Expr {
+        kind: sql::ExprKind::Literal(Value::Null),
+        at,
+    };
+    let mut names = Names::new(
+        &program.name,
+        vec![variables(program, Some(is_called))],
+        Some(&outer),
+    );
+    if let Some(rows) = &program.rows {
+        names = names.giving(rows.clone());
+    }
+    let mut steps = Steps {
+        shared: &shared,
+        sql: &nothing,
+        program,
+        prefix: OWN.to_owned(),
+        names,
+        made: Vec::new(),
+    };
+    let last = (&program.value, steps.own(sql::ROW_NUMBER));
+    let _value = steps.all(&program.steps, Some(last), &[])?;
+    Ok(())
 }
 
 impl Shared<'_> {
@@ -94,15 +130,13 @@ impl Steps<'_> {
         }
         self.made.push(Made::of(asking, given.fields));
         let is_called = self.is_called((way, &reads), path, &prefix);
-        let truth = ColumnType::Truth.value_type();
-        let [named, numbered] = routine::tables(&way.routine, &reads);
-        let called = Table::of_values(
-            CALLED.to_owned(),
-            vec![(CALLED.to_owned(), truth, is_called)],
-        );
-        let tables = [named, numbered, called];
+        let tables = routine::tables(&way.routine, &reads);
         let outer = Scope::new(&tables);
-        let mut names = Names::new(&program.name, vec![variables(program)], Some(&outer));
+        let mut names = Names::new(
+            &program.name,
+            vec![variables(program, Some(is_called))],
+            Some(&outer),
+        );
         if let Some(rows) = &program.rows {
             names = names.giving(rows.clone());
         }
