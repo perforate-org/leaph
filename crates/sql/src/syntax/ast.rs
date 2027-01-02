@@ -19,7 +19,7 @@ use crate::aims::Doing;
 use crate::domain::Ruled;
 use crate::error::{Giver, Location, Misrecursion, SqlError};
 use crate::lower::is_of_rows;
-use crate::routine::{Routine, Rows};
+use crate::routine::{Routine, RoutineKind, Row, Rows};
 use crate::schema::{Level, OnView, Timing, TriggerEvent, Version};
 
 /// `[WITH …] statement`
@@ -59,6 +59,8 @@ pub(crate) enum Statement {
     Calls(Box<Calls>),
     /// `INSERT`, `UPDATE` or `DELETE`
     Change(Box<Change>),
+    /// `CALL` or `DO`
+    Invoke(Box<Invocation>),
     /// `CREATE [EDGE] TABLE …`
     CreateTable(CreateTable),
     /// `CREATE TABLE … AS …`, `SELECT … INTO …` or `CREATE MATERIALIZED VIEW …`
@@ -119,6 +121,36 @@ pub(crate) enum Statement {
     Truncate(Truncate),
     /// `GRANT …` or `REVOKE …`
     Grant(Grant),
+}
+
+/// A statement that does what a procedure does.
+#[derive(Debug)]
+pub(crate) struct Invocation {
+    /// How it says which.
+    pub(crate) of: Invoked,
+    /// The query that does it, which is that of a call of a function: [`Statement::Query`] or
+    /// [`Statement::Calls`].
+    pub(crate) does: Statement,
+    /// Whether the row of that is an answer.
+    pub(crate) gives: Answers,
+}
+
+/// How a statement says what procedure it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Invoked {
+    /// By its name (`CALL`).
+    Procedure,
+    /// With all that it does (`DO`).
+    Block,
+}
+
+/// Whether a statement answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answers {
+    /// With the row of what is `OUT`.
+    Row,
+    /// With nothing but that it is done.
+    Nothing,
 }
 
 /// `ALTER … name RENAME part TO name`.
@@ -1745,12 +1777,22 @@ pub(crate) struct Called {
     pub(crate) function: Function,
     /// What it may be a call of, by how many values it gives and what it calls them.
     pub(crate) ways: Vec<Way>,
+    /// What kind it is a call of.
+    pub(crate) kind: RoutineKind,
+    /// Whether what is called so is of the other kind, if anything is.
+    pub(crate) other: Option<RoutineKind>,
 }
 
 impl Called {
     /// Whether it may do something to a table.
     pub(crate) fn writes(&self) -> bool {
         self.ways.iter().any(Way::writes)
+    }
+
+    /// Whether it gives nothing, whichever it is.
+    pub(crate) fn gives_nothing(&self) -> bool {
+        let mut ways = self.ways.iter();
+        !self.ways.is_empty() && ways.all(|way| *way.routine.returns().row() == Row::Void)
     }
 
     /// Whether what it gives is a value, or several, and no row of columns.
@@ -1769,6 +1811,8 @@ pub(crate) struct Way {
     pub(crate) given: Vec<Giving>,
     /// Its query, which gives no more rows than the function does.
     pub(crate) query: Box<Query>,
+    /// The argument at the place of each value that it gives, where those have one.
+    pub(crate) outs: Vec<Option<usize>>,
 }
 
 /// What gives a value that a function takes.

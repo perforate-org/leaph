@@ -10,6 +10,7 @@ mod errors;
 mod loops;
 mod outermost;
 mod parts;
+mod procedures;
 mod reacting;
 mod records;
 mod rows;
@@ -560,12 +561,8 @@ fn what_no_function_can_be_is_refused() {
         );
     }
     for rest in [
-        "f() RETURNS void LANGUAGE sql AS 'SELECT 1'",
         "f() RETURNS SETOF record LANGUAGE sql AS 'SELECT 1'",
-        "f(OUT a int) RETURNS int LANGUAGE sql AS 'SELECT 1'",
         "f() RETURNS int SECURITY DEFINER LANGUAGE sql AS 'SELECT 1'",
-        "f() RETURNS int LANGUAGE sql AS 'INSERT INTO t VALUES (1)'",
-        "f() RETURNS int LANGUAGE sql AS 'SELECT 1; SELECT 2'",
         "f() RETURNS int LANGUAGE sql AS 'SELECT * FROM t'",
         "f() RETURNS int LANGUAGE sql AS 'SELECT count(*)'",
         "f() RETURNS int LANGUAGE sql AS 'SELECT id FROM t LIMIT 1 + 1'",

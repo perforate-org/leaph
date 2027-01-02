@@ -266,10 +266,6 @@ fn a_function_is_checked_as_it_is_declared() {
             "INSERT has more expressions than target columns",
         ),
         (
-            "RETURNS void LANGUAGE sql AS $$ SELECT 1 $$",
-            "this function is not supported yet (at line 1, column 17)",
-        ),
-        (
             "RETURNS SETOF void LANGUAGE plpgsql AS $$ BEGIN END $$",
             "this function is not supported yet (at line 1, column 40)",
         ),

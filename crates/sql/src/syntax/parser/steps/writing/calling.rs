@@ -12,6 +12,7 @@ use leaph_gql::ast::CmpOp;
 use super::super::selected;
 use super::{Path, Writing, either, expr, no, null, read, yes};
 use crate::error::{Construct, Location, SqlError};
+use crate::routine::Row;
 use crate::syntax::ast::{
     CALLED, Called, DerivedRows, Expr, ExprKind, Gains, Negation, Operator, Query, SelectItem,
     Step, TableSource,
@@ -39,7 +40,7 @@ pub(in super::super) fn is_writing(value: &Expr) -> bool {
 }
 
 /// Whether a query is asked for it.
-pub(in super::super) const fn is_query(value: &Expr) -> bool {
+pub(in crate::syntax::parser) const fn is_query(value: &Expr) -> bool {
     matches!(
         value.kind,
         ExprKind::Exists(_) | ExprKind::InQuery(..) | ExprKind::Subquery(_) | ExprKind::Rows(_)
@@ -309,9 +310,13 @@ impl Writing {
                 DerivedRows::Listed(name, columns),
             )
         } else {
+            let own = match way.routine.returns().row() {
+                Row::Columns(columns) => columns.first().map(|(name, _)| name.clone()),
+                Row::Value(_) | Row::Table(_) | Row::Void | Row::Trigger => None,
+            };
             let item = SelectItem::Expr {
                 expr: read(&name, at),
-                alias: Some(called),
+                alias: Some(own.unwrap_or(called)),
             };
             let query = selected(vec![item], Vec::new(), at);
             (Gains::Value(name), DerivedRows::Query(Arc::from(query)))

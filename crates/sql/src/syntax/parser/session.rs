@@ -37,13 +37,29 @@ impl Parser<'_> {
             "analyze" | "analyse" => |parser: &mut Self| parser.tend(Tending::Analyze),
             "vacuum" => |parser: &mut Self| parser.tend(Tending::Vacuum),
             "reindex" => Self::reindex,
-            "do" => Self::block_of_steps,
+            "do" => return self.block_by_steps(),
             "create" if self.is_word(1, "extension") => Self::extend,
             "alter" if self.is_of_owner() => Self::own,
             _ => return Ok(None),
         };
         self.bump();
         read(self).map(Some)
+    }
+
+    /// The `DO` that comes next, unless it needs more than a session has: a block that has
+    /// variables is a statement like any other.
+    fn block_by_steps(&mut self) -> Result<Option<Session>, SqlError> {
+        let first = self.next;
+        let tokens = self.tokens.clone();
+        self.bump();
+        match self.block_of_steps() {
+            Err(SqlError::Unsupported { .. }) => {
+                self.tokens = tokens;
+                self.next = first;
+                Ok(None)
+            }
+            read => read.map(Some),
+        }
     }
 
     /// `EXTENSION [IF NOT EXISTS] name [WITH] [SCHEMA name] [VERSION version] [CASCADE]` after

@@ -1,31 +1,58 @@
 //! Functions that are queries: how they are declared, and the queries that calls of them stand
 //! for.
 
+mod invoked;
+mod values;
+
 use std::sync::Arc;
 
 use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
 
+use self::values::Said;
 use super::query::{every_row_of, selected};
 use super::spoken::is_by_name;
-use super::steps::Gives;
+use super::steps::{Gives, Text};
 use super::{Kind, Mentions, Parser, Symbol, Token};
+use crate::Effect;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, Misroutine, Mistrigger, Sought, SqlError};
-use crate::routine::{Language, NUMBERED, OnNull, Param, Returns, Routine, Row, Rows};
+use crate::routine::{
+    Language, NUMBERED, OnNull, Param, Passing, Returns, Routine, RoutineKind, Row, Rows,
+};
 use crate::schema::{self, DropFunction, OnView, Signature, Volatility};
 use crate::syntax::ast::{
-    Called, CreateFunction, DerivedRows, Expr, ExprKind, FormulaDef, Function, Giving, Limit, Name,
-    Ordinality, Over, Program, Qualifier, Query, Reach, SelectItem, Spelling, TableRef,
-    TableSource, Ties, Type, Way, Window, WindowSpec,
+    Called, CreateFunction, DerivedRows, Expr, ExprKind, Function, Giving, Limit, Name, Ordinality,
+    Over, Program, Qualifier, Query, Reach, SelectItem, Spelling, TableRef, TableSource, Ties,
+    Type, Way, Window, WindowSpec,
 };
 use crate::views::{Knowledge, Naming, Placed};
+
+/// What a routine is called, by its kind or whatever that is.
+pub(super) const ROUTINES: &[&str] = &["function", "procedure", "routine"];
 
 /// What begins the words that say more of a value than its type.
 const AFTER_TYPE: &[&str] = &["default"];
 
 /// What is returned that is no row that the function says itself.
 const NO_ROW: &[&str] = &["record"];
+
+/// What begins what is said of how a function is called, and never of a procedure.
+const OF_FUNCTION: &[&str] = &[
+    "called",
+    "cost",
+    "immutable",
+    "leakproof",
+    "not",
+    "parallel",
+    "returns",
+    "rows",
+    "stable",
+    "strict",
+    "support",
+    "volatile",
+    "window",
+];
 
 /// What the function is given whose query is read.
 pub(super) struct Takes {
@@ -75,6 +102,8 @@ enum Does {
     Here(Body),
     /// In this text, which is yet to be read.
     Text(Token),
+    /// In this part of the statement, which is yet to be read, and all that says so.
+    Steps(Token, String),
 }
 
 /// What a function does.
@@ -155,32 +184,57 @@ fn valued(mut query: Box<Query>, returns: &ValueType) -> Result<Box<Query>, SqlE
     Ok(query)
 }
 
-/// What gives each of the values that `routine` takes, where a call gives so many and calls them
-/// these `names`: nothing if it cannot be called so.
-fn given(routine: &Routine, names: &[Option<String>]) -> Option<Vec<Option<usize>>> {
-    let params = routine.params();
-    let mut given = vec![None; params.len()];
-    for (argument, name) in names.iter().enumerate() {
-        let place = match name {
-            Some(name) => params.iter().position(|param| param.name() == Some(name))?,
-            None => argument,
-        };
-        let place = given.get_mut(place).filter(|place| place.is_none())?;
-        *place = Some(argument);
+/// What gives each of the values that a routine takes, and what has the place of each that it gives
+/// where a call has one of those.
+struct Given {
+    taken: Vec<Option<usize>>,
+    outs: Vec<Option<usize>>,
+}
+
+impl Given {
+    /// That of `routine`, where a call gives so many and calls them these `names`: nothing if it
+    /// cannot be called so. What is `called` as a procedure, whatever it is, says what has the
+    /// values that are `OUT`.
+    fn new(routine: &Routine, called: RoutineKind, names: &[Option<String>]) -> Option<Self> {
+        let mut places = routine.places();
+        if called == RoutineKind::Function {
+            places.retain(|place| place.passing != Passing::Out);
+        }
+        let mut given = vec![None; places.len()];
+        for (argument, name) in names.iter().enumerate() {
+            let place = match name {
+                Some(name) => places.iter().position(|one| one.name == Some(name))?,
+                None => argument,
+            };
+            let place = given.get_mut(place).filter(|place| place.is_none())?;
+            *place = Some(argument);
+        }
+        let (mut taken, mut outs) = (Vec::new(), Vec::new());
+        for (given, place) in given.into_iter().zip(&places) {
+            if given.is_none() && place.default.is_none() {
+                return None;
+            }
+            if place.passing != Passing::Out {
+                taken.push(given);
+            }
+            if place.passing != Passing::In {
+                outs.push(given);
+            }
+        }
+        Some(Self { taken, outs })
     }
-    let mut all = given.iter().zip(params);
-    all.all(|(given, param)| given.is_some() || param.default().is_some())
-        .then_some(given)
 }
 
 impl Parser<'_> {
-    /// Whether `[OR REPLACE] FUNCTION` comes next, after `CREATE`.
+    /// Whether `[OR REPLACE] {FUNCTION | PROCEDURE}` comes next, after `CREATE`.
     pub(super) fn at_function(&self) -> bool {
         let is_replaced = self.is_word(0, "or") && self.is_word(1, "replace");
-        self.is_word(if is_replaced { 2 } else { 0 }, "function")
+        let place = if is_replaced { 2 } else { 0 };
+        self.is_word(place, "function") || self.is_word(place, "procedure")
     }
 
-    /// `[OR REPLACE] FUNCTION name ( … ) RETURNS type …`, after `CREATE`.
+    /// `[OR REPLACE] FUNCTION name ( … ) RETURNS type …` or `[OR REPLACE] PROCEDURE name ( … ) …`,
+    /// after `CREATE`.
     pub(super) fn create_function(&mut self) -> Result<CreateFunction, SqlError> {
         let there = if self.eat("or") {
             self.expect("replace")?;
@@ -188,17 +242,27 @@ impl Parser<'_> {
         } else {
             OnView::Refuse
         };
-        self.expect("function")?;
+        let kind = if self.eat("procedure") {
+            RoutineKind::Procedure
+        } else {
+            self.expect("function")?;
+            RoutineKind::Function
+        };
         let at = self.at();
         let name = self.new_name()?.folded;
-        let (params, defaults) = self.params()?;
-        self.expect("returns")?;
-        let returns = self.returns()?;
+        let said = self.passed_values()?;
+        let returns = self.result(kind, &said, at)?;
+        let Said {
+            params,
+            defaults,
+            passing,
+            ..
+        } = said;
         self.takes = Some(Takes {
             count: params.len(),
             when: When::Read,
         });
-        let options = self.function_options()?;
+        let options = self.function_options(kind)?;
         let refused = |why| SqlError::Routine { at, why };
         match &options.language {
             Some((language, _)) if matches!(language.as_str(), "sql" | "plpgsql") => {}
@@ -206,7 +270,7 @@ impl Parser<'_> {
             None if !matches!(self.kind(0), Kind::End | Kind::Symbol(Symbol::Semicolon)) => {
                 return Err(self.trailing());
             }
-            None if matches!(options.body, Some(Does::Here(_))) => {}
+            None if matches!(options.body, Some(Does::Here(_) | Does::Steps(..))) => {}
             None => return Err(refused(Misroutine::NoLanguage)),
         }
         let is_in_steps = matches!(&options.language, Some((said, _)) if said == "plpgsql");
@@ -224,25 +288,29 @@ impl Parser<'_> {
                 return refused(Mistrigger::Takes);
             }
         }
-        if *returns.row() == Row::Void && language == Language::Sql {
-            return Err(SqlError::unsupported(Construct::Function, at));
-        }
+        let on_null = options.on_null.unwrap_or_default();
+        let routine = Routine::new(name, params, returns, on_null, String::new())
+            .written_in(language)
+            .of_kind(kind)
+            .passing(passing);
         let body = match options.body.ok_or_else(|| refused(Misroutine::NoBody))? {
-            Does::Here(_) if is_in_steps => return Err(refused(Misroutine::Inline)),
+            Does::Here(_) | Does::Steps(..) if is_in_steps => {
+                return Err(refused(Misroutine::Inline));
+            }
             Does::Here(body) => body,
-            Does::Text(token) => self.body_of(&token, |parser| match language {
-                Language::Sql => parser.only_query(),
-                Language::Plpgsql => parser.only_program(Placed::name(&name), (&params, &returns)),
-            })?,
+            Does::Steps(token, written) => Body {
+                written,
+                ..self.body_of(&token, |parser| parser.body(&routine))?
+            },
+            Does::Text(token) => self.body_of(&token, |parser| parser.body(&routine))?,
         };
+        let returns = routine.returns();
         if returns.rows() == Rows::First && !is_lessened(&body.query) {
             return Err(SqlError::unsupported(Construct::Function, body.query.at));
         }
-        let on_null = options.on_null.unwrap_or_default();
         Ok(CreateFunction {
             declared: schema::CreateFunction {
-                routine: Routine::new(name, params, returns, on_null, body.kept)
-                    .written_in(language),
+                routine: routine.that_does(body.kept),
                 volatility: options.volatility.unwrap_or_default(),
                 written: body.written,
                 there,
@@ -253,119 +321,45 @@ impl Parser<'_> {
         })
     }
 
-    /// `[IF EXISTS] name [( … )], … [CASCADE | RESTRICT]`, after `DROP FUNCTION`.
-    pub(super) fn drop_function(&mut self) -> Result<DropFunction, SqlError> {
+    /// Which of [`ROUTINES`] comes next: none for `ROUTINE`, which may be either.
+    pub(super) fn routine_kind(&mut self) -> Option<RoutineKind> {
+        let kind = if self.is_word(0, "function") {
+            Some(RoutineKind::Function)
+        } else if self.is_word(0, "procedure") {
+            Some(RoutineKind::Procedure)
+        } else {
+            None
+        };
+        self.bump();
+        kind
+    }
+
+    /// `[IF EXISTS] name [( … )], … [CASCADE | RESTRICT]`, after `DROP` and the `kind`.
+    pub(super) fn drop_function(
+        &mut self,
+        kind: Option<RoutineKind>,
+    ) -> Result<DropFunction, SqlError> {
         let missing = self.if_exists();
-        let functions = self.list(Self::signature)?;
+        let functions = self.list(|parser| parser.signature(kind))?;
         Ok(DropFunction {
+            kind,
             functions,
             missing,
             dependents: self.dependents(),
         })
     }
 
-    /// `name [( … )]`, a function that there is.
-    pub(super) fn signature(&mut self) -> Result<Signature, SqlError> {
+    /// `name [( … )]`, a routine of this `kind` that there is.
+    pub(super) fn signature(&mut self, kind: Option<RoutineKind>) -> Result<Signature, SqlError> {
         let name = self.host_name(Naming::Called)?.folded;
         let takes = if self.is_symbol(Symbol::Open) {
-            let (params, _) = self.params()?;
-            let types = params.iter().map(|param| param.value_type().clone());
+            let said = self.passed_values()?;
+            let types = said.params.iter().map(|param| param.value_type().clone());
             Some(types.collect())
         } else {
             None
         };
-        Ok(Signature { name, takes })
-    }
-
-    /// `( [IN] [name] type [{DEFAULT | =} value], … )`: what a function takes, and what each is by
-    /// default.
-    fn params(&mut self) -> Result<(Vec<Param>, Vec<Option<Expr>>), SqlError> {
-        self.expect_symbol(Symbol::Open, "(")?;
-        let mut params: Vec<Param> = Vec::new();
-        let mut defaults: Vec<Option<Expr>> = Vec::new();
-        if self.eat_symbol(Symbol::Close) {
-            return Ok((params, defaults));
-        }
-        loop {
-            let at = self.at();
-            if self.is_any(&["out", "inout", "variadic"]) {
-                return Err(self.unsupported(Construct::Function));
-            }
-            let _said = self.eat("in");
-            let name = if self.is_type_alone() {
-                None
-            } else {
-                Some(self.catalog_name()?.folded)
-            };
-            if let Some(name) = &name
-                && params.iter().any(|param| param.name() == Some(name))
-            {
-                let why = Misroutine::Named(name.clone());
-                return Err(SqlError::Routine { at, why });
-            }
-            let param = Param::new(name, self.type_of_value()?);
-            if self.eat("default") || self.eat_symbol(Symbol::Eq) {
-                let FormulaDef { value, written } = self.written(Self::expr)?;
-                params.push(param.or(written));
-                defaults.push(Some(value));
-            } else if defaults.last().is_some_and(Option::is_some) {
-                let why = Misroutine::Needed;
-                return Err(SqlError::Routine { at, why });
-            } else {
-                params.push(param);
-                defaults.push(None);
-            }
-            if !self.eat_symbol(Symbol::Comma) {
-                break;
-            }
-        }
-        self.expect_symbol(Symbol::Close, ")")?;
-        Ok((params, defaults))
-    }
-
-    /// `type`, `SETOF type` or `TABLE ( name type, … )`: what a function gives.
-    fn returns(&mut self) -> Result<Returns, SqlError> {
-        if self.is_word(0, "table") && matches!(self.kind(1), Kind::Symbol(Symbol::Open)) {
-            self.bump();
-            self.bump();
-            let mut columns: Vec<(String, ValueType)> = Vec::new();
-            loop {
-                let at = self.at();
-                let name = self.catalog_name()?.folded;
-                if columns.iter().any(|(column, _)| *column == name) {
-                    let why = Misroutine::Named(name);
-                    return Err(SqlError::Routine { at, why });
-                }
-                columns.push((name, self.type_of_value()?));
-                if !self.eat_symbol(Symbol::Comma) {
-                    break;
-                }
-            }
-            self.expect_symbol(Symbol::Close, ")")?;
-            return Ok(Returns::new(Row::Columns(columns), Rows::All));
-        }
-        let rows = if self.eat("setof") {
-            Rows::All
-        } else {
-            Rows::First
-        };
-        if self.is_any(NO_ROW) || rows == Rows::All && self.is_any(&["trigger", "void"]) {
-            return Err(self.unsupported(Construct::Function));
-        }
-        if self.eat("trigger") {
-            return Ok(Returns::new(Row::Trigger, rows));
-        }
-        if self.eat("void") {
-            return Ok(Returns::new(Row::Void, rows));
-        }
-        let row = match self.type_or_table()? {
-            TypeOr::Value(value_type) => Row::Value(value_type),
-            TypeOr::Table(table) => {
-                let _new = self.mentions.tables.insert(table.clone());
-                Row::Table(table)
-            }
-        };
-        Ok(Returns::new(row, rows))
+        Ok(Signature { kind, name, takes })
     }
 
     /// The type of a value, or a table that the host has if there is no such type.
@@ -533,10 +527,14 @@ impl Parser<'_> {
     }
 
     /// What is said of a function after what it returns, in any order.
-    fn function_options(&mut self) -> Result<Options, SqlError> {
+    fn function_options(&mut self, kind: RoutineKind) -> Result<Options, SqlError> {
         let mut options = Options::default();
         loop {
             let at = self.at();
+            if kind == RoutineKind::Procedure && self.is_any(OF_FUNCTION) {
+                let why = Misroutine::Attribute;
+                return Err(SqlError::Routine { at, why });
+            }
             if self.eat("language") {
                 let (Kind::Word(name) | Kind::Quoted(name) | Kind::Text(name)) = self.bump() else {
                     return Err(SqlError::Syntax {
@@ -624,14 +622,10 @@ impl Parser<'_> {
         }
         if self.eat("begin") {
             self.expect("atomic")?;
-            let (query, kept) = self.only_query()?;
+            let steps = self.up_to_end()?;
             self.expect("end")?;
             let written = self.written_since(begun).unwrap_or_default().to_owned();
-            return Ok(Does::Here(Body {
-                query,
-                kept,
-                written,
-            }));
+            return Ok(Does::Steps(steps, written));
         }
         self.expect("as")?;
         let token = self.tokens.get(self.next).cloned();
@@ -643,6 +637,35 @@ impl Parser<'_> {
             return Err(refused);
         }
         Ok(Does::Text(token))
+    }
+
+    /// The statements that come next, up to the `END` after them, as a text.
+    fn up_to_end(&mut self) -> Result<Token, SqlError> {
+        let first = self.next;
+        let (at, mut cases) = (self.at(), 0_usize);
+        loop {
+            if self.is_word(0, "case") {
+                cases = cases.saturating_add(1);
+            } else if self.is_word(0, "end") {
+                let Some(left) = cases.checked_sub(1) else {
+                    break;
+                };
+                cases = left;
+            } else if matches!(self.kind(0), Kind::End) {
+                return Err(self.error("END"));
+            }
+            self.bump();
+        }
+        let end = self.tokens.get(self.next).map(|token| token.start);
+        let start = self.tokens.get(first).map(|token| token.start);
+        let (start, end) = (start.unwrap_or_default(), end.unwrap_or_default());
+        let text = self.sql.get(start..end).unwrap_or_default().to_owned();
+        Ok(Token {
+            kind: Kind::Text(text),
+            start,
+            end,
+            at,
+        })
     }
 
     /// What the function does that says so in the text that `token` is, which `read` reads.
@@ -659,7 +682,7 @@ impl Parser<'_> {
         let before = literal.get(..before).unwrap_or_default();
         let start = before.chars().fold(token.at, Location::after);
         let count = self.takes.as_ref().map_or(0, |takes| takes.count);
-        let (query, kept, mut mentions) = self.deeper(|outside| {
+        let (query, kept, mut mentions, source) = self.deeper(|outside| {
             let mut parser = Parser::new(text, outside.views)?;
             for token in &mut parser.tokens {
                 token.at = token.at.within(start);
@@ -681,8 +704,13 @@ impl Parser<'_> {
                 return Err(SqlError::unsupported(Construct::Function, start));
             }
             outside.writers = parser.writers;
-            Ok((query, kept, parser.mentions))
+            outside.drawn = outside.drawn.saturating_add(parser.drawn);
+            if parser.effect == Effect::Writes {
+                outside.effect = Effect::Writes;
+            }
+            Ok((query, kept, parser.mentions, parser.source))
         })?;
+        self.source = self.source.take().or(source);
         let own = &mut self.mentions;
         own.tables.append(&mut mentions.tables);
         own.types.append(&mut mentions.types);
@@ -722,20 +750,39 @@ impl Parser<'_> {
         Ok((query, kept))
     }
 
-    /// What the function called `name` does, which says so in PL/pgSQL, and that as the host keeps
-    /// it.
-    fn only_program(
-        &mut self,
-        name: &str,
-        (params, returns): (&[Param], &Returns),
-    ) -> Result<(Box<Query>, String), SqlError> {
-        if *returns.row() == Row::Trigger {
-            let query = self.unmet_program(name)?;
+    /// What `routine` does, which is all that is read, and that as the host keeps it.
+    fn body(&mut self, routine: &Routine) -> Result<(Box<Query>, String), SqlError> {
+        if self.is_in_steps(routine) {
+            self.only_program(routine)
+        } else {
+            self.only_query()
+        }
+    }
+
+    /// Whether what `routine` does, which comes next, is more than to ask one query: it is in
+    /// PL/pgSQL, in several statements or in one that changes something, or nobody asks what it
+    /// gives.
+    fn is_in_steps(&self, routine: &Routine) -> bool {
+        match (routine.language(), routine.returns().row()) {
+            (Language::Plpgsql, _) | (Language::Sql, Row::Void) => true,
+            (Language::Sql, _) => {
+                let mut rest = self.tokens.iter().skip(self.next).map(|token| &token.kind);
+                let has_end = rest.any(|kind| matches!(kind, Kind::Symbol(Symbol::Semicolon)));
+                let has_more = has_end && rest.next().is_some_and(|kind| *kind != Kind::End);
+                has_more || self.is_any(&["insert", "update", "delete", "merge"])
+            }
+        }
+    }
+
+    /// What `routine` does, which says so in steps, and that as the host keeps it.
+    fn only_program(&mut self, routine: &Routine) -> Result<(Box<Query>, String), SqlError> {
+        if *routine.returns().row() == Row::Trigger {
+            let query = self.unmet_program(Placed::name(routine.name()))?;
             return Ok((query, self.kept_since(0)));
         }
         let tokens = self.tokens.clone();
         let words = self.mentions.words.clone();
-        let mut query = self.steps_of(name, (params, returns))?;
+        let mut query = self.steps_of(routine)?;
         if Way::does(&query).is_some_and(Program::changes) {
             self.tokens = tokens;
             self.next = 0;
@@ -744,7 +791,7 @@ impl Parser<'_> {
                 ..Mentions::default()
             };
             self.wait();
-            query = self.steps_of(name, (params, returns))?;
+            query = self.steps_of(routine)?;
         }
         Ok((query, self.kept_since(0)))
     }
@@ -762,26 +809,33 @@ impl Parser<'_> {
         takes.is_some_and(|takes| takes.when == When::Called)
     }
 
-    /// The query of the steps of a function called `name`, which takes `params`.
-    fn steps_of(
-        &mut self,
-        name: &str,
-        (params, returns): (&[Param], &Returns),
-    ) -> Result<Box<Query>, SqlError> {
+    /// The query of the steps of `routine`.
+    fn steps_of(&mut self, routine: &Routine) -> Result<Box<Query>, SqlError> {
         let at = self.at();
+        let returns = routine.returns();
         let columns = if let Row::Table(table) = returns.row() {
             self.columns_of(table)
                 .ok_or_else(|| SqlError::UnknownTable(Placed::name(table).to_owned()))?
         } else {
             Vec::new()
         };
-        let takes = by_names(params);
+        let name = Placed::name(routine.name());
+        let named = (name, by_names(routine.params()));
+        let text = match (routine.language(), routine.kind()) {
+            (Language::Sql, kind) => Text::Statements(kind),
+            (Language::Plpgsql, kind) => Text::Block(kind),
+        };
+        if let (Row::Columns(out), Rows::First) = (returns.row(), returns.rows())
+            && let [out] = out.as_slice()
+        {
+            return self.program_of_one(named, out, text);
+        }
         match (Gives::new(returns, columns), returns.row()) {
-            (None, Row::Value(value_type)) => self.program(name, takes, value_type),
-            (None, Row::Void) => self.program_of_nothing(name, takes),
+            (None, Row::Value(value_type)) => self.program(named, value_type, text),
+            (None, Row::Void) => self.program_of_nothing(named, text),
             (None, _) => Err(self.unsupported(Construct::Function)),
             (Some(gives), _) => {
-                let program = self.program_of_rows(name, takes, gives)?;
+                let program = self.program_of_rows(named, gives, text)?;
                 let source = TableSource::Derived {
                     rows: DerivedRows::Given(Box::new(program)),
                     reach: Reach::Lateral,
@@ -832,41 +886,70 @@ impl Parser<'_> {
             self.is_bare(begun, own);
         }
         self.expect_symbol(Symbol::Open, "(")?;
+        let given = self.arguments()?;
+        let kind = RoutineKind::Function;
+        let called = self.called_of(routines, (schema, name, at), kind, given)?;
+        let kind = ExprKind::Routine(Box::new(called));
+        Ok(Some(Expr { kind, at }))
+    }
+
+    /// `[name =>] value, … )`, after `(`: the names and the values.
+    fn arguments(&mut self) -> Result<(Vec<Option<String>>, Vec<Expr>), SqlError> {
         let mut names = Vec::new();
-        let mut args = Vec::new();
-        if !self.eat_symbol(Symbol::Close) {
-            args = self.list(|parser| {
-                let name = if parser.is_given_by_name() {
-                    let name = parser.catalog_name()?.folded;
-                    parser.bump();
-                    Some(name)
-                } else if names.last().is_some_and(Option::is_some) {
-                    return Err(parser.error("the name of an argument"));
-                } else {
-                    None
-                };
-                names.push(name);
-                parser.expr()
-            })?;
-            self.expect_symbol(Symbol::Close, ")")?;
+        if self.eat_symbol(Symbol::Close) {
+            return Ok((names, Vec::new()));
         }
-        let mut ways = Vec::new();
+        let args = self.list(|parser| {
+            let name = if parser.is_given_by_name() {
+                let name = parser.catalog_name()?.folded;
+                parser.bump();
+                Some(name)
+            } else if names.last().is_some_and(Option::is_some) {
+                return Err(parser.error("the name of an argument"));
+            } else {
+                None
+            };
+            names.push(name);
+            parser.expr()
+        })?;
+        self.expect_symbol(Symbol::Close, ")")?;
+        Ok((names, args))
+    }
+
+    /// The call `at` this place of one of `routines` that is of this `kind`, all of which are called
+    /// `name`, of the `schema` if that is said.
+    fn called_of(
+        &mut self,
+        routines: Vec<Routine>,
+        (schema, name, at): (Option<&str>, &Name, Location),
+        kind: RoutineKind,
+        (names, args): (Vec<Option<String>>, Vec<Expr>),
+    ) -> Result<Called, SqlError> {
+        let (mut ways, mut other) = (Vec::new(), None);
         for routine in routines {
             if *routine.returns().row() == Row::Trigger {
                 let why = Mistrigger::Called;
                 return Err(SqlError::Trigger { at, why });
             }
-            if let Some(given) = given(&routine, &names) {
+            let Some(given) = Given::new(&routine, kind, &names) else {
+                continue;
+            };
+            if routine.kind() == kind {
                 ways.push(self.way(routine, given)?);
+            } else {
+                other = Some(routine.kind());
             }
         }
         let said = match schema.filter(|_| ways.is_empty()) {
             Some(schema) => format!("{schema}.{}", name.folded),
             None => name.folded.clone(),
         };
-        let function = Function::plain(at, Spelling::Call, &said, args);
-        let kind = ExprKind::Routine(Box::new(Called { function, ways }));
-        Ok(Some(Expr { kind, at }))
+        Ok(Called {
+            function: Function::plain(at, Spelling::Call, &said, args),
+            ways,
+            kind,
+            other,
+        })
     }
 
     /// Whether an argument of the call whose `(` comes next is given by its name.
@@ -885,8 +968,9 @@ impl Parser<'_> {
     }
 
     /// `routine`, each of whose values is given by the argument at one of the places in `given`.
-    fn way(&mut self, routine: Routine, given: Vec<Option<usize>>) -> Result<Way, SqlError> {
-        let places = given.into_iter().zip(routine.params());
+    fn way(&mut self, routine: Routine, given: Given) -> Result<Way, SqlError> {
+        let Given { taken, outs } = given;
+        let places = taken.into_iter().zip(routine.params());
         let given = places.map(|(argument, param)| match (argument, param.default()) {
             (Some(argument), _) => Ok(Giving::Argument(argument)),
             (None, default) => self.inside(default.unwrap_or("NULL"), |parser| {
@@ -912,6 +996,7 @@ impl Parser<'_> {
             query: returning(query, routine.returns())?,
             routine,
             given,
+            outs,
         })
     }
 
@@ -920,15 +1005,10 @@ impl Parser<'_> {
         let count = routine.params().len();
         let (query, mut words, all) = self.inside(routine.query(), |parser| {
             parser.takes = Some(Takes { count, when });
-            let query = match (routine.language(), routine.returns().row()) {
-                (
-                    Language::Plpgsql,
-                    Row::Value(_) | Row::Columns(_) | Row::Table(_) | Row::Void,
-                ) => {
-                    let name = Placed::name(routine.name());
-                    parser.steps_of(name, (routine.params(), routine.returns()))?
-                }
-                (Language::Sql | Language::Plpgsql, _) => parser.query()?,
+            let query = if parser.is_in_steps(routine) {
+                parser.steps_of(routine)?
+            } else {
+                parser.query()?
             };
             let words = std::mem::take(&mut parser.mentions.words);
             Ok((query, words, parser.mentions.all))

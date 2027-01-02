@@ -49,6 +49,7 @@ mod window;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+pub(crate) use self::routine::spelt;
 use self::row::{Fields, sort_item};
 use leaph_gql::Value;
 use leaph_gql::ast::{
@@ -113,7 +114,30 @@ pub(crate) fn statement(
     (rows, source): (Rows, Option<Source>),
     fields: &BTreeSet<String>,
 ) -> Result<Stated, SqlError> {
-    let calls = if let sql::Statement::Calls(calls) = &whole.statement {
+    let sql::Statement::Invoke(invoke) = &whole.statement else {
+        return told_of((whole, &whole.statement), schema, (rows, source), fields);
+    };
+    let mut stated = told_of((whole, &invoke.does), schema, (rows, source), fields)?;
+    if invoke.gives == sql::Answers::Nothing {
+        stated.headings.clear();
+        if let Lowered::Gql { columns, .. } = &mut stated.lowered {
+            columns.clear();
+        }
+        if let Lowered::Calls(calls) = &mut stated.lowered {
+            calls.columns.clear();
+        }
+    }
+    Ok(stated)
+}
+
+/// The same of what `does` it, which is the statement or stands in it for that.
+fn told_of(
+    (whole, does): (&sql::Whole, &sql::Statement),
+    schema: &dyn PropertySchema,
+    (rows, source): (Rows, Option<Source>),
+    fields: &BTreeSet<String>,
+) -> Result<Stated, SqlError> {
+    let calls = if let sql::Statement::Calls(calls) = does {
         if calls.given.is_none() {
             return staged::calls(calls, None, schema);
         }
@@ -121,9 +145,9 @@ pub(crate) fn statement(
     } else {
         None
     };
-    let stated = match stated(whole, schema, (rows, source), fields) {
+    let stated = match stated((whole, does), schema, (rows, source), fields) {
         Err(SqlError::MixedSources) => stated(
-            whole,
+            (whole, does),
             schema,
             (rows, Some(Source::Both(Vec::new()))),
             fields,
@@ -139,7 +163,7 @@ pub(crate) fn statement(
 /// The same, whose tables of the system are read as `source` says. Of one that calls functions
 /// which do something it is what is asked before.
 fn stated(
-    whole: &sql::Whole,
+    (whole, does): (&sql::Whole, &sql::Statement),
     schema: &dyn PropertySchema,
     (rows, source): (Rows, Option<Source>),
     fields: &BTreeSet<String>,
@@ -171,7 +195,7 @@ fn stated(
         asides: &asides,
         ..nest
     };
-    let (mut query, headings) = match &whole.statement {
+    let (mut query, headings) = match does {
         sql::Statement::Query(query) => {
             let Queried { body, headings, .. } = query_in(query, nest, Called::AsWritten)?;
             (body, headings)
@@ -190,7 +214,9 @@ fn stated(
             before.extend(ended.before);
             (ended.body, ended.headings)
         }
-        sql::Statement::CreateTable(_)
+        // What it does stands where a whole statement does.
+        sql::Statement::Invoke(_)
+        | sql::Statement::CreateTable(_)
         | sql::Statement::FillTable(_)
         | sql::Statement::LikeTable(_)
         | sql::Statement::AlterTable(_)
@@ -297,6 +323,7 @@ fn schema_change(
         sql::Statement::Query(_)
         | sql::Statement::Calls(_)
         | sql::Statement::Change(_)
+        | sql::Statement::Invoke(_)
         | sql::Statement::Grant(_) => Ok(None),
     }
 }

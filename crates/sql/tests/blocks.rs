@@ -56,7 +56,7 @@ fn the_language_may_be_said_on_either_side() {
         assert!(block.handlers().is_empty(), "{sql}");
     }
     let other = Session::of("DO LANGUAGE plpython3u 'pass'");
-    assert!(matches!(other, Err(SqlError::Unsupported { .. })));
+    assert!(matches!(other, Ok(None)));
     assert!(Session::of("DO BEGIN END").is_err());
 }
 
@@ -166,7 +166,7 @@ fn a_handler_is_for_what_it_names() {
 }
 
 #[test]
-fn what_has_variables_is_refused() {
+fn what_has_variables_is_no_statement_of_a_session() {
     for body in [
         "DECLARE a int; BEGIN NULL; END",
         "BEGIN FOR a IN SELECT 1 LOOP NULL; END LOOP; END",
@@ -176,11 +176,9 @@ fn what_has_variables_is_refused() {
         "BEGIN RAISE; END",
         "BEGIN RAISE 'a' USING ERRCODE = '22012'; END",
     ] {
-        let error = refused(body);
-        assert!(
-            matches!(error, SqlError::Unsupported { .. }),
-            "{body}: {error}"
-        );
+        // It is a statement like any other, which `tests/routines/procedures.rs` reads.
+        let read = Session::of(&format!("DO $do$ {body} $do$"));
+        assert!(matches!(read, Ok(None)), "{body}: {read:?}");
     }
     for body in [
         "",

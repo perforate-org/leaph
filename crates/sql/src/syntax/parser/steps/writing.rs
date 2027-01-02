@@ -12,7 +12,8 @@ use leaph_gql::chain::balanced;
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 
-pub(super) use self::calling::{is_query, is_writing};
+pub(in super::super) use self::calling::is_query;
+pub(super) use self::calling::is_writing;
 pub(in super::super) use self::giving::Gives;
 pub(super) use self::giving::Of;
 use self::guarding::Guard;
@@ -20,7 +21,8 @@ pub(super) use self::guarding::{Said, any};
 use super::TEXT;
 use super::settled::Told;
 use crate::catalog::ColumnType;
-use crate::error::{Construct, Location, Misroutine, SqlError};
+use crate::error::{Construct, Giver, Location, Misroutine, SqlError};
+use crate::routine::RoutineKind;
 use crate::schema::{Timing, TriggerEvent, Version};
 use crate::syntax::ast::{
     Branch, Carried, Change as Changing, Expr, ExprKind, Function, Name, Negation, Operator, Place,
@@ -66,6 +68,17 @@ pub(super) struct Variable {
 }
 
 impl Variable {
+    /// One called `name` that nobody declares.
+    pub(super) const fn own(name: String, value_type: ValueType) -> Self {
+        Self {
+            record: None,
+            name,
+            value_type,
+            change: Change::Any,
+            nulls: Nulls::Any,
+        }
+    }
+
     /// The column `field` of the variable `record`, of which nothing else is known.
     pub(super) fn untold(record: String, field: String) -> Self {
         Self {
@@ -152,6 +165,17 @@ enum Passage {
     Parted,
 }
 
+/// What a function comes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Comes {
+    /// What its steps say, or the rows that they give.
+    Value,
+    /// Nothing (`void`), which is the text that is empty.
+    Nothing,
+    /// What the variable of this name has (`OUT`).
+    Out(String),
+}
+
 /// A function as far as it is read.
 pub(super) struct Writing {
     name: String,
@@ -180,8 +204,12 @@ pub(super) struct Writing {
     gives: Option<Gives>,
     /// The list that all of these come to, if they come to one.
     list: Option<String>,
-    /// Whether it comes to nothing (`void`).
-    comes_to_nothing: Option<()>,
+    /// What it comes to.
+    comes: Comes,
+    /// What it is of.
+    kind: RoutineKind,
+    /// How many variables it has before its text begins.
+    own: usize,
     /// Whether its text has the word that says if the last statement did anything.
     asks: Option<()>,
 }
@@ -407,7 +435,9 @@ impl Writing {
             handling: Vec::new(),
             gives: None,
             list: None,
-            comes_to_nothing: None,
+            comes: Comes::Value,
+            kind: RoutineKind::Function,
+            own: 0,
             asks: None,
         };
         writing.begin(FOUND.to_owned(), ColumnType::Truth.value_type(), no(at));
@@ -521,6 +551,11 @@ impl Writing {
             change: Change::Any,
             nulls: Nulls::Any,
         });
+    }
+
+    /// What it is of.
+    pub(super) const fn kind(&self) -> RoutineKind {
+        self.kind
     }
 
     /// The type of what the function gives.
@@ -970,14 +1005,77 @@ impl Writing {
         );
     }
 
-    /// Has it come to nothing, which is the text that is empty.
-    pub(super) const fn come_to_nothing(&mut self) {
-        self.comes_to_nothing = Some(());
+    /// Says what it comes to.
+    pub(super) fn come_to(&mut self, comes: Comes) {
+        self.comes = comes;
     }
 
-    /// Whether it does.
-    pub(super) const fn comes_to_nothing(&self) -> bool {
-        self.comes_to_nothing.is_some()
+    /// Says what its text is of, which begins here.
+    pub(super) const fn be(&mut self, kind: RoutineKind) {
+        self.kind = kind;
+        self.own = self.variables.len();
+    }
+
+    /// What it comes to.
+    pub(super) const fn comes(&self) -> &Comes {
+        &self.comes
+    }
+
+    /// Ends the path with these `values`, which are those of its row.
+    pub(super) fn answer_with(&mut self, values: Vec<Expr>, at: Location) -> Result<(), SqlError> {
+        if self.comes == Comes::Nothing {
+            return Ok(());
+        }
+        if self.gives.is_some() {
+            self.give_values((Giver::Return, at), values);
+            self.end(yes(at));
+            return Ok(());
+        }
+        let value = values.into_iter().next();
+        let why = Misroutine::NoBody;
+        self.end(value.ok_or(SqlError::Routine { at, why })?);
+        Ok(())
+    }
+
+    /// Why `RETURN` says no value, if it is not to.
+    pub(super) fn without_value(&self) -> Option<Misroutine> {
+        match self.comes {
+            Comes::Value => self.gives_out().map(|()| Misroutine::Out),
+            Comes::Nothing if self.kind == RoutineKind::Procedure => Some(Misroutine::Returning),
+            Comes::Nothing => Some(Misroutine::Void),
+            Comes::Out(_) => Some(Misroutine::Out),
+        }
+    }
+
+    /// Whether another variable has the name here of one that it comes to.
+    pub(super) fn is_out_hidden(&self) -> bool {
+        let one = match &self.comes {
+            Comes::Out(name) => Some(name),
+            Comes::Value | Comes::Nothing => None,
+        };
+        let columns = self.gives().filter(|gives| gives.of() == Of::Variables);
+        let columns = columns.into_iter().flat_map(Gives::columns);
+        let mut names = one.into_iter().chain(columns.map(|(name, _)| name));
+        names.any(|name| self.is_declared_after(self.own, name))
+    }
+
+    /// Ends the path with what it comes to without a value that is said: nothing if it does not.
+    pub(super) fn come_out(&mut self, at: Location) -> Option<()> {
+        let value = match &self.comes {
+            Comes::Value => {
+                self.gives_out()?;
+                if self.path != Path::Never {
+                    let gives = self.gives.as_ref().into_iter().flat_map(Gives::columns);
+                    let values = gives.map(|(name, _)| read(name, at)).collect();
+                    self.give_values((Giver::Return, at), values);
+                }
+                yes(at)
+            }
+            Comes::Nothing => text("", at),
+            Comes::Out(name) => read(name, at),
+        };
+        self.end(value);
+        Some(())
     }
 
     /// Notes that it asks whether its last statement did anything.
@@ -1037,11 +1135,12 @@ impl Writing {
     }
 
     /// Does `change`, the first row that it returns what `variables` are from then on, in this
-    /// order, or NULL where it returns none; `asks` is that somebody asks whether it did anything.
+    /// order, or NULL where it returns none, and an error where it returns more than they are for;
+    /// `asks` is that somebody asks whether it did anything.
     pub(super) fn change(
         &mut self,
         mut change: Changing,
-        variables: &[Variable],
+        (variables, more): (&[Variable], Strict),
         asks: Option<()>,
         at: Location,
     ) {
@@ -1087,9 +1186,11 @@ impl Writing {
         if variables.is_empty() {
             return;
         }
-        let rest = self.part(more_than(1));
-        self.fail(Failure::several(at), at);
-        self.path = rest;
+        if more == Strict::One {
+            let rest = self.part(more_than(1));
+            self.fail(Failure::several(at), at);
+            self.path = rest;
+        }
         for (variable, name) in variables.iter().zip(&names) {
             self.assign(variable, read(name, at));
         }
@@ -1569,9 +1670,7 @@ impl Writing {
         }
         if self.gives_any_number() {
             self.end(yes(at));
-        } else if self.comes_to_nothing() {
-            self.end(text("", at));
-        } else {
+        } else if self.come_out(at).is_none() {
             self.fail(Failure::new("2F005", message, at), at);
         }
         let mut steps = Vec::with_capacity(self.steps.len());

@@ -40,6 +40,10 @@ impl Parser<'_> {
         };
         let is_last =
             |parser: &Self, place| matches!(parser.kind(place), Kind::Symbol(Symbol::Semicolon));
+        if (by, of, rows) == (Giver::Return, Of::Variables, Rows::First) {
+            self.returned(writing, at)?;
+            return Ok(true);
+        }
         match (by, rows) {
             (Giver::Return, Rows::All) if is_last(self, 0) => writing.end(yes(at)),
             (Giver::Return, Rows::All) => return refused(Misroutine::Set),
@@ -82,6 +86,10 @@ impl Parser<'_> {
             if !is_none {
                 let why = Misroutine::Told;
                 return Err(SqlError::Routine { at, why });
+            }
+            if writing.is_out_hidden() {
+                // What it comes to is not what the name stands for here.
+                return Err(self.unsupported(Construct::Function));
             }
             let values = columns_of(writing, |name| read(name, at));
             writing.give_values(by, values);

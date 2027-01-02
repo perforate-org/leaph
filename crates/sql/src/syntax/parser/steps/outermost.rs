@@ -10,7 +10,7 @@ use leaph_gql::ast::SetQuantifier;
 
 use super::super::query::selected;
 use super::TEXT;
-use super::writing::{Writing, is_query, is_writing, null, read};
+use super::writing::{Comes, Writing, is_query, is_writing, null, read};
 use crate::error::{Construct, SqlError};
 use crate::lower::{column_name, is_of_rows};
 use crate::syntax::ast::{
@@ -149,10 +149,16 @@ impl Parser<'_> {
             mut statement,
             length,
         } = whole;
-        if asides.is_empty()
-            && let Statement::Query(query) = statement
-        {
-            statement = self.calls_of(query)?;
+        if asides.is_empty() {
+            if let Statement::Query(query) = statement {
+                statement = self.calls_of(query)?;
+            } else if let Statement::Invoke(mut invoke) = statement {
+                // Its procedure may be one that does something.
+                if let Statement::Query(query) = invoke.does {
+                    invoke.does = self.calls_of(query)?;
+                }
+                statement = Statement::Invoke(invoke);
+            }
         }
         Ok(Whole {
             asides,
@@ -165,7 +171,7 @@ impl Parser<'_> {
     fn calls_of(&self, mut query: Box<Query>) -> Result<Statement, SqlError> {
         let at = query.at;
         let mut writing = Writing::new((NAME.to_owned(), at), Vec::new(), TEXT);
-        writing.come_to_nothing();
+        writing.come_to(Comes::Nothing);
         let mut items = query.items.iter().filter_map(SelectItem::expr);
         let (given, answer) = if is_of_call(&query) {
             writing.call_in_query(&mut query)?;
