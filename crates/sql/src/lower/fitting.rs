@@ -509,6 +509,10 @@ impl Scope<'_> {
             sql::ExprKind::Array(entries) => self.fit_all(Among::Array, entries),
             sql::ExprKind::Function(function) => self.fit_call(function),
             sql::ExprKind::Over(over) => self.fit_given(&over.function),
+            sql::ExprKind::Alike(value, other) => match self.type_of(other) {
+                Some(target) => self.fit_cast(value, (&target, sql.at)),
+                None => Ok(()),
+            },
             sql::ExprKind::Cast(inner, sql::Type::Value(target)) => {
                 self.fit_cast(inner, (target, sql.at))
             }

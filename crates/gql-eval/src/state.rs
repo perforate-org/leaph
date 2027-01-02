@@ -142,7 +142,12 @@ const fn of_undefined(why: Undefined) -> &'static str {
         Undefined::RomanNumeral => UNREADABLE,
         Undefined::EscapeString => "22025",
         Undefined::NullLetter => TOO_LARGE,
-        Undefined::NullLength => NOTHING,
+        Undefined::NullLength | Undefined::NullPlace => NOTHING,
+        Undefined::TooFewPlaces
+        | Undefined::ReversedPlaces
+        | Undefined::OpenPlaces
+        | Undefined::TooFewValues => "2202E",
+        Undefined::FirstPlace => "0A000",
         Undefined::PartZero
         | Undefined::NegativeLetter
         | Undefined::TooFewArguments
@@ -246,6 +251,9 @@ mod tests {
             (Undefined::EscapeString, "22025"),
             (Undefined::NullLetter, "54000"),
             (Undefined::NullLength, "22004"),
+            (Undefined::NullPlace, "22004"),
+            (Undefined::TooFewPlaces, "2202E"),
+            (Undefined::FirstPlace, "0A000"),
             (Undefined::PartZero, "22023"),
         ] {
             assert_eq!(Wrong::Undefined(why).state(), state, "{why:?}");

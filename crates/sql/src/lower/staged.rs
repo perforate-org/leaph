@@ -158,6 +158,7 @@ impl Steps<'_> {
                     self.turn(again, &carried, (steps, records))?;
                 }
                 sql::Step::Attempt { .. }
+                | sql::Step::Give { .. }
                 | sql::Step::Bind { .. }
                 | sql::Step::Fetch { .. }
                 | sql::Step::Collect { .. }

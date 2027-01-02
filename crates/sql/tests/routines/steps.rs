@@ -318,7 +318,6 @@ fn what_no_steps_can_be_is_refused() {
         "BEGIN RAISE 'x' USING TABLE = 'y'; END",
         "BEGIN RETURN sum(a); END",
         "BEGIN a := row_number() OVER (); RETURN a; END",
-        "BEGIN RETURN QUERY SELECT 1; END",
         "DECLARE b ALIAS FOR a; BEGIN RETURN b; END",
         "BEGIN a[1] := 1; END",
         "BEGIN RETURN lastval(); END",
@@ -327,18 +326,9 @@ fn what_no_steps_can_be_is_refused() {
         assert!(why.contains("not supported yet"), "{body}: {why}");
     }
     let host = Host::default();
-    for (sql, why) in [
-        (
-            "CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql RETURN 1",
-            "inline SQL function body only valid for language SQL",
-        ),
-        (
-            "CREATE FUNCTION f() RETURNS SETOF int LANGUAGE plpgsql AS 'BEGIN RETURN 1; END'",
-            "this function is not supported yet (at line 1, column 60)",
-        ),
-    ] {
-        assert_eq!(host.refused(sql), why, "{sql}");
-    }
+    let sql = "CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql RETURN 1";
+    let why = "inline SQL function body only valid for language SQL";
+    assert_eq!(host.refused(sql), why);
 }
 
 #[test]

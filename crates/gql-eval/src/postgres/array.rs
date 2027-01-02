@@ -22,17 +22,34 @@ fn entries(array: &Value) -> Result<&[Value], ExprEvaluationError> {
     }
 }
 
+/// The same of one that nothing else holds.
+fn owned(array: Value) -> Result<Vec<Value>, ExprEvaluationError> {
+    match array {
+        Value::List(entries) => Ok(entries),
+        Value::Null => Ok(Vec::new()),
+        _ => Err(INVALID),
+    }
+}
+
 /// The index that `place` is in an array, whose first is 1.
 fn index(place: &Value) -> Result<usize, ExprEvaluationError> {
-    let index = integer(place).and_then(|place| place.checked_sub(1));
+    let index = whole(place)?.checked_sub(1);
     index
         .and_then(|index| usize::try_from(index).ok())
-        .ok_or(INVALID)
+        .ok_or(Undefined::FirstPlace.error())
+}
+
+/// The number that `place` is, which is to be changed.
+fn whole(place: &Value) -> Result<i64, ExprEvaluationError> {
+    if *place == Value::Null {
+        return Err(Undefined::NullPlace.error());
+    }
+    integer(place).ok_or(INVALID)
 }
 
 /// `array` with `value` at `place`.
 pub(super) fn assigned(
-    array: &Value,
+    array: Value,
     place: &Value,
     value: &Value,
 ) -> Result<Value, ExprEvaluationError> {
@@ -41,30 +58,36 @@ pub(super) fn assigned(
 
 /// `array` with `values` from the first of the two places to the last.
 pub(super) fn range_assigned(
-    array: &Value,
+    array: Value,
     [first, last]: [&Value; 2],
     values: &Value,
 ) -> Result<Value, ExprEvaluationError> {
     if *values == Value::Null {
-        return Ok(array.clone());
+        return Ok(array);
     }
     let first = index(first)?;
-    let end = match integer(last) {
-        Some(last) if last == i64::from(i32::MAX) => entries(array)?.len(),
-        Some(last) => usize::try_from(last).map_err(|_| INVALID)?,
-        None => return Err(INVALID),
+    let last = whole(last)?;
+    let end = if last == i64::from(i32::MAX) {
+        let length = Some(entries(&array)?.len()).filter(|length| *length > 0);
+        length.ok_or(Undefined::OpenPlaces.error())?
+    } else {
+        // Below zero it is before the first, wherever that is.
+        usize::try_from(last).unwrap_or_default()
     };
     let count = end.checked_sub(first).filter(|count| *count > 0);
-    let values = entries(values)?.get(..count.ok_or(INVALID)?);
-    with(array, first, values.ok_or(INVALID)?)
+    let count = count.ok_or(Undefined::ReversedPlaces.error())?;
+    let values = entries(values)?.get(..count);
+    with(array, first, values.ok_or(Undefined::TooFewValues.error())?)
 }
 
 /// `array` with `values` from the one at `index` on.
-fn with(array: &Value, index: usize, values: &[Value]) -> Result<Value, ExprEvaluationError> {
-    let mut all = entries(array)?.to_vec();
-    if index > 0 && all.is_empty() || lengths(&all).count() > 1 {
-        // It would begin at another place than 1, or an entry is of the arrays within.
-        return Err(INVALID);
+fn with(array: Value, index: usize, values: &[Value]) -> Result<Value, ExprEvaluationError> {
+    let mut all = owned(array)?;
+    if index > 0 && all.is_empty() {
+        return Err(Undefined::FirstPlace.error());
+    }
+    if lengths(&all).count() > 1 {
+        return Err(Undefined::TooFewPlaces.error());
     }
     for (index, value) in (index..).zip(values) {
         put_at(&mut all, index, value.clone(), Value::Null)?;
@@ -73,8 +96,10 @@ fn with(array: &Value, index: usize, values: &[Value]) -> Result<Value, ExprEval
 }
 
 /// `array` with `more` after it.
-pub(super) fn followed(array: &Value, more: &[Value]) -> Result<Value, ExprEvaluationError> {
-    Ok(Value::List([entries(array)?, more].concat()))
+pub(super) fn followed(array: Value, more: &[Value]) -> Result<Value, ExprEvaluationError> {
+    let mut all = owned(array)?;
+    all.extend_from_slice(more);
+    Ok(Value::List(all))
 }
 
 /// `entry` and `array` after it.
@@ -85,11 +110,11 @@ pub(super) fn after(entry: &Value, array: &Value) -> Result<Value, ExprEvaluatio
 
 /// The entries of `one` and of `other`, or one of them as an entry of the other where that has a
 /// dimension more; NULL of two that are.
-pub(super) fn joined(one: &Value, other: &Value) -> Result<Value, ExprEvaluationError> {
-    if [one, other] == [&Value::Null; 2] {
+pub(super) fn joined(one: Value, other: &Value) -> Result<Value, ExprEvaluationError> {
+    if [&one, other] == [&Value::Null; 2] {
         return Ok(Value::Null);
     }
-    let depths = [one, other].map(|array| Ok(lengths(entries(array)?).count()));
+    let depths = [&one, other].map(|array| Ok(lengths(entries(array)?).count()));
     match depths {
         [Err(refused), _] | [_, Err(refused)] => Err(refused),
         // One that has nothing has no dimensions.
@@ -98,7 +123,7 @@ pub(super) fn joined(one: &Value, other: &Value) -> Result<Value, ExprEvaluation
         [Ok(depth), Ok(more)] if depth.checked_sub(more) == Some(1) => {
             followed(one, std::slice::from_ref(other))
         }
-        [Ok(depth), Ok(more)] if more.checked_sub(depth) == Some(1) => after(one, other),
+        [Ok(depth), Ok(more)] if more.checked_sub(depth) == Some(1) => after(&one, other),
         [Ok(_), Ok(_)] => Err(INVALID),
     }
 }
@@ -373,6 +398,7 @@ mod tests {
 
     use crate::postgres::eval_postgres_function;
     use crate::scalar::ExprEvaluationError;
+    use crate::wrong::Undefined;
 
     fn list(all: &[i64]) -> Value {
         Value::List(all.iter().copied().map(Value::Int64).collect())
@@ -591,11 +617,12 @@ mod tests {
         assert_eq!(of_null, Ok(Value::List(holed)));
         let nested = Value::List(vec![two()]);
         for (array, at, error) in [
-            (two(), place(0), ExprEvaluationError::InvalidValue),
-            (two(), place(-1), ExprEvaluationError::InvalidValue),
-            (two(), Value::Null, ExprEvaluationError::InvalidValue),
-            (Value::Null, place(2), ExprEvaluationError::InvalidValue),
-            (nested, place(1), ExprEvaluationError::InvalidValue),
+            (two(), place(0), Undefined::FirstPlace.error()),
+            (two(), place(-1), Undefined::FirstPlace.error()),
+            (two(), Value::Null, Undefined::NullPlace.error()),
+            (two(), Value::Bool(true), ExprEvaluationError::InvalidValue),
+            (Value::Null, place(2), Undefined::FirstPlace.error()),
+            (nested, place(1), Undefined::TooFewPlaces.error()),
             (
                 two(),
                 place(1_000_001),
@@ -627,16 +654,16 @@ mod tests {
             let found = given(array, first, last, values);
             assert_eq!(found, Ok(made), "{first} {last}");
         }
-        for (array, (first, last), values) in [
-            (two(), (2, 4), list(&[8])),
-            (two(), (2, 1), list(&[8])),
-            (two(), (0, 1), list(&[8, 9])),
-            (list(&[]), (1, i32::MAX), list(&[8])),
-            (list(&[]), (2, 2), list(&[8])),
+        for (array, (first, last), values, why) in [
+            (two(), (2, 4), list(&[8]), Undefined::TooFewValues),
+            (two(), (2, 1), list(&[8]), Undefined::ReversedPlaces),
+            (two(), (1, -1), list(&[8]), Undefined::ReversedPlaces),
+            (two(), (0, 1), list(&[8, 9]), Undefined::FirstPlace),
+            (list(&[]), (1, i32::MAX), list(&[8]), Undefined::OpenPlaces),
+            (list(&[]), (2, 2), list(&[8]), Undefined::FirstPlace),
         ] {
             let found = given(array, first, last, values);
-            let refused = Err(ExprEvaluationError::InvalidValue);
-            assert_eq!(found, refused, "{first} {last}");
+            assert_eq!(found, Err(why.error()), "{first} {last}");
         }
     }
 

@@ -23,7 +23,7 @@ use super::subquery::Subqueries;
 use super::table::{Column, Naming, Presence, Row, Table};
 use super::{
     Called, Heading, Nest, Queried, linear, merge, query_in, recursive, return_item, returning,
-    returning_items, routine, row, variable,
+    returning_items, routine, row, steps, variable,
 };
 use crate::error::{Among, Construct, Location, Misrecursion, SqlError};
 use crate::literal::{self, unbounded};
@@ -95,6 +95,7 @@ pub(super) fn table(
             name = name.or_else(|| Some(call.function.name.clone()));
             rows
         }
+        sql::DerivedRows::Given(program) => steps::given_rows(program, (nest, table.at), n)?,
         sql::DerivedRows::Records(function, columns) => {
             name = name.or_else(|| Some(function.name.clone()));
             of_records(function, columns, nest, n)?

@@ -1246,6 +1246,79 @@ pub enum Misroutine {
         /// What they are instead.
         why: Misrow,
     },
+    /// The rows that one of its steps gives are not those that it says.
+    Given {
+        /// The step.
+        by: Giver,
+        /// What they are instead.
+        why: Misgiven,
+    },
+    /// A step gives rows, and the function is not one that gives any number of them.
+    NoSet(Giver),
+    /// `RETURN` says what the function comes to, which gives rows by other steps.
+    Set,
+    /// `RETURN NEXT` says what it gives, which is what the columns of the function are then.
+    Told,
+    /// A step gives a value where the function gives rows of several.
+    NoComposite,
+}
+
+/// The step of a function that gives rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Giver {
+    /// `RETURN`
+    Return,
+    /// `RETURN NEXT`
+    Next,
+    /// `RETURN QUERY`
+    Query,
+}
+
+/// What is wrong with the rows that a step of a function gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Misgiven {
+    /// They have another number of columns.
+    Count {
+        /// How many they have.
+        given: usize,
+        /// How many they are to have.
+        wanted: usize,
+    },
+    /// A column has values of another type.
+    Column {
+        /// What the function calls it: nothing if it does not.
+        name: String,
+        /// Its place, from 1.
+        place: usize,
+        /// The name of the type that it is to be of.
+        declared: String,
+        /// That of the type that it is of.
+        of: String,
+    },
+}
+
+impl fmt::Display for Misgiven {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Count { given, wanted } => write!(
+                f,
+                "Number of returned columns ({given}) does not match expected column count \
+                 ({wanted})."
+            ),
+            Self::Column {
+                name,
+                place,
+                declared,
+                of,
+            } => write!(
+                f,
+                "Returned type {of} does not match expected type {declared} in column \"{name}\" \
+                 (position {place})."
+            ),
+        }
+    }
 }
 
 /// What is wrong with a trigger.
@@ -1424,6 +1497,22 @@ impl fmt::Display for Misroutine {
             Self::Returned { declared, .. } | Self::Row { declared, .. } => write!(
                 f,
                 "return type mismatch in function declared to return {declared}"
+            ),
+            Self::Given { by, .. } => f.write_str(match by {
+                Giver::Query => "structure of query does not match function result type",
+                Giver::Next => "wrong record type supplied in RETURN NEXT",
+                Giver::Return => "returned record type does not match expected record type",
+            }),
+            Self::NoSet(Giver::Query) => {
+                f.write_str("cannot use RETURN QUERY in a non-SETOF function")
+            }
+            Self::NoSet(_) => f.write_str("cannot use RETURN NEXT in a non-SETOF function"),
+            Self::Set => f.write_str("RETURN cannot have a parameter in function returning set"),
+            Self::Told => {
+                f.write_str("RETURN NEXT cannot have a parameter in function with OUT parameters")
+            }
+            Self::NoComposite => f.write_str(
+                "cannot return non-composite value from function returning composite type",
             ),
         }
     }

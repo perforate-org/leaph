@@ -1,14 +1,14 @@
 //! What SQL shows by another value than the one it is: an object of the system tables by its name.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ValueType, WhenClause};
+use leaph_gql::ast::{BinaryOp, CmpOp, Expr, ExprKind, ObjectName, ValueType, WhenClause};
 use leaph_gql::json::{JsonFunction, JsonResult};
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::types::{is_integer_vt, is_string_vt};
 
 use super::day::{after_midnight, is_clock, is_interval, since_midnight};
-use super::expr::{Scope, compare};
+use super::expr::{Scope, compare, entry};
 use super::function::{call, texts};
 use super::window::Ranked;
 use crate::catalog::ColumnType;
@@ -31,6 +31,37 @@ pub(crate) enum Shown {
     /// As it is, a value of this type: one that only the system has, which the type of the value in
     /// GQL does not tell.
     Own(ColumnType),
+}
+
+/// The array and what is added to its end, if that is what `sql` does.
+fn added(sql: &sql::Expr) -> Option<[&sql::Expr; 2]> {
+    #[expect(clippy::wildcard_enum_match_arm, reason = "nothing else adds to one")]
+    match &sql.bare().kind {
+        sql::ExprKind::Binary(first, sql::Operator::Concat, more) => Some([first, more]),
+        sql::ExprKind::Function(function) => match function.args.as_slice() {
+            [sql::Argument::Value(first), sql::Argument::Value(more)] => Some([first, more]),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `name` is that of `function`.
+fn is_called(name: &ObjectName, function: PostgresFunction) -> bool {
+    matches!(name.parts.as_slice(), [name] if name == function.name())
+}
+
+/// The array that `value` adds to the end of, if it does.
+fn lengthened(value: &Expr) -> Option<&Expr> {
+    let ExprKind::FunctionCall { name, args, .. } = &value.kind else {
+        return None;
+    };
+    let all = [PostgresFunction::Appended, PostgresFunction::Catenated];
+    let [array, _] = args.as_slice() else {
+        return None;
+    };
+    let is_one = all.iter().any(|one| is_called(name, *one));
+    is_one.then_some(array)
 }
 
 /// What is known of the values of a column.
@@ -291,7 +322,11 @@ impl Scope<'_> {
         match target {
             sql::Type::Value(target) => {
                 let shown = self.shown(inner);
-                let value = self.expr(inner)?;
+                let mut value = self.expr(inner)?;
+                if self.is_added_to(inner, &value, target) {
+                    self.add_as(inner, &mut value, target);
+                    return Ok(value.kind);
+                }
                 if shown.is_changed() && matches!(target, ValueType::String { .. }) {
                     return Ok(shown.of(value).kind);
                 }
@@ -436,6 +471,49 @@ impl Scope<'_> {
                 || matches!(declared, ValueType::Bool { .. } | ValueType::Bytes { .. })
         };
         known.width.is_none() && !known.declared.as_ref().is_some_and(is_other) && !is_stated(sql)
+    }
+
+    /// Whether `sql`, which `value` is, is an array of the type `target` with more after it.
+    fn is_added_to(self, mut sql: &sql::Expr, mut value: &Expr, target: &ValueType) -> bool {
+        while let (Some([first, _]), Some(array)) = (added(sql), lengthened(value)) {
+            (sql, value) = (first, array);
+            if matches!(sql.bare().kind, sql::ExprKind::Column { .. }) {
+                return self.type_of(sql).as_ref() == Some(target);
+            }
+        }
+        false
+    }
+
+    /// Has all be of the type `target` that is added to an array of it in `value`, which is `sql`:
+    /// what is in that already is, however long it is.
+    fn add_as(self, mut sql: &sql::Expr, mut value: &mut Expr, target: &ValueType) {
+        while let Some([first, more]) = added(sql)
+            && let ExprKind::FunctionCall { name, args, .. } = &mut value.kind
+            && let [array, added] = args.as_mut_slice()
+        {
+            let is_entry = is_called(name, PostgresFunction::Appended);
+            let target = match entry(target).filter(|_| is_entry) {
+                Some(entry) => entry,
+                None => self.as_deep(more, target),
+            };
+            let none = Expr::new(ExprKind::Literal(Value::Null));
+            *added = literal::cast(std::mem::replace(added, none), target);
+            (sql, value) = (first, array);
+        }
+    }
+
+    /// `value` as one of the type of `other`, if that is known, which is there in any case.
+    pub(super) fn alike(
+        self,
+        value: &sql::Expr,
+        other: &sql::Expr,
+        at: Location,
+    ) -> Result<ExprKind, SqlError> {
+        let _there = self.expr(other)?;
+        match self.type_of(other) {
+            Some(target) => self.cast(value, &sql::Type::Value(target), at),
+            None => Ok(self.expr(value)?.kind),
+        }
     }
 
     /// The type of what a cast to `target` gives.

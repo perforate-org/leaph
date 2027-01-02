@@ -8,6 +8,7 @@
 //! function comes to there: of all ends, one is reached.
 
 mod catching;
+mod rows;
 mod settled;
 mod turning;
 mod writing;
@@ -16,6 +17,7 @@ use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
 use leaph_gql::chain::{balanced, height_of};
 
+pub(super) use self::writing::Gives;
 use self::writing::{
     Arms, Change, Columns, FOUND, Failure, Leap, Nulls, Receiving, Records, Stays, Strict,
     Variable, Writing, expr, made, null, text,
@@ -103,6 +105,20 @@ impl Parser<'_> {
             .map(|program| alone(program, begun))
     }
 
+    /// The same of one that gives rows, as `gives` says: what gives those.
+    pub(super) fn program_of_rows(
+        &mut self,
+        name: &str,
+        takes: Vec<(String, ValueType)>,
+        gives: Gives,
+    ) -> Result<Program, SqlError> {
+        let begun = self.at();
+        let truth = ColumnType::Truth.value_type();
+        let mut writing = Writing::new((name.to_owned(), begun), takes, truth);
+        writing.give_rows(gives, begun);
+        self.only_steps(writing)
+    }
+
     /// The query of the same of one that a trigger calls, of which none is known.
     pub(super) fn unmet_program(&mut self, name: &str) -> Result<Box<Query>, SqlError> {
         let at = self.at();
@@ -141,6 +157,9 @@ impl Parser<'_> {
             |token: &Token| matches!(&token.kind, Kind::Word(word) if word == "row_count");
         if self.tokens.iter().any(is_row_count) {
             writing.count_rows_told(self.at());
+        }
+        if self.tokens.iter().any(|token| is_found(&token.kind)) {
+            writing.ask_found();
         }
         let label = self.label_before()?;
         self.steps_of_block(&mut writing, label.as_ref())?;
@@ -375,12 +394,7 @@ impl Parser<'_> {
             after,
             Kind::Symbol(Symbol::Eq | Symbol::Colon | Symbol::Dot | Symbol::OpenArray)
         ) {
-            let variable = self.assigned(writing)?;
-            if !self.at_assignment() {
-                return Err(self.unsupported(Construct::Clause));
-            }
-            let value = self.expr()?;
-            writing.assign(&variable, value);
+            self.given_value(writing)?;
         } else if self.at_label() || self.is_any(NAMED) {
             let label = self.label_before()?;
             self.labelled(writing, label.as_ref())?;
@@ -393,8 +407,8 @@ impl Parser<'_> {
         } else if self.eat("case") {
             self.ways_of_case(writing, at)?;
         } else if self.eat("return") {
-            if self.is_any(&["next", "query"]) {
-                return Err(self.unsupported(Construct::Clause));
+            if self.returned_rows(writing, at)? {
+                return Ok(());
             }
             if let Some(event) = writing.event() {
                 let given = self.given_back(event)?;
@@ -465,6 +479,56 @@ impl Parser<'_> {
         })?;
         self.expect_symbol(Symbol::Close, ")")?;
         Ok(records.into_iter().find(|record| event.has(*record)))
+    }
+
+    /// `variable := value`, where the variable may be one of a row (`row.column`), or a part of
+    /// one (`variable[place]`).
+    fn given_value(&mut self, writing: &mut Writing) -> Result<(), SqlError> {
+        if let Some((record, field)) = self.field_given(writing)? {
+            self.expect_assignment()?;
+            let value = self.expr()?;
+            writing.assign_field(record, field, value);
+            return Ok(());
+        }
+        let variable = self.assigned(writing)?;
+        let at = self.at();
+        let mut places = Vec::new();
+        while self.eat_symbol(Symbol::OpenArray) {
+            places.push(self.part()?);
+        }
+        self.expect_assignment()?;
+        let value = self.expr()?;
+        if places.is_empty() || self.views.knowledge() == Knowledge::Nothing {
+            writing.assign(&variable, value);
+            return Ok(());
+        }
+        writing.assign_part(&variable, (places, at), value)
+    }
+
+    /// Moves past `:=` or `=`.
+    fn expect_assignment(&mut self) -> Result<(), SqlError> {
+        if self.at_assignment() {
+            Ok(())
+        } else {
+            Err(self.unsupported(Construct::Clause))
+        }
+    }
+
+    /// `record.field`, if that comes next, the one a variable that is a row of any columns.
+    fn field_given(&mut self, writing: &Writing) -> Result<Option<(String, String)>, SqlError> {
+        let (Kind::Word(name) | Kind::Quoted(name)) = self.kind(0) else {
+            return Ok(None);
+        };
+        let is_of_any = matches!(writing.row(name), Some(Columns::Given(_)));
+        if !is_of_any
+            || !matches!(self.kind(1), Kind::Symbol(Symbol::Dot))
+            || self.views.knowledge() == Knowledge::Nothing
+        {
+            return Ok(None);
+        }
+        let record = self.name()?;
+        self.bump();
+        Ok(Some((record, self.name()?)))
     }
 
     /// The name of a variable that may be given another value.
@@ -874,7 +938,7 @@ impl Parser<'_> {
         if has_first && is_told {
             writing.perform(first_of(query));
         } else {
-            writing.perform_all(if has_first { first_of(query) } else { query });
+            let _rows = writing.perform_all(if has_first { first_of(query) } else { query });
         }
         Ok(())
     }

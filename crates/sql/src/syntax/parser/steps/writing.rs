@@ -1,5 +1,6 @@
 //! What a function in PL/pgSQL is made while it is read.
 
+mod giving;
 mod guarding;
 
 use std::collections::BTreeSet;
@@ -7,16 +8,20 @@ use std::collections::BTreeSet;
 use leaph_gql::Value;
 use leaph_gql::ast::{CmpOp, ValueType};
 use leaph_gql::chain::balanced;
+use leaph_gql::json::JsonFunction;
+use leaph_gql::postgres::PostgresFunction;
 
+pub(in super::super) use self::giving::Gives;
+pub(super) use self::giving::Of;
 use self::guarding::Guard;
 pub(super) use self::guarding::{Said, any};
 use super::TEXT;
 use super::settled::Told;
 use crate::catalog::ColumnType;
-use crate::error::{Location, Misroutine, SqlError};
+use crate::error::{Construct, Location, Misroutine, SqlError};
 use crate::schema::{Timing, TriggerEvent, Version};
 use crate::syntax::ast::{
-    Branch, Carried, Change as Changing, Expr, ExprKind, Function, Name, Negation, Operator,
+    Branch, Carried, Change as Changing, Expr, ExprKind, Function, Name, Negation, Operator, Place,
     Program, Qualifier, Query, ROW_NUMBER, Record, SelectItem, Spelling, Step, Taken, Type,
 };
 
@@ -169,6 +174,10 @@ pub(super) struct Writing {
     rows: Vec<Row>,
     /// What is told of the errors that are being handled, the last caught last.
     handling: Vec<Said>,
+    /// What rows it gives, if it gives rows.
+    gives: Option<Gives>,
+    /// Whether its text has the word that says if the last statement did anything.
+    asks: Option<()>,
 }
 
 /// A variable that is a row.
@@ -228,6 +237,8 @@ struct Turning {
     /// The name of whether the path ended on going out of more than it.
     gone: String,
     use_of: Use,
+    /// The list that the rows come to which its steps give, if they give any.
+    list: Option<String>,
 }
 
 /// What a function comes to within a loop, and the name of whether it has.
@@ -275,7 +286,7 @@ const fn number(number: i64, at: Location) -> Expr {
     expr(ExprKind::Literal(Value::Int64(number)), at)
 }
 
-const fn yes(at: Location) -> Expr {
+pub(super) const fn yes(at: Location) -> Expr {
     expr(ExprKind::Literal(Value::Bool(true)), at)
 }
 
@@ -388,6 +399,8 @@ impl Writing {
             given: None,
             rows: Vec::new(),
             handling: Vec::new(),
+            gives: None,
+            asks: None,
         };
         writing.begin(FOUND.to_owned(), ColumnType::Truth.value_type(), no(at));
         for (name, value_type) in takes {
@@ -768,6 +781,79 @@ impl Writing {
         self.set(variable, value);
     }
 
+    /// Gives the column `field` of the variable `record`, which is a row of any columns, the
+    /// `value`, as one of the type that it is of.
+    pub(super) fn assign_field(&mut self, record: String, field: String, value: Expr) {
+        let at = value.at;
+        let column = || {
+            let table = Some(Qualifier::implied(&record));
+            let column = Name {
+                at: Some(at),
+                ..Name::quoted(&field)
+            };
+            expr(ExprKind::Column { table, column }, at)
+        };
+        let value = ExprKind::Alike(Box::new(value), Box::new(column()));
+        let value = self.tried(expr(value, at), None);
+        let value = self.here(value, column());
+        self.steps.push(Step::Bind {
+            record: Some(Record::Own(record)),
+            name: field,
+            value_type: None,
+            value,
+        });
+    }
+
+    /// Gives the part of `variable` that is at `places` the `value`.
+    pub(super) fn assign_part(
+        &mut self,
+        variable: &Variable,
+        (places, place): (Vec<Place>, Location),
+        value: Expr,
+    ) -> Result<(), SqlError> {
+        let at = value.at;
+        let whole = variable.read(at);
+        let refused = || SqlError::unsupported(Construct::Expression, place);
+        let (name, args) = if variable.value_type == ValueType::Json {
+            // Anything is a document by its text.
+            let value = self.shortened(&ValueType::Json, made(value, &TEXT));
+            let mut args = vec![whole, value];
+            for place in places {
+                let Place::One(place) = place else {
+                    return Err(refused());
+                };
+                args.push(made(place, &TEXT));
+            }
+            (JsonFunction::Assigned.name(), args)
+        } else {
+            let ValueType::List { element_type, .. } = &variable.value_type else {
+                return Err(refused());
+            };
+            let counted = |place| made(place, &ColumnType::Int4.value_type());
+            let mut places = places.into_iter();
+            match (places.next(), places.next()) {
+                (Some(Place::One(place)), None) => {
+                    let value = self.shortened(element_type, value);
+                    let name = PostgresFunction::Assigned.name();
+                    (name, vec![whole, counted(place), value])
+                }
+                (Some(Place::Range(first, last)), None) => {
+                    let name = PostgresFunction::RangeAssigned.name();
+                    let value = self.shortened(&variable.value_type, value);
+                    (name, vec![whole, counted(first), counted(last), value])
+                }
+                // It has none that are arrays.
+                _ => return Err(refused()),
+            }
+        };
+        let function = Function::plain(at, Spelling::Call, name, args);
+        let value = expr(ExprKind::Function(function), at);
+        let value = self.tried(value, Some(variable.value_type.clone()));
+        let value = self.here(value, variable.read(at));
+        self.set(variable, value);
+        Ok(())
+    }
+
     /// Has `variable`, which is `value` at first. What is given is what another of that name is,
     /// which it hides.
     pub(super) fn declare(&mut self, variable: Variable, value: Expr) -> Option<Hidden> {
@@ -874,6 +960,11 @@ impl Writing {
             ColumnType::Int8.value_type(),
             number(0, at),
         );
+    }
+
+    /// Notes that it asks whether its last statement did anything.
+    pub(super) const fn ask_found(&mut self) {
+        self.asks = Some(());
     }
 
     /// How many that are, if it knows.
@@ -1082,6 +1173,7 @@ impl Writing {
             again,
             gone,
             use_of: Use::None,
+            list: None,
         }));
     }
 
@@ -1233,6 +1325,9 @@ impl Writing {
         } else {
             self.given.take()
         };
+        if let Some(list) = &turning.list {
+            self.put(list, None, null(at));
+        }
         if let Some(given) = &given {
             let nothing = made(null(at), &self.returns);
             self.put(&given.value, Some(self.returns.clone()), nothing);
@@ -1258,6 +1353,9 @@ impl Writing {
                 after: self.steps.len(),
             });
         }
+        if let Some(list) = turning.list {
+            self.give_list(list, at);
+        }
     }
 
     /// Whether `name`, of `record` if that is one, had a value before the steps that are read.
@@ -1279,13 +1377,25 @@ impl Writing {
             Around::Block { .. } | Around::Guarded(_) => None,
         });
         let mut before = before.chain([&self.steps]).flatten();
+        if let Some(Record::Own(record)) = record
+            && matches!(self.row(record), Some(Columns::Given(_)))
+        {
+            return before.any(|step| has_row(step, record));
+        }
         before.any(|step| gives(step).any(|own| own.record.as_ref() == record && own.name == name))
     }
 
     /// What `steps` give a value that had one before.
     fn carried(&self, steps: &[Step]) -> Vec<Carried> {
         let mut carried: Vec<Carried> = Vec::new();
-        for given in steps.iter().flat_map(gives) {
+        // All columns of these go on.
+        let whole = self.stays(steps);
+        let is_of_whole = |one: &Carried| match &one.record {
+            Some(Record::Own(record)) => whole.contains(record),
+            Some(Record::Of(_)) | None => false,
+        };
+        let given = steps.iter().flat_map(gives);
+        for given in given.filter(|one| !is_of_whole(one)) {
             let is_same = |one: &Carried| one.record == given.record && one.name == given.name;
             if !carried.iter().any(is_same) && self.is_there(given.record.as_ref(), &given.name) {
                 carried.push(given);
@@ -1310,6 +1420,7 @@ impl Writing {
                 | Step::Fetch { .. }
                 | Step::Change { .. }
                 | Step::Collect { .. }
+                | Step::Give { .. }
                 | Step::Forget(_) => Vec::new(),
             };
             for name in more {
@@ -1351,12 +1462,13 @@ impl Writing {
         self.take(by, &rows, number(1, at));
     }
 
-    /// Asks for all rows of `query`, and for nothing that they have.
-    pub(super) fn perform_all(&mut self, query: Box<Query>) {
+    /// Asks for all rows of `query`, and for nothing that they have: the name of the list of them.
+    pub(super) fn perform_all(&mut self, query: Box<Query>) -> String {
         let at = query.at;
-        let (_, count) = self.counted(query);
+        let (rows, count) = self.counted(query);
         self.tell_rows(read(&count, at));
         self.find(is_count(&count, (CmpOp::Gt, 0), at));
+        rows
     }
 
     /// Asks for all rows of `query`: the names of the list of them and of how many there are.
@@ -1436,7 +1548,11 @@ impl Writing {
         while self.steps.len() > last_end && matches!(self.steps.last(), Some(Step::Forget(_))) {
             let _last = self.steps.pop();
         }
-        self.fail(Failure::new("2F005", message, at), at);
+        if self.gives_any_number() {
+            self.end(yes(at));
+        } else {
+            self.fail(Failure::new("2F005", message, at), at);
+        }
         let mut steps = Vec::with_capacity(self.steps.len());
         let mut ends = self.ends.into_iter().peekable();
         let (mut whens, mut last) = (Vec::new(), null(at));
@@ -1486,6 +1602,7 @@ impl Writing {
             value,
             reads: self.added_to,
             gives: self.records.map(|records| records.gives),
+            rows: self.gives.map(Gives::into_columns),
         }
     }
 }
@@ -1522,6 +1639,25 @@ pub(super) enum Receiving {
     Row(String),
     /// These, one value each.
     Each(Vec<Variable>),
+}
+
+/// Whether the variable `record` is a row of any columns after `step` that it was none before.
+fn has_row(step: &Step, record: &str) -> bool {
+    match step {
+        Step::Take {
+            by: Taken::Record(name),
+            ..
+        } => name == record,
+        Step::Loop { records, .. } => records.iter().any(|name| name == record),
+        Step::Take { .. }
+        | Step::Attempt { .. }
+        | Step::Bind { .. }
+        | Step::Fetch { .. }
+        | Step::Change { .. }
+        | Step::Collect { .. }
+        | Step::Give { .. }
+        | Step::Forget(_) => false,
+    }
 }
 
 /// What `step` gives a value.
@@ -1563,6 +1699,7 @@ fn gives(step: &Step) -> impl Iterator<Item = Carried> {
             Taken::Record(_) => Vec::new(),
             Taken::Each(names) => names.iter().map(named).collect(),
         },
+        Step::Give { into, .. } => into.iter().map(named).collect(),
         Step::Forget(_) => Vec::new(),
     };
     given.into_iter()

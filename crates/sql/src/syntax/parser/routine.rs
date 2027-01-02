@@ -8,6 +8,7 @@ use leaph_gql::ast::ValueType;
 
 use super::query::{every_row_of, selected};
 use super::spoken::is_by_name;
+use super::steps::Gives;
 use super::{Kind, Parser, Symbol, Token};
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, Misroutine, Mistrigger, Sought, SqlError};
@@ -710,11 +711,38 @@ impl Parser<'_> {
             let query = self.unmet_program(name)?;
             return Ok((query, self.kept_since(0)));
         }
-        let (Row::Value(value_type), Rows::First) = (returns.row(), returns.rows()) else {
-            return Err(self.unsupported(Construct::Function));
-        };
-        let query = self.program(name, by_names(params), value_type)?;
+        let query = self.steps_of(name, (params, returns))?;
         Ok((query, self.kept_since(0)))
+    }
+
+    /// The query of the steps of a function called `name`, which takes `params`.
+    fn steps_of(
+        &mut self,
+        name: &str,
+        (params, returns): (&[Param], &Returns),
+    ) -> Result<Box<Query>, SqlError> {
+        let at = self.at();
+        let columns = if let Row::Table(table) = returns.row() {
+            self.columns_of(table)
+                .ok_or_else(|| SqlError::UnknownTable(Placed::name(table).to_owned()))?
+        } else {
+            Vec::new()
+        };
+        let takes = by_names(params);
+        match (Gives::new(returns, columns), returns.row()) {
+            (None, Row::Value(value_type)) => self.program(name, takes, value_type),
+            (None, _) => Err(self.unsupported(Construct::Function)),
+            (Some(gives), _) => {
+                let program = self.program_of_rows(name, takes, gives)?;
+                let source = TableSource::Derived {
+                    rows: DerivedRows::Given(Box::new(program)),
+                    reach: Reach::Lateral,
+                    columns: Vec::new(),
+                };
+                let alias = Some(name.to_owned());
+                Ok(every_row_of(TableRef { at, source, alias }, at))
+            }
+        }
     }
 
     /// What reads the value that is the number `name` of those that the function takes whose query
@@ -820,14 +848,16 @@ impl Parser<'_> {
         let given = given.collect::<Result<_, _>>()?;
         let count = routine.params().len();
         if let Row::Table(table) = routine.returns().row() {
+            // Its columns are read, though what the function does may not read its rows.
+            let _new = self.mentions.types.insert(table.clone());
             let _new = self.mentions.tables.insert(table.clone());
         }
         let (query, mut words, all) = self.inside(routine.query(), |parser| {
             parser.takes = Some(Takes { count });
             let query = match (routine.language(), routine.returns().row()) {
-                (Language::Plpgsql, Row::Value(value_type)) => {
+                (Language::Plpgsql, Row::Value(_) | Row::Columns(_) | Row::Table(_)) => {
                     let name = Placed::name(routine.name());
-                    parser.program(name, by_names(routine.params()), value_type)?
+                    parser.steps_of(name, (routine.params(), routine.returns()))?
                 }
                 (Language::Sql | Language::Plpgsql, _) => parser.query()?,
             };
