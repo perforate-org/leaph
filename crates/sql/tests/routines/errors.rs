@@ -72,6 +72,10 @@ fn errors_go_by_their_names_their_classes_and_their_states() {
         &refused("BEGIN RETURN a; EXCEPTION WHEN nonsense THEN RETURN 0; END"),
         &["nonsense"],
     );
+    says(
+        &refused("BEGIN RETURN a; EXCEPTION WHEN SQLSTATE '2201' THEN RETURN 0; END"),
+        &["syntax error"],
+    );
 }
 
 #[test]
@@ -235,7 +239,7 @@ fn a_name_is_for_the_steps_of_its_block() {
         ),
         (
             "BEGIN BEGIN NULL; EXCEPTION WHEN others THEN NULL; END; RETURN length(SQLERRM); END",
-            "sqlerrm",
+            "SQLERRM",
         ),
         (
             "BEGIN FOR i IN 1..2 LOOP NULL; END LOOP; RETURN i; END",
