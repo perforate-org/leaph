@@ -1409,6 +1409,8 @@ fn own_name(expr: &sql::Expr) -> Option<String> {
         | sql::ExprKind::Given(..)
         | sql::ExprKind::Program(_)
         | sql::ExprKind::Raise(_)
+        | sql::ExprKind::Attempt(_)
+        | sql::ExprKind::Told(..)
         | sql::ExprKind::Not(_)
         | sql::ExprKind::Unary(..)
         | sql::ExprKind::Binary(..)

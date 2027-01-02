@@ -63,7 +63,7 @@ impl Parser<'_> {
     }
 
     /// The name of what may fail, or `SQLSTATE 'state'`.
-    fn caught(&mut self) -> Result<Caught, SqlError> {
+    pub(super) fn caught(&mut self) -> Result<Caught, SqlError> {
         if self.eat("sqlstate") {
             let Kind::Text(state) = self.kind(0).clone() else {
                 return Err(self.error("a state"));

@@ -9,7 +9,7 @@ use leaph_gql::ast::{
     Expr, ExprKind, FixpointRows, FixpointStatement, LetBinding, ResultStatement,
     SimpleQueryStatement, ValueType,
 };
-use leaph_gql::postgres::PostgresFunction;
+use leaph_gql::postgres::{Attempted, PostgresFunction};
 use leaph_gql::token::Span;
 
 use super::expr::{Scope, nullable};
@@ -99,6 +99,7 @@ fn taken(steps: &[sql::Step]) -> Vec<&str> {
         } => vec![name.as_str()],
         sql::Step::Loop { steps, .. } => taken(steps),
         sql::Step::Take { .. }
+        | sql::Step::Attempt { .. }
         | sql::Step::Bind { .. }
         | sql::Step::Fetch { .. }
         | sql::Step::Change { .. }
@@ -292,6 +293,15 @@ impl<'a> Names<'a> {
                 let name = name.clone();
                 self.give(record.as_ref(), vec![Column { name, read, look }])
             }
+            sql::Step::Attempt {
+                came,
+                name,
+                value_type,
+                value,
+            } => {
+                let value = (value, value_type.as_ref());
+                self.attempt((came, name), value, (computed, bound, asking))
+            }
             sql::Step::Fetch { names, query } if let Some(values) = query.values() => {
                 let values = names.iter().zip(values);
                 self.values(values, query.filter.as_ref(), (&computed, bound, asking))
@@ -352,6 +362,31 @@ impl<'a> Names<'a> {
                 self.turn(&turning, computing)
             }
         }
+    }
+
+    /// Computes `value`, of this type if that is said, or what there is to tell of the error that
+    /// comes of it: the name `came` has whichever it is, and `name` has the value.
+    fn attempt<'s>(
+        &mut self,
+        (came, name): (&str, &str),
+        value: (&sql::Expr, Option<&ValueType>),
+        (computed, bound, asking): (String, &mut Bound<'s>, Option<&'s Subqueries<'s>>),
+    ) -> Result<(), SqlError> {
+        fit(value.0)?;
+        let (read, look) = self.value(value, asking)?;
+        let attempt = call(PostgresFunction::Attempt.name(), vec![read]);
+        bound.push(binding(computed.clone(), Expr::new(attempt)));
+        let value = Column {
+            name: name.to_owned(),
+            read: property(&computed, Attempted::Value.name().to_owned()),
+            look,
+        };
+        let came = Column {
+            name: came.to_owned(),
+            read: variable(computed),
+            look: Look::PLAIN,
+        };
+        self.give(None, vec![value, came])
     }
 
     /// What reads `value`, and what is known of it: that it is of this type, if that is said.

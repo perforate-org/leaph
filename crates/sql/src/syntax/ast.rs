@@ -13,7 +13,7 @@ use leaph_gql::ast::{
     SortDirection, TruthValue, UnaryOp, ValueType, WindowFrame,
 };
 use leaph_gql::json::JsonFunction;
-use leaph_gql::postgres::Drawn;
+use leaph_gql::postgres::{Attempted, Drawn};
 
 use crate::aims::Doing;
 use crate::domain::Ruled;
@@ -1212,10 +1212,12 @@ impl Expr {
             | ExprKind::Literal(_)
             | ExprKind::Parameter(_)
             | ExprKind::Given(..)
+            | ExprKind::Told(..)
             | ExprKind::Exists(_)
             | ExprKind::Subquery(_)
             | ExprKind::Program(_)
             | ExprKind::Rows(_) => Vec::new(),
+            ExprKind::Attempt(value) => vec![value],
             ExprKind::Raise(said) => said.iter().collect(),
             ExprKind::Paren(inner)
             | ExprKind::Not(inner)
@@ -1409,6 +1411,10 @@ pub(crate) enum ExprKind {
     Program(Box<Program>),
     /// What fails with the state, the message, the detail and the hint that these are.
     Raise(Box<[Expr; 4]>),
+    /// What came of computing a value: a record of what [`Attempted`] names.
+    Attempt(Box<Expr>),
+    /// What the one of this name has as this field.
+    Told(String, Attempted),
     /// `CASE [operand] WHEN … THEN … [ELSE …] END`
     Case {
         /// The operand of a simple `CASE`; `None` for a searched one.
@@ -1701,6 +1707,17 @@ pub(crate) enum Step {
         /// The value.
         value: Expr,
     },
+    /// A value is computed, or the error that comes of it.
+    Attempt {
+        /// The name of what came: a record of what [`Attempted`] names.
+        came: String,
+        /// The name of the value, which is NULL where it is none.
+        name: String,
+        /// The type of the value, unless it is for that to say.
+        value_type: Option<ValueType>,
+        /// The value.
+        value: Expr,
+    },
     /// What the only row of a query has, which gives no more, or NULL where it has none.
     Fetch {
         /// The names of its values, in order.
@@ -1796,9 +1813,11 @@ impl Step {
     /// Whether it does something to a table.
     pub(crate) fn changes(&self) -> bool {
         match self {
-            Self::Bind { .. } | Self::Fetch { .. } | Self::Collect { .. } | Self::Take { .. } => {
-                false
-            }
+            Self::Attempt { .. }
+            | Self::Bind { .. }
+            | Self::Fetch { .. }
+            | Self::Collect { .. }
+            | Self::Take { .. } => false,
             Self::Change { .. } => true,
             Self::Loop { steps, .. } => steps.iter().any(Self::changes),
         }
@@ -1807,7 +1826,9 @@ impl Step {
     /// Whether something is asked for before the row is there that reads what it gives.
     pub(crate) fn has_call(&self) -> bool {
         match self {
-            Self::Bind { value, .. } | Self::Take { place: value, .. } => value.has_call(),
+            Self::Attempt { value, .. }
+            | Self::Bind { value, .. }
+            | Self::Take { place: value, .. } => value.has_call(),
             Self::Fetch { query, .. } => query.values().is_none_or(|values| {
                 let mut all = values.into_iter().chain(&query.filter);
                 all.any(Expr::has_call)

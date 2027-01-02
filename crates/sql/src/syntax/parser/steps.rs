@@ -7,6 +7,7 @@
 //! long as the text. `RETURN` and `RAISE EXCEPTION` are both an end of the path with what the
 //! function comes to there: of all ends, one is reached.
 
+mod catching;
 mod settled;
 mod turning;
 mod writing;
@@ -30,6 +31,7 @@ use crate::session::Caught;
 use crate::syntax::ast::{
     Expr, ExprKind, Function, Negation, Operator, Program, Query, SelectItem, Spelling,
 };
+use crate::syntax::lexer::Token;
 use crate::views::Knowledge;
 
 /// Whether another way of several may be taken.
@@ -43,8 +45,8 @@ enum Ahead {
 
 /// What begins a step that is not read.
 const UNREAD: &[&str] = &[
-    "call", "close", "commit", "delete", "execute", "fetch", "get", "insert", "merge", "move",
-    "open", "rollback", "update",
+    "call", "close", "commit", "delete", "execute", "fetch", "insert", "merge", "move", "open",
+    "rollback", "update",
 ];
 
 /// What begins a step that may have a name.
@@ -132,6 +134,11 @@ impl Parser<'_> {
 
     /// All of a text, which `writing` is made.
     fn only_steps(&mut self, mut writing: Writing) -> Result<Program, SqlError> {
+        let is_row_count =
+            |token: &Token| matches!(&token.kind, Kind::Word(word) if word == "row_count");
+        if self.tokens.iter().any(is_row_count) {
+            writing.count_rows_told(self.at());
+        }
         let label = self.label_before()?;
         self.steps_of_block(&mut writing, label.as_ref())?;
         let at = self.at();
@@ -161,9 +168,13 @@ impl Parser<'_> {
             }
         }
         self.expect("begin")?;
+        if self.is_catching() {
+            writing.guard(self.at());
+        }
         self.deeper(|parser| parser.steps_up_to(writing, &["end", "exception"]))?;
-        if self.is_word(0, "exception") {
-            return Err(self.unsupported(Construct::Clause));
+        let at = self.at();
+        if self.eat("exception") {
+            self.deeper(|parser| parser.handlers(writing, at))?;
         }
         let at = self.at();
         self.expect("end")?;
@@ -389,7 +400,15 @@ impl Parser<'_> {
                 let value = made(self.expr()?, writing.returns());
                 writing.end(value);
             }
+        } else if self.eat("get") {
+            self.diagnosed(writing)?;
         } else if self.eat("raise") {
+            if self.is_symbol(Symbol::Semicolon)
+                && let Some(said) = writing.handling().cloned()
+            {
+                writing.fail_again(&said, at);
+                return Ok(());
+            }
             let failure = self.failure(at)?;
             writing.fail(failure, at);
         } else if writing.is_reacting() && self.is_any(CHANGES) {
@@ -674,13 +693,15 @@ impl Parser<'_> {
             let Kind::Text(state) = self.kind(0).clone() else {
                 return Err(self.unsupported(Construct::Clause));
             };
-            failure.state = match state_of(&state) {
+            let at = self.at();
+            let state = match state_of(&state) {
                 Some(state) => {
                     self.bump();
                     state
                 }
                 None => self.state(state)?,
             };
+            failure.state = text(&state, at);
             return Ok(());
         }
         let value = made(self.expr()?, &TEXT);
@@ -839,7 +860,9 @@ impl Parser<'_> {
             .iter()
             .filter_map(SelectItem::expr)
             .any(|expr| !matches!(expr.kind, ExprKind::Column { .. } | ExprKind::Literal(_)));
-        let has_first = is_lessened(&query) && (!is_computed || query.from.is_empty());
+        let is_counted = writing.is_telling_rows() && !query.from.is_empty();
+        let is_computed = is_computed && !query.from.is_empty();
+        let has_first = is_lessened(&query) && !is_computed && !is_counted;
         let is_told = query.items.iter().all(|item| item.expr().is_some());
         if has_first && is_told {
             writing.perform(first_of(query));
@@ -853,6 +876,9 @@ impl Parser<'_> {
     fn changed(&mut self, writing: &mut Writing) -> Result<(), SqlError> {
         let begun = self.next;
         let at = self.at();
+        if writing.is_guarded() {
+            return Err(self.unsupported(Construct::Statement));
+        }
         let mut variables = Vec::new();
         if let Some(returning) = self.place_of("returning", begun) {
             let into = self.place_of("into", returning);
