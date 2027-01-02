@@ -264,3 +264,20 @@ fn what_no_record_has_is_refused() {
         assert!(why.contains("not supported yet"), "{body}: {why}");
     }
 }
+
+/// A function that gives rows has its columns be called as those of the tables are that it reads.
+#[test]
+fn a_field_is_no_variable_of_its_name() {
+    let told = asked(
+        "DECLARE id int := 7; r record; BEGIN FOR r IN SELECT id, name FROM t LOOP \
+         id := id + r.id; END LOOP; RETURN id; END",
+    );
+    assert!(told.contains("_v0 + __q0_s9_s0.c0"), "{told}");
+    let given = "CREATE FUNCTION g() RETURNS TABLE (id int, name text) LANGUAGE plpgsql AS $$ \
+                 DECLARE r record; BEGIN FOR r IN SELECT * FROM t LOOP id := r.id; \
+                 name := r.name; RETURN NEXT; END LOOP; END $$";
+    let _told = Host::of(&[given]).gql("SELECT * FROM g()");
+    let told =
+        refused("DECLARE r record; BEGIN SELECT name INTO r FROM t; RETURN length(name); END");
+    assert_eq!(told, "column \"name\" does not exist");
+}

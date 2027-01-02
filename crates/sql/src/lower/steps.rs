@@ -22,7 +22,7 @@ use super::returning::each_of;
 use super::routine::{is_read, of_literal};
 use super::shown::Look;
 use super::subquery::{Subqueries, field, is_aggregated};
-use super::table::{Column, Table};
+use super::table::{Column, Presence, Table};
 use super::trigger::either;
 use super::{filter_statement as filter, linear, return_item, returning_items, variable};
 use crate::error::{Construct, Misroutine, Position, SqlError};
@@ -137,6 +137,12 @@ fn listed(name: &str, computed: String) -> Column {
         read: variable(computed),
         look: Look::PLAIN,
     }
+}
+
+/// The record `name`, of these `columns`. It is its name that says which: a variable of the
+/// function may be called the same as one of them.
+fn row_called(name: String, columns: Vec<Column>) -> Table {
+    Table::of_columns(name, columns).listed(Presence::Required)
 }
 
 const fn binding(variable: String, value: Expr) -> LetBinding {
@@ -291,7 +297,7 @@ impl<'a> Names<'a> {
                 }
             }
             self.tables.retain(|table| table.name() != record);
-            self.tables.push(Table::of_columns(record, own));
+            self.tables.push(row_called(record, own));
         }
         let carried = records.iter().flat_map(|record| {
             self.record(record).iter().map(|column| sql::Carried {
@@ -313,7 +319,7 @@ impl<'a> Names<'a> {
         if let Some(table) = self.tables.iter_mut().find(|table| table.name() == of) {
             table.give(found);
         } else if let Some(sql::Record::Own(name)) = row {
-            self.tables.push(Table::of_columns(name.clone(), found));
+            self.tables.push(row_called(name.clone(), found));
         } else {
             // The row that a trigger is for is another from here on.
             let named = sql::Qualifier::implied(of);
@@ -641,7 +647,7 @@ impl<'a> Names<'a> {
                 column.read = either(path.clone(), read, other);
             }
         }
-        self.tables.push(Table::of_columns(record.clone(), columns));
+        self.tables.push(row_called(record.clone(), columns));
         Ok(())
     }
 
