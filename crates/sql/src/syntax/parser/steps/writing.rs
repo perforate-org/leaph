@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 use leaph_gql::Value;
 use leaph_gql::ast::{CmpOp, ValueType};
 use leaph_gql::chain::balanced;
+use leaph_gql::json::JsonFunction;
+use leaph_gql::postgres::PostgresFunction;
 
 pub(in super::super) use self::giving::Gives;
 pub(super) use self::giving::Of;
@@ -16,10 +18,10 @@ pub(super) use self::guarding::{Said, any};
 use super::TEXT;
 use super::settled::Told;
 use crate::catalog::ColumnType;
-use crate::error::{Location, Misroutine, SqlError};
+use crate::error::{Construct, Location, Misroutine, SqlError};
 use crate::schema::{Timing, TriggerEvent, Version};
 use crate::syntax::ast::{
-    Branch, Carried, Change as Changing, Expr, ExprKind, Function, Name, Negation, Operator,
+    Branch, Carried, Change as Changing, Expr, ExprKind, Function, Name, Negation, Operator, Place,
     Program, Qualifier, Query, ROW_NUMBER, Record, SelectItem, Spelling, Step, Taken, Type,
 };
 
@@ -779,6 +781,79 @@ impl Writing {
         self.set(variable, value);
     }
 
+    /// Gives the column `field` of the variable `record`, which is a row of any columns, the
+    /// `value`, as one of the type that it is of.
+    pub(super) fn assign_field(&mut self, record: String, field: String, value: Expr) {
+        let at = value.at;
+        let column = || {
+            let table = Some(Qualifier::implied(&record));
+            let column = Name {
+                at: Some(at),
+                ..Name::quoted(&field)
+            };
+            expr(ExprKind::Column { table, column }, at)
+        };
+        let value = ExprKind::Alike(Box::new(value), Box::new(column()));
+        let value = self.tried(expr(value, at), None);
+        let value = self.here(value, column());
+        self.steps.push(Step::Bind {
+            record: Some(Record::Own(record)),
+            name: field,
+            value_type: None,
+            value,
+        });
+    }
+
+    /// Gives the part of `variable` that is at `places` the `value`.
+    pub(super) fn assign_part(
+        &mut self,
+        variable: &Variable,
+        (places, place): (Vec<Place>, Location),
+        value: Expr,
+    ) -> Result<(), SqlError> {
+        let at = value.at;
+        let whole = variable.read(at);
+        let refused = || SqlError::unsupported(Construct::Expression, place);
+        let (name, args) = if variable.value_type == ValueType::Json {
+            // Anything is a document by its text.
+            let value = self.shortened(&ValueType::Json, made(value, &TEXT));
+            let mut args = vec![whole, value];
+            for place in places {
+                let Place::One(place) = place else {
+                    return Err(refused());
+                };
+                args.push(made(place, &TEXT));
+            }
+            (JsonFunction::Assigned.name(), args)
+        } else {
+            let ValueType::List { element_type, .. } = &variable.value_type else {
+                return Err(refused());
+            };
+            let counted = |place| made(place, &ColumnType::Int4.value_type());
+            let mut places = places.into_iter();
+            match (places.next(), places.next()) {
+                (Some(Place::One(place)), None) => {
+                    let value = self.shortened(element_type, value);
+                    let name = PostgresFunction::Assigned.name();
+                    (name, vec![whole, counted(place), value])
+                }
+                (Some(Place::Range(first, last)), None) => {
+                    let name = PostgresFunction::RangeAssigned.name();
+                    let value = self.shortened(&variable.value_type, value);
+                    (name, vec![whole, counted(first), counted(last), value])
+                }
+                // It has none that are arrays.
+                _ => return Err(refused()),
+            }
+        };
+        let function = Function::plain(at, Spelling::Call, name, args);
+        let value = expr(ExprKind::Function(function), at);
+        let value = self.tried(value, Some(variable.value_type.clone()));
+        let value = self.here(value, variable.read(at));
+        self.set(variable, value);
+        Ok(())
+    }
+
     /// Has `variable`, which is `value` at first. What is given is what another of that name is,
     /// which it hides.
     pub(super) fn declare(&mut self, variable: Variable, value: Expr) -> Option<Hidden> {
@@ -1302,13 +1377,25 @@ impl Writing {
             Around::Block { .. } | Around::Guarded(_) => None,
         });
         let mut before = before.chain([&self.steps]).flatten();
+        if let Some(Record::Own(record)) = record
+            && matches!(self.row(record), Some(Columns::Given(_)))
+        {
+            return before.any(|step| has_row(step, record));
+        }
         before.any(|step| gives(step).any(|own| own.record.as_ref() == record && own.name == name))
     }
 
     /// What `steps` give a value that had one before.
     fn carried(&self, steps: &[Step]) -> Vec<Carried> {
         let mut carried: Vec<Carried> = Vec::new();
-        for given in steps.iter().flat_map(gives) {
+        // All columns of these go on.
+        let whole = self.stays(steps);
+        let is_of_whole = |one: &Carried| match &one.record {
+            Some(Record::Own(record)) => whole.contains(record),
+            Some(Record::Of(_)) | None => false,
+        };
+        let given = steps.iter().flat_map(gives);
+        for given in given.filter(|one| !is_of_whole(one)) {
             let is_same = |one: &Carried| one.record == given.record && one.name == given.name;
             if !carried.iter().any(is_same) && self.is_there(given.record.as_ref(), &given.name) {
                 carried.push(given);
@@ -1552,6 +1639,25 @@ pub(super) enum Receiving {
     Row(String),
     /// These, one value each.
     Each(Vec<Variable>),
+}
+
+/// Whether the variable `record` is a row of any columns after `step` that it was none before.
+fn has_row(step: &Step, record: &str) -> bool {
+    match step {
+        Step::Take {
+            by: Taken::Record(name),
+            ..
+        } => name == record,
+        Step::Loop { records, .. } => records.iter().any(|name| name == record),
+        Step::Take { .. }
+        | Step::Attempt { .. }
+        | Step::Bind { .. }
+        | Step::Fetch { .. }
+        | Step::Change { .. }
+        | Step::Collect { .. }
+        | Step::Give { .. }
+        | Step::Forget(_) => false,
+    }
 }
 
 /// What `step` gives a value.

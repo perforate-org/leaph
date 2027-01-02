@@ -247,7 +247,6 @@ fn what_no_record_has_is_refused() {
         assert_eq!(refused(body), why, "{body}");
     }
     for body in [
-        "DECLARE r record; BEGIN r.x := 1; RETURN 1; END",
         "DECLARE r t; BEGIN r := NULL; RETURN 1; END",
         "DECLARE r t := NULL; BEGIN RETURN 1; END",
         "DECLARE r record := NULL; BEGIN RETURN 1; END",

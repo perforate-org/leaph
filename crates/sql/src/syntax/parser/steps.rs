@@ -394,12 +394,7 @@ impl Parser<'_> {
             after,
             Kind::Symbol(Symbol::Eq | Symbol::Colon | Symbol::Dot | Symbol::OpenArray)
         ) {
-            let variable = self.assigned(writing)?;
-            if !self.at_assignment() {
-                return Err(self.unsupported(Construct::Clause));
-            }
-            let value = self.expr()?;
-            writing.assign(&variable, value);
+            self.given_value(writing)?;
         } else if self.at_label() || self.is_any(NAMED) {
             let label = self.label_before()?;
             self.labelled(writing, label.as_ref())?;
@@ -484,6 +479,56 @@ impl Parser<'_> {
         })?;
         self.expect_symbol(Symbol::Close, ")")?;
         Ok(records.into_iter().find(|record| event.has(*record)))
+    }
+
+    /// `variable := value`, where the variable may be one of a row (`row.column`), or a part of
+    /// one (`variable[place]`).
+    fn given_value(&mut self, writing: &mut Writing) -> Result<(), SqlError> {
+        if let Some((record, field)) = self.field_given(writing)? {
+            self.expect_assignment()?;
+            let value = self.expr()?;
+            writing.assign_field(record, field, value);
+            return Ok(());
+        }
+        let variable = self.assigned(writing)?;
+        let at = self.at();
+        let mut places = Vec::new();
+        while self.eat_symbol(Symbol::OpenArray) {
+            places.push(self.part()?);
+        }
+        self.expect_assignment()?;
+        let value = self.expr()?;
+        if places.is_empty() || self.views.knowledge() == Knowledge::Nothing {
+            writing.assign(&variable, value);
+            return Ok(());
+        }
+        writing.assign_part(&variable, (places, at), value)
+    }
+
+    /// Moves past `:=` or `=`.
+    fn expect_assignment(&mut self) -> Result<(), SqlError> {
+        if self.at_assignment() {
+            Ok(())
+        } else {
+            Err(self.unsupported(Construct::Clause))
+        }
+    }
+
+    /// `record.field`, if that comes next, the one a variable that is a row of any columns.
+    fn field_given(&mut self, writing: &Writing) -> Result<Option<(String, String)>, SqlError> {
+        let (Kind::Word(name) | Kind::Quoted(name)) = self.kind(0) else {
+            return Ok(None);
+        };
+        let is_of_any = matches!(writing.row(name), Some(Columns::Given(_)));
+        if !is_of_any
+            || !matches!(self.kind(1), Kind::Symbol(Symbol::Dot))
+            || self.views.knowledge() == Knowledge::Nothing
+        {
+            return Ok(None);
+        }
+        let record = self.name()?;
+        self.bump();
+        Ok(Some((record, self.name()?)))
     }
 
     /// The name of a variable that may be given another value.

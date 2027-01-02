@@ -718,6 +718,7 @@ impl<'a> Scope<'a> {
                 })
             }
             sql::ExprKind::Cast(inner, target) => self.cast(inner, target, sql.at),
+            sql::ExprKind::Alike(value, other) => self.alike(value, other, sql.at),
             sql::ExprKind::Element(array, place) => self.element(array, place),
             sql::ExprKind::Exists(query) => self.subqueries(sql)?.exists(query, self),
             sql::ExprKind::InQuery(value, op, query, negation) => {

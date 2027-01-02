@@ -438,6 +438,20 @@ impl Scope<'_> {
         known.width.is_none() && !known.declared.as_ref().is_some_and(is_other) && !is_stated(sql)
     }
 
+    /// `value` as one of the type of `other`, if that is known, which is there in any case.
+    pub(super) fn alike(
+        self,
+        value: &sql::Expr,
+        other: &sql::Expr,
+        at: Location,
+    ) -> Result<ExprKind, SqlError> {
+        let _there = self.expr(other)?;
+        match self.type_of(other) {
+            Some(target) => self.cast(value, &sql::Type::Value(target), at),
+            None => Ok(self.expr(value)?.kind),
+        }
+    }
+
     /// The type of what a cast to `target` gives.
     pub(super) fn cast_type(target: &sql::Type) -> ValueType {
         match target {

@@ -248,6 +248,10 @@ impl Scope<'_> {
             sql::ExprKind::Quantified { .. } | sql::ExprKind::Like { .. } => Known::truth(),
             sql::ExprKind::Row(_) | sql::ExprKind::Tuple(_) => Known::of(text()),
             sql::ExprKind::Told(..) => Known::of(text()),
+            sql::ExprKind::Alike(value, other) => match self.type_of(other) {
+                Some(value_type) => Known::of(value_type),
+                None => self.known(value),
+            },
             sql::ExprKind::Attempt(_)
             | sql::ExprKind::Literal(_)
             | sql::ExprKind::Parameter(_)

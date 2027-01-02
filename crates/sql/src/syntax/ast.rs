@@ -1228,6 +1228,7 @@ impl Expr {
             | ExprKind::InQuery(inner, ..) => vec![&**inner],
             ExprKind::Binary(left, _, right)
             | ExprKind::Element(left, right)
+            | ExprKind::Alike(left, right)
             | ExprKind::IsDistinct(left, right, _) => {
                 vec![&**left, &**right]
             }
@@ -1413,6 +1414,8 @@ pub(crate) enum ExprKind {
     Raise(Box<[Expr; 4]>),
     /// What came of computing a value: a record of what [`Attempted`] names.
     Attempt(Box<Expr>),
+    /// The first as one of the type of the second, if that is known.
+    Alike(Box<Expr>, Box<Expr>),
     /// What the one of this name has as this field.
     Told(String, Attempted),
     /// `CASE [operand] WHEN … THEN … [ELSE …] END`
