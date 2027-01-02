@@ -59,7 +59,9 @@ use leaph_gql::ast::{
 use leaph_gql::chain::balanced;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
-use leaph_gql_planner::{for_each_immediate_child_expr, map_immediate_children_expr};
+use leaph_gql_planner::{
+    collect_expr_variables, for_each_immediate_child_expr, map_immediate_children_expr,
+};
 
 use self::aside::Held;
 use self::distinct::{Chosen, Part};
@@ -422,8 +424,9 @@ fn queried(query: &sql::Query, nest: Nest<'_>, called: Called) -> Result<Queried
         None => None,
     };
     let has_aggregate = selected.has_aggregate() || windows.has_aggregate();
-    if asked.kind == Kind::Groups && !has_aggregate {
-        // All rows are one group, though nothing may be reckoned of it.
+    if asked.kind == Kind::Groups && (!has_aggregate || selected.is_fixed_beside()) {
+        // All rows are one group, though nothing may be reckoned of it, or something beside that
+        // would tell groups apart if there is a row.
         let _whole = group_by.get_or_insert(GroupByClause {
             span: Span::DUMMY,
             items: Vec::new(),
@@ -992,6 +995,13 @@ impl Selected {
     /// Whether an item is made of a group of rows.
     fn has_aggregate(&self) -> bool {
         self.items.iter().any(|item| has_aggregate(&item.expr))
+    }
+
+    /// Whether an item is not made of a group and is read of something: of a query around this one,
+    /// where nothing says what the rows are grouped by.
+    fn is_fixed_beside(&self) -> bool {
+        let mut items = self.items.iter().map(|item| &item.expr);
+        items.any(|expr| !has_aggregate(expr) && !collect_expr_variables(expr).is_empty())
     }
 
     /// Names the items as they are `called` where the query is.

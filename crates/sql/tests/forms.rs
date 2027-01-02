@@ -194,6 +194,15 @@ fn a_lateral_query_reads_the_tables_before_it() {
 }
 
 #[test]
+fn what_a_query_reads_around_it_tells_no_groups_apart() {
+    same(
+        "SELECT x.n, x.age FROM person p, LATERAL (SELECT count(*) AS n, p.age FROM tag) x",
+        "MATCH (p:person) CALL { MATCH (__t0_tag:tag) \
+         RETURN COUNT(*) AS __d1_0, p.age AS __d1_1 GROUP BY () } RETURN __d1_0 AS n, __d1_1 AS age",
+    );
+}
+
+#[test]
 fn functions_give_rows() {
     same(
         "SELECT tag FROM person p, unnest(p.tags) AS tag",
