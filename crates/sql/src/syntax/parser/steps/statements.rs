@@ -7,7 +7,7 @@ use leaph_gql::ast::ValueType;
 use super::writing::{Comes, Receiving, Strict, Variable, Writing, null, read};
 use crate::error::{Construct, Location, Misroutine, Misrow, SqlError};
 use crate::lower::spelt;
-use crate::routine::Rows;
+use crate::routine::{RoutineKind, Rows};
 use crate::syntax::ast::{Expr, SelectItem};
 use crate::syntax::parser::steps::CHANGES;
 use crate::syntax::parser::{Kind, Parser, Symbol};
@@ -149,7 +149,7 @@ fn fit<'e>(
         return Ok(());
     }
     let declared = writing.declared();
-    let why = if writing.gives().is_none() {
+    let why = if writing.gives_value() {
         Misroutine::Returned { declared, of: None }
     } else if items.len() > types.len() {
         let why = Misrow::Many;
@@ -175,9 +175,16 @@ impl Writing {
 
     /// The name of the type that it says it returns.
     fn declared(&self) -> String {
-        match self.gives() {
-            Some(_) => "record".to_owned(),
-            None => spelt(self.returns()),
+        if self.gives_value() {
+            spelt(self.returns())
+        } else {
+            "record".to_owned()
         }
+    }
+
+    /// Whether it gives a value and no row: what a procedure gives is a row, also where that is of
+    /// one value.
+    fn gives_value(&self) -> bool {
+        self.gives().is_none() && self.kind() == RoutineKind::Function
     }
 }

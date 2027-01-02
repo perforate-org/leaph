@@ -822,7 +822,7 @@ impl Parser<'_> {
         let name = Placed::name(routine.name());
         let named = (name, by_names(routine.params()));
         let text = match (routine.language(), routine.kind()) {
-            (Language::Sql, _) => Text::Statements,
+            (Language::Sql, kind) => Text::Statements(kind),
             (Language::Plpgsql, kind) => Text::Block(kind),
         };
         if let (Row::Columns(out), Rows::First) = (returns.row(), returns.rows())

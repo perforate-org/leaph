@@ -189,6 +189,7 @@ fn check(
     let asking = Subqueries::new(nest);
     let scope = Scope::new(&tables).lowering(&asking);
     let returns = match (routine.returns().row(), routine.returns().rows()) {
+        (Row::Value(_), _) if routine.kind() == RoutineKind::Procedure => None,
         (Row::Value(_) | Row::Void, Rows::First) => routine.returns().value_type(),
         _ => None,
     };
@@ -241,7 +242,8 @@ fn check_rows(
     scope: Scope<'_>,
     nest: Nest<'_>,
 ) -> Result<(), SqlError> {
-    let returns = create.declared.routine.returns();
+    let routine = &create.declared.routine;
+    let returns = routine.returns();
     let n = nest.tally.take();
     let inside = Nest {
         outer: Some(&scope),
@@ -251,6 +253,9 @@ fn check_rows(
     let columns = columns_of(returns, nest, create.at)?;
     let (_, given, _) = of_one(&create.query, inside, n)?;
     let declared = || match returns.row() {
+        Row::Value(_) | Row::Columns(_) if routine.kind() == RoutineKind::Procedure => {
+            "record".to_owned()
+        }
         Row::Value(value_type) => spelt(value_type),
         Row::Columns(_) => returns
             .value_type()
@@ -259,7 +264,8 @@ fn check_rows(
         Row::Void => "void".to_owned(),
         Row::Trigger => "trigger".to_owned(),
     };
-    let is_value = returns.value_type().is_some();
+    // What a procedure gives is a row, also where that is of one value.
+    let is_value = routine.kind() == RoutineKind::Function && returns.value_type().is_some();
     let refused = |why| SqlError::Routine {
         at: create.at,
         why: Misroutine::Row {

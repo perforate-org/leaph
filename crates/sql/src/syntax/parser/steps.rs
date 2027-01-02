@@ -46,8 +46,8 @@ use crate::views::Knowledge;
 pub(super) enum Text {
     /// A block of PL/pgSQL, of a routine of this kind.
     Block(RoutineKind),
-    /// Statements of SQL, the last of which gives what the function does.
-    Statements,
+    /// Statements of SQL, the last of which gives what a routine of this kind does.
+    Statements(RoutineKind),
 }
 
 /// The name of a function and what it takes, by the names that it has for that.
@@ -230,7 +230,10 @@ impl Parser<'_> {
                 let label = self.label_before()?;
                 self.steps_of_block(&mut writing, label.as_ref())?;
             }
-            Text::Statements => self.statements(&mut writing)?,
+            Text::Statements(kind) => {
+                writing.be(kind);
+                self.statements(&mut writing)?;
+            }
         }
         let at = self.at();
         let _said = self.eat_symbol(Symbol::Semicolon);

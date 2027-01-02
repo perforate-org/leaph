@@ -553,6 +553,11 @@ impl Writing {
         });
     }
 
+    /// What it is of.
+    pub(super) const fn kind(&self) -> RoutineKind {
+        self.kind
+    }
+
     /// The type of what the function gives.
     pub(super) const fn returns(&self) -> &ValueType {
         &self.returns

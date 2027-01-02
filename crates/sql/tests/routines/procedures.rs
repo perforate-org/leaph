@@ -233,7 +233,19 @@ fn what_no_procedure_can_be_is_refused() {
         ),
         (
             "p(INOUT a int) LANGUAGE sql AS 'DELETE FROM log'",
-            "return type mismatch in function declared to return integer",
+            "return type mismatch in function declared to return record",
+        ),
+        (
+            "p(OUT a int) LANGUAGE sql AS 'SELECT 1, 2'",
+            "return type mismatch in function declared to return record",
+        ),
+        (
+            "p(OUT int) LANGUAGE sql AS 'SELECT 1, 2'",
+            "return type mismatch in function declared to return record",
+        ),
+        (
+            "p(OUT a int) LANGUAGE sql AS 'DELETE FROM log; SELECT 1, 2'",
+            "return type mismatch in function declared to return record",
         ),
         (
             "p() LANGUAGE plpgsql AS 'BEGIN COMMIT; END'",
@@ -447,11 +459,15 @@ fn statements_are_done_one_after_another() {
         host.routines.push(routine.routine().clone());
     };
     procedure("none() LANGUAGE sql AS ''");
+    procedure("counted(OUT n int) LANGUAGE sql AS 'SELECT count(*)'");
+    procedure("times(a int, OUT n int) LANGUAGE sql AS 'SELECT id + $1 FROM log'");
     procedure("twice() LANGUAGE sql AS $$ CALL say('a'); CALL say('b') $$");
     procedure(
         "pair(OUT a int, OUT b text) LANGUAGE sql AS 'INSERT INTO log VALUES (1) RETURNING *'",
     );
     assert!(columns(&host, "CALL none()").is_empty());
+    assert_eq!(columns(&host, "CALL counted(NULL)"), ["n"]);
+    assert_eq!(columns(&host, "CALL times(1, NULL)"), ["n"]);
     let (stages, _) = outline(&host, "CALL twice()");
     assert_eq!(stages.iter().filter(|stage| *stage == "add log").count(), 2);
     let (stages, columns) = outline(&host, "CALL pair(NULL, NULL)");
