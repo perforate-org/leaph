@@ -407,6 +407,18 @@ pub enum Undefined {
     BrokenBase64,
     /// What is no number in Roman numerals.
     RomanNumeral,
+    /// A place of an array that is to be changed and is NULL.
+    NullPlace,
+    /// One place of an array of arrays, that is to be changed.
+    TooFewPlaces,
+    /// The places from one to another that comes before it.
+    ReversedPlaces,
+    /// Those up to the last of an array that has none.
+    OpenPlaces,
+    /// More places than there are values for them.
+    TooFewValues,
+    /// An array that would begin at another place than 1.
+    FirstPlace,
 }
 
 impl Undefined {
@@ -442,6 +454,12 @@ impl fmt::Display for Undefined {
             Self::HalfByte => "invalid hexadecimal data: odd number of digits",
             Self::BrokenBase64 => "invalid base64 end sequence",
             Self::RomanNumeral => "invalid Roman numeral",
+            Self::NullPlace => "array subscript in assignment must not be null",
+            Self::TooFewPlaces => "wrong number of array subscripts",
+            Self::ReversedPlaces => "upper bound cannot be less than lower bound",
+            Self::OpenPlaces => "array slice subscript must provide both boundaries",
+            Self::TooFewValues => "source array too small",
+            Self::FirstPlace => "arrays that do not begin at 1 are not supported",
         })
     }
 }

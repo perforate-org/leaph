@@ -32,7 +32,10 @@ impl Parser<'_> {
             } else if writing.is_reacting() {
                 Err(self.unsupported(Construct::Trigger))
             } else {
-                refused(Misroutine::NoSet(by))
+                Err(SqlError::Routine {
+                    at,
+                    why: Misroutine::NoSet(by),
+                })
             };
         };
         let is_last =
@@ -44,7 +47,10 @@ impl Parser<'_> {
                 self.returned_row(writing, (by, at), of)?;
                 writing.end(yes(at));
             }
-            (_, Rows::First) => return refused(Misroutine::NoSet(by)),
+            (_, Rows::First) => {
+                let why = Misroutine::NoSet(by);
+                return Err(SqlError::Routine { at, why });
+            }
             (Giver::Next, Rows::All) => {
                 self.bump();
                 self.returned_row(writing, (by, at), of)?;
