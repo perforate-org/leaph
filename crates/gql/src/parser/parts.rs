@@ -44,7 +44,22 @@ pub(super) struct Parts {
     steps: BTreeSet<usize>,
 }
 
+/// How many columns are returned, sorted or grouped by at most: as many as `PostgreSQL` allows.
+const COLUMNS: usize = 1664;
+
 impl Parser<'_> {
+    /// Parses the columns, each with `parse`, of a result or of what it is sorted or grouped by.
+    pub(super) fn list_of_columns<T>(
+        &mut self,
+        parse: impl FnMut(&mut Self) -> Result<T, GqlError>,
+    ) -> Result<Vec<T>, GqlError> {
+        let columns = self.comma_list(parse)?;
+        if columns.len() > COLUMNS {
+            return Err(self.error(format!("a list has at most {COLUMNS} columns")));
+        }
+        Ok(columns)
+    }
+
     /// Counts `part`, which begins with the next token.
     pub(super) fn count(&mut self, part: Part) -> Result<(), GqlError> {
         let at = self.pos();
@@ -88,14 +103,19 @@ mod tests {
             (("", "MATCH (a)", " ", " RETURN 1"), 256),
             (("MATCH ", "(a)", ", ", " RETURN 1"), 256),
             (("", "FOR x IN [1]", " ", " RETURN 1"), 256),
-            (("MATCH (a)", "-[:E]->(b)", "", " RETURN 1"), 1023),
-            (("MATCH (a)", "-(b)", "", " RETURN 1"), 1023),
-            (("", "FILTER TRUE", " ", " RETURN 1"), 1024),
-            (("LET ", "x = 1", ", ", " RETURN 1"), 1023),
+            (("MATCH (a)", "-[:E]->(b)", "", " RETURN 1"), 1022),
+            (("MATCH (a)", "-(b)", "", " RETURN 1"), 1022),
+            (("", "FILTER TRUE", " ", " RETURN 1"), 1023),
+            (("LET ", "x = 1", ", ", " RETURN 1"), 1022),
+            (("", "RETURN 1", " UNION ALL ", ""), 1024),
+            (("", "RETURN 1", " NEXT ", ""), 1024),
+            (("RETURN ", "VALUE {RETURN 1}", ", ", ""), 1023),
+            (("RETURN ", "1", ", ", ""), 1664),
+            (("RETURN 1 AS x ORDER BY ", "x", ", ", ""), 1664),
         ] {
             assert_eq!(refused(form, most), None, "{form:?}");
             let why = refused(form, most + 1).unwrap_or_default();
-            assert!(why.contains("a query has at most"), "{form:?}: {why}");
+            assert!(why.contains(" has at most"), "{form:?}: {why}");
         }
     }
 

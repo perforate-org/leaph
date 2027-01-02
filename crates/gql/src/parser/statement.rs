@@ -517,11 +517,13 @@ impl Parser<'_> {
             }
 
             if self.at_keyword("SELECT") {
+                self.count(Part::Step)?;
                 return self.parse_select_statement_as_linear_query(parts);
             }
 
             // Primitive result: RETURN or FINISH.
             if self.at_keyword("RETURN") || self.at_keyword("FINISH") {
+                self.count(Part::Step)?;
                 let result = self.parse_return_or_finish()?;
                 return Ok(LinearQueryStatement {
                     span: self.span_since(start),
@@ -629,7 +631,7 @@ impl Parser<'_> {
         let items = if is_star {
             vec![]
         } else {
-            self.comma_list(Self::parse_return_item)?
+            self.list_of_columns(Self::parse_return_item)?
         };
 
         let source = if self.eat_keyword("FROM") {
