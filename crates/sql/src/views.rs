@@ -12,6 +12,17 @@ use crate::domain::Domain;
 use crate::lower::is_there;
 use crate::routine::Routine;
 
+/// How much a host tells of what it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Knowledge {
+    /// All of it: what it does not tell of is not there.
+    Whole,
+    /// Nothing, as where a statement is read only for what it names: any table may be there, with
+    /// any columns.
+    Nothing,
+}
+
 /// The views and the enumerated types of a host, and what else it knows before a statement is read.
 pub trait Views {
     /// The one that an unquoted or quoted name reads as `name`, the case of whose ASCII letters
@@ -43,6 +54,13 @@ pub trait Views {
     /// By default it has none that it tells of.
     fn columns(&self, _table: &str) -> Option<Vec<(String, ValueType)>> {
         None
+    }
+
+    /// Whether what it does not tell of is not there.
+    ///
+    /// By default it is not.
+    fn knowledge(&self) -> Knowledge {
+        Knowledge::Whole
     }
 
     /// Where that is which a statement calls `name`, of the `schema` if it says one. What this

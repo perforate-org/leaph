@@ -13,7 +13,7 @@ use crate::error::{Location, Misroutine, SqlError};
 use crate::schema::{Timing, TriggerEvent, Version};
 use crate::syntax::ast::{
     Branch, Carried, Change as Changing, Expr, ExprKind, Function, Name, Negation, Operator,
-    Program, Qualifier, Query, ROW_NUMBER, SelectItem, Spelling, Step, Taken, Type,
+    Program, Qualifier, Query, ROW_NUMBER, Record, SelectItem, Spelling, Step, Taken, Type,
 };
 
 /// Whether a query of `SELECT … INTO` gave a row: every function begins with one that is false.
@@ -44,7 +44,7 @@ pub(super) enum Nulls {
 #[derive(Clone, Debug)]
 pub(super) struct Variable {
     /// The row that it is a column of, if it is one.
-    pub(super) record: Option<Version>,
+    pub(super) record: Option<Record>,
     pub(super) name: String,
     pub(super) value_type: ValueType,
     pub(super) change: Change,
@@ -52,9 +52,20 @@ pub(super) struct Variable {
 }
 
 impl Variable {
+    /// The column `field` of the variable `record`, of which nothing else is known.
+    pub(super) fn untold(record: String, field: String) -> Self {
+        Self {
+            record: Some(Record::Own(record)),
+            name: field,
+            value_type: TEXT,
+            change: Change::Any,
+            nulls: Nulls::Any,
+        }
+    }
+
     /// What it is now.
     fn read(&self, at: Location) -> Expr {
-        let Some(record) = self.record else {
+        let Some(record) = &self.record else {
             return read(&self.name, at);
         };
         let table = Some(Qualifier::implied(record.name()));
@@ -147,8 +158,32 @@ pub(super) struct Writing {
     around: Vec<Around>,
     /// What it comes to within a loop, if it has come to an end there.
     given: Option<Given>,
-    /// The names of the variables that are rows of any columns.
-    rows: Vec<String>,
+    /// The variables that are rows.
+    rows: Vec<Row>,
+}
+
+/// A variable that is a row.
+struct Row {
+    name: String,
+    columns: Columns,
+}
+
+/// What columns a variable has that is a row.
+#[derive(Clone, Debug)]
+pub(super) enum Columns {
+    /// Those of a table, each of which is a variable.
+    Known(Vec<Variable>),
+    /// Those of whatever row it is given last (`RECORD`).
+    Given(Stays),
+}
+
+/// How long a row of any columns is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stays {
+    /// Only in the turn of the loop that goes through such rows.
+    Turn,
+    /// Whoever is the next to give it another.
+    Whole,
 }
 
 /// What `EXIT` goes out of.
@@ -291,6 +326,15 @@ impl Failure {
         }
     }
 
+    /// That of a query which gives more rows than one.
+    fn several(at: Location) -> Self {
+        let hint = "Make sure the query returns a single row, or use LIMIT 1.";
+        Self {
+            hint: Some(text(hint, at)),
+            ..Self::new("P0003", "query returned more than one row", at)
+        }
+    }
+
     /// What fails with it.
     fn raised(self, at: Location) -> Expr {
         let or_null = |said: Option<Expr>| said.unwrap_or_else(|| null(at));
@@ -384,7 +428,7 @@ impl Writing {
             }
         };
         Some(Variable {
-            record: Some(record),
+            record: Some(Record::Of(record)),
             name: own.to_owned(),
             value_type,
             change: Change::Any,
@@ -473,7 +517,7 @@ impl Writing {
 
     /// `variable` is `value` from here on.
     fn set(&mut self, variable: &Variable, value: Expr) {
-        if variable.record == Some(Version::New)
+        if variable.record == Some(Record::Of(Version::New))
             && let Some(records) = &mut self.records
             && records.event.has(Version::New)
             && !records.gives.contains(&variable.name)
@@ -481,7 +525,7 @@ impl Writing {
             records.gives.push(variable.name.clone());
         }
         self.steps.push(Step::Bind {
-            record: variable.record,
+            record: variable.record.clone(),
             name: variable.name.clone(),
             value_type: Some(variable.value_type.clone()),
             value,
@@ -632,6 +676,12 @@ impl Writing {
         self.path = rest;
     }
 
+    /// The same where it does not, or where nobody knows.
+    pub(super) fn fail_unless(&mut self, holds: Expr, failure: Failure) {
+        let at = holds.at;
+        self.fail_where(either(holds, no(at), yes(at)), failure);
+    }
+
     /// Ends the path with `failure`.
     pub(super) fn fail(&mut self, failure: Failure, at: Location) {
         let raised = made(failure.raised(at), &self.returns);
@@ -740,12 +790,8 @@ impl Writing {
             names: names.iter().chain([&found]).cloned().collect(),
             query,
         });
-        // A parameter of that name is another.
-        if !self.is_declared_after(1, FOUND) {
-            let is_there = ExprKind::IsNull(Box::new(read(&found, at)), Negation::Negated);
-            let value = self.here(expr(is_there, at), read(FOUND, at));
-            self.put(FOUND, Some(ColumnType::Truth.value_type()), value);
-        }
+        let is_there = ExprKind::IsNull(Box::new(read(&found, at)), Negation::Negated);
+        self.find(expr(is_there, at));
         names
     }
 
@@ -816,10 +862,7 @@ impl Writing {
             return;
         }
         let rest = self.part(more_than(1));
-        let mut failure = Failure::new("P0003", "query returned more than one row", at);
-        let hint = "Make sure the query returns a single row, or use LIMIT 1.";
-        failure.hint = Some(text(hint, at));
-        self.fail(failure, at);
+        self.fail(Failure::several(at), at);
         self.path = rest;
         for (variable, name) in variables.iter().zip(&names) {
             self.assign(variable, read(name, at));
@@ -833,13 +876,47 @@ impl Writing {
     }
 
     /// Has a variable called `name` that is a row of any columns.
-    pub(super) fn declare_row(&mut self, name: String) {
-        self.rows.push(name);
+    pub(super) fn declare_row(&mut self, name: String, stays: Stays) {
+        let columns = Columns::Given(stays);
+        self.rows.push(Row { name, columns });
     }
 
-    /// Whether `name` is one.
-    pub(super) fn is_row(&self, name: &str) -> bool {
-        self.rows.iter().any(|row| row == name)
+    /// Has one that is a row of a table which has these `columns`, all NULL at first.
+    pub(super) fn declare_row_of(
+        &mut self,
+        name: String,
+        columns: Vec<(String, ValueType)>,
+        at: Location,
+    ) {
+        let columns = columns.into_iter().map(|(column, value_type)| Variable {
+            record: Some(Record::Own(name.clone())),
+            name: column,
+            value_type,
+            change: Change::Any,
+            nulls: Nulls::Any,
+        });
+        let columns: Vec<_> = columns.collect();
+        for column in &columns {
+            self.set(column, made(null(at), &column.value_type));
+        }
+        let columns = Columns::Known(columns);
+        self.rows.push(Row { name, columns });
+    }
+
+    /// The columns of the row called `name`, if a variable is one.
+    pub(super) fn row(&self, name: &str) -> Option<&Columns> {
+        let row = self.rows.iter().find(|row| row.name == name);
+        row.map(|row| &row.columns)
+    }
+
+    /// How many variables are rows.
+    pub(super) const fn count_rows(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Has only the first `count` of them.
+    pub(super) fn forget_rows(&mut self, count: usize) {
+        self.rows.truncate(count);
     }
 
     /// Gives the flag `name` the truth `value` where the path leads.
@@ -1044,9 +1121,11 @@ impl Writing {
             self.put(&given.ended, truth(), no(at));
         }
         let carried = self.carried(&steps);
+        let records = self.stays(&steps);
         self.steps.push(Step::Loop {
             again: turning.again,
             carried,
+            records,
             steps,
         });
         if let Some(gone) = gone {
@@ -1064,8 +1143,8 @@ impl Writing {
     }
 
     /// Whether `name`, of `record` if that is one, had a value before the steps that are read.
-    fn is_there(&self, record: Option<Version>, name: &str) -> bool {
-        if record.is_some() {
+    fn is_there(&self, record: Option<&Record>, name: &str) -> bool {
+        if matches!(record, Some(Record::Of(_))) {
             return true;
         }
         let given = self.given.iter();
@@ -1074,7 +1153,7 @@ impl Writing {
             Around::Loop(turning) => Some(&turning.gone),
             Around::Block { .. } => None,
         }));
-        if kept.any(|kept| kept == name) {
+        if record.is_none() && kept.any(|kept| kept == name) {
             return true;
         }
         let before = self.around.iter().filter_map(|around| match around {
@@ -1082,7 +1161,7 @@ impl Writing {
             Around::Block { .. } => None,
         });
         let mut before = before.chain([&self.steps]).flatten();
-        before.any(|step| gives(step).any(|own| own.record.is_none() && own.name == name))
+        before.any(|step| gives(step).any(|own| own.record.as_ref() == record && own.name == name))
     }
 
     /// What `steps` give a value that had one before.
@@ -1090,11 +1169,37 @@ impl Writing {
         let mut carried: Vec<Carried> = Vec::new();
         for given in steps.iter().flat_map(gives) {
             let is_same = |one: &Carried| one.record == given.record && one.name == given.name;
-            if !carried.iter().any(is_same) && self.is_there(given.record, &given.name) {
+            if !carried.iter().any(is_same) && self.is_there(given.record.as_ref(), &given.name) {
                 carried.push(given);
             }
         }
         carried
+    }
+
+    /// The records that `steps` give a row and that are asked for after that turn.
+    fn stays(&self, steps: &[Step]) -> Vec<String> {
+        let mut all: Vec<String> = Vec::new();
+        for step in steps {
+            let more = match step {
+                Step::Take {
+                    by: Taken::Record(name),
+                    ..
+                } => vec![name.clone()],
+                Step::Loop { records, .. } => records.clone(),
+                Step::Take { .. }
+                | Step::Bind { .. }
+                | Step::Fetch { .. }
+                | Step::Change { .. }
+                | Step::Collect { .. } => Vec::new(),
+            };
+            for name in more {
+                let stays = matches!(self.row(&name), Some(Columns::Given(Stays::Whole)));
+                if stays && !all.contains(&name) {
+                    all.push(name);
+                }
+            }
+        }
+        all
     }
 
     /// Asks for all rows of `query`: the name of the list of them.
@@ -1110,6 +1215,37 @@ impl Writing {
         rows
     }
 
+    /// Gives `by` the first row of `query`, or NULL for each column where there is none. If it is
+    /// `strict`, there has to be one row, and the query gives no more than two.
+    pub(super) fn receive(&mut self, by: &Receiving, query: Box<Query>, strict: Strict) {
+        let at = query.at;
+        let (rows, count) = self.counted(query);
+        let is = |than, number| is_count(&count, (than, number), at);
+        if strict == Strict::One {
+            let none = Failure::new("P0002", "query returned no rows", at);
+            self.fail_where(is(CmpOp::Eq, 0), none);
+            self.fail_where(is(CmpOp::Gt, 1), Failure::several(at));
+        }
+        self.find(is(CmpOp::Gt, 0));
+        self.take(by, &rows, expr(ExprKind::Literal(Value::Int64(1)), at));
+    }
+
+    /// Asks for all rows of `query`, and for nothing that they have.
+    pub(super) fn perform_all(&mut self, query: Box<Query>) {
+        let at = query.at;
+        let (_, count) = self.counted(query);
+        self.find(is_count(&count, (CmpOp::Gt, 0), at));
+    }
+
+    /// Asks for all rows of `query`: the names of the list of them and of how many there are.
+    fn counted(&mut self, query: Box<Query>) -> (String, String) {
+        let at = query.at;
+        let rows = self.collect(query);
+        let count = Function::plain(at, Spelling::Call, "cardinality", vec![read(&rows, at)]);
+        let count = self.once(expr(ExprKind::Function(count), at));
+        (rows, count)
+    }
+
     /// Leaves `variables` what they are where the one called `holds` is true, and makes them NULL
     /// elsewhere.
     pub(super) fn keep_where(&mut self, holds: &str, variables: &[Variable], at: Location) {
@@ -1119,10 +1255,12 @@ impl Writing {
         }
     }
 
-    /// Has [`FOUND`] be what is called `first`: whether a loop had a turn.
-    pub(super) fn find(&mut self, first: &str, at: Location) {
+    /// Has [`FOUND`] be whether `is_there`: what was asked for last, or a turn of a loop.
+    /// A parameter of that name is another.
+    pub(super) fn find(&mut self, is_there: Expr) {
         if !self.is_declared_after(1, FOUND) {
-            let value = self.here(read(first, at), read(FOUND, at));
+            let at = is_there.at;
+            let value = self.here(is_there, read(FOUND, at));
             self.put(FOUND, Some(ColumnType::Truth.value_type()), value);
         }
     }
@@ -1225,6 +1363,23 @@ impl Writing {
     }
 }
 
+/// How many rows a query has to have whose first a variable has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Strict {
+    /// Any number.
+    Any,
+    /// `STRICT`
+    One,
+}
+
+/// Whether what the name `count` has is to the number as `than` says.
+fn is_count(count: &str, (than, number): (CmpOp, i64), at: Location) -> Expr {
+    let number = Box::new(expr(ExprKind::Literal(Value::Int64(number)), at));
+    let count = Box::new(read(count, at));
+    let kind = ExprKind::Binary(count, Operator::Compare(than), number);
+    expr(kind, at)
+}
+
 /// Where the ways of [`Arms`] are that are not gone yet.
 pub(super) struct Rest(Path);
 
@@ -1256,7 +1411,7 @@ fn gives(step: &Step) -> impl Iterator<Item = Carried> {
             value_type,
             ..
         } => vec![Carried {
-            record: *record,
+            record: record.clone(),
             name: name.clone(),
             value_type: value_type.clone(),
         }],

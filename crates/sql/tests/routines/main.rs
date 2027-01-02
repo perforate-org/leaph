@@ -8,6 +8,7 @@
 mod after;
 mod loops;
 mod reacting;
+mod records;
 mod steps;
 
 use leaph_gql::ast::{Enumeration, Keyword, Statement, ValueType};

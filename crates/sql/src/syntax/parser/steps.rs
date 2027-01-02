@@ -16,11 +16,12 @@ use leaph_gql::ast::ValueType;
 use leaph_gql::chain::{balanced, height_of};
 
 use self::writing::{
-    Arms, Change, FOUND, Failure, Leap, Nulls, Records, Variable, Writing, expr, made, null, text,
+    Arms, Change, Columns, FOUND, Failure, Leap, Nulls, Receiving, Records, Stays, Strict,
+    Variable, Writing, expr, made, null, text,
 };
 use super::query::selected;
 use super::reacting::{Frame, is_argv};
-use super::routine::{first_of, is_lessened};
+use super::routine::{TypeOr, at_most, first_of, is_lessened};
 use super::{Kind, Parser, Symbol};
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, Misroutine, Mistrigger, SqlError};
@@ -29,6 +30,7 @@ use crate::session::Caught;
 use crate::syntax::ast::{
     Expr, ExprKind, Function, Negation, Operator, Program, Query, SelectItem, Spelling,
 };
+use crate::views::Knowledge;
 
 /// Whether another way of several may be taken.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,8 +43,8 @@ enum Ahead {
 
 /// What begins a step that is not read.
 const UNREAD: &[&str] = &[
-    "assert", "call", "close", "commit", "delete", "execute", "fetch", "get", "insert", "merge",
-    "move", "open", "perform", "rollback", "update",
+    "call", "close", "commit", "delete", "execute", "fetch", "get", "insert", "merge", "move",
+    "open", "rollback", "update",
 ];
 
 /// What begins a step that may have a name.
@@ -149,12 +151,12 @@ impl Parser<'_> {
         if let Some(label) = label {
             writing.open(label.clone(), self.at());
         }
-        let outside = writing.count();
+        let outside = (writing.count(), writing.count_rows());
         let mut hidden = Vec::new();
         if self.eat("declare") {
             while !self.is_word(0, "begin") {
                 if !self.eat("declare") {
-                    hidden.extend(self.declared(writing, outside)?);
+                    hidden.extend(self.declared(writing, outside.0)?);
                 }
             }
         }
@@ -169,7 +171,8 @@ impl Parser<'_> {
         if label.is_some() {
             writing.close(at);
         }
-        writing.forget(outside, hidden, at);
+        writing.forget(outside.0, hidden, at);
+        writing.forget_rows(outside.1);
         Ok(())
     }
 
@@ -189,10 +192,21 @@ impl Parser<'_> {
         if self.is_any(&["alias", "cursor", "no", "scroll"]) {
             return Err(self.unsupported(Construct::Clause));
         }
-        if self.is_word(0, "record") && matches!(self.kind(1), Kind::Symbol(Symbol::Semicolon)) {
-            self.bump();
-            self.bump();
-            writing.declare_row(name);
+        if writing.row(&name).is_some() {
+            // Another variable of its name would be read for it.
+            return Err(self.unsupported(Construct::Clause));
+        }
+        if self.eat("record") {
+            self.ends_row()?;
+            let stays = self.stays(&name);
+            writing.declare_row(name, stays);
+            return Ok(None);
+        }
+        if self.is_copied("rowtype").is_some() {
+            let columns = self.columns_there()?;
+            self.copied();
+            self.ends_row()?;
+            writing.declare_row_of(name, columns, at);
             return Ok(None);
         }
         let change = if self.eat("constant") {
@@ -200,7 +214,21 @@ impl Parser<'_> {
         } else {
             Change::Any
         };
-        let value_type = self.type_of_value()?;
+        let (first, of) = (self.next, self.at());
+        let value_type = match self.type_of_variable(writing)? {
+            TypeOr::Value(value_type) => value_type,
+            TypeOr::Table(table) => {
+                let columns = self.views.columns(&table);
+                let none = || SqlError::NoType {
+                    name: self.kept_since(first),
+                    at: of,
+                };
+                let columns = columns.ok_or_else(none)?;
+                self.ends_row()?;
+                writing.declare_row_of(name, columns, at);
+                return Ok(None);
+            }
+        };
         let nulls = if self.eat("not") {
             self.expect("null")?;
             Nulls::None
@@ -223,6 +251,89 @@ impl Parser<'_> {
             nulls,
         };
         Ok(writing.declare(variable, value))
+    }
+
+    /// Moves past the end of what declares a row, which is given none there.
+    fn ends_row(&mut self) -> Result<(), SqlError> {
+        if matches!(
+            self.kind(0),
+            Kind::Word(_) | Kind::Symbol(Symbol::Colon | Symbol::Eq)
+        ) {
+            return Err(self.unsupported(Construct::Clause));
+        }
+        self.expect_symbol(Symbol::Semicolon, ";")
+    }
+
+    /// The type of a variable, or the table that it is a row of: `variable%TYPE` is that of
+    /// another.
+    fn type_of_variable(&mut self, writing: &Writing) -> Result<TypeOr, SqlError> {
+        let (Kind::Word(name) | Kind::Quoted(name)) = self.kind(0) else {
+            return self.type_or_table();
+        };
+        let at = self.at();
+        let copied = self.is_copied("type");
+        let found = match copied {
+            Some(1) => writing.variable(name),
+            Some(3) => {
+                let (Kind::Word(field) | Kind::Quoted(field)) = self.kind(2) else {
+                    return Err(self.error("a name"));
+                };
+                match writing.row(name) {
+                    Some(Columns::Known(columns)) => columns.iter().find(|one| one.name == *field),
+                    Some(Columns::Given(_)) | None => None,
+                }
+            }
+            Some(_) | None => None,
+        };
+        let Some(value_type) = found.map(|found| found.value_type.clone()) else {
+            if copied == Some(1) {
+                let why = Misroutine::NoSuch(name.clone());
+                return Err(SqlError::Routine { at, why });
+            }
+            return self.type_or_table();
+        };
+        while !self.eat_symbol(Symbol::Percent) {
+            self.bump();
+        }
+        self.bump();
+        Ok(TypeOr::Value(value_type))
+    }
+
+    /// How long the row called `name` is asked for that is declared here: only in the turns of
+    /// loops that go through rows, unless anything else names it.
+    fn stays(&self, name: &str) -> Stays {
+        let is_name =
+            |kind: &Kind| matches!(kind, Kind::Word(own) | Kind::Quoted(own) if own == name);
+        let is = |kind: &Kind, word: &str| matches!(kind, Kind::Word(own) if own == word);
+        // Whether each loop around goes through rows that it has.
+        let mut around: Vec<Option<()>> = Vec::new();
+        let mut next = None;
+        let kinds: Vec<_> = self
+            .tokens
+            .iter()
+            .skip(self.next)
+            .map(|one| &one.kind)
+            .collect();
+        for (place, kind) in kinds.iter().enumerate() {
+            let before = place.checked_sub(1).and_then(|place| kinds.get(place));
+            let after = kinds.get(place.saturating_add(1));
+            if is(kind, "loop") {
+                if before.is_some_and(|before| is(before, "end")) {
+                    let _ended = around.pop();
+                } else {
+                    around.push(next.take());
+                }
+            } else if is_name(kind) && before.is_some_and(|before| is(before, "for")) {
+                next = Some(());
+            } else if is_name(kind) && around.iter().all(Option::is_none) {
+                let is_read = after.is_some_and(|after| **after == Kind::Symbol(Symbol::Dot));
+                let is_given = before.is_some_and(|one| is(one, "into") || is(one, "strict"));
+                if is_read || is_given {
+                    return Stays::Whole;
+                }
+            }
+        }
+        Stays::Turn
     }
 
     /// Moves past `:=` or `=`, if that comes next.
@@ -283,7 +394,9 @@ impl Parser<'_> {
             writing.fail(failure, at);
         } else if writing.is_reacting() && self.is_any(CHANGES) {
             self.changed(writing)?;
-        } else if writing.is_reacting() && self.eat("perform") {
+        } else if self.eat("assert") {
+            self.asserted(writing, at)?;
+        } else if self.eat("perform") {
             self.performed(writing)?;
         } else if self.is_any(&["select", "with"]) {
             self.selected_into(writing)?;
@@ -346,8 +459,30 @@ impl Parser<'_> {
             let why = Mistrigger::NoField { record, field };
             return found.ok_or(SqlError::Trigger { at, why });
         }
-        let name = self.name()?;
         let refused = |why| SqlError::Routine { at, why };
+        let whole = self.unsupported(Construct::Clause);
+        let name = self.name()?;
+        let is_of_row = self.is_symbol(Symbol::Dot);
+        if is_of_row && self.views.knowledge() == Knowledge::Nothing {
+            self.bump();
+            return Ok(Variable::untold(name, self.name()?));
+        }
+        if let Some(columns) = writing.row(&name) {
+            let Columns::Known(columns) = columns else {
+                return Err(whole);
+            };
+            if !self.eat_symbol(Symbol::Dot) {
+                return Err(whole);
+            }
+            let field = self.name()?;
+            let found = columns
+                .iter()
+                .find(|one| one.name.eq_ignore_ascii_case(&field));
+            let record = name;
+            return found
+                .cloned()
+                .ok_or_else(|| refused(Misroutine::NoField { record, field }));
+        }
         match writing.variable(&name) {
             None => Err(refused(Misroutine::NoVariable(name))),
             Some(variable) if variable.change == Change::None => {
@@ -606,13 +741,41 @@ impl Parser<'_> {
             self.unsupported(Construct::Statement)
         };
         let into = self.place_of("into", begun).ok_or(refused)?;
-        let variables = self.received_by(writing, into)?;
+        let (by, strict) = self.received_by(writing, into)?;
         self.next = begun;
         let query = self.query()?;
         if !is_lessened(&query) {
             return Err(SqlError::unsupported(Construct::Clause, query.at));
         }
-        writing.fetch(first_of(query), &variables);
+        let is_told = query.items.iter().all(|item| item.expr().is_some());
+        match &by {
+            Receiving::Each(variables)
+                if strict == Strict::Any
+                    && is_told
+                    && variables.iter().all(|one| one.record.is_none()) =>
+            {
+                writing.fetch(first_of(query), variables);
+            }
+            Receiving::Each(_) | Receiving::Row(_) => {
+                let many = match strict {
+                    Strict::Any => 1,
+                    Strict::One => 2,
+                };
+                writing.receive(&by, at_most(many, query), strict);
+            }
+        }
+        Ok(())
+    }
+
+    /// `condition [, message]` after `ASSERT`, which is `at` this place.
+    fn asserted(&mut self, writing: &mut Writing, at: Location) -> Result<(), SqlError> {
+        let holds = self.expr()?;
+        let mut failure = Failure::new("P0004", "assertion failed", at);
+        if self.eat_symbol(Symbol::Comma) {
+            let message = made(self.expr()?, &TEXT);
+            failure.message = call("coalesce", vec![message, failure.message], at);
+        }
+        writing.fail_unless(holds, failure);
         Ok(())
     }
 
@@ -643,16 +806,23 @@ impl Parser<'_> {
         found.flatten()
     }
 
-    /// The variables after the `INTO` that is the token of index `into`, which goes with them.
-    fn received_by(&mut self, writing: &Writing, into: usize) -> Result<Vec<Variable>, SqlError> {
+    /// What is after the `INTO` that is the token of index `into`, which goes with it, and whether
+    /// that is to have the only row.
+    fn received_by(
+        &mut self,
+        writing: &Writing,
+        into: usize,
+    ) -> Result<(Receiving, Strict), SqlError> {
         self.next = into;
         self.bump();
-        if self.is_word(0, "strict") {
-            return Err(self.unsupported(Construct::Clause));
-        }
-        let variables = self.list(|parser| parser.assigned(writing))?;
+        let strict = if self.eat("strict") {
+            Strict::One
+        } else {
+            Strict::Any
+        };
+        let by = self.receiving(writing)?;
         drop(self.tokens.drain(into..self.next));
-        Ok(variables)
+        Ok((by, strict))
     }
 
     /// `SELECT …` after the word `PERFORM` that stands for its `SELECT`: nobody asks what it gives.
@@ -663,12 +833,19 @@ impl Parser<'_> {
         }
         self.next = begun;
         let query = self.query()?;
-        // All of its rows are asked for what each of them does.
-        let does = query.items.iter().any(SelectItem::has_call) && !query.from.is_empty();
-        if does || !is_lessened(&query) || query.items.iter().any(|item| item.expr().is_none()) {
-            return Err(SqlError::unsupported(Construct::Clause, query.at));
+        // What is computed of a row may fail, and so all of them are asked for.
+        let is_computed = query
+            .items
+            .iter()
+            .filter_map(SelectItem::expr)
+            .any(|expr| !matches!(expr.kind, ExprKind::Column { .. } | ExprKind::Literal(_)));
+        let has_first = is_lessened(&query) && (!is_computed || query.from.is_empty());
+        let is_told = query.items.iter().all(|item| item.expr().is_some());
+        if has_first && is_told {
+            writing.perform(first_of(query));
+        } else {
+            writing.perform_all(if has_first { first_of(query) } else { query });
         }
-        writing.perform(first_of(query));
         Ok(())
     }
 
@@ -680,7 +857,11 @@ impl Parser<'_> {
         if let Some(returning) = self.place_of("returning", begun) {
             let into = self.place_of("into", returning);
             let into = into.ok_or_else(|| no_destination(at))?;
-            variables = self.received_by(writing, into)?;
+            let refused = || SqlError::unsupported(Construct::Clause, at);
+            let (Receiving::Each(each), Strict::Any) = self.received_by(writing, into)? else {
+                return Err(refused());
+            };
+            variables = each;
             self.next = begun;
         }
         let others = std::mem::take(&mut self.mentions.tables);

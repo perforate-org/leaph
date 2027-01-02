@@ -18,6 +18,7 @@ use leaph_gql::postgres::Drawn;
 use crate::aims::Doing;
 use crate::domain::Ruled;
 use crate::error::{Location, Misrecursion, SqlError};
+use crate::lower::is_of_rows;
 use crate::routine::{Routine, Rows};
 use crate::schema::{Level, OnView, Timing, TriggerEvent, Version};
 
@@ -640,6 +641,20 @@ pub(crate) struct Query {
 }
 
 impl Query {
+    /// The values that it computes, if it is `SELECT value, …`, with a `WHERE` or without, and no
+    /// more: it gives one row then, or none.
+    pub(crate) fn values(&self) -> Option<Vec<&Expr>> {
+        let is_alone = self.from.is_empty()
+            && self.group_by.is_none()
+            && self.having.is_none()
+            && self.limit.is_none()
+            && self.offset.is_none();
+        let values = self.items.iter().map(SelectItem::expr);
+        let values: Option<Vec<_>> = values.collect();
+        let is_of_rows = |value: &&Expr| value.find(&is_of_rows).is_some();
+        values.filter(|values| is_alone && !values.iter().any(is_of_rows))
+    }
+
     /// The only value that it computes, if it is `SELECT value` and no more.
     pub(crate) fn value(&self) -> Option<&Expr> {
         let [SelectItem::Expr { expr, .. }] = self.items.as_slice() else {
@@ -1678,7 +1693,7 @@ pub(crate) enum Step {
     /// `name` is `value`.
     Bind {
         /// The row of which it is a column, if it is one.
-        record: Option<Version>,
+        record: Option<Record>,
         /// The name.
         name: String,
         /// The type of the value, unless it is for that to say.
@@ -1712,6 +1727,9 @@ pub(crate) enum Step {
         /// The names whose values the steps give, and that they or what comes after find as they
         /// were left.
         carried: Vec<Carried>,
+        /// The records that [`Self::Take`] has be a row in there, and that go on from turn to turn
+        /// as well.
+        records: Vec<String>,
         /// The steps.
         steps: Vec<Self>,
     },
@@ -1735,11 +1753,30 @@ pub(crate) enum Step {
     },
 }
 
+/// A row whose columns steps give a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Record {
+    /// One that a trigger is called for.
+    Of(Version),
+    /// The variable of this name.
+    Own(String),
+}
+
+impl Record {
+    /// What the function calls it.
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Of(version) => version.name(),
+            Self::Own(name) => name,
+        }
+    }
+}
+
 /// What goes on from one turn of a [`Step::Loop`] to the next.
 #[derive(Clone, Debug)]
 pub(crate) struct Carried {
     /// The row of which it is a column, if it is one.
-    pub(crate) record: Option<Version>,
+    pub(crate) record: Option<Record>,
     /// The name.
     pub(crate) name: String,
     /// The type of the value, unless it is for that to say.
@@ -1771,7 +1808,11 @@ impl Step {
     pub(crate) fn has_call(&self) -> bool {
         match self {
             Self::Bind { value, .. } | Self::Take { place: value, .. } => value.has_call(),
-            Self::Fetch { .. } | Self::Change { .. } | Self::Collect { .. } => true,
+            Self::Fetch { query, .. } => query.values().is_none_or(|values| {
+                let mut all = values.into_iter().chain(&query.filter);
+                all.any(Expr::has_call)
+            }),
+            Self::Change { .. } | Self::Collect { .. } => true,
             Self::Loop { steps, .. } => steps.iter().any(Self::has_call),
         }
     }

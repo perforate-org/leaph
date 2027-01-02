@@ -1,9 +1,13 @@
 //! What a function in PL/pgSQL comes to: each of its steps reads what those before it gave.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
 use leaph_gql::Value;
 use leaph_gql::ast::{
     Expr, ExprKind, FixpointRows, FixpointStatement, LetBinding, ResultStatement,
-    SimpleQueryStatement,
+    SimpleQueryStatement, ValueType,
 };
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
@@ -17,7 +21,7 @@ use super::subquery::{Subqueries, field, is_aggregated};
 use super::table::{Column, Table};
 use super::trigger::either;
 use super::{filter_statement as filter, linear, return_item, returning_items, variable};
-use crate::error::{Construct, SqlError};
+use crate::error::{Construct, Misroutine, Position, SqlError};
 use crate::schema::Version;
 use crate::syntax::ast as sql;
 
@@ -42,12 +46,14 @@ impl Bound<'_> {
     }
 }
 
+/// Whether `value` is made of several rows, or several are made of it.
+pub(crate) fn is_of_rows(value: &sql::Expr) -> bool {
+    is_aggregated(value) || gives_rows(value) || matches!(value.kind, sql::ExprKind::Over(_))
+}
+
 /// Refuses `value` if it is one of several rows, which there are none of.
 pub(super) fn fit(value: &sql::Expr) -> Result<(), SqlError> {
-    let of_rows = value.find(&|one| {
-        is_aggregated(one) || gives_rows(one) || matches!(one.kind, sql::ExprKind::Over(_))
-    });
-    match of_rows {
+    match value.find(&is_of_rows) {
         Some(one) => Err(SqlError::unsupported(Construct::Function, one.at)),
         None => Ok(()),
     }
@@ -64,7 +70,13 @@ pub(super) struct Names<'a> {
     lists: Vec<(String, Vec<(String, Look)>)>,
     /// What encloses the function.
     outer: Option<&'a Scope<'a>>,
+    /// The columns that records have by the end of a turn, for each loop by the name that says
+    /// whether it goes on: a loop in another is taken more often than once.
+    found: Rc<RefCell<Found>>,
 }
+
+/// The columns of records, for each of some loops.
+type Found = BTreeMap<String, Vec<(String, Vec<(String, Look)>)>>;
 
 /// What a step computes, and where.
 pub(super) struct Computing<'a, 'b> {
@@ -119,16 +131,13 @@ const fn binding(variable: String, value: Expr) -> LetBinding {
 impl<'a> Names<'a> {
     /// Those of `tables`, the first of which is called `own` and has what the function gives a
     /// name to, inside `outer`.
-    pub(super) const fn new(
-        own: &'a str,
-        tables: Vec<Table>,
-        outer: Option<&'a Scope<'a>>,
-    ) -> Self {
+    pub(super) fn new(own: &'a str, tables: Vec<Table>, outer: Option<&'a Scope<'a>>) -> Self {
         Self {
             own,
             tables,
             lists: Vec::new(),
             outer,
+            found: Rc::default(),
         }
     }
 
@@ -142,23 +151,95 @@ impl<'a> Names<'a> {
         &mut self.tables
     }
 
-    /// Has no record that `steps`, which are of a loop, have a row of a list be: what it is from
-    /// the turn before is not carried on.
-    pub(super) fn forget(&mut self, steps: &[sql::Step]) {
+    /// Has no record that `steps`, which are of a loop, have a row of a list be, but for these
+    /// `records`: what it is from the turn before is not carried on.
+    pub(super) fn forget(&mut self, steps: &[sql::Step], records: &[String]) {
         for record in taken(steps) {
-            self.tables.retain(|table| table.name() != record);
+            if !records.iter().any(|one| one == record) {
+                self.tables.retain(|table| table.name() != record);
+            }
         }
+    }
+
+    /// The columns of the record that is called `name`, if it has any yet.
+    fn record(&self, name: &str) -> &[Column] {
+        let mut tables = self.tables.iter().skip(1);
+        let table = tables.find(|table| table.name() == name);
+        table.and_then(Table::computed).unwrap_or_default()
+    }
+
+    /// `why`, which is told of a record if that is where a column was sought.
+    pub(super) fn of_record(&self, why: SqlError) -> SqlError {
+        let SqlError::UnknownColumn {
+            table: Some(record),
+            column,
+            at: Some(at),
+            ..
+        } = &why
+        else {
+            return why;
+        };
+        if !self.tables.iter().skip(1).any(|one| one.name() == record) {
+            return why;
+        }
+        let (record, field, at) = (record.clone(), column.clone(), *at);
+        let why = Misroutine::NoField { record, field };
+        SqlError::Routine { at, why }
+    }
+
+    /// Whether the columns are known that records have by the end of a turn of the loop that
+    /// `again` is the name of.
+    pub(super) fn is_found(&self, again: &str) -> bool {
+        self.found.borrow().contains_key(again)
+    }
+
+    /// Notes that `records` have the columns by then that they have `after` it.
+    pub(super) fn find(&self, again: &str, records: &[String], after: &Names<'_>) {
+        let found = records.iter().map(|record| {
+            let columns = after.record(record).iter();
+            let columns = columns.map(|column| (column.name.clone(), column.look.clone()));
+            (record.clone(), columns.collect())
+        });
+        let found = found.collect();
+        self.found.borrow_mut().insert(again.to_owned(), found);
+    }
+
+    /// The columns of `records` that go on from turn to turn of that loop, each of which they have
+    /// from here on.
+    pub(super) fn carried(&mut self, again: &str, records: &[String]) -> Vec<sql::Carried> {
+        let found = self.found.borrow().get(again).cloned().unwrap_or_default();
+        for (record, columns) in found {
+            let mut own = self.record(&record).to_vec();
+            for (name, look) in columns {
+                if !own.iter().any(|column| column.name == name) {
+                    let read = Expr::new(ExprKind::Literal(Value::Null));
+                    own.push(Column { name, read, look });
+                }
+            }
+            self.tables.retain(|table| table.name() != record);
+            self.tables.push(Table::of_columns(record, own));
+        }
+        let carried = records.iter().flat_map(|record| {
+            self.record(record).iter().map(|column| sql::Carried {
+                record: Some(sql::Record::Own(record.clone())),
+                name: column.name.clone(),
+                value_type: None,
+            })
+        });
+        carried.collect()
     }
 
     /// Has `found` of the function's own names, or of `row`.
     pub(super) fn give(
         &mut self,
-        row: Option<Version>,
+        row: Option<&sql::Record>,
         found: Vec<Column>,
     ) -> Result<(), SqlError> {
-        let of = row.as_ref().map_or(self.own, |of| of.name());
+        let of = row.map_or(self.own, sql::Record::name);
         if let Some(table) = self.tables.iter_mut().find(|table| table.name() == of) {
             table.give(found);
+        } else if let Some(sql::Record::Own(name)) = row {
+            self.tables.push(Table::of_columns(name.clone(), found));
         } else {
             // The row that a trigger is for is another from here on.
             let named = sql::Qualifier::implied(of);
@@ -170,8 +251,8 @@ impl<'a> Names<'a> {
     }
 
     /// The column called `name` of `row`, or else of the function's own.
-    pub(super) fn column(&self, row: Option<Version>, name: &str) -> Result<Column, SqlError> {
-        let of = row.as_ref().map_or(self.own, |of| of.name());
+    pub(super) fn column(&self, row: Option<&sql::Record>, name: &str) -> Result<Column, SqlError> {
+        let of = row.map_or(self.own, sql::Record::name);
         let of = sql::Qualifier::implied(of);
         let scope = self.scope(None);
         let mut columns = scope.table(&of)?.computed().unwrap_or_default().iter();
@@ -203,20 +284,17 @@ impl<'a> Names<'a> {
                 value,
             } => {
                 fit(value)?;
-                let inside = self.scope(asking);
-                let own = value_type.as_ref().map(nullable);
-                let own = own.or_else(|| inside.said_type(value));
-                let look = Look {
-                    value_type: own.or_else(|| of_literal(value)),
-                    ..Look::PLAIN
-                };
-                let mut read = inside.expr(value)?;
+                let (mut read, look) = self.value((value, value_type.as_ref()), asking)?;
                 if !is_read(&read) {
                     let value = variable(computed.clone());
                     bound.push(binding(computed, std::mem::replace(&mut read, value)));
                 }
                 let name = name.clone();
-                self.give(*record, vec![Column { name, read, look }])
+                self.give(record.as_ref(), vec![Column { name, read, look }])
+            }
+            sql::Step::Fetch { names, query } if let Some(values) = query.values() => {
+                let values = names.iter().zip(values);
+                self.values(values, query.filter.as_ref(), (&computed, bound, asking))
             }
             sql::Step::Fetch { names, query } => {
                 let inside = self.scope(asking);
@@ -256,11 +334,13 @@ impl<'a> Names<'a> {
             sql::Step::Loop {
                 again,
                 carried,
+                records,
                 steps,
             } => {
                 let turning = Turning {
                     again,
                     carried,
+                    records,
                     steps,
                 };
                 let computing = Computing {
@@ -272,6 +352,78 @@ impl<'a> Names<'a> {
                 self.turn(&turning, computing)
             }
         }
+    }
+
+    /// What reads `value`, and what is known of it: that it is of this type, if that is said.
+    fn value<'s>(
+        &'s self,
+        (value, value_type): (&sql::Expr, Option<&ValueType>),
+        asking: Option<&'s Subqueries<'s>>,
+    ) -> Result<(Expr, Look), SqlError> {
+        let inside = self.scope(asking);
+        let own = value_type.map(nullable);
+        let own = own.or_else(|| inside.said_type(value));
+        let look = Look {
+            value_type: own.or_else(|| of_literal(value)),
+            ..Look::PLAIN
+        };
+        let read = inside.expr(value);
+        Ok((read.map_err(|why| self.of_record(why))?, look))
+    }
+
+    /// Gives each of the function's own names its one of `values`, or NULL where `filter` is not
+    /// true.
+    fn values<'v, 's>(
+        &mut self,
+        values: impl Iterator<Item = (&'v String, &'v sql::Expr)>,
+        filter: Option<&sql::Expr>,
+        (computed, bound, asking): (&str, &mut Bound<'s>, Option<&'s Subqueries<'s>>),
+    ) -> Result<(), SqlError> {
+        let holds = match filter {
+            Some(filter) => {
+                let holds = self.scope(asking).truth(filter, Position::Where)?;
+                let name = format!("{computed}_w");
+                bound.push(binding(name.clone(), holds));
+                Some(variable(name))
+            }
+            None => None,
+        };
+        let mut columns = Vec::with_capacity(values.size_hint().0);
+        for (place, (name, value)) in values.enumerate() {
+            let (mut read, look) = self.value((value, None), asking)?;
+            if let Some(holds) = &holds {
+                let nothing = Expr::new(ExprKind::Literal(Value::Null));
+                read = either(holds.clone(), read, nothing);
+            }
+            if !is_read(&read) {
+                let own = format!("{computed}_f{place}");
+                let value = variable(own.clone());
+                bound.push(binding(own, std::mem::replace(&mut read, value)));
+            }
+            let name = name.clone();
+            columns.push(Column { name, read, look });
+        }
+        self.give(None, columns)
+    }
+
+    /// Takes `steps`, those of a loop that computes what begins with `computed`.
+    fn steps<'s>(
+        &mut self,
+        (steps, computed): (&[sql::Step], &str),
+        bound: &mut Bound<'s>,
+        asking: Option<&'s Subqueries<'s>>,
+        sql: &sql::Expr,
+    ) -> Result<(), SqlError> {
+        for (place, step) in steps.iter().enumerate() {
+            let computing = Computing {
+                computed: format!("{computed}_s{place}"),
+                bound,
+                asking,
+                sql,
+            };
+            self.step(step, computing)?;
+        }
+        Ok(())
     }
 
     /// Has `by` have the columns of the row of the list `rows` that `row` is, where what is called
@@ -315,6 +467,15 @@ impl<'a> Names<'a> {
             let path = self.column(None, path)?.read;
             let before = before.as_ref().and_then(Table::computed);
             let before = before.unwrap_or_default();
+            for other in before {
+                if !columns.iter().any(|column| column.name == other.name) {
+                    let read = Expr::new(ExprKind::Literal(Value::Null));
+                    columns.push(Column {
+                        read,
+                        ..other.clone()
+                    });
+                }
+            }
             for column in &mut columns {
                 let other = before.iter().find(|other| other.name == column.name);
                 let other = other.map(|other| other.read.clone());
@@ -340,24 +501,38 @@ impl<'a> Names<'a> {
         let Computing {
             computed,
             bound,
+            asking: around,
             sql,
-            ..
         } = computing;
+        if !turning.records.is_empty() && !self.is_found(turning.again) {
+            let mut after = self.clone();
+            let apart = around.map(Subqueries::apart);
+            let mut own = match &apart {
+                Some(apart) => Bound::Before(apart),
+                None => Bound::Here(Vec::new()),
+            };
+            let steps = (turning.steps, computed.as_str());
+            after.steps(steps, &mut own, apart.as_ref(), sql)?;
+            self.find(turning.again, turning.records, &after);
+        }
+        let of_records = self.carried(turning.again, turning.records);
+        let carried = [turning.carried, of_records.as_slice()].concat();
         let name = |place: usize| format!("{computed}_v{place}");
         let turn = format!("{computed}_t");
-        self.forget(turning.steps);
+        self.forget(turning.steps, turning.records);
         let mut inside = self.clone();
-        let mut first = Vec::with_capacity(turning.carried.len());
-        let mut after = Vec::with_capacity(turning.carried.len());
-        for (place, one) in turning.carried.iter().enumerate() {
-            let mut column = self.column(one.record, &one.name)?;
+        let mut first = Vec::with_capacity(carried.len());
+        let mut after = Vec::with_capacity(carried.len());
+        for (place, one) in carried.iter().enumerate() {
+            let record = one.record.as_ref();
+            let mut column = self.column(record, &one.name)?;
             if let Some(value_type) = &one.value_type {
                 column.look.value_type = Some(nullable(value_type));
             }
             first.push((name(place), column.read));
             column.read = property(&turn, name(place));
-            inside.give(one.record, vec![column.clone()])?;
-            after.push((one.record, column));
+            inside.give(record, vec![column.clone()])?;
+            after.push((record, column));
         }
         let goes_on = inside.column(None, turning.again)?.read;
         let apart = match bound {
@@ -368,17 +543,10 @@ impl<'a> Names<'a> {
         };
         let asked = apart.as_ref().map(|(_, apart)| apart);
         let mut own = asked.map_or_else(|| Bound::Here(Vec::new()), Bound::Before);
-        for (place, step) in turning.steps.iter().enumerate() {
-            let computing = Computing {
-                computed: format!("{computed}_s{place}"),
-                bound: &mut own,
-                asking: asked,
-                sql,
-            };
-            inside.step(step, computing)?;
-        }
-        let next = turning.carried.iter().enumerate().map(|(place, one)| {
-            let column = inside.column(one.record, &one.name)?;
+        let steps = (turning.steps, computed.as_str());
+        inside.steps(steps, &mut own, asked, sql)?;
+        let next = carried.iter().enumerate().map(|(place, one)| {
+            let column = inside.column(one.record.as_ref(), &one.name)?;
             Ok((name(place), column.read))
         });
         let next = next.collect::<Result<Vec<_>, SqlError>>()?;
@@ -423,6 +591,7 @@ impl<'a> Names<'a> {
 struct Turning<'a> {
     again: &'a str,
     carried: &'a [sql::Carried],
+    records: &'a [String],
     steps: &'a [sql::Step],
 }
 
@@ -475,7 +644,8 @@ impl Scope<'_> {
         }
         fit(&program.value)?;
         let inside = names.scope(self.asking());
-        let mut value = inside.expr(&program.value)?;
+        let value = inside.expr(&program.value);
+        let mut value = value.map_err(|why| names.of_record(why))?;
         if let Some(gives) = &program.gives {
             let record = sql::Qualifier::implied(Version::New.name());
             let fields = gives.iter().map(|name| {

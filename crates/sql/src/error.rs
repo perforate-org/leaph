@@ -1209,6 +1209,15 @@ pub enum Misroutine {
     Inline,
     /// It gives a value to a variable of this name, which there is none of.
     NoVariable(String),
+    /// It asks for the type of a variable of this name (`name%TYPE`), which there is none of.
+    NoSuch(String),
+    /// It gives one to, or reads, a column of the variable `record` that the rows of its table have none of.
+    NoField {
+        /// What it is called.
+        record: String,
+        /// The column.
+        field: String,
+    },
     /// It gives one to this variable, which is `CONSTANT`.
     Constant(String),
     /// A block declares two variables of this name.
@@ -1376,6 +1385,10 @@ impl fmt::Display for Misroutine {
             Self::Language(name) => write!(f, "language \"{name}\" does not exist"),
             Self::Inline => f.write_str("inline SQL function body only valid for language SQL"),
             Self::NoVariable(name) => write!(f, "\"{name}\" is not a known variable"),
+            Self::NoSuch(name) => write!(f, "variable \"{name}\" does not exist"),
+            Self::NoField { record, field } => {
+                write!(f, "record \"{record}\" has no field \"{field}\"")
+            }
             Self::Constant(name) => write!(f, "variable \"{name}\" is declared CONSTANT"),
             Self::Redeclared(name) => write!(f, "duplicate declaration at or near \"{name}\""),
             Self::Unset(name) => write!(
