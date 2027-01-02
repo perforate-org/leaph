@@ -133,3 +133,33 @@ fn what_has_no_such_part_is_given_none() {
         assert!(why.contains("not supported yet"), "{body}: {why}");
     }
 }
+
+#[test]
+fn what_is_added_to_an_array_is_all_that_is_brought_to_its_type() {
+    for (added, made) in [
+        ("b || a", "= array_append(_, CAST(t.id AS INT32)) IN"),
+        (
+            "array_append(b, a)",
+            "= array_append(_, CAST(t.id AS INT32)) IN",
+        ),
+        (
+            "b || '{1,2}'",
+            "= array_cat(_, CAST(['1', '2'] AS LIST<INT32>)) IN",
+        ),
+        (
+            "b || a || b",
+            "= array_cat(array_append(_, CAST(t.id AS INT32)), CAST(_ AS LIST<INT32>)) IN",
+        ),
+        // What comes before it is not its end.
+        ("a || b", "= CAST(array_prepend("),
+        ("c || a", "= CAST(array_append("),
+    ] {
+        let body = format!(
+            "DECLARE b int[] := ARRAY[a]; c bigint[] := ARRAY[a]; \
+             BEGIN b := {added}; RETURN b::text; END"
+        );
+        let value = called(&body);
+        let value = value.replace("__f0_s2", "_");
+        assert!(value.contains(made), "{added}: {value}");
+    }
+}

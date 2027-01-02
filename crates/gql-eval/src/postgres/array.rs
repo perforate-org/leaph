@@ -22,6 +22,15 @@ fn entries(array: &Value) -> Result<&[Value], ExprEvaluationError> {
     }
 }
 
+/// The same of one that nothing else holds.
+fn owned(array: Value) -> Result<Vec<Value>, ExprEvaluationError> {
+    match array {
+        Value::List(entries) => Ok(entries),
+        Value::Null => Ok(Vec::new()),
+        _ => Err(INVALID),
+    }
+}
+
 /// The index that `place` is in an array, whose first is 1.
 fn index(place: &Value) -> Result<usize, ExprEvaluationError> {
     let index = integer(place).and_then(|place| place.checked_sub(1));
@@ -32,7 +41,7 @@ fn index(place: &Value) -> Result<usize, ExprEvaluationError> {
 
 /// `array` with `value` at `place`.
 pub(super) fn assigned(
-    array: &Value,
+    array: Value,
     place: &Value,
     value: &Value,
 ) -> Result<Value, ExprEvaluationError> {
@@ -41,16 +50,16 @@ pub(super) fn assigned(
 
 /// `array` with `values` from the first of the two places to the last.
 pub(super) fn range_assigned(
-    array: &Value,
+    array: Value,
     [first, last]: [&Value; 2],
     values: &Value,
 ) -> Result<Value, ExprEvaluationError> {
     if *values == Value::Null {
-        return Ok(array.clone());
+        return Ok(array);
     }
     let first = index(first)?;
     let end = match integer(last) {
-        Some(last) if last == i64::from(i32::MAX) => entries(array)?.len(),
+        Some(last) if last == i64::from(i32::MAX) => entries(&array)?.len(),
         Some(last) => usize::try_from(last).map_err(|_| INVALID)?,
         None => return Err(INVALID),
     };
@@ -60,8 +69,8 @@ pub(super) fn range_assigned(
 }
 
 /// `array` with `values` from the one at `index` on.
-fn with(array: &Value, index: usize, values: &[Value]) -> Result<Value, ExprEvaluationError> {
-    let mut all = entries(array)?.to_vec();
+fn with(array: Value, index: usize, values: &[Value]) -> Result<Value, ExprEvaluationError> {
+    let mut all = owned(array)?;
     if index > 0 && all.is_empty() || lengths(&all).count() > 1 {
         // It would begin at another place than 1, or an entry is of the arrays within.
         return Err(INVALID);
@@ -73,8 +82,10 @@ fn with(array: &Value, index: usize, values: &[Value]) -> Result<Value, ExprEval
 }
 
 /// `array` with `more` after it.
-pub(super) fn followed(array: &Value, more: &[Value]) -> Result<Value, ExprEvaluationError> {
-    Ok(Value::List([entries(array)?, more].concat()))
+pub(super) fn followed(array: Value, more: &[Value]) -> Result<Value, ExprEvaluationError> {
+    let mut all = owned(array)?;
+    all.extend_from_slice(more);
+    Ok(Value::List(all))
 }
 
 /// `entry` and `array` after it.
@@ -85,11 +96,11 @@ pub(super) fn after(entry: &Value, array: &Value) -> Result<Value, ExprEvaluatio
 
 /// The entries of `one` and of `other`, or one of them as an entry of the other where that has a
 /// dimension more; NULL of two that are.
-pub(super) fn joined(one: &Value, other: &Value) -> Result<Value, ExprEvaluationError> {
-    if [one, other] == [&Value::Null; 2] {
+pub(super) fn joined(one: Value, other: &Value) -> Result<Value, ExprEvaluationError> {
+    if [&one, other] == [&Value::Null; 2] {
         return Ok(Value::Null);
     }
-    let depths = [one, other].map(|array| Ok(lengths(entries(array)?).count()));
+    let depths = [&one, other].map(|array| Ok(lengths(entries(array)?).count()));
     match depths {
         [Err(refused), _] | [_, Err(refused)] => Err(refused),
         // One that has nothing has no dimensions.
@@ -98,7 +109,7 @@ pub(super) fn joined(one: &Value, other: &Value) -> Result<Value, ExprEvaluation
         [Ok(depth), Ok(more)] if depth.checked_sub(more) == Some(1) => {
             followed(one, std::slice::from_ref(other))
         }
-        [Ok(depth), Ok(more)] if more.checked_sub(depth) == Some(1) => after(one, other),
+        [Ok(depth), Ok(more)] if more.checked_sub(depth) == Some(1) => after(&one, other),
         [Ok(_), Ok(_)] => Err(INVALID),
     }
 }

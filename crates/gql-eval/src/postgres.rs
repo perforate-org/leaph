@@ -91,6 +91,34 @@ pub(crate) fn put_at<T: Clone>(
     Ok(())
 }
 
+/// What `function` makes of `array` and the `others` that it is given, where nothing else holds the
+/// array: [`PostgresFunction::Appended`], [`PostgresFunction::Catenated`],
+/// [`PostgresFunction::Assigned`] and [`PostgresFunction::RangeAssigned`] change it where it is, and
+/// take no longer for a long one.
+///
+/// # Errors
+///
+/// [`ExprEvaluationError::InvalidValue`] of any other function and where
+/// [`eval_postgres_function`] gives it, and [`ExprEvaluationError::NumericOverflow`] of a place
+/// that no array has.
+pub fn remade(
+    function: PostgresFunction,
+    array: Value,
+    others: &[Value],
+) -> Result<Value, ExprEvaluationError> {
+    match (function, others) {
+        (PostgresFunction::Appended, [entry]) => {
+            array::followed(array, std::slice::from_ref(entry))
+        }
+        (PostgresFunction::Catenated, [other]) => array::joined(array, other),
+        (PostgresFunction::Assigned, [place, value]) => array::assigned(array, place, value),
+        (PostgresFunction::RangeAssigned, [first, last, values]) => {
+            array::range_assigned(array, [first, last], values)
+        }
+        _ => Err(INVALID),
+    }
+}
+
 /// What `function` makes of `arguments`.
 ///
 /// # Errors
@@ -237,11 +265,14 @@ fn of_null(
             domain::keeping(value, kept)
         }
         (PostgresFunction::Zipped, arrays) => zipped(arrays),
-        (PostgresFunction::Appended, [array, entry]) => {
-            array::followed(array, std::slice::from_ref(entry))
-        }
+        (
+            function @ (PostgresFunction::Appended
+            | PostgresFunction::Catenated
+            | PostgresFunction::Assigned
+            | PostgresFunction::RangeAssigned),
+            [array, others @ ..],
+        ) => remade(function, array.clone(), others),
         (PostgresFunction::Prepended, [entry, array]) => array::after(entry, array),
-        (PostgresFunction::Catenated, [one, other]) => array::joined(one, other),
         (
             function @ (PostgresFunction::Without
             | PostgresFunction::PlaceOf
@@ -253,10 +284,6 @@ fn of_null(
         }
         (PostgresFunction::Format, [Value::Text(template), values @ ..]) => {
             text::format(template, values).map(Value::Text)
-        }
-        (PostgresFunction::Assigned, [array, place, value]) => array::assigned(array, place, value),
-        (PostgresFunction::RangeAssigned, [array, first, last, values]) => {
-            array::range_assigned(array, [first, last], values)
         }
         // Unlike what it fills an array with, its lengths are no NULL.
         (PostgresFunction::Filled, [value, Value::List(lengths)]) => array::filled(value, lengths),
