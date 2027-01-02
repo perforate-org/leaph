@@ -484,7 +484,8 @@ fn having_filters_groups() {
 fn insert_rows_as_vertices() {
     same_plan(
         "INSERT INTO person (name, age) VALUES ('Ann', 31), ('Bo', $1)",
-        "INSERT (:person {name: 'Ann', age: 31}), (:person {name: 'Bo', age: $1})",
+        "FOR __row IN [{name: 'Ann', age: 31}, {name: 'Bo', age: CAST($1 AS INT64)}] \
+         INSERT (:person {name: __row.name, age: __row.age})",
     );
     same_plan(
         "INSERT INTO person VALUES ('Ann', 31, 'a@x', 'Tokyo')",
@@ -547,10 +548,9 @@ fn delete_takes_the_label_off_and_deletes_unlabelled_vertices() {
 fn insert_with_an_id_adds_the_label_to_that_vertex() {
     same_plan(
         "INSERT INTO person (id, name) VALUES ($a, 'Ann'), ($b, 'Bob')",
-        "OPTIONAL MATCH (__v0), (__v1) WHERE ELEMENT_ID(__v0) = $a \
-         AND __v0 IS NOT LABELED person AND ELEMENT_ID(__v1) = $b \
-         AND __v1 IS NOT LABELED person \
-         SET __v0:person, __v0.name = 'Ann', __v1:person, __v1.name = 'Bob'",
+        "FOR __row IN [{_id: $a, name: 'Ann'}, {_id: $b, name: 'Bob'}] \
+         OPTIONAL MATCH (__v0) WHERE ELEMENT_ID(__v0) = __row._id \
+         AND __v0 IS NOT LABELED person SET __v0:person, __v0.name = __row.name",
     );
     // An edge's `id` is the database's own.
     let err = leaph_sql::plan(
@@ -840,15 +840,14 @@ fn implicit_columns_are_kept_by_the_database() {
 
 #[test]
 fn edge_rows_name_their_endpoints_by_key_or_id() {
-    // A person is named by its key, a city (which has none) by its id; every row's endpoints
-    // bind in one OPTIONAL MATCH, so a value that names no vertex fails the INSERT.
+    // A person is named by its key, a city (which has none) by its id; a row's endpoints bind in
+    // an OPTIONAL MATCH, so a value that names no vertex fails the INSERT.
     same_plan_in_places(
         "INSERT INTO lives_in (src, dst, since) VALUES ('ann', $tokyo, 2020), ('bob', $nara, 2024)",
-        "OPTIONAL MATCH (__src0:person), (__dst0:city), (__src1:person), (__dst1:city) \
-         WHERE __src0.name = 'ann' AND ELEMENT_ID(__dst0) = $tokyo \
-         AND __src1.name = 'bob' AND ELEMENT_ID(__dst1) = $nara \
-         INSERT (__src0)-[:lives_in {since: 2020}]->(__dst0), \
-         (__src1)-[:lives_in {since: 2024}]->(__dst1)",
+        "FOR __row IN [{src: 'ann', dst: $tokyo, since: 2020}, {src: 'bob', dst: $nara, since: 2024}] \
+         OPTIONAL MATCH (__src0:person), (__dst0:city) \
+         WHERE __src0.name = __row.src AND ELEMENT_ID(__dst0) = __row.dst \
+         INSERT (__src0)-[:lives_in {since: __row.since}]->(__dst0)",
     );
     // Without a column list a row gives src, dst and the declared properties.
     same_plan_in_places(
@@ -1198,10 +1197,15 @@ fn a_change_returns_the_rows_it_made() {
         "INSERT (person:person {name: 'Ann', age: 31}) \
          RETURN person.name AS name, person.age + 1 AS next, ELEMENT_ID(person) AS id",
     );
-    // Several rows are one INSERT, so they are told apart again after it.
     same_plan(
         "INSERT INTO person AS p (name) VALUES ('Ann'), ('Bo') RETURNING p.name",
-        "INSERT (__row0:person {name: 'Ann'}), (__row1:person {name: 'Bo'}) \
+        "FOR __row IN [{name: 'Ann'}, {name: 'Bo'}] \
+         INSERT (p:person {name: __row.name}) RETURN p.name AS name",
+    );
+    // Those that do not say the same columns are one INSERT, and told apart again after it.
+    same_plan(
+        "INSERT INTO person AS p (name) VALUES ('Ann'), (DEFAULT) RETURNING p.name",
+        "INSERT (__row0:person {name: 'Ann'}), (__row1:person) \
          FOR p IN [__row0, __row1] RETURN p.name AS name",
     );
     same_plan(
@@ -1212,11 +1216,10 @@ fn a_change_returns_the_rows_it_made() {
     );
     same_plan(
         "INSERT INTO person (id, name) VALUES ($a, 'Ann'), ($b, 'Bob') RETURNING name",
-        "OPTIONAL MATCH (__v0), (__v1) WHERE ELEMENT_ID(__v0) = $a \
-         AND __v0 IS NOT LABELED person AND ELEMENT_ID(__v1) = $b \
-         AND __v1 IS NOT LABELED person \
-         SET __v0:person, __v0.name = 'Ann', __v1:person, __v1.name = 'Bob' \
-         FOR person IN [__v0, __v1] RETURN person.name AS name",
+        "FOR __row IN [{_id: $a, name: 'Ann'}, {_id: $b, name: 'Bob'}] \
+         OPTIONAL MATCH (person) WHERE ELEMENT_ID(person) = __row._id \
+         AND person IS NOT LABELED person \
+         SET person:person, person.name = __row.name RETURN person.name AS name",
     );
     same_plan(
         "UPDATE person SET age = age + 1 WHERE name = 'Ann' RETURNING age",
@@ -1253,10 +1256,20 @@ fn edge_rows_are_returned_with_their_endpoints() {
     );
     same_plan_in_places(
         "INSERT INTO lives_in (src, dst) VALUES ('ann', $tokyo), ('bob', $nara) RETURNING src",
+        "FOR __row IN [{src: 'ann', dst: $tokyo}, {src: 'bob', dst: $nara}] \
+         OPTIONAL MATCH (__src_lives_in:person), (__dst_lives_in:city) \
+         WHERE __src_lives_in.name = __row.src AND ELEMENT_ID(__dst_lives_in) = __row.dst \
+         INSERT (__src_lives_in)-[lives_in:lives_in]->(__dst_lives_in) \
+         RETURN ELEMENT_ID(__src_lives_in) AS src",
+    );
+    // Those that do not say the same columns are one INSERT, and told apart again after it.
+    same_plan_in_places(
+        "INSERT INTO lives_in (src, dst, since) VALUES ('ann', $tokyo, 1), ('bob', $nara, DEFAULT) \
+         RETURNING src",
         "OPTIONAL MATCH (__src0:person), (__dst0:city), (__src1:person), (__dst1:city) \
          WHERE __src0.name = 'ann' AND ELEMENT_ID(__dst0) = $tokyo \
          AND __src1.name = 'bob' AND ELEMENT_ID(__dst1) = $nara \
-         INSERT (__src0)-[__row0:lives_in]->(__dst0), (__src1)-[__row1:lives_in]->(__dst1) \
+         INSERT (__src0)-[__row0:lives_in {since: 1}]->(__dst0), (__src1)-[__row1:lives_in]->(__dst1) \
          FOR __row IN [RECORD {edge: __row0, src: __src0, dst: __dst0}, \
          RECORD {edge: __row1, src: __src1, dst: __dst1}] \
          LET lives_in = __row.edge, __src_lives_in = __row.src, __dst_lives_in = __row.dst \
@@ -1289,8 +1302,7 @@ fn a_change_by_row_ends_in_a_row_for_each() {
     };
     by_row(
         "INSERT INTO person (name) VALUES ('Ann'), ('Bo')",
-        "INSERT (__row0:person {name: 'Ann'}), (__row1:person {name: 'Bo'}) \
-         FOR person IN [__row0, __row1]",
+        "FOR __row IN [{name: 'Ann'}, {name: 'Bo'}] INSERT (person:person {name: __row.name})",
     );
     by_row(
         "DELETE FROM person",

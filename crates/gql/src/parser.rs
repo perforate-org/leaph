@@ -30,6 +30,7 @@ pub(crate) mod expr;
 mod graph_table;
 pub mod helpers;
 mod index;
+mod parts;
 mod pattern;
 mod session;
 mod statement;

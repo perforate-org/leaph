@@ -38,7 +38,7 @@ impl Parser<'_> {
     /// Parses the sort specification list after `ORDER BY` has been consumed.
     pub fn parse_order_by_clause(&mut self) -> Result<OrderByClause, GqlError> {
         let start = self.save();
-        let items = self.comma_list(Self::parse_sort_item)?;
+        let items = self.list_of_columns(Self::parse_sort_item)?;
         Ok(OrderByClause {
             span: self.span_since(start),
             items,
@@ -153,7 +153,7 @@ impl Parser<'_> {
             });
         }
 
-        let items = self.comma_list(Self::parse_expr)?;
+        let items = self.list_of_columns(Self::parse_expr)?;
         Ok(GroupByClause {
             span: self.span_since(start),
             items,
@@ -205,7 +205,7 @@ impl Parser<'_> {
         }
 
         // Comma-separated return items.
-        let items = self.comma_list(Self::parse_return_item)?;
+        let items = self.list_of_columns(Self::parse_return_item)?;
 
         // Optional GROUP BY clause (§16.15).
         let group_by = if self.at_keyword("GROUP") && self.at_keyword_ahead(1, "BY") {

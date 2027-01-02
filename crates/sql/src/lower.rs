@@ -31,6 +31,7 @@ pub(crate) mod returning;
 mod routine;
 mod row;
 mod search;
+mod several;
 mod shown;
 mod staged;
 mod steps;

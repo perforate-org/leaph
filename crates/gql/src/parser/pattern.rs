@@ -18,6 +18,7 @@ use crate::token::Token;
 use crate::types::{EdgeDirection, LabelExpr};
 
 use super::helpers::Parser;
+use super::parts::Part;
 
 /// What one node or edge pattern contributes: its binding name, its label restriction, and its inline predicate.
 ///
@@ -167,6 +168,7 @@ impl Parser<'_> {
     /// Parses a path pattern:
     ///   `[pathVariable '='] [pathPatternPrefix] pathPatternExpression { extensionClause }*`
     pub fn parse_path_pattern(&mut self) -> Result<PathPattern, GqlError> {
+        self.count(Part::Joined)?;
         let start = self.save();
         // Optional path variable declaration: `var =`
         let variable = self.try_parse_path_variable_decl();
@@ -565,6 +567,7 @@ impl Parser<'_> {
         let start = self.save();
         // A Cypher edge quantifies itself inside its brackets.
         if self.is_cypher() && self.at_full_edge_start() {
+            self.count(Part::Step)?;
             let (edge, range) = self.parse_full_edge_pattern_with_range()?;
             let quantifier = match range {
                 Some(range) => Some(range),
@@ -593,16 +596,19 @@ impl Parser<'_> {
     fn parse_path_primary(&mut self) -> Result<PathPrimary, GqlError> {
         // Simplified path patterns: direction tokens with `/`.
         if self.at_simplified_start() {
+            self.count(Part::Step)?;
             let sp = self.parse_simplified_path_pattern_expr()?;
             return Ok(PathPrimary::Simplified(sp));
         }
 
         // Edge patterns — check full edges first, then abbreviated.
         if self.at_full_edge_start() {
+            self.count(Part::Step)?;
             let edge = self.parse_edge_pattern()?;
             return Ok(PathPrimary::Edge(edge));
         }
         if self.at_abbreviated_edge() {
+            self.count(Part::Step)?;
             let edge = self.parse_abbreviated_edge()?;
             return Ok(PathPrimary::Edge(edge));
         }

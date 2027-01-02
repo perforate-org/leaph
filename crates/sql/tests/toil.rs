@@ -8,8 +8,10 @@
     reason = "the helpers fail the test that calls them by panicking"
 )]
 
-use leaph_gql::type_check::NoSchema;
-use leaph_sql::{Parsed, SqlError};
+use leaph_gql::ast::ValueType;
+use leaph_gql::type_check::{NoSchema, PropertySchema};
+use leaph_gql_planner::build_statement_plan_with_schema;
+use leaph_sql::{Lowered, Parsed, SqlError};
 
 /// How many levels are looked at: the parser refuses a few more.
 const LEVELS: usize = 24;
@@ -151,4 +153,77 @@ fn many_tables_are_put_in_order() {
         matches!(refused, SqlError::TooManyTables { most: 256 }),
         "{refused}"
     );
+}
+
+/// That `e` are edges.
+struct Ends;
+
+impl PropertySchema for Ends {
+    fn node_property_types(&self, _: &[String]) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+
+    fn edge_property_types(&self, _: &str) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+
+    fn edge_endpoint_types(&self, _: &str) -> Vec<(Vec<String>, Vec<String>)> {
+        Vec::new()
+    }
+
+    fn edge_labels(&self) -> Vec<String> {
+        vec!["e".to_owned()]
+    }
+}
+
+/// Each row finds two vertices, and is no step of its own.
+#[test]
+fn rows_to_add_are_one_list() {
+    for (into, row) in [
+        ("a (x, y)", "{n}, 'b'"),
+        ("a (_id, x)", "{n}, {n}"),
+        ("e (src, dst)", "{n}, {n}"),
+    ] {
+        let rows = many(4000, ", ", |n| {
+            format!("({})", row.replace("{n}", &n.to_string()))
+        });
+        let lowered = Parsed::of(&format!("INSERT INTO {into} VALUES {rows}")).unwrap();
+        let lowered = lowered.lower(&Ends);
+        let Ok(Lowered::Gql { statement, .. }) = lowered else {
+            panic!("{into}: {lowered:?}");
+        };
+        let plan = build_statement_plan_with_schema(&statement, None, &Ends).unwrap();
+        assert!(plan.ops().len() < 8, "{into}: {} steps", plan.ops().len());
+    }
+}
+
+/// They are found side by side, as the tables of a `FROM` are.
+#[test]
+fn rows_that_are_not_alike_find_so_many_vertices_at_most() {
+    let of = |count| {
+        let row = |n: usize| {
+            let x = if n == 0 { "DEFAULT" } else { "1" };
+            format!("({n}, {n}, {x})")
+        };
+        format!(
+            "INSERT INTO e (src, dst, x) VALUES {}",
+            many(count, ", ", row)
+        )
+    };
+    assert!(Parsed::of(&of(128)).unwrap().lower(&Ends).is_ok());
+    let refused = Parsed::of(&of(129)).unwrap().lower(&Ends);
+    assert!(
+        matches!(refused, Err(SqlError::TooManyTables { most: 256 })),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_statement_has_so_many_queries_at_most() {
+    for query in ["(SELECT 1)", "(SELECT 1 FROM t)"] {
+        let of = |count| format!("SELECT {}", many(count, ", ", |_| query.to_owned()));
+        assert!(Parsed::of(&of(1024)).is_ok(), "{query}");
+        let refused = Parsed::of(&of(1025)).map(|_| ()).unwrap_err();
+        assert!(matches!(refused, SqlError::TooDeep { .. }), "{refused}");
+    }
 }

@@ -732,7 +732,12 @@ impl Parser<'_> {
         if !self.at_query() {
             return Err(self.unsupported(Construct::Subquery));
         }
+        let (at, before) = (self.at(), self.tables());
         let query = self.query()?;
+        // One that reads no table is as much work as one that reads a single one.
+        if self.tables() == before {
+            self.count_tables(1, at)?;
+        }
         self.expect_symbol(Symbol::Close, ")")?;
         Ok(query)
     }

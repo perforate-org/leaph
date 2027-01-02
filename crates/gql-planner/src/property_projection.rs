@@ -1,18 +1,19 @@
 //! Property projection for partial record hydration at scan, expand, and edge-bind operators.
 
+mod uses;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use leaph_gql::ast::{Expr, ExprKind, LetBinding};
+use leaph_gql::ast::{Expr, ExprKind};
 
+use self::uses::Uses;
 use crate::expr_children::for_each_immediate_child_expr;
-use crate::plan::{
-    AggregateSpec, PhysicalPlan, PlanOp, RemovePlanItem, SearchedPart, SetPlanItem, Str,
-};
+use crate::plan::{PlanOp, Str};
 
 /// Walks the plan tree and fills projection fields on scan/expand/bind operators when safe.
 pub fn apply_node_property_projections(ops: &mut [PlanOp]) {
-    apply_recursive(ops, &[]);
+    project(ops, &mut Uses::default());
 }
 
 #[derive(Clone)]
@@ -69,403 +70,80 @@ impl OpProjectionPatch {
     }
 }
 
-/// Collect binding names from later `PlanOp::Search` operators. A search binding must
-/// remain a full vertex binding so the downstream inner join can resolve it.
-fn collect_search_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    fn scan_physical(plan: &PhysicalPlan, out: &mut BTreeSet<String>) {
-        scan(&plan.ops, out);
-    }
-    fn scan(ops: &[PlanOp], out: &mut BTreeSet<String>) {
-        for op in ops {
-            if let PlanOp::Search { binding, .. } = op {
-                out.insert(binding.to_string());
-            }
-            match op {
-                PlanOp::OptionalMatch { sub_plan } => scan(sub_plan, out),
-                PlanOp::Merge {
-                    matcher,
-                    on_match,
-                    on_create,
-                    ..
-                } => {
-                    scan(matcher, out);
-                    scan(on_match, out);
-                    scan(on_create, out);
-                }
-                PlanOp::HashJoin { left, right, .. }
-                | PlanOp::CartesianProduct { left, right, .. } => {
-                    scan(left, out);
-                    scan(right, out);
-                }
-                PlanOp::SetOperation { right, .. } => scan_physical(right, out),
-                PlanOp::InlineProcedureCall { sub_plan, .. }
-                | PlanOp::Aside { body: sub_plan, .. } => scan_physical(sub_plan, out),
-                PlanOp::Fixpoint { first, step, .. } => {
-                    scan_physical(first, out);
-                    scan_physical(step, out);
-                }
-                PlanOp::UseGraph {
-                    sub_plan: Some(sub),
-                    ..
-                } => scan(sub, out),
-                _ => {}
-            }
-        }
-    }
-    scan(rest, &mut out);
-    for seg in tail {
-        scan(seg, &mut out);
-    }
-    out
-}
-
-/// Collect scored variables of later `TextScan` operators, plus the variables of
-/// bare `text_score(v.prop, Q)` calls projected by later `Project` columns. A
-/// candidate barrier (`TextScan` after a traversal prefix) is executed by keying
-/// TEXT candidates off `ELEMENT_ID(variable)`, so the prefix binding must remain
-/// a full vertex binding even when the original `RETURN` only reads properties —
-/// a projected record drops identity. The `Project` half matters for two-variable
-/// dual scoring: the second variable never lowers to a `TextScan` (its call stays
-/// a residual column), yet the Router still keys the second TEXT round trip off
-/// its element id. Only the bare-call form is collected — wrapped calls never
-/// reach a Router barrier (the shape gate rejects them), so protecting them
-/// would only force hydration. Deliberately conservative like the collectors
-/// below: an extra member only forces full hydration for that slot, never
-/// changes results.
-fn collect_text_barrier_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    fn bare_scored_variable(expr: &Expr) -> Option<&str> {
-        let ExprKind::FunctionCall { name, args, .. } = &expr.kind else {
-            return None;
-        };
-        if name.parts.len() != 1 || !name.parts[0].eq_ignore_ascii_case("text_score") {
-            return None;
-        }
-        let [target, _] = args.as_slice() else {
-            return None;
-        };
-        let ExprKind::PropertyAccess { expr, .. } = &target.kind else {
-            return None;
-        };
-        match &expr.kind {
-            ExprKind::Variable(variable) => Some(variable.as_ref()),
-            _ => None,
-        }
-    }
-    fn scan_physical(plan: &PhysicalPlan, out: &mut BTreeSet<String>) {
-        scan(&plan.ops, out);
-    }
-    fn scan(ops: &[PlanOp], out: &mut BTreeSet<String>) {
-        for op in ops {
-            if let PlanOp::TextScan { variable, .. } = op {
-                out.insert(variable.to_string());
-            }
-            if let PlanOp::Project { columns, .. } = op {
-                for col in columns {
-                    if let Some(variable) = bare_scored_variable(&col.expr) {
-                        out.insert(variable.to_string());
-                    }
-                }
-            }
-            match op {
-                PlanOp::OptionalMatch { sub_plan } => scan(sub_plan, out),
-                PlanOp::Merge {
-                    matcher,
-                    on_match,
-                    on_create,
-                    ..
-                } => {
-                    scan(matcher, out);
-                    scan(on_match, out);
-                    scan(on_create, out);
-                }
-                PlanOp::HashJoin { left, right, .. }
-                | PlanOp::CartesianProduct { left, right, .. } => {
-                    scan(left, out);
-                    scan(right, out);
-                }
-                PlanOp::SetOperation { right, .. } => scan_physical(right, out),
-                PlanOp::InlineProcedureCall { sub_plan, .. }
-                | PlanOp::Aside { body: sub_plan, .. } => scan_physical(sub_plan, out),
-                PlanOp::Fixpoint { first, step, .. } => {
-                    scan_physical(first, out);
-                    scan_physical(step, out);
-                }
-                PlanOp::UseGraph {
-                    sub_plan: Some(sub),
-                    ..
-                } => scan(sub, out),
-                _ => {}
-            }
-        }
-    }
-    scan(rest, &mut out);
-    for seg in tail {
-        scan(seg, &mut out);
-    }
-    out
-}
-
-/// Collect variables used as the source or destination of a later traversal
-/// (`Expand`, `ExpandFilter`, `ShortestPath` or `SearchPaths`), or as the target of a later write
-/// (`SET`, `REMOVE`, `DELETE`, or an endpoint of an inserted edge). Those bindings must
-/// remain full element bindings so the executor can resolve them against the local CSR
-/// or the stored element a write changes; a projected record has neither.
-fn collect_traversal_source_bindings(rest: &[PlanOp], tail: &[&[PlanOp]]) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    fn scan_physical(plan: &PhysicalPlan, out: &mut BTreeSet<String>) {
-        scan(&plan.ops, out);
-    }
-    fn scan(ops: &[PlanOp], out: &mut BTreeSet<String>) {
-        for op in ops {
-            match op {
-                PlanOp::Expand { src, .. } | PlanOp::ExpandFilter { src, .. } => {
-                    out.insert(src.to_string());
-                }
-                PlanOp::ShortestPath { src, dst, .. }
-                | PlanOp::SearchPaths { src, dst, .. }
-                | PlanOp::InsertEdge { src, dst, .. } => {
-                    out.insert(src.to_string());
-                    out.insert(dst.to_string());
-                }
-                PlanOp::SetProperties { items } => {
-                    out.extend(items.iter().map(|item| match item {
-                        SetPlanItem::Property { variable, .. }
-                        | SetPlanItem::AllProperties { variable, .. }
-                        | SetPlanItem::Label { variable, .. } => variable.to_string(),
-                    }));
-                }
-                PlanOp::RemoveProperties { items } => {
-                    out.extend(items.iter().map(|item| match item {
-                        RemovePlanItem::Property { variable, .. }
-                        | RemovePlanItem::Label { variable, .. } => variable.to_string(),
-                    }));
-                }
-                PlanOp::DeleteVertex { variable }
-                | PlanOp::DetachDeleteVertex { variable }
-                | PlanOp::DeleteEdge { variable } => {
-                    out.insert(variable.to_string());
-                }
-                PlanOp::OptionalMatch { sub_plan } => scan(sub_plan, out),
-                PlanOp::Merge {
-                    matcher,
-                    on_match,
-                    on_create,
-                    ..
-                } => {
-                    scan(matcher, out);
-                    scan(on_match, out);
-                    scan(on_create, out);
-                }
-                PlanOp::HashJoin { left, right, .. }
-                | PlanOp::CartesianProduct { left, right, .. } => {
-                    scan(left, out);
-                    scan(right, out);
-                }
-                PlanOp::SetOperation { right, .. } => scan_physical(right, out),
-                PlanOp::InlineProcedureCall { sub_plan, .. }
-                | PlanOp::Aside { body: sub_plan, .. } => scan_physical(sub_plan, out),
-                PlanOp::Fixpoint { first, step, .. } => {
-                    scan_physical(first, out);
-                    scan_physical(step, out);
-                }
-                PlanOp::UseGraph {
-                    sub_plan: Some(sub),
-                    ..
-                } => scan(sub, out),
-                _ => {}
-            }
-        }
-    }
-    scan(rest, &mut out);
-    for seg in tail {
-        scan(seg, &mut out);
-    }
-    out
-}
-
-/// Collect variables whose graph-element identity is consumed by downstream
-/// expressions outside of pure property access (`v.prop`).
+/// Fills the projections of `ops`, after which their bindings have the `uses`: in the end, those
+/// that they have from the first of `ops` on.
 ///
-/// Every `ExprKind::Variable(v)` occurrence counts except when it is the direct
-/// subject of a `PropertyAccess`: a property read resolves against the projected
-/// record, while label checks (`IsLabeled`), element functions (`Labels`, `Nodes`,
-/// `Edges`, `Source`, `Destination`, `ElementId`), generic function arguments, and
-/// bare references need the original vertex/edge binding. Deliberately
-/// conservative: an extra member only forces full hydration for that slot, never
-/// changes results.
-fn collect_entity_used_bindings(exprs: &[&Expr]) -> BTreeSet<String> {
-    fn walk(expr: &Expr, out: &mut BTreeSet<String>) {
-        match &expr.kind {
-            // A chained base (`v.a.b`) still roots at a property access, so only a
-            // direct variable subject is exempt from entity usage.
-            ExprKind::PropertyAccess { expr: base, .. }
-                if matches!(&base.kind, ExprKind::Variable(_)) => {}
-            ExprKind::Variable(v) => {
-                out.insert(v.clone());
-            }
-            _ => for_each_immediate_child_expr(expr, |c| walk(c, out)),
-        }
-    }
-    let mut out = BTreeSet::new();
-    for e in exprs {
-        walk(e, &mut out);
-    }
-    out
-}
-
-fn apply_recursive(ops: &mut [PlanOp], tail: &[&[PlanOp]]) {
-    let n = ops.len();
-    let mut patches: Vec<OpProjectionPatch> = Vec::with_capacity(n);
-    for i in 0..n {
-        let mut expr_refs = Vec::new();
-        for op in &ops[i + 1..] {
-            collect_exprs_from_op_deep(op, &mut expr_refs);
-        }
-        for seg in tail {
-            for op in *seg {
-                collect_exprs_from_op_deep(op, &mut expr_refs);
-            }
-        }
-        let search_bindings = collect_search_bindings(&ops[i + 1..], tail);
-        let traversal_source_bindings = collect_traversal_source_bindings(&ops[i + 1..], tail);
-        let text_barrier_bindings = collect_text_barrier_bindings(&ops[i + 1..], tail);
-        let entity_used_bindings = collect_entity_used_bindings(&expr_refs);
-        let patch = if projection_inference_may_be_needed(&ops[i], &expr_refs) {
-            op_projection_patch(
-                &ops[i],
-                &expr_refs,
-                &search_bindings,
-                &traversal_source_bindings,
-                &text_barrier_bindings,
-                &entity_used_bindings,
-            )
+/// It goes from the last to the first, so that each operator is looked at once, however many there
+/// are.
+fn project(ops: &mut [PlanOp], uses: &mut Uses) {
+    for op in ops.iter_mut().rev() {
+        let patch = if uses.reads_any() || filters_by_itself(op) {
+            op_projection_patch(op, uses)
         } else {
             OpProjectionPatch::all_empty()
         };
-        patches.push(patch);
-    }
-    for i in 0..n {
-        apply_op_projection_patch(&mut ops[i], &patches[i]);
-    }
-
-    for i in 0..n {
-        let (before, after) = ops.split_at_mut(i + 1);
-        let op = &mut before[i];
-        let parent_rest: &[PlanOp] = after;
+        apply_op_projection_patch(op, &patch);
         match op {
-            PlanOp::HashJoin { left, right, .. } => {
-                apply_recursive(left, &[right.as_slice(), parent_rest]);
-                apply_recursive(right, &[parent_rest]);
+            // What is bound within these goes on to what follows them.
+            PlanOp::HashJoin { left, right, .. } | PlanOp::CartesianProduct { left, right } => {
+                project(right, uses);
+                project(left, uses);
             }
-            PlanOp::CartesianProduct { left, right } => {
-                apply_recursive(left, &[right.as_slice(), parent_rest]);
-                apply_recursive(right, &[parent_rest]);
-            }
-            PlanOp::OptionalMatch { sub_plan } => {
-                apply_recursive(sub_plan, &[parent_rest]);
-            }
+            PlanOp::OptionalMatch { sub_plan } => project(sub_plan, uses),
             PlanOp::InlineProcedureCall { sub_plan, .. } | PlanOp::Aside { body: sub_plan, .. } => {
-                apply_recursive(&mut sub_plan.ops, &[]);
+                project_apart(&mut sub_plan.ops, uses);
             }
             PlanOp::Fixpoint { first, step, .. } => {
-                apply_recursive(&mut first.ops, &[]);
-                apply_recursive(&mut step.ops, &[]);
+                project_apart(&mut first.ops, uses);
+                project_apart(&mut step.ops, uses);
             }
-            PlanOp::SetOperation { right, .. } => {
-                apply_recursive(&mut right.ops, &[]);
-            }
+            PlanOp::SetOperation { right, .. } => project_apart(&mut right.ops, uses),
             PlanOp::UseGraph {
-                sub_plan: Some(sp), ..
+                sub_plan: Some(sub_plan),
+                ..
+            } => project_apart(sub_plan, uses),
+            PlanOp::Merge {
+                matcher,
+                on_match,
+                on_create,
+                ..
             } => {
-                apply_recursive(sp, &[]);
+                for ops in [matcher, on_match, on_create] {
+                    uses.add_all(ops);
+                }
             }
             _ => {}
         }
+        uses.add(op);
     }
 }
 
-fn infer_vertex_scan_patch(exprs: &[&Expr], var: &str) -> ScanProjectionPatch {
-    match infer_projection_names(exprs, var) {
-        None => ScanProjectionPatch::FullProperties,
-        Some(set) => ScanProjectionPatch::Projected(names_to_arc(set)),
-    }
+/// The same of `ops` whose bindings nothing outside reads, which add to its `uses` what they read.
+fn project_apart(ops: &mut [PlanOp], uses: &mut Uses) {
+    project(ops, &mut Uses::default());
+    uses.add_all(ops);
 }
 
-fn indexed_entity_scan_patch(
-    exprs: &[&Expr],
+/// What is read of `var` by its `uses`, and the properties of it that are in `beside`.
+fn scan_patch<'n>(
+    uses: &Uses,
     var: &str,
-    index_property: &str,
+    beside: impl IntoIterator<Item = &'n Str>,
 ) -> ScanProjectionPatch {
-    match infer_projection_names(exprs, var) {
-        None => ScanProjectionPatch::FullProperties,
-        Some(mut set) => {
-            set.insert(index_property.to_string());
-            ScanProjectionPatch::Projected(names_to_arc(set))
-        }
-    }
-}
-
-fn merge_index_property_into_patch(
-    patch: ScanProjectionPatch,
-    index_property: &str,
-) -> ScanProjectionPatch {
-    match patch {
-        ScanProjectionPatch::Unchanged | ScanProjectionPatch::FullProperties => patch,
-        ScanProjectionPatch::Projected(rc) => {
-            let mut set: BTreeSet<String> = rc.iter().map(ToString::to_string).collect();
-            set.insert(index_property.to_string());
-            ScanProjectionPatch::Projected(names_to_arc(set))
-        }
-    }
-}
-
-fn expand_edge_patch(
-    exprs: &[&Expr],
-    edge_var: &str,
-    indexed_property: Option<&str>,
-) -> ScanProjectionPatch {
-    let mut patch = infer_vertex_scan_patch(exprs, edge_var);
-    if let Some(prop) = indexed_property {
-        patch = merge_index_property_into_patch(patch, prop);
-    }
-    patch
-}
-
-fn op_projection_patch(
-    op: &PlanOp,
-    exprs: &[&Expr],
-    search_bindings: &BTreeSet<String>,
-    traversal_source_bindings: &BTreeSet<String>,
-    text_barrier_bindings: &BTreeSet<String>,
-    entity_used_bindings: &BTreeSet<String>,
-) -> OpProjectionPatch {
-    let must_remain_vertex = |var: &str| {
-        search_bindings.contains(var)
-            || traversal_source_bindings.contains(var)
-            || text_barrier_bindings.contains(var)
-            || entity_used_bindings.contains(var)
+    let Some(mut names) = uses.read_of(var) else {
+        return ScanProjectionPatch::FullProperties;
     };
+    names.extend(beside.into_iter().map(ToString::to_string));
+    ScanProjectionPatch::Projected(names_to_arc(names))
+}
 
+fn op_projection_patch(op: &PlanOp, uses: &Uses) -> OpProjectionPatch {
     let mut p = OpProjectionPatch::noop();
     match op {
-        PlanOp::NodeScan { variable, .. } => {
-            p.vertex_scan = if must_remain_vertex(variable.as_ref()) {
-                ScanProjectionPatch::FullProperties
-            } else {
-                infer_vertex_scan_patch(exprs, variable.as_ref())
-            };
-        }
+        PlanOp::NodeScan { variable, .. } => p.vertex_scan = scan_patch(uses, variable, None),
         PlanOp::IndexScan {
             variable, property, ..
-        } => {
-            p.vertex_scan = if must_remain_vertex(variable.as_ref()) {
-                ScanProjectionPatch::FullProperties
-            } else {
-                indexed_entity_scan_patch(exprs, variable.as_ref(), property.as_ref())
-            };
-        }
+        } => p.vertex_scan = scan_patch(uses, variable, [property]),
         PlanOp::IndexIntersection {
             variable,
             scans: specs,
@@ -476,57 +154,24 @@ fn op_projection_patch(
             arms: specs,
             ..
         } => {
-            p.vertex_scan = if must_remain_vertex(variable.as_ref()) {
-                ScanProjectionPatch::FullProperties
-            } else {
-                match infer_projection_names(exprs, variable.as_ref()) {
-                    None => ScanProjectionPatch::FullProperties,
-                    Some(mut set) => {
-                        for s in specs {
-                            set.insert(s.property.to_string());
-                        }
-                        ScanProjectionPatch::Projected(names_to_arc(set))
-                    }
-                }
-            };
+            let properties = specs.iter().map(|spec| &spec.property);
+            p.vertex_scan = scan_patch(uses, variable, properties);
         }
         PlanOp::ConditionalIndexScan {
             fallback_variable, ..
-        } => {
-            p.vertex_scan = if must_remain_vertex(fallback_variable.as_ref()) {
-                ScanProjectionPatch::FullProperties
-            } else {
-                infer_vertex_scan_patch(exprs, fallback_variable.as_ref())
-            };
-        }
+        } => p.vertex_scan = scan_patch(uses, fallback_variable, None),
         PlanOp::EdgeIndexScan {
             variable, property, ..
-        } => {
-            p.edge_scan = if must_remain_vertex(variable.as_ref()) {
-                ScanProjectionPatch::FullProperties
-            } else {
-                indexed_entity_scan_patch(exprs, variable.as_ref(), property.as_ref())
-            };
-        }
+        } => p.edge_scan = scan_patch(uses, variable, [property]),
         PlanOp::Expand {
             edge,
             dst,
             indexed_edge_equality,
             ..
         } => {
-            let idx_prop = indexed_edge_equality
-                .as_ref()
-                .map(|(prop, _)| prop.as_ref());
-            p.expand_edge = if must_remain_vertex(edge.as_ref()) {
-                ScanProjectionPatch::FullProperties
-            } else {
-                expand_edge_patch(exprs, edge.as_ref(), idx_prop)
-            };
-            p.expand_dst = if must_remain_vertex(dst.as_ref()) {
-                ScanProjectionPatch::FullProperties
-            } else {
-                infer_vertex_scan_patch(exprs, dst.as_ref())
-            };
+            let indexed = indexed_edge_equality.iter().map(|(property, _)| property);
+            p.expand_edge = scan_patch(uses, edge, indexed);
+            p.expand_dst = scan_patch(uses, dst, None);
         }
         PlanOp::ExpandFilter {
             edge,
@@ -535,33 +180,20 @@ fn op_projection_patch(
             dst_filter,
             ..
         } => {
-            let idx_prop = indexed_edge_equality
-                .as_ref()
-                .map(|(prop, _)| prop.as_ref());
-            p.expand_edge = if must_remain_vertex(edge.as_ref()) {
-                ScanProjectionPatch::FullProperties
-            } else {
-                expand_edge_patch(exprs, edge.as_ref(), idx_prop)
-            };
-            let mut dst_exprs: Vec<&Expr> = dst_filter.iter().collect();
-            dst_exprs.extend(exprs.iter().copied());
-            p.expand_dst = if must_remain_vertex(dst.as_ref()) {
-                ScanProjectionPatch::FullProperties
-            } else {
-                infer_vertex_scan_patch(&dst_exprs, dst.as_ref())
+            let indexed = indexed_edge_equality.iter().map(|(property, _)| property);
+            p.expand_edge = scan_patch(uses, edge, indexed);
+            let dst_filter: Vec<_> = dst_filter.iter().collect();
+            p.expand_dst = match (uses.read_of(dst), infer_projection_names(&dst_filter, dst)) {
+                (Some(mut names), Some(filtered)) => {
+                    names.extend(filtered);
+                    ScanProjectionPatch::Projected(names_to_arc(names))
+                }
+                _ => ScanProjectionPatch::FullProperties,
             };
         }
         PlanOp::EdgeBindEndpoints { near, far, .. } => {
-            p.bind_near = if must_remain_vertex(near.as_ref()) {
-                ScanProjectionPatch::FullProperties
-            } else {
-                infer_vertex_scan_patch(exprs, near.as_ref())
-            };
-            p.bind_far = if must_remain_vertex(far.as_ref()) {
-                ScanProjectionPatch::FullProperties
-            } else {
-                infer_vertex_scan_patch(exprs, far.as_ref())
-            };
+            p.bind_near = scan_patch(uses, near, None);
+            p.bind_far = scan_patch(uses, far, None);
         }
         _ => {}
     }
@@ -728,15 +360,9 @@ fn collect_property_names_on_var(expr: &Expr, var: &str, out: &mut BTreeSet<Stri
     }
 }
 
-/// True when downstream expressions or this op may reference record properties, so inference
-/// should run. Otherwise we skip per-variable walks and apply full-property hydration.
-fn projection_inference_may_be_needed(op: &PlanOp, suffix_exprs: &[&Expr]) -> bool {
-    if !suffix_exprs.is_empty() {
-        return true;
-    }
-    if expr_list_contains_property_access(suffix_exprs) {
-        return true;
-    }
+/// Whether `op` itself says something of properties. Where it does not, and nothing that follows
+/// has an expression, no property is read at all.
+fn filters_by_itself(op: &PlanOp) -> bool {
     match op {
         PlanOp::Expand {
             indexed_edge_equality,
@@ -753,10 +379,6 @@ fn projection_inference_may_be_needed(op: &PlanOp, suffix_exprs: &[&Expr]) -> bo
     }
 }
 
-fn expr_list_contains_property_access(exprs: &[&Expr]) -> bool {
-    exprs.iter().any(|e| expr_contains_property_access(e))
-}
-
 fn expr_contains_property_access(expr: &Expr) -> bool {
     if matches!(expr.kind, ExprKind::PropertyAccess { .. }) {
         return true;
@@ -768,227 +390,11 @@ fn expr_contains_property_access(expr: &Expr) -> bool {
     any
 }
 
-fn collect_exprs_from_op_deep<'a>(op: &'a PlanOp, out: &mut Vec<&'a Expr>) {
-    match op {
-        PlanOp::PropertyFilter { predicates, .. } | PlanOp::HopFilter { predicates, .. } => {
-            for p in predicates {
-                out.push(p);
-            }
-        }
-        PlanOp::SearchPaths { parts, .. } => {
-            out.extend(parts.iter().flat_map(SearchedPart::asked));
-        }
-        PlanOp::ExpandFilter { dst_filter, .. } => {
-            for p in dst_filter {
-                out.push(p);
-            }
-        }
-        PlanOp::Project { columns, .. } | PlanOp::Materialize { columns, .. } => {
-            for c in columns {
-                out.push(&c.expr);
-            }
-        }
-        PlanOp::Aggregate {
-            group_by,
-            aggregates,
-            ..
-        } => {
-            for e in group_by {
-                out.push(e);
-            }
-            for a in aggregates {
-                push_aggregate_exprs(a, out);
-            }
-        }
-        PlanOp::Sort { order_by } => {
-            for item in &order_by.items {
-                out.push(&item.expr);
-            }
-        }
-        PlanOp::Window { window, .. } => window.for_each_expr(|expr| out.push(expr)),
-        PlanOp::Limit { count, offset } => {
-            if let Some(e) = count {
-                out.push(e);
-            }
-            if let Some(e) = offset {
-                out.push(e);
-            }
-        }
-        PlanOp::TopK {
-            order_by,
-            k,
-            offset,
-        } => {
-            for item in &order_by.items {
-                out.push(&item.expr);
-            }
-            out.push(k);
-            if let Some(e) = offset {
-                out.push(e);
-            }
-        }
-        PlanOp::Let { bindings } => {
-            for b in bindings {
-                push_let_binding_exprs(b, out);
-            }
-        }
-        PlanOp::For { list, .. } => {
-            out.push(list);
-        }
-        PlanOp::Filter { condition } => {
-            out.push(condition);
-        }
-        PlanOp::Search { provider, .. } => {
-            out.extend(provider.operands());
-            if let Some(filter) = provider.filter() {
-                out.push(filter);
-            }
-        }
-        PlanOp::CallProcedure { args, .. } => {
-            for a in args {
-                out.push(a);
-            }
-        }
-        PlanOp::InsertVertex { properties, .. } => {
-            for p in properties {
-                out.push(&p.value);
-            }
-        }
-        PlanOp::InsertEdge { properties, .. } => {
-            for p in properties {
-                out.push(&p.value);
-            }
-        }
-        PlanOp::SetProperties { items } => {
-            for item in items {
-                if let SetPlanItem::Property { value, .. }
-                | SetPlanItem::AllProperties { value, .. } = item
-                {
-                    out.push(value);
-                }
-            }
-        }
-        PlanOp::RemoveProperties { .. } => {}
-        PlanOp::InlineProcedureCall { sub_plan, .. } | PlanOp::Aside { body: sub_plan, .. } => {
-            collect_exprs_from_ops_slice(&sub_plan.ops, out);
-        }
-        PlanOp::Fixpoint { first, step, .. } => {
-            collect_exprs_from_ops_slice(&first.ops, out);
-            collect_exprs_from_ops_slice(&step.ops, out);
-        }
-        PlanOp::HashJoin { left, right, .. } => {
-            collect_exprs_from_ops_slice(left, out);
-            collect_exprs_from_ops_slice(right, out);
-        }
-        PlanOp::CartesianProduct { left, right } => {
-            collect_exprs_from_ops_slice(left, out);
-            collect_exprs_from_ops_slice(right, out);
-        }
-        PlanOp::OptionalMatch { sub_plan } => {
-            collect_exprs_from_ops_slice(sub_plan, out);
-        }
-        PlanOp::Merge {
-            matcher,
-            on_match,
-            on_create,
-            ..
-        } => {
-            collect_exprs_from_ops_slice(matcher, out);
-            collect_exprs_from_ops_slice(on_match, out);
-            collect_exprs_from_ops_slice(on_create, out);
-        }
-        PlanOp::UseGraph {
-            sub_plan: Some(sp), ..
-        } => {
-            collect_exprs_from_ops_slice(sp, out);
-        }
-        PlanOp::SetOperation { right, .. } => {
-            collect_exprs_from_ops_slice(&right.ops, out);
-        }
-        _ => {}
-    }
-}
-
-fn push_aggregate_exprs<'a>(a: &'a AggregateSpec, out: &mut Vec<&'a Expr>) {
-    if let Some(e) = &a.expr {
-        out.push(e);
-    }
-    if let Some(e) = &a.expr2 {
-        out.push(e);
-    }
-    if let Some(e) = &a.filter {
-        out.push(e);
-    }
-    if let Some(ob) = &a.order_by {
-        for item in &ob.items {
-            out.push(&item.expr);
-        }
-    }
-}
-
-fn push_let_binding_exprs<'a>(b: &'a LetBinding, out: &mut Vec<&'a Expr>) {
-    out.push(&b.value);
-}
-
-fn collect_exprs_from_ops_slice<'a>(ops: &'a [PlanOp], out: &mut Vec<&'a Expr>) {
-    for op in ops {
-        collect_exprs_from_op_deep(op, out);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use leaph_gql::ast::Expr;
     use leaph_gql::types::EdgeDirection;
-
-    #[test]
-    fn text_barrier_bindings_cover_projected_residual_calls() {
-        // The second variable of a two-variable dual score never lowers to a
-        // TextScan — its bare call stays a residual Project column — yet the
-        // Router keys the second TEXT round trip off its element id, so the
-        // binding must stay a vertex here.
-        let scored = |variable: &str| {
-            Expr::new(ExprKind::FunctionCall {
-                name: leaph_gql::ast::ObjectName::simple("text_score"),
-                args: vec![
-                    Expr::new(ExprKind::PropertyAccess {
-                        expr: Box::new(Expr::new(ExprKind::Variable(variable.into()))),
-                        property: "text".into(),
-                    }),
-                    Expr::new(ExprKind::Literal(leaph_gql::Value::Text("q".into()))),
-                ],
-                distinct: false,
-            })
-        };
-        let project = PlanOp::Project {
-            columns: vec![crate::plan::ProjectColumn {
-                expr: scored("s"),
-                alias: Some("s2".into()),
-            }],
-            distinct: false,
-        };
-        let got = collect_text_barrier_bindings(&[project], &[]);
-        assert!(
-            got.contains("s"),
-            "bare residual call variable is protected"
-        );
-        // A wrapped call never reaches a Router barrier (the shape gate
-        // rejects it), so it must not force hydration.
-        let wrapped = PlanOp::Project {
-            columns: vec![crate::plan::ProjectColumn {
-                expr: Expr::new(ExprKind::BinaryOp {
-                    op: leaph_gql::ast::BinaryOp::Add,
-                    left: Box::new(scored("w")),
-                    right: Box::new(Expr::new(ExprKind::Literal(leaph_gql::Value::Float64(1.0)))),
-                }),
-                alias: Some("s2".into()),
-            }],
-            distinct: false,
-        };
-        let got = collect_text_barrier_bindings(&[wrapped], &[]);
-        assert!(!got.contains("w"), "wrapped calls stay unprotected");
-    }
 
     #[test]
     fn projection_includes_property_access_only() {
@@ -1036,7 +442,7 @@ mod tests {
     #[test]
     fn empty_collected_property_set_still_projects_empty_map() {
         assert!(matches!(
-            infer_vertex_scan_patch(&[], "n"),
+            scan_patch(&Uses::default(), "n", None),
             ScanProjectionPatch::Projected(rc) if rc.is_empty()
         ));
     }

@@ -362,7 +362,7 @@ impl<'q> From<'q> {
 
     /// How many tables one `FROM` has at most. Each name is looked for in all of them, and what is
     /// said of a join reads those before it.
-    const MOST: usize = 256;
+    pub(super) const MOST: usize = 256;
 
     /// Adds `table`, whose rows are `bound` so.
     fn push(&mut self, table: Table, bound: Bound) -> Result<(), SqlError> {

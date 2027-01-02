@@ -25,6 +25,7 @@ use crate::ast::{
 use crate::error::GqlError;
 use crate::parser::clause::OrderByAndPage;
 use crate::parser::helpers::Parser;
+use crate::parser::parts::Part;
 use crate::token::Token;
 
 impl Parser<'_> {
@@ -516,11 +517,13 @@ impl Parser<'_> {
             }
 
             if self.at_keyword("SELECT") {
+                self.count(Part::Step)?;
                 return self.parse_select_statement_as_linear_query(parts);
             }
 
             // Primitive result: RETURN or FINISH.
             if self.at_keyword("RETURN") || self.at_keyword("FINISH") {
+                self.count(Part::Step)?;
                 let result = self.parse_return_or_finish()?;
                 return Ok(LinearQueryStatement {
                     span: self.span_since(start),
@@ -628,7 +631,7 @@ impl Parser<'_> {
         let items = if is_star {
             vec![]
         } else {
-            self.comma_list(Self::parse_return_item)?
+            self.list_of_columns(Self::parse_return_item)?
         };
 
         let source = if self.eat_keyword("FROM") {
@@ -751,6 +754,10 @@ impl Parser<'_> {
     fn try_parse_simple_query_statement(
         &mut self,
     ) -> Result<Option<SimpleQueryStatement>, GqlError> {
+        if !self.at_end() {
+            self.count(Part::Step)?;
+        }
+
         // USE GRAPH — handled by parse_linear_query which wraps the
         // subsequent statement in SimpleQueryStatement::Focused or sets
         // use_graph on InlineProcedureCall.  We should not see USE here
@@ -1633,6 +1640,7 @@ impl Parser<'_> {
 
     /// Parses a single let binding: `[VALUE] variable = expression`.
     fn parse_let_binding(&mut self) -> Result<LetBinding, GqlError> {
+        self.count(Part::Step)?;
         let start = self.save();
         self.eat_value_variable_definition_prefix();
         let variable = self.expect_ident()?;
@@ -1651,6 +1659,7 @@ impl Parser<'_> {
 
     /// Parses `FOR var IN expr [WITH ORDINALITY|OFFSET var]`.
     pub fn parse_for_statement(&mut self) -> Result<ForStatement, GqlError> {
+        self.count(Part::Joined)?;
         let start = self.save();
         self.expect_keyword("FOR")?;
         let variable = self.expect_ident()?;
