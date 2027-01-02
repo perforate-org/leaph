@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use crate::schema::TriggerEvent;
+
 /// What becomes of the rows of a table for one connection only at the end of a transaction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "a host must tell every one apart")]
@@ -45,6 +47,34 @@ impl Aims {
     #[must_use]
     pub const fn fed(&self) -> Option<&Fed> {
         self.fed.as_ref()
+    }
+}
+
+/// What a statement does to a table, be there rows that it does that to or none.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Doing {
+    pub(crate) event: TriggerEvent,
+    pub(crate) table: String,
+    pub(crate) columns: Vec<String>,
+}
+
+impl Doing {
+    /// What it does.
+    #[must_use]
+    pub const fn event(&self) -> TriggerEvent {
+        self.event
+    }
+
+    /// The table that it does that to.
+    #[must_use]
+    pub fn table(&self) -> &str {
+        &self.table
+    }
+
+    /// The columns that an `UPDATE` sets.
+    #[must_use]
+    pub fn columns(&self) -> &[String] {
+        &self.columns
     }
 }
 

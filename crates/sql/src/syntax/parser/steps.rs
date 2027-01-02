@@ -13,7 +13,9 @@ use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
 use leaph_gql::chain::{balanced, height_of};
 
-use self::writing::{Change, Failure, Nulls, Records, Variable, Writing, expr, made, null, text};
+use self::writing::{
+    Change, FOUND, Failure, Nulls, Records, Variable, Writing, expr, made, null, text,
+};
 use super::query::selected;
 use super::reacting::{Frame, is_argv};
 use super::routine::{first_of, is_lessened};
@@ -32,6 +34,14 @@ const UNREAD: &[&str] = &[
     "foreach", "get", "insert", "loop", "merge", "move", "open", "perform", "rollback", "update",
     "while",
 ];
+
+/// Whether `kind` is the name of whether the last statement did anything.
+fn is_found(kind: &Kind) -> bool {
+    matches!(kind, Kind::Word(word) if word == FOUND)
+}
+
+/// What begins a step of a function that a trigger calls which does something to a table.
+const CHANGES: &[&str] = &["insert", "update", "delete"];
 
 /// The state of what `RAISE` says without one.
 const RAISED: &str = "P0001";
@@ -76,19 +86,14 @@ impl Parser<'_> {
     /// The query of the same of one that a trigger calls, of which none is known.
     pub(super) fn unmet_program(&mut self, name: &str) -> Result<Box<Query>, SqlError> {
         let at = self.at();
-        let program = alone(self.reacting(name, Frame::of_none())?, at);
-        let mut all = program.items.iter().filter_map(SelectItem::expr);
-        match all.find_map(|one| one.find(&Expr::has_call)) {
-            Some(call) => Err(SqlError::unsupported(Construct::Trigger, call.at)),
-            None => Ok(program),
-        }
+        Ok(alone(self.reacting(name, Frame::of_none())?, at))
     }
 
     /// The same of one that a trigger calls in this `frame`.
     pub(super) fn reacting(&mut self, name: &str, frame: Frame) -> Result<Program, SqlError> {
         let at = self.at();
         self.count_arguments_from_one();
-        let records = Records::new(frame.event, frame.columns);
+        let records = Records::new((frame.framing.timing, frame.event), frame.columns);
         let mut writing = Writing::reacting((name.to_owned(), at), records);
         for (name, told) in frame.told {
             writing.begin(name.to_owned(), TEXT, text(&told, at));
@@ -103,7 +108,11 @@ impl Parser<'_> {
             let texts = ColumnType::Texts.value_type();
             writing.begin("tg_argv".to_owned(), texts.clone(), made(arguments, &texts));
         }
-        self.only_steps(writing)
+        let mut program = self.only_steps(writing)?;
+        let only_added_to = program.reads.clone();
+        program.reads.clone_from(&self.mentions.tables);
+        self.mentions.tables.extend(only_added_to);
+        Ok(program)
     }
 
     /// All of a text, which `writing` is made.
@@ -236,8 +245,10 @@ impl Parser<'_> {
         } else if self.eat("raise") {
             let failure = self.failure(at)?;
             writing.fail(failure, at);
-        } else if writing.is_reacting() && self.is_any(&["select", "with"]) {
-            return Err(self.unsupported(Construct::Trigger));
+        } else if writing.is_reacting() && self.is_any(CHANGES) {
+            self.changed(writing)?;
+        } else if writing.is_reacting() && self.eat("perform") {
+            self.performed(writing)?;
         } else if self.is_any(&["select", "with"]) {
             self.selected_into(writing)?;
         } else if self.is_any(UNREAD) || self.is_symbol(Symbol::Lt) {
@@ -249,7 +260,7 @@ impl Parser<'_> {
     }
 
     /// Which row comes next, if one does.
-    fn record(&self) -> Option<Version> {
+    pub(super) fn record(&self) -> Option<Version> {
         let mut all = Version::ALL.into_iter();
         all.find(|record| self.is_word(0, record.name()))
     }
@@ -492,10 +503,28 @@ impl Parser<'_> {
     /// `SELECT … INTO name, …`, whose first row the variables have.
     fn selected_into(&mut self, writing: &mut Writing) -> Result<(), SqlError> {
         let begun = self.next;
-        let refused = self.unsupported(Construct::Statement);
+        let refused = if self.is_word(0, "select") {
+            no_destination(self.at())
+        } else {
+            self.unsupported(Construct::Statement)
+        };
+        let into = self.place_of("into", begun).ok_or(refused)?;
+        let variables = self.received_by(writing, into)?;
+        self.next = begun;
+        let query = self.query()?;
+        if !is_lessened(&query) {
+            return Err(SqlError::unsupported(Construct::Clause, query.at));
+        }
+        writing.fetch(first_of(query), &variables);
+        Ok(())
+    }
+
+    /// Where `word` is next in the statement whose token of index `begun` it comes after, outside
+    /// of parentheses.
+    fn place_of(&self, word: &str, begun: usize) -> Option<usize> {
         let mut open = 0_usize;
         let mut left = self.tokens.iter().enumerate().skip(begun);
-        let into = left.find_map(|(place, token)| match &token.kind {
+        let found = left.find_map(|(place, token)| match &token.kind {
             Kind::Symbol(Symbol::Open) => {
                 open = open.saturating_add(1);
                 None
@@ -505,7 +534,7 @@ impl Parser<'_> {
                 None
             }
             Kind::End | Kind::Symbol(Symbol::Semicolon) => Some(None),
-            Kind::Word(word) if open == 0 && word == "into" => Some(Some(place)),
+            Kind::Word(own) if open == 0 && own == word => Some(Some(place)),
             Kind::Word(_)
             | Kind::Quoted(_)
             | Kind::Text(_)
@@ -514,7 +543,11 @@ impl Parser<'_> {
             | Kind::Symbol(_)
             | Kind::Other(_) => None,
         });
-        let into = into.flatten().ok_or(refused)?;
+        found.flatten()
+    }
+
+    /// The variables after the `INTO` that is the token of index `into`, which goes with them.
+    fn received_by(&mut self, writing: &Writing, into: usize) -> Result<Vec<Variable>, SqlError> {
         self.next = into;
         self.bump();
         if self.is_word(0, "strict") {
@@ -522,14 +555,57 @@ impl Parser<'_> {
         }
         let variables = self.list(|parser| parser.assigned(writing))?;
         drop(self.tokens.drain(into..self.next));
+        Ok(variables)
+    }
+
+    /// `SELECT …` after the word `PERFORM` that stands for its `SELECT`: nobody asks what it gives.
+    fn performed(&mut self, writing: &mut Writing) -> Result<(), SqlError> {
+        let begun = self.next.saturating_sub(1);
+        if let Some(token) = self.tokens.get_mut(begun) {
+            token.kind = Kind::Word("select".to_owned());
+        }
         self.next = begun;
         let query = self.query()?;
-        if !is_lessened(&query) {
+        // All of its rows are asked for what each of them does.
+        let does = query.items.iter().any(SelectItem::has_call) && !query.from.is_empty();
+        if does || !is_lessened(&query) || query.items.iter().any(|item| item.expr().is_none()) {
             return Err(SqlError::unsupported(Construct::Clause, query.at));
         }
-        writing.fetch(first_of(query), &variables);
+        writing.perform(first_of(query));
         Ok(())
     }
+
+    /// `INSERT …`, `UPDATE …` or `DELETE …`, `RETURNING … INTO name, …` if it returns anything.
+    fn changed(&mut self, writing: &mut Writing) -> Result<(), SqlError> {
+        let begun = self.next;
+        let at = self.at();
+        let mut variables = Vec::new();
+        if let Some(returning) = self.place_of("returning", begun) {
+            let into = self.place_of("into", returning);
+            let into = into.ok_or_else(|| no_destination(at))?;
+            variables = self.received_by(writing, into)?;
+            self.next = begun;
+        }
+        let others = std::mem::take(&mut self.mentions.tables);
+        let Some(change) = self.change()? else {
+            return Err(self.error("a statement"));
+        };
+        let own = std::mem::replace(&mut self.mentions.tables, others);
+        if change.only_adds() {
+            writing.add_to(own);
+        } else {
+            self.mentions.tables.extend(own);
+        }
+        let asks = self.tokens.iter().any(|token| is_found(&token.kind));
+        writing.change(change, &variables, asks.then_some(()), at);
+        Ok(())
+    }
+}
+
+/// What is refused of a statement `at` this place whose rows nothing has.
+const fn no_destination(at: Location) -> SqlError {
+    let why = Misroutine::NoDestination;
+    SqlError::Routine { at, why }
 }
 
 /// The first state that PostgreSQL calls `name`, if it does.

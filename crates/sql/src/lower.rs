@@ -32,6 +32,7 @@ mod routine;
 mod row;
 mod search;
 mod shown;
+mod staged;
 mod steps;
 mod subquery;
 mod system;
@@ -257,7 +258,7 @@ fn schema_change(
             .map(SchemaChange::CreateFunction)
             .map(Some),
         sql::Statement::DropFunction(drop) => Ok(Some(SchemaChange::DropFunction(drop.clone()))),
-        sql::Statement::CreateTrigger(create) => trigger::create(create)
+        sql::Statement::CreateTrigger(create) => trigger::create(create, schema)
             .map(Box::new)
             .map(SchemaChange::CreateTrigger)
             .map(Some),

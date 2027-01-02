@@ -663,7 +663,7 @@ fn given(
                 });
             }
             let asking = Subqueries::new(nest);
-            let scope = Scope::new(&[]).lowering(&asking);
+            let scope = Scope::nested(&[], nest.outer).lowering(&asking);
             let rows = rows.iter().map(|row| values(scope, (table, columns), row));
             let rows = rows.collect::<Result<_, SqlError>>()?;
             (asking.into_calls(), rows)
@@ -672,7 +672,8 @@ fn given(
             let from = From::lower(query, nest)?;
             beside.clone_from(&from.tables);
             let asking = Subqueries::new(nest);
-            let row = values(Scope::new(&beside).lowering(&asking), (table, columns), row)?;
+            let scope = Scope::nested(&beside, nest.outer).lowering(&asking);
+            let row = values(scope, (table, columns), row)?;
             (from.into_parts(nest, asking.into_calls(), None)?, vec![row])
         }
         sql::InsertRows::Query(query) => {

@@ -1,17 +1,20 @@
 //! `CREATE TRIGGER` and `DROP TRIGGER`.
 
+use super::query::Common;
 use super::{Kind, Parser, Symbol, Token};
 use leaph_gql::ast::ValueType;
 
 use crate::catalog::OWN_SCHEMA;
 use crate::error::{Construct, Mistrigger, SqlError};
 use crate::routine::{Language, Routine, Row};
-use crate::schema::{DropTrigger, OnView, TriggerEvent};
-use crate::syntax::ast::{CreateTrigger, Expr, ExprKind, Fires, Name};
+use crate::schema::{DropTrigger, Level, OnView, Timing, TriggerEvent, Version};
+use crate::syntax::ast::{CreateTrigger, Expr, ExprKind, Fires, Framing, Name};
 use crate::views::{Naming, Placed};
 
 /// What a function is told that a trigger calls.
 pub(super) struct Frame {
+    /// When it is called, and for what.
+    pub(super) framing: Framing,
     /// What is done to the row.
     pub(super) event: TriggerEvent,
     /// The columns of the table, if it is known which that is.
@@ -26,6 +29,11 @@ impl Frame {
     /// That of a function of which no trigger is known.
     pub(super) const fn of_none() -> Self {
         Self {
+            framing: Framing {
+                timing: Timing::After,
+                level: Level::Row,
+                tables: [None, None],
+            },
             event: TriggerEvent::Update,
             columns: None,
             told: Vec::new(),
@@ -55,25 +63,31 @@ impl Parser<'_> {
         self.is_word(ahead, "trigger") || self.is_word(ahead, "constraint")
     }
 
-    /// `[OR REPLACE] TRIGGER name BEFORE event [OR event]… ON table FOR EACH ROW [WHEN (…)]
-    /// EXECUTE {FUNCTION | PROCEDURE} function(…)`, after `CREATE`.
+    /// `[OR REPLACE] TRIGGER name {BEFORE | AFTER} event [OR event]… ON table [REFERENCING …]
+    /// [FOR [EACH] {ROW | STATEMENT}] [WHEN (…)] EXECUTE {FUNCTION | PROCEDURE} function(…)`,
+    /// after `CREATE`.
     pub(super) fn create_trigger(&mut self) -> Result<CreateTrigger, SqlError> {
-        let refused = self.unsupported(Construct::Trigger);
         let there = if self.eat("or") {
             self.expect("replace")?;
             OnView::Replace
         } else {
             OnView::Refuse
         };
-        if self.eat("constraint") {
-            return Err(refused);
-        }
-        self.expect("trigger")?;
-        let name = self.catalog_name()?.folded;
-        if self.is_word(0, "after") || self.is_word(0, "instead") {
+        if self.is_word(0, "constraint") {
             return Err(self.unsupported(Construct::Trigger));
         }
-        self.expect("before")?;
+        self.expect("trigger")?;
+        let begins = self.at();
+        let name = self.catalog_name()?.folded;
+        if self.is_word(0, "instead") {
+            return Err(self.unsupported(Construct::Trigger));
+        }
+        let timing = if self.eat("after") {
+            Timing::After
+        } else {
+            self.expect("before")?;
+            Timing::Before
+        };
         let events = self.events()?;
         self.expect("on")?;
         let begun = self.next;
@@ -84,17 +98,10 @@ impl Parser<'_> {
             let why = Mistrigger::OnView(name);
             return Err(SqlError::Trigger { at, why });
         }
-        if self.is_any(&["from", "not", "deferrable", "initially", "referencing"]) {
-            return Err(self.unsupported(Construct::Trigger));
+        let framing = self.framing(timing, &events)?;
+        if framing.timing == Timing::Before && framing.level == Level::Statement {
+            return Err(SqlError::unsupported(Construct::Trigger, begins));
         }
-        if !self.eat("for") {
-            return Err(refused);
-        }
-        let _said = self.eat("each");
-        if self.is_word(0, "statement") {
-            return Err(refused);
-        }
-        self.expect("row")?;
         let when = if self.eat("when") {
             Some(self.formula()?)
         } else {
@@ -122,14 +129,15 @@ impl Parser<'_> {
                     let schema = schema_of(&table.folded);
                     let told = [
                         ("tg_name", name.as_str()),
-                        ("tg_when", "BEFORE"),
-                        ("tg_level", "ROW"),
+                        ("tg_when", timing.name()),
+                        ("tg_level", framing.level.name()),
                         ("tg_op", event.name()),
                         ("tg_table_name", Placed::name(&table.folded)),
                         ("tg_relname", Placed::name(&table.folded)),
                         ("tg_table_schema", schema.as_str()),
                     ];
                     let frame = Frame {
+                        framing: framing.clone(),
                         event,
                         columns: Some(columns.clone()),
                         told: told.map(|(name, told)| (name, told.to_owned())).into(),
@@ -146,11 +154,77 @@ impl Parser<'_> {
             table,
             columns,
             there,
+            frame: framing,
             fires,
             when,
             function,
             called,
             arguments,
+        })
+    }
+
+    /// `[REFERENCING {OLD | NEW} TABLE [AS] name …] [FOR [EACH] {ROW | STATEMENT}]` of a trigger
+    /// that is called at this time on these `events`.
+    fn framing(
+        &mut self,
+        timing: Timing,
+        events: &[(TriggerEvent, Vec<Name>)],
+    ) -> Result<Framing, SqlError> {
+        if self.is_any(&["from", "not", "deferrable", "initially"]) {
+            return Err(self.unsupported(Construct::Trigger));
+        }
+        let at = self.at();
+        let mut tables = [None, None];
+        if self.eat("referencing") {
+            while let Some(version) = self.record() {
+                self.bump();
+                let refused = |why| Err(SqlError::Trigger { at, why });
+                if self.is_word(0, "row") {
+                    return refused(Mistrigger::NoRowNamed);
+                }
+                self.expect("table")?;
+                let _said = self.eat("as");
+                let name = self.name()?;
+                let [old, new] = &mut tables;
+                let own = match version {
+                    Version::Old => old,
+                    Version::New => new,
+                };
+                if own.replace(name).is_some() {
+                    return refused(Mistrigger::TableTwice(version));
+                }
+                if timing == Timing::Before {
+                    return refused(Mistrigger::TableBefore);
+                }
+                match events {
+                    [(event, of)] if event.has(version) => {
+                        if !of.is_empty() {
+                            return refused(Mistrigger::TableOfColumns);
+                        }
+                    }
+                    [_] => return refused(Mistrigger::TableAbsent(version)),
+                    _ => return refused(Mistrigger::TableOfSeveral),
+                }
+            }
+            if let [Some(old), Some(new)] = &tables
+                && old == new
+            {
+                let why = Mistrigger::TablesAlike;
+                return Err(SqlError::Trigger { at, why });
+            }
+        }
+        let mut level = Level::Statement;
+        if self.eat("for") {
+            let _said = self.eat("each");
+            if !self.eat("statement") {
+                self.expect("row")?;
+                level = Level::Row;
+            }
+        }
+        Ok(Framing {
+            timing,
+            level,
+            tables,
         })
     }
 
@@ -167,6 +241,9 @@ impl Parser<'_> {
         let name = Placed::name(routine.name());
         self.inside(routine.query(), |parser| {
             let at = parser.at();
+            let tables = frame.framing.tables.iter().cloned().enumerate();
+            let tables = tables.filter_map(|(place, name)| Some(Common::there(name?, place)));
+            parser.named.extend(tables);
             let program = parser.reacting(name, frame)?;
             let kind = ExprKind::Program(Box::new(program));
             Ok(Expr { kind, at })

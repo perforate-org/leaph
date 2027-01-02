@@ -118,7 +118,7 @@ impl Returning {
         if items.is_empty() {
             return Ok(Self::nothing(rows));
         }
-        let around = Scope::new(tables);
+        let around = Scope::nested(tables, nest.outer);
         let mut exprs = items.iter().filter_map(sql::SelectItem::expr);
         exprs.try_for_each(|expr| around.fit_rows(expr, Position::Returning))?;
         let mut before = Kept::by(WAS.to_owned());
@@ -126,7 +126,7 @@ impl Returning {
         let mut given = if items.iter().any(sql::SelectItem::has_call) {
             Back::asked(items, (tables, &sides), nest)?
         } else {
-            let around = Scope::new(&sides);
+            let around = Scope::nested(&sides, nest.outer);
             Back::Columns(Selected::lower(items, &Called::AsWritten, |_| {
                 Scope::nested(tables, Some(&around))
             })?)
@@ -277,7 +277,7 @@ impl Back {
             tables.collect::<Result<Vec<Table>, _>>()
         };
         let (tables, sides) = (kept_of(tables)?, kept_of(sides)?);
-        let around = Scope::new(&sides);
+        let around = Scope::nested(&sides, nest.outer);
         let asking = Subqueries::new(nest);
         let selected = Selected::lower(items, &Called::AsWritten, |_| {
             Scope::nested(&tables, Some(&around)).lowering(&asking)

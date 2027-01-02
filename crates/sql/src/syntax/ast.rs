@@ -4,9 +4,10 @@
 //! rest with [`SqlError::Unsupported`](crate::SqlError::Unsupported). Names are already folded
 //! as PostgreSQL folds them, and operators and literals already use the GQL types they lower to.
 
-use leaph_gql::Value;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use leaph_gql::Value;
 use leaph_gql::ast::{
     BinaryOp, CmpOp, FixpointRows, GraphTable, NullOrder, Overriding, SetOp, SetQuantifier,
     SortDirection, TruthValue, UnaryOp, ValueType, WindowFrame,
@@ -14,10 +15,11 @@ use leaph_gql::ast::{
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::Drawn;
 
+use crate::aims::Doing;
 use crate::domain::Ruled;
 use crate::error::{Location, Misrecursion, SqlError};
 use crate::routine::{Routine, Rows};
-use crate::schema::{OnView, TriggerEvent, Version};
+use crate::schema::{Level, OnView, Timing, TriggerEvent, Version};
 
 /// `[WITH …] statement`
 #[derive(Debug)]
@@ -274,7 +276,7 @@ pub(crate) struct CreateFunction {
     pub(crate) at: Location,
 }
 
-/// `CREATE [OR REPLACE] TRIGGER name BEFORE … ON table FOR EACH ROW …`.
+/// `CREATE [OR REPLACE] TRIGGER name {BEFORE | AFTER} … ON table FOR EACH {ROW | STATEMENT} …`.
 #[derive(Debug)]
 pub(crate) struct CreateTrigger {
     /// The name.
@@ -285,6 +287,8 @@ pub(crate) struct CreateTrigger {
     pub(crate) columns: Option<Vec<(String, ValueType)>>,
     /// What to do when the table has one of that name.
     pub(crate) there: OnView,
+    /// When it does that, and for what.
+    pub(crate) frame: Framing,
     /// What it does on each of its events.
     pub(crate) fires: Vec<Fires>,
     /// The condition of the rows that it is about.
@@ -295,6 +299,17 @@ pub(crate) struct CreateTrigger {
     pub(crate) called: Location,
     /// What that is given.
     pub(crate) arguments: Vec<String>,
+}
+
+/// When a trigger is called, and for what.
+#[derive(Clone, Debug)]
+pub(crate) struct Framing {
+    /// Before the rows are written or after.
+    pub(crate) timing: Timing,
+    /// For each of them or for all at once.
+    pub(crate) level: Level,
+    /// What it calls the tables of all the rows as they were and as they are, if anything.
+    pub(crate) tables: [Option<String>; 2],
 }
 
 /// What a trigger does on one event.
@@ -876,6 +891,68 @@ impl Returned {
 }
 
 impl Change {
+    /// Whether it only adds rows, of which none depends on what there is.
+    pub(crate) fn only_adds(&self) -> bool {
+        let Self::Insert(insert) = self else {
+            return false;
+        };
+        #[cfg(feature = "cypher")]
+        if insert.conflict.is_some() {
+            return false;
+        }
+        let mut items = insert.returning.items.iter();
+        !items.any(SelectItem::has_call)
+            && matches!(&insert.rows, InsertRows::Values(rows)
+                if !rows.iter().flatten().flatten().any(Expr::has_call))
+    }
+
+    /// What it does to which tables.
+    pub(crate) fn doings(&self) -> Vec<Doing> {
+        let doing = |table: &TableRef, event, set: &[Assignment]| {
+            let TableSource::Named { label, .. } = &table.source else {
+                return None;
+            };
+            let columns = set.iter().flat_map(Assignment::columns);
+            Some(Doing {
+                event,
+                table: label.folded.clone(),
+                columns: columns.map(|column| column.folded.clone()).collect(),
+            })
+        };
+        match self {
+            Self::Insert(insert) => {
+                let added = doing(&insert.table, TriggerEvent::Insert, &[]);
+                #[cfg(feature = "cypher")]
+                if let Some(conflict) = &insert.conflict
+                    && let ConflictAction::Update { assignments, .. } = &conflict.action
+                {
+                    let updated = doing(&insert.table, TriggerEvent::Update, assignments);
+                    return added.into_iter().chain(updated).collect();
+                }
+                added.into_iter().collect()
+            }
+            Self::Update(update) => {
+                let updated = doing(&update.table, TriggerEvent::Update, &update.assignments);
+                updated.into_iter().collect()
+            }
+            Self::Delete(delete) => {
+                let deleted = doing(&delete.table, TriggerEvent::Delete, &[]);
+                deleted.into_iter().collect()
+            }
+            Self::Merge(merge) => merge.arms.iter().flat_map(Self::doings).collect(),
+        }
+    }
+
+    /// `RETURNING`, to be another.
+    pub(crate) const fn returning_mut(&mut self) -> &mut Returned {
+        match self {
+            Self::Insert(insert) => &mut insert.returning,
+            Self::Update(update) => &mut update.returning,
+            Self::Delete(delete) => &mut delete.returning,
+            Self::Merge(merge) => &mut merge.returning,
+        }
+    }
+
     /// `RETURNING`: nothing without one.
     pub(crate) const fn returning(&self) -> &Returned {
         match self {
@@ -989,6 +1066,19 @@ pub(crate) enum Place {
     One(Expr),
     /// `[first:last]`
     Range(Expr, Expr),
+}
+
+impl Assignment {
+    /// The columns that it sets.
+    fn columns(&self) -> impl Iterator<Item = &Name> {
+        let (values, names, one) = match self {
+            Self::Values(values) => (values.as_slice(), [].as_slice(), None),
+            Self::Row(names, _) => ([].as_slice(), names.as_slice(), None),
+            Self::Part { column, .. } => ([].as_slice(), [].as_slice(), Some(column)),
+        };
+        let values = values.iter().map(|(name, _)| name);
+        values.chain(names).chain(one)
+    }
 }
 
 /// `UPDATE table SET column = value, … [FROM …] [WHERE …] [RETURNING …]`.
@@ -1571,10 +1661,16 @@ pub(crate) struct Program {
     pub(crate) steps: Vec<Step>,
     /// What it comes to.
     pub(crate) value: Expr,
+    /// The tables that it reads.
+    pub(crate) reads: BTreeSet<String>,
     /// The columns of `NEW` that it gives a value, if it is what a trigger calls: what it comes to
     /// is whether that goes on with the row.
     pub(crate) gives: Option<Vec<String>>,
 }
+
+/// The name of the number that tells the row from others that a trigger calls a function for: no
+/// text can say it.
+pub(crate) const ROW_NUMBER: &str = "\u{1}row";
 
 /// What gives names to values. From there on a name is what the last gives that gives it.
 #[derive(Debug)]
@@ -1597,6 +1693,18 @@ pub(crate) enum Step {
         /// The query.
         query: Box<Query>,
     },
+    /// Something is done to a table.
+    Change {
+        /// The name of what is true where it is done, if it is not done everywhere.
+        path: Option<String>,
+        /// The change.
+        change: Box<Change>,
+        /// The names of what the first row has that it returns, in order, which are NULL where it
+        /// returns none. Where it returns anything, [`ROW_NUMBER`] comes before.
+        names: Vec<String>,
+        /// The name of how many rows it returns, if that is asked for.
+        count: Option<String>,
+    },
 }
 
 impl Program {
@@ -1605,7 +1713,7 @@ impl Program {
         self.value.has_call()
             || self.steps.iter().any(|step| match step {
                 Step::Bind { value, .. } => value.has_call(),
-                Step::Fetch { .. } => true,
+                Step::Fetch { .. } | Step::Change { .. } => true,
             })
     }
 }

@@ -1,19 +1,21 @@
 //! What a function in PL/pgSQL is made while it is read.
 
+use std::collections::BTreeSet;
+
 use leaph_gql::Value;
 use leaph_gql::ast::{CmpOp, ValueType};
 use leaph_gql::chain::balanced;
 
 use crate::catalog::ColumnType;
 use crate::error::Location;
-use crate::schema::{TriggerEvent, Version};
+use crate::schema::{Timing, TriggerEvent, Version};
 use crate::syntax::ast::{
-    Branch, Expr, ExprKind, Function, Name, Negation, Operator, Program, Qualifier, Query,
-    SelectItem, Spelling, Step, Type,
+    Branch, Change as Changing, Expr, ExprKind, Function, Name, Negation, Operator, Program,
+    Qualifier, Query, ROW_NUMBER, SelectItem, Spelling, Step, Type,
 };
 
 /// Whether a query of `SELECT … INTO` gave a row: every function begins with one that is false.
-const FOUND: &str = "found";
+pub(super) const FOUND: &str = "found";
 
 /// What the names begin with that no text can say.
 const OWN: char = '\u{1}';
@@ -61,6 +63,7 @@ impl Variable {
 
 /// The rows that a function of a trigger is called for.
 pub(super) struct Records {
+    timing: Timing,
     event: TriggerEvent,
     /// The columns of each, in order, if the table is known.
     columns: Option<Vec<(String, ValueType)>>,
@@ -69,12 +72,13 @@ pub(super) struct Records {
 }
 
 impl Records {
-    /// Those of a table that has these `columns`, to which this is done.
+    /// Those of a table that has these `columns`, to which this is done or was.
     pub(super) const fn new(
-        event: TriggerEvent,
+        (timing, event): (Timing, TriggerEvent),
         columns: Option<Vec<(String, ValueType)>>,
     ) -> Self {
         Self {
+            timing,
             event,
             columns,
             gives: Vec::new(),
@@ -133,6 +137,8 @@ pub(super) struct Writing {
     returns: ValueType,
     /// What a trigger calls it for, if one does.
     records: Option<Records>,
+    /// The tables that it adds rows to, whatever there is.
+    added_to: BTreeSet<String>,
 }
 
 /// An error that a function ends with.
@@ -256,6 +262,7 @@ impl Writing {
             made: 0,
             returns,
             records: None,
+            added_to: BTreeSet::new(),
         };
         writing.begin(FOUND.to_owned(), ColumnType::Truth.value_type(), no(at));
         for (name, value_type) in takes {
@@ -271,6 +278,12 @@ impl Writing {
         let mut writing = Self::new(named, Vec::new(), ColumnType::Truth.value_type());
         writing.records = Some(records);
         writing
+    }
+
+    /// Notes that it only adds rows to `tables`, whatever there is, where it does not read them
+    /// elsewhere.
+    pub(super) fn add_to(&mut self, tables: BTreeSet<String>) {
+        self.added_to.extend(tables);
     }
 
     /// Whether a trigger calls it.
@@ -312,6 +325,11 @@ impl Writing {
             return;
         };
         let event = records.event;
+        if records.timing == Timing::After {
+            // Nobody asks for it: the row is written.
+            self.end(yes(at));
+            return;
+        }
         let goes_on = match record.filter(|record| event.has(*record)) {
             None => no(at),
             Some(record) => {
@@ -608,10 +626,19 @@ impl Writing {
 
     /// Gives `variables` what the first row of `query` has, in this order, or NULL where there is
     /// none.
-    pub(super) fn fetch(&mut self, mut query: Box<Query>, variables: &[Variable]) {
+    pub(super) fn fetch(&mut self, query: Box<Query>, variables: &[Variable]) {
+        let at = query.at;
+        let names = self.asked(query, variables.len());
+        for (variable, name) in variables.iter().zip(&names) {
+            self.assign(variable, read(name, at));
+        }
+    }
+
+    /// Asks for the first row of `query`, which has so many values: the names of these.
+    fn asked(&mut self, mut query: Box<Query>, width: usize) -> Vec<String> {
         let at = query.at;
         if self.path == Path::Never {
-            return;
+            return Vec::new();
         }
         if let Path::Where(path) = &self.path {
             let path = read(path, at);
@@ -624,7 +651,7 @@ impl Writing {
             expr: yes(at),
             alias: None,
         });
-        let names: Vec<_> = variables.iter().map(|_| self.name()).collect();
+        let names: Vec<_> = (0..width).map(|_| self.name()).collect();
         let found = self.name();
         self.steps.push(Step::Fetch {
             names: names.iter().chain([&found]).cloned().collect(),
@@ -636,6 +663,70 @@ impl Writing {
             let value = self.here(expr(is_there, at), read(FOUND, at));
             self.put(FOUND, Some(ColumnType::Truth.value_type()), value);
         }
+        names
+    }
+
+    /// Asks for what the first row of `query` has, and lets go of it.
+    pub(super) fn perform(&mut self, query: Box<Query>) {
+        let width = query.items.len();
+        let _given = self.asked(query, width);
+    }
+
+    /// Does `change`, the first row that it returns what `variables` are from then on, in this
+    /// order, or NULL where it returns none; `asks` is that somebody asks whether it did anything.
+    pub(super) fn change(
+        &mut self,
+        mut change: Changing,
+        variables: &[Variable],
+        asks: Option<()>,
+        at: Location,
+    ) {
+        let path = match &self.path {
+            Path::Never => return,
+            Path::Always => None,
+            Path::Where(path) => Some(path.clone()),
+        };
+        let asks = asks.filter(|()| !self.is_declared_after(1, FOUND));
+        let count = (asks.is_some() || !variables.is_empty()).then(|| self.name());
+        let returned = change.returning_mut();
+        if count.is_some() {
+            let number = SelectItem::Expr {
+                expr: read(ROW_NUMBER, at),
+                alias: None,
+            };
+            returned.items.insert(0, number);
+        }
+        let names: Vec<_> = variables.iter().map(|_| self.name()).collect();
+        self.steps.push(Step::Change {
+            path,
+            change: Box::new(change),
+            names: names.clone(),
+            count: count.clone(),
+        });
+        let Some(count) = count else {
+            return;
+        };
+        let more_than = |least: i64| {
+            let least = Box::new(expr(ExprKind::Literal(Value::Int64(least)), at));
+            let over = Operator::Compare(CmpOp::Gt);
+            expr(
+                ExprKind::Binary(Box::new(read(&count, at)), over, least),
+                at,
+            )
+        };
+        if asks.is_some() {
+            let value = self.here(more_than(0), read(FOUND, at));
+            self.put(FOUND, Some(ColumnType::Truth.value_type()), value);
+        }
+        if variables.is_empty() {
+            return;
+        }
+        let rest = self.part(more_than(1));
+        let mut failure = Failure::new("P0003", "query returned more than one row", at);
+        let hint = "Make sure the query returns a single row, or use LIMIT 1.";
+        failure.hint = Some(text(hint, at));
+        self.fail(failure, at);
+        self.path = rest;
         for (variable, name) in variables.iter().zip(&names) {
             self.assign(variable, read(name, at));
         }
@@ -696,6 +787,7 @@ impl Writing {
             returns: self.returns,
             steps,
             value,
+            reads: self.added_to,
             gives: self.records.map(|records| records.gives),
         }
     }
