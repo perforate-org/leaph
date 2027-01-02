@@ -7,6 +7,7 @@ use crate::error::{Construct, Giver, Location, Misroutine, SqlError};
 use crate::routine::Rows;
 use crate::syntax::ast::{Expr, ExprKind, Yield};
 use crate::syntax::parser::{Kind, Parser, Symbol};
+use crate::views::Knowledge;
 
 impl Parser<'_> {
     /// What comes after a `RETURN` `at` this place that gives rows or ends what does, if it is one
@@ -98,7 +99,9 @@ impl Parser<'_> {
         }
         let refused = self.unsupported(Construct::Clause);
         let value = self.expr()?;
-        if matches!(value.kind, ExprKind::Literal(Value::Null)) {
+        // Before the tables are known, a variable that is a row of one is not seen to be.
+        let is_unknown = self.views.knowledge() == Knowledge::Nothing;
+        if is_unknown || matches!(value.kind, ExprKind::Literal(Value::Null)) {
             let values = columns_of(writing, |_| null(at));
             writing.give_values(by, values);
             return Ok(());

@@ -154,6 +154,14 @@ fn any_table_may_be_there_where_nothing_is_told() {
             "{body}"
         );
     }
+    for (returns, body) in [
+        ("made", "DECLARE x made; BEGIN RETURN x; END"),
+        ("SETOF made", "DECLARE x made; BEGIN RETURN NEXT x; END"),
+    ] {
+        let text = format!("CREATE FUNCTION f() RETURNS {returns} LANGUAGE plpgsql AS $${body}$$");
+        let parsed = Parsed::with_views(&text, &Silent);
+        assert!(parsed.is_ok(), "{body}: {:?}", parsed.err());
+    }
 }
 
 #[test]
