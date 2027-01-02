@@ -7,6 +7,7 @@
 //! long as the text. `RETURN` and `RAISE EXCEPTION` are both an end of the path with what the
 //! function comes to there: of all ends, one is reached.
 
+mod settled;
 mod writing;
 
 use leaph_gql::Value;
@@ -14,7 +15,7 @@ use leaph_gql::ast::ValueType;
 use leaph_gql::chain::{balanced, height_of};
 
 use self::writing::{
-    Change, FOUND, Failure, Nulls, Records, Variable, Writing, expr, made, null, text,
+    Arms, Change, FOUND, Failure, Nulls, Records, Variable, Writing, expr, made, null, text,
 };
 use super::query::selected;
 use super::reacting::{Frame, is_argv};
@@ -27,6 +28,15 @@ use crate::session::Caught;
 use crate::syntax::ast::{
     Expr, ExprKind, Function, Negation, Operator, Program, Query, SelectItem, Spelling,
 };
+
+/// Whether another way of several may be taken.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ahead {
+    /// It may.
+    Some,
+    /// One before it is taken, whatever there is.
+    None,
+}
 
 /// What begins a step that is not read.
 const UNREAD: &[&str] = &[
@@ -96,7 +106,7 @@ impl Parser<'_> {
         let records = Records::new((frame.framing.timing, frame.event), frame.columns);
         let mut writing = Writing::reacting((name.to_owned(), at), records);
         for (name, told) in frame.told {
-            writing.begin(name.to_owned(), TEXT, text(&told, at));
+            writing.begin_as(name, &told, at);
         }
         let count = i64::try_from(frame.arguments.len()).unwrap_or(i64::MAX);
         let count = expr(ExprKind::Literal(Value::Int64(count)), at);
@@ -325,24 +335,76 @@ impl Parser<'_> {
     fn ways_of_if(&mut self, writing: &mut Writing) -> Result<(), SqlError> {
         const ENDS: &[&str] = &["elsif", "elseif", "else", "end"];
         let mut arms = writing.arms();
+        let mut ahead = Ahead::Some;
         loop {
-            let holds = self.expr()?;
-            self.expect("then")?;
-            let rest = writing.enter(&mut arms, holds);
-            self.deeper(|parser| parser.steps_up_to(writing, ENDS))?;
-            writing.leave(&mut arms, rest);
+            if ahead == Ahead::Some {
+                let holds = self.expr()?;
+                self.expect("then")?;
+                ahead = self.one_way((writing, &mut arms), holds, ENDS)?;
+            } else {
+                self.pass_up_to(ENDS);
+            }
             if !self.eat("elsif") && !self.eat("elseif") {
                 break;
             }
         }
         if self.eat("else") {
-            self.deeper(|parser| parser.steps_up_to(writing, &["end"]))?;
+            self.last_way(writing, ahead)?;
         }
         let at = self.at();
         self.expect("end")?;
         self.expect("if")?;
         writing.meet(arms, at);
         Ok(())
+    }
+
+    /// The steps up to one of `ends` of the way that is taken where `holds` does, and whether any
+    /// other is ahead.
+    fn one_way(
+        &mut self,
+        (writing, arms): (&mut Writing, &mut Arms),
+        holds: Expr,
+        ends: &[&str],
+    ) -> Result<Ahead, SqlError> {
+        match writing.is_settled(&holds) {
+            Some(false) => self.pass_up_to(ends),
+            Some(true) => {
+                self.deeper(|parser| parser.steps_up_to(writing, ends))?;
+                return Ok(Ahead::None);
+            }
+            None => {
+                let rest = writing.enter(arms, holds);
+                self.deeper(|parser| parser.steps_up_to(writing, ends))?;
+                writing.leave(arms, rest);
+            }
+        }
+        Ok(Ahead::Some)
+    }
+
+    /// The steps after `ELSE`, which are taken where that way is `ahead`.
+    fn last_way(&mut self, writing: &mut Writing, ahead: Ahead) -> Result<(), SqlError> {
+        if ahead == Ahead::None {
+            self.pass_up_to(&["end"]);
+            return Ok(());
+        }
+        self.deeper(|parser| parser.steps_up_to(writing, &["end"]))
+    }
+
+    /// Moves past steps that are never taken, up to one of the words `ends` that is not within
+    /// another of them. They were read when the function was made.
+    fn pass_up_to(&mut self, ends: &[&str]) {
+        let mut within = 0_usize;
+        while !matches!(self.kind(0), Kind::End) && (within > 0 || !self.is_any(ends)) {
+            if self.is_any(&["begin", "case", "if", "loop"]) {
+                within = within.saturating_add(1);
+            } else if self.eat("end") {
+                within = within.saturating_sub(1);
+                if !self.is_any(&["case", "if", "loop"]) {
+                    continue;
+                }
+            }
+            self.bump();
+        }
     }
 
     /// `[value] WHEN … THEN …; … [ELSE …;] END CASE` after `CASE`, which is `at` this place.
@@ -355,27 +417,30 @@ impl Parser<'_> {
         };
         let sought = sought.map(|sought| writing.once(sought));
         let mut arms = writing.arms();
+        let mut ahead = Ahead::Some;
         self.expect("when")?;
         loop {
-            let holds = match &sought {
-                None => self.expr()?,
-                Some(sought) => {
-                    let any = self.list(Self::expr)?;
-                    let sought = Box::new(writing::read(sought, at));
-                    expr(ExprKind::InList(sought, any, Negation::Plain), at)
-                }
-            };
-            self.expect("then")?;
-            let rest = writing.enter(&mut arms, holds);
-            self.deeper(|parser| parser.steps_up_to(writing, ENDS))?;
-            writing.leave(&mut arms, rest);
+            if ahead == Ahead::Some {
+                let holds = match &sought {
+                    None => self.expr()?,
+                    Some(sought) => {
+                        let any = self.list(Self::expr)?;
+                        let sought = Box::new(writing::read(sought, at));
+                        expr(ExprKind::InList(sought, any, Negation::Plain), at)
+                    }
+                };
+                self.expect("then")?;
+                ahead = self.one_way((writing, &mut arms), holds, ENDS)?;
+            } else {
+                self.pass_up_to(ENDS);
+            }
             if !self.eat("when") {
                 break;
             }
         }
         if self.eat("else") {
-            self.deeper(|parser| parser.steps_up_to(writing, &["end"]))?;
-        } else {
+            self.last_way(writing, ahead)?;
+        } else if ahead == Ahead::Some {
             let mut failure = Failure::new("20000", "case not found", at);
             failure.hint = Some(text("CASE statement is missing ELSE part.", at));
             writing.fail(failure, at);

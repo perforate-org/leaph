@@ -6,6 +6,8 @@ use leaph_gql::Value;
 use leaph_gql::ast::{CmpOp, ValueType};
 use leaph_gql::chain::balanced;
 
+use super::TEXT;
+use super::settled::Told;
 use crate::catalog::ColumnType;
 use crate::error::Location;
 use crate::schema::{Timing, TriggerEvent, Version};
@@ -139,6 +141,8 @@ pub(super) struct Writing {
     records: Option<Records>,
     /// The tables that it adds rows to, whatever there is.
     added_to: BTreeSet<String>,
+    /// What is known before it is called.
+    told: Told,
 }
 
 /// An error that a function ends with.
@@ -263,6 +267,7 @@ impl Writing {
             returns,
             records: None,
             added_to: BTreeSet::new(),
+            told: Told::default(),
         };
         writing.begin(FOUND.to_owned(), ColumnType::Truth.value_type(), no(at));
         for (name, value_type) in takes {
@@ -278,6 +283,17 @@ impl Writing {
         let mut writing = Self::new(named, Vec::new(), ColumnType::Truth.value_type());
         writing.records = Some(records);
         writing
+    }
+
+    /// Has a variable called `name`, which is this `text` at first.
+    pub(super) fn begin_as(&mut self, name: &str, said: &str, at: Location) {
+        self.begin(name.to_owned(), TEXT, text(said, at));
+        self.told.tell(name, Some(said.to_owned()));
+    }
+
+    /// Whether `holds` does wherever the function is called so, if that is known.
+    pub(super) fn is_settled(&self, holds: &Expr) -> Option<bool> {
+        self.told.truth(holds)
     }
 
     /// Notes that it only adds rows to `tables`, whatever there is, where it does not read them
@@ -389,6 +405,7 @@ impl Writing {
 
     /// What `name` stands for is `value` from here on.
     fn put(&mut self, name: &str, value_type: Option<ValueType>, value: Expr) {
+        self.told.tell(name, None);
         self.steps.push(Step::Bind {
             record: None,
             name: name.to_owned(),
@@ -430,8 +447,11 @@ impl Writing {
     /// The name of `value`, which is computed here, and nowhere that the path does not lead.
     pub(super) fn once(&mut self, value: Expr) -> String {
         let at = value.at;
+        let told = self.told.text(&value).map(str::to_owned);
         let value = self.here(value, null(at));
-        self.named(value, None)
+        let name = self.named(value, None);
+        self.told.tell(&name, told);
+        name
     }
 
     /// `value` where the path leads, and `otherwise` elsewhere.

@@ -365,3 +365,34 @@ fn what_is_done_to_tables_is_known_before_any_row_is() {
         ("log", &["name".to_owned()][..])
     );
 }
+
+#[test]
+fn what_is_for_other_events_and_tables_is_nothing() {
+    let add = "INSERT INTO log VALUES (NEW.id, NEW.name);";
+    let wanted = done("INSERT", &format!("BEGIN {add} RETURN NULL; END"));
+    for body in [
+        format!(
+            "IF TG_OP = 'DELETE' THEN UPDATE t SET nope = OLD.nope; \
+             ELSIF (TG_TABLE_NAME) = 't' AND TG_OP <> 'UPDATE' THEN {add} \
+             ELSIF NEW.nope THEN DELETE FROM nope; \
+             ELSE IF NEW.nope THEN PERFORM CASE WHEN true THEN 1 ELSE 2 END; ELSE NULL; END IF; \
+             END IF;"
+        ),
+        format!(
+            "CASE TG_OP WHEN 'UPDATE', 'DELETE' THEN CASE WHEN NEW.nope THEN NULL; END CASE; \
+             WHEN 'INSERT' THEN {add} WHEN 'x' THEN NEW.nope := 1; END CASE;"
+        ),
+        format!("CASE WHEN TG_OP IN ('UPDATE') OR 'a' = 'b' THEN NULL; ELSE {add} END CASE;"),
+        format!("IF NOT (TG_WHEN = 'AFTER') THEN BEGIN DELETE FROM t; END; END IF; {add}"),
+        format!("IF TG_OP NOT IN ('UPDATE', 'DELETE') THEN {add} ELSE DELETE FROM t; END IF;"),
+    ] {
+        let body = format!("BEGIN {body} RETURN NULL; END");
+        assert_eq!(done("INSERT", &body), wanted, "{body}");
+    }
+    // What may be another by then is not known.
+    let body = format!(
+        "DECLARE tg_op TEXT := NEW.name; BEGIN IF TG_OP = 'INSERT' THEN {add} \
+         ELSE DELETE FROM log; END IF; RETURN NULL; END"
+    );
+    assert!(done("INSERT", &body).len() > 2, "{body}");
+}
