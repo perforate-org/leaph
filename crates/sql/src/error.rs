@@ -240,6 +240,19 @@ pub enum SqlError {
         /// Where it is called.
         at: Location,
     },
+    /// What is called so for values of these types is not of the kind that is called, or there is
+    /// no such procedure.
+    #[error("{}", .why.of(.name, .of))]
+    Miscalled {
+        /// The name.
+        name: String,
+        /// The types of the values, with commas between them.
+        of: String,
+        /// Where it is called.
+        at: Location,
+        /// What there is of that name.
+        why: Miscall,
+    },
     /// A function that there are several of for values of these types, none of which is nearer.
     #[error("function {name}({of}) is not unique")]
     Overloaded {
@@ -561,6 +574,7 @@ impl SqlError {
         | Self::Unsorted { at }
         | Self::NamedTwice { at, .. }
         | Self::Misapplied { at, .. }
+        | Self::Miscalled { at, .. }
         | Self::Overloaded { at, .. }
         | Self::NoParameter { at, .. }
         | Self::Routine { at, .. }
@@ -1263,6 +1277,48 @@ pub enum Misroutine {
     Told,
     /// A step gives a value where the function gives rows of several.
     NoComposite,
+    /// Neither `RETURNS` nor `OUT` says what it gives.
+    NoResult,
+    /// What it returns is not of this type, which is that of what is `OUT`.
+    Result(String),
+    /// A step returns a value, and what is `OUT` is what it comes to.
+    Out,
+    /// A procedure returns a value.
+    Returning,
+    /// Something is said of a procedure that only a function has.
+    Attribute,
+    /// What a procedure gives for this name of its own has no variable to go to.
+    Unwritable(String),
+    /// What a procedure is given is asked of a table.
+    Asking,
+    /// Its last statement gives nothing, and it says that it returns `declared`.
+    Final {
+        /// The name of the type that it says.
+        declared: String,
+    },
+}
+
+/// What there is of the name of what is called.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Miscall {
+    /// No procedure that takes values of these types.
+    NoProcedure,
+    /// A procedure, and a function is called.
+    Procedure,
+    /// A function, and a procedure is called.
+    Function,
+}
+
+impl Miscall {
+    /// It of what is called `name` for values of the types `of`.
+    fn of(self, name: &str, of: &str) -> String {
+        match self {
+            Self::NoProcedure => format!("procedure {name}({of}) does not exist"),
+            Self::Procedure => format!("{name}({of}) is a procedure"),
+            Self::Function => format!("{name}({of}) is not a procedure"),
+        }
+    }
 }
 
 /// The step of a function that gives rows.
@@ -1496,7 +1552,9 @@ impl fmt::Display for Misroutine {
                 f,
                 "end label \"{said}\" differs from block's label \"{label}\""
             ),
-            Self::Returned { declared, .. } | Self::Row { declared, .. } => write!(
+            Self::Returned { declared, .. }
+            | Self::Row { declared, .. }
+            | Self::Final { declared } => write!(
                 f,
                 "return type mismatch in function declared to return {declared}"
             ),
@@ -1517,6 +1575,22 @@ impl fmt::Display for Misroutine {
             Self::NoComposite => f.write_str(
                 "cannot return non-composite value from function returning composite type",
             ),
+            Self::NoResult => f.write_str("function result type must be specified"),
+            Self::Result(of) => write!(
+                f,
+                "function result type must be {of} because of OUT parameters"
+            ),
+            Self::Out => {
+                f.write_str("RETURN cannot have a parameter in function with OUT parameters")
+            }
+            Self::Returning => f.write_str("RETURN cannot have a parameter in a procedure"),
+            Self::Attribute => f.write_str("invalid attribute in procedure definition"),
+            Self::Unwritable(name) => write!(
+                f,
+                "procedure parameter \"{name}\" is an output parameter but corresponding argument \
+                 is not writable"
+            ),
+            Self::Asking => f.write_str("cannot use subquery in CALL argument"),
         }
     }
 }

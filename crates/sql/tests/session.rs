@@ -196,6 +196,16 @@ fn a_text_of_several_statements_is_taken_apart() {
     assert_eq!(statements.last(), Some(&"COMMIT ;"));
     assert_eq!(split("BEGIN; COMMIT \n").unwrap(), ["BEGIN;", "COMMIT"]);
     assert!(split("").unwrap().is_empty());
+    // What ends one of the statements of a function does not end the function.
+    for whole in [
+        "CREATE PROCEDURE p() BEGIN ATOMIC SELECT 1; SELECT CASE WHEN a THEN 1 END; END;",
+        "CREATE OR REPLACE FUNCTION f() RETURNS INT LANGUAGE sql BEGIN ATOMIC SELECT 1; END;",
+        "CREATE FUNCTION begin() RETURNS INT RETURN 1;",
+        "CREATE TABLE begin (atomic INT);",
+    ] {
+        let both = format!("{whole} SELECT 2;");
+        assert_eq!(split(&both).unwrap(), [whole, "SELECT 2;"]);
+    }
     assert!(split("SELECT 'a").is_err());
 }
 

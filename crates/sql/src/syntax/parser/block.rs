@@ -7,33 +7,20 @@ use crate::views::Views;
 
 /// What begins a step of PL/pgSQL that is not read.
 const UNREAD: &[&str] = &[
-    "assert", "call", "case", "close", "continue", "exit", "fetch", "for", "foreach", "get",
-    "loop", "move", "open", "return", "while",
+    "assert", "case", "close", "continue", "exit", "fetch", "for", "foreach", "get", "loop",
+    "move", "open", "return", "while",
 ];
 
 impl Parser<'_> {
     /// `[LANGUAGE plpgsql] 'BEGIN … END' [LANGUAGE plpgsql]` after `DO`.
     pub(super) fn block_of_steps(&mut self) -> Result<Session, SqlError> {
-        self.language()?;
+        self.block_language()?;
         let Kind::Text(body) = self.kind(0).clone() else {
             return Err(self.error("the text of a block"));
         };
         self.bump();
-        self.language()?;
+        self.block_language()?;
         read(&body, self.views).map(Session::Do)
-    }
-
-    /// `LANGUAGE plpgsql` or nothing.
-    fn language(&mut self) -> Result<(), SqlError> {
-        if !self.eat("language") {
-            return Ok(());
-        }
-        if !matches!(self.kind(0), Kind::Word(name) | Kind::Quoted(name) | Kind::Text(name) if name == "plpgsql")
-        {
-            return Err(self.unsupported(Construct::Clause));
-        }
-        self.bump();
-        Ok(())
     }
 
     /// `[<<label>>] [DECLARE …] BEGIN …; [EXCEPTION WHEN …] END`

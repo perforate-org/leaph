@@ -10,6 +10,7 @@ use super::super::ast::{
     IndexKeyDef, Name, Numbered, ReferenceDef, RuleDef, Statement, TableShape, Type,
 };
 use super::super::lexer::{Kind, Symbol};
+use super::routine::ROUTINES;
 use super::{Level, Names, Parser};
 use crate::catalog::{Namespace, OWN_SCHEMA};
 use crate::error::{Construct, Location, SqlError};
@@ -190,8 +191,9 @@ impl Parser<'_> {
             self.dropped().map(Statement::DropType)
         } else if self.eat("domain") {
             self.dropped().map(Statement::DropDomain)
-        } else if self.eat("function") {
-            self.drop_function().map(Statement::DropFunction)
+        } else if self.is_any(ROUTINES) {
+            let kind = self.routine_kind();
+            self.drop_function(kind).map(Statement::DropFunction)
         } else if self.eat("trigger") {
             self.drop_trigger().map(Statement::DropTrigger)
         } else if self.eat("schema") {
@@ -342,7 +344,8 @@ impl Parser<'_> {
     }
 
     /// `ON {TABLE | INDEX | SEQUENCE | [MATERIALIZED] VIEW | TYPE | DOMAIN | SCHEMA} name IS …`,
-    /// `ON FUNCTION name [( type, … )] IS …`, `ON COLUMN table.column IS …` or `ON CONSTRAINT name ON table IS …`, after `COMMENT`.
+    /// `ON {FUNCTION | PROCEDURE | ROUTINE} name [( type, … )] IS …`, `ON COLUMN table.column IS …`
+    /// or `ON CONSTRAINT name ON table IS …`, after `COMMENT`.
     pub(super) fn comment(&mut self) -> Result<Comment, SqlError> {
         self.expect("on")?;
         let refused = self.unsupported(Construct::Statement);
@@ -371,8 +374,9 @@ impl Parser<'_> {
             Commented::Domain(self.own_name()?)
         } else if self.eat("schema") {
             Commented::Schema(self.catalog_name()?.folded)
-        } else if self.eat("function") {
-            Commented::Function(self.signature()?)
+        } else if self.is_any(ROUTINES) {
+            let kind = self.routine_kind();
+            Commented::Function(self.signature(kind)?)
         } else {
             return Err(refused);
         };

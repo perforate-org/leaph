@@ -250,11 +250,12 @@ pub(crate) fn count(sql: &str) -> usize {
 /// The statements of `sql` as they are written there, each with the semicolon that ends it.
 pub(crate) fn split(sql: &str) -> Result<Vec<&str>, SqlError> {
     let mut statements = Vec::new();
-    let mut first = None;
+    let (mut first, mut within) = (None, Within::default());
     for token in lexer::tokens(sql) {
         let token = token?;
+        within = within.after(&token.kind);
         match token.kind {
-            Kind::Symbol(Symbol::Semicolon) => {
+            Kind::Symbol(Symbol::Semicolon) if within.is_apart() => {
                 let whole = first.take().and_then(|start| sql.get(start..token.end));
                 statements.extend(whole);
             }
@@ -272,6 +273,62 @@ pub(crate) fn split(sql: &str) -> Result<Vec<&str>, SqlError> {
         }
     }
     Ok(statements)
+}
+
+/// Where a token is in a statement, as far as a semicolon after it may not end that: within the
+/// `BEGIN ATOMIC … END` of a function or a procedure it ends one of the statements there.
+#[derive(Clone, Copy, Default)]
+enum Within {
+    /// Before the statement begins.
+    #[default]
+    Apart,
+    /// After `CREATE`, or `CREATE OR REPLACE`.
+    Create,
+    /// In what declares a function or a procedure.
+    Routine,
+    /// After its `BEGIN`.
+    Begun,
+    /// After its `BEGIN ATOMIC`, and in as many `CASE … END`.
+    Atomic(usize),
+    /// In any other statement.
+    Other,
+}
+
+impl Within {
+    /// Where the token after one of this `kind` is.
+    fn after(self, kind: &Kind) -> Self {
+        let word = match kind {
+            Kind::Word(word) => word.as_str(),
+            Kind::Quoted(_)
+            | Kind::Text(_)
+            | Kind::Number(_)
+            | Kind::Parameter(_)
+            | Kind::Symbol(_)
+            | Kind::Other(_)
+            | Kind::End => "",
+        };
+        let is_end = matches!(kind, Kind::Symbol(Symbol::Semicolon));
+        match (self, word) {
+            (Self::Atomic(0), "end") => Self::Other,
+            (Self::Atomic(cases), "end") => Self::Atomic(cases.saturating_sub(1)),
+            (Self::Atomic(cases), "case") => Self::Atomic(cases.saturating_add(1)),
+            (Self::Atomic(_), _) => self,
+            _ if is_end => Self::Apart,
+            (Self::Apart, "create") | (Self::Create, "or" | "replace") => Self::Create,
+            (Self::Create, "function" | "procedure") | (Self::Routine, _) if word != "begin" => {
+                Self::Routine
+            }
+            (Self::Routine, _) => Self::Begun,
+            (Self::Begun, "atomic") => Self::Atomic(0),
+            (Self::Begun, _) => Self::Routine,
+            (Self::Apart | Self::Create | Self::Other, _) => Self::Other,
+        }
+    }
+
+    /// Whether a semicolon there ends the whole statement.
+    const fn is_apart(self) -> bool {
+        matches!(self, Self::Apart)
+    }
 }
 
 /// What a text holds.
@@ -787,6 +844,10 @@ impl Parser<'_> {
             Ok(Statement::Grant(self.grant()?))
         } else if self.is_word(0, "revoke") {
             Ok(Statement::Grant(self.revoke()?))
+        } else if self.is_word(0, "call") {
+            self.calls_procedure()
+        } else if self.eat("do") {
+            self.does_block()
         } else if self.is_word(0, "table") {
             Err(self.unsupported(Construct::QueryBody))
         } else if self.is_any(STATEMENTS) {
@@ -2191,7 +2252,6 @@ const STATEMENTS: &[&str] = &[
     "abort",
     "analyze",
     "begin",
-    "call",
     "checkpoint",
     "close",
     "cluster",
@@ -2200,7 +2260,6 @@ const STATEMENTS: &[&str] = &[
     "deallocate",
     "declare",
     "discard",
-    "do",
     "end",
     "execute",
     "explain",

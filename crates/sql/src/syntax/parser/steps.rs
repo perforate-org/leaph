@@ -8,9 +8,11 @@
 //! function comes to there: of all ends, one is reached.
 
 mod catching;
+mod invoking;
 mod outermost;
 mod rows;
 mod settled;
+mod statements;
 mod turning;
 mod writing;
 
@@ -18,11 +20,11 @@ use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
 use leaph_gql::chain::{balanced, height_of};
 
-pub(super) use self::writing::Gives;
 use self::writing::{
-    Arms, Change, Columns, FOUND, Failure, Leap, Nulls, Receiving, Records, Stays, Strict,
+    Arms, Change, Columns, Comes, FOUND, Failure, Leap, Nulls, Receiving, Records, Stays, Strict,
     Variable, Writing, expr, made, null, text,
 };
+pub(super) use self::writing::{Gives, is_query};
 use super::query::selected;
 use super::reacting::{Frame, is_argv};
 use super::routine::{TypeOr, at_most, first_of, is_lessened};
@@ -30,6 +32,7 @@ use super::{Kind, Parser, Symbol};
 use crate::Effect;
 use crate::catalog::ColumnType;
 use crate::error::{Construct, Location, Misroutine, Mistrigger, SqlError};
+use crate::routine::RoutineKind;
 use crate::schema::{TriggerEvent, Version};
 use crate::session::Caught;
 use crate::syntax::ast::{
@@ -37,6 +40,18 @@ use crate::syntax::ast::{
 };
 use crate::syntax::lexer::Token;
 use crate::views::Knowledge;
+
+/// What the text is of a function in steps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Text {
+    /// A block of PL/pgSQL, of a routine of this kind.
+    Block(RoutineKind),
+    /// Statements of SQL, the last of which gives what the function does.
+    Statements,
+}
+
+/// The name of a function and what it takes, by the names that it has for that.
+type Named<'n> = (&'n str, Vec<(String, ValueType)>);
 
 /// Whether another way of several may be taken.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,8 +64,9 @@ enum Ahead {
 
 /// What begins a step that is not read.
 const UNREAD: &[&str] = &[
-    "call", "close", "commit", "delete", "execute", "fetch", "insert", "merge", "move", "open",
-    "rollback", "update",
+    "alter", "analyze", "close", "comment", "commit", "copy", "create", "drop", "execute", "fetch",
+    "grant", "lock", "merge", "move", "notify", "open", "refresh", "reset", "revoke", "rollback",
+    "set", "truncate", "vacuum",
 ];
 
 /// What begins a step that may have a name.
@@ -93,45 +109,65 @@ fn alone(program: Program, at: Location) -> Box<Query> {
 }
 
 impl Parser<'_> {
-    /// `[DECLARE …] BEGIN …; END [;]`: the text of the function called `name` that `takes` values
-    /// of these names and gives one of the type `returns`.
+    /// The `text` of the function of this name that gives one value of the type `returns`:
+    /// `[DECLARE …] BEGIN …; END [;]`, or statements.
     pub(super) fn program(
         &mut self,
-        name: &str,
-        takes: Vec<(String, ValueType)>,
+        (name, takes): Named<'_>,
         returns: &ValueType,
+        text: Text,
     ) -> Result<Box<Query>, SqlError> {
         let begun = self.at();
-        let mut writing = Writing::new((name.to_owned(), begun), takes, returns.clone());
-        if self.is_waiting() {
-            writing.wait(begun);
-        }
-        self.only_steps(writing)
-            .map(|program| alone(program, begun))
+        let writing = Writing::new((name.to_owned(), begun), takes, returns.clone());
+        self.read_alone(writing, text)
     }
 
     /// The same of one that gives nothing.
     pub(super) fn program_of_nothing(
         &mut self,
-        name: &str,
-        takes: Vec<(String, ValueType)>,
+        (name, takes): Named<'_>,
+        text: Text,
     ) -> Result<Box<Query>, SqlError> {
         let begun = self.at();
         let mut writing = Writing::new((name.to_owned(), begun), takes, TEXT);
-        writing.come_to_nothing();
+        writing.come_to(Comes::Nothing);
+        self.read_alone(writing, text)
+    }
+
+    /// The same of one that gives what the variable of this name has in the end, which is of the
+    /// type.
+    pub(super) fn program_of_one(
+        &mut self,
+        (name, takes): Named<'_>,
+        (out, returns): &(String, ValueType),
+        text: Text,
+    ) -> Result<Box<Query>, SqlError> {
+        let begun = self.at();
+        let mut writing = Writing::new((name.to_owned(), begun), takes, returns.clone());
+        if writing.variable(out).is_none() {
+            let nothing = made(null(begun), returns);
+            writing.begin(out.clone(), returns.clone(), nothing);
+        }
+        writing.come_to(Comes::Out(out.clone()));
+        self.read_alone(writing, text)
+    }
+
+    /// The query of what the `text` comes to that `writing` is made.
+    fn read_alone(&mut self, mut writing: Writing, text: Text) -> Result<Box<Query>, SqlError> {
+        let begun = self.at();
         if self.is_waiting() {
             writing.wait(begun);
         }
-        self.only_steps(writing)
+        self.only_steps(writing, text)
             .map(|program| alone(program, begun))
     }
 
     /// The same of one that gives rows, as `gives` says: what gives those.
     pub(super) fn program_of_rows(
         &mut self,
-        name: &str,
-        takes: Vec<(String, ValueType)>,
+        (name, takes): Named<'_>,
         gives: Gives,
+        text: Text,
     ) -> Result<Program, SqlError> {
         let begun = self.at();
         let truth = ColumnType::Truth.value_type();
@@ -140,7 +176,7 @@ impl Parser<'_> {
         if self.is_waiting() {
             writing.wait(begun);
         }
-        self.only_steps(writing)
+        self.only_steps(writing, text)
     }
 
     /// The query of the same of one that a trigger calls, of which none is known.
@@ -168,7 +204,7 @@ impl Parser<'_> {
             let texts = ColumnType::Texts.value_type();
             writing.begin("tg_argv".to_owned(), texts.clone(), made(arguments, &texts));
         }
-        self.only_steps(writing)
+        self.only_steps(writing, Text::Block(RoutineKind::Function))
     }
 
     /// Computes `value` as far as its calls do something to a table, which they do here.
@@ -178,8 +214,8 @@ impl Parser<'_> {
         Ok(value)
     }
 
-    /// All of a text, which `writing` is made.
-    fn only_steps(&mut self, mut writing: Writing) -> Result<Program, SqlError> {
+    /// All of a `text`, which `writing` is made.
+    fn only_steps(&mut self, mut writing: Writing, text: Text) -> Result<Program, SqlError> {
         let is_row_count =
             |token: &Token| matches!(&token.kind, Kind::Word(word) if word == "row_count");
         if self.tokens.iter().any(is_row_count) {
@@ -188,8 +224,14 @@ impl Parser<'_> {
         if self.tokens.iter().any(|token| is_found(&token.kind)) {
             writing.ask_found();
         }
-        let label = self.label_before()?;
-        self.steps_of_block(&mut writing, label.as_ref())?;
+        match text {
+            Text::Block(kind) => {
+                writing.be(kind);
+                let label = self.label_before()?;
+                self.steps_of_block(&mut writing, label.as_ref())?;
+            }
+            Text::Statements => self.statements(&mut writing)?,
+        }
         let at = self.at();
         let _said = self.eat_symbol(Symbol::Semicolon);
         if !matches!(self.kind(0), Kind::End) {
@@ -448,12 +490,7 @@ impl Parser<'_> {
                 let given = self.given_back(event)?;
                 writing.give(given, at);
             } else {
-                let value = if writing.comes_to_nothing() {
-                    self.returned_nothing()?
-                } else {
-                    made(self.valued(writing)?, writing.returns())
-                };
-                writing.end(value);
+                self.returned(writing, at)?;
             }
         } else if self.eat("get") {
             self.diagnosed(writing)?;
@@ -472,6 +509,8 @@ impl Parser<'_> {
             self.asserted(writing, at)?;
         } else if self.eat("perform") {
             self.performed(writing)?;
+        } else if self.is_word(0, "call") {
+            self.invoked_in(writing)?;
         } else if self.is_any(&["select", "with"]) {
             self.selected_into(writing)?;
         } else if self.is_any(UNREAD) {
@@ -482,14 +521,23 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// What a function comes to that gives nothing, after its `RETURN`.
-    fn returned_nothing(&self) -> Result<Expr, SqlError> {
-        let at = self.at();
-        if self.is_symbol(Symbol::Semicolon) {
-            return Ok(text("", at));
+    /// What a function comes to after its `RETURN`, which is `at` this place.
+    fn returned(&mut self, writing: &mut Writing, at: Location) -> Result<(), SqlError> {
+        let Some(why) = writing.without_value() else {
+            let value = made(self.valued(writing)?, writing.returns());
+            writing.end(value);
+            return Ok(());
+        };
+        if !self.is_symbol(Symbol::Semicolon) {
+            let at = self.at();
+            return Err(SqlError::Routine { at, why });
         }
-        let why = Misroutine::Void;
-        Err(SqlError::Routine { at, why })
+        if writing.is_out_hidden() {
+            // What it comes to is not what the name stands for here.
+            return Err(SqlError::unsupported(Construct::Function, at));
+        }
+        writing.come_out(at);
+        Ok(())
     }
 
     /// Which row comes next, if one does.
@@ -884,11 +932,20 @@ impl Parser<'_> {
         self.next = begun;
         let mut query = self.query()?;
         writing.call_in_query(&mut query)?;
+        Self::received(writing, query, (&by, strict))
+    }
+
+    /// Has what receives a row be the first of `query`.
+    fn received(
+        writing: &mut Writing,
+        query: Box<Query>,
+        (by, strict): (&Receiving, Strict),
+    ) -> Result<(), SqlError> {
         if !is_lessened(&query) {
             return Err(SqlError::unsupported(Construct::Clause, query.at));
         }
         let is_told = query.items.iter().all(|item| item.expr().is_some());
-        match &by {
+        match by {
             Receiving::Each(variables)
                 if strict == Strict::Any
                     && is_told
@@ -901,7 +958,7 @@ impl Parser<'_> {
                     Strict::Any => 1,
                     Strict::One => 2,
                 };
-                writing.receive(&by, at_most(many, query), strict);
+                writing.receive(by, at_most(many, query), strict);
             }
         }
         Ok(())
@@ -973,7 +1030,12 @@ impl Parser<'_> {
             token.kind = Kind::Word("select".to_owned());
         }
         self.next = begun;
-        let mut query = self.query()?;
+        let query = self.query()?;
+        Self::done(writing, query)
+    }
+
+    /// Asks `query`, whose rows nobody asks for.
+    fn done(writing: &mut Writing, mut query: Box<Query>) -> Result<(), SqlError> {
         writing.call_in_query(&mut query)?;
         // What is computed of a row may fail, and so all of them are asked for.
         let is_computed = query
@@ -1011,6 +1073,16 @@ impl Parser<'_> {
             variables = each;
             self.next = begun;
         }
+        self.one_change(writing, (&variables, Strict::One))
+    }
+
+    /// The change that comes next, whose first row the variables have, which may be none.
+    fn one_change(
+        &mut self,
+        writing: &mut Writing,
+        into: (&[Variable], Strict),
+    ) -> Result<(), SqlError> {
+        let at = self.at();
         let others = std::mem::take(&mut self.mentions.tables);
         let Some(change) = self.change()? else {
             return Err(self.error("a statement"));
@@ -1023,7 +1095,7 @@ impl Parser<'_> {
             self.mentions.tables.extend(own);
         }
         let asks = self.tokens.iter().any(|token| is_found(&token.kind));
-        writing.change(change, &variables, asks.then_some(()), at);
+        writing.change(change, into, asks.then_some(()), at);
         Ok(())
     }
 }

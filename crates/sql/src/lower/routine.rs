@@ -26,9 +26,9 @@ use super::{Around, Naming, Nest, filter_statement, linear, return_item, returni
 use crate::Source;
 use crate::catalog::ColumnType;
 use crate::error::{
-    Construct, Location, Misroutine, Misrow, Mistrigger, Position, SqlError, Unreadable,
+    Construct, Location, Miscall, Misroutine, Misrow, Mistrigger, Position, SqlError, Unreadable,
 };
-use crate::routine::{NUMBERED, OnNull, Returns, Routine, Row, Rows};
+use crate::routine::{NUMBERED, OnNull, Returns, Routine, RoutineKind, Row, Rows};
 use crate::schema::CreateFunction;
 use crate::syntax::ast as sql;
 use crate::views::Placed;
@@ -113,7 +113,7 @@ pub(super) fn tables(routine: &Routine, reads: &[Expr]) -> [Table; 2] {
 }
 
 /// The type `value_type` as PostgreSQL calls it.
-pub(super) fn spelt(value_type: &ValueType) -> String {
+pub(crate) fn spelt(value_type: &ValueType) -> String {
     type_name(&nullable(value_type)).unwrap_or_else(|| "unknown".to_owned())
 }
 
@@ -482,13 +482,27 @@ fn variable(nth: usize, place: usize) -> Expr {
 }
 
 impl Scope<'_> {
+    /// What is wrong with `call`, which is one of nothing that there is.
+    fn uncalled(self, call: &sql::Called) -> SqlError {
+        let why = match (call.kind, call.other) {
+            (RoutineKind::Function, None) => return self.misapplied(&call.function),
+            (RoutineKind::Function, Some(_)) => Miscall::Procedure,
+            (RoutineKind::Procedure, None) => Miscall::NoProcedure,
+            (RoutineKind::Procedure, Some(_)) => Miscall::Function,
+        };
+        let SqlError::Misapplied { name, of, at } = self.misapplied(&call.function) else {
+            return SqlError::unsupported(Construct::Function, call.function.at);
+        };
+        SqlError::Miscalled { name, of, at, why }
+    }
+
     /// The function that `call` is one of: the nearest to what it gives.
     pub(super) fn way(self, call: &sql::Called) -> Result<&sql::Way, SqlError> {
         if let [way] = call.ways.as_slice() {
             return if self.nearness(call, way).is_some() {
                 Ok(way)
             } else {
-                Err(self.misapplied(&call.function))
+                Err(self.uncalled(call))
             };
         }
         let near = call.ways.iter();
@@ -496,7 +510,7 @@ impl Scope<'_> {
         let mut near: Vec<_> = near.collect();
         near.sort_by_key(|(nearness, _)| *nearness);
         match near.as_slice() {
-            [] => Err(self.misapplied(&call.function)),
+            [] => Err(self.uncalled(call)),
             [(one, _), (other, _), ..] if one == other => {
                 let SqlError::Misapplied { name, of, at } = self.misapplied(&call.function) else {
                     return Err(SqlError::unsupported(Construct::Function, call.function.at));

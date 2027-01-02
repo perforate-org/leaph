@@ -112,6 +112,12 @@
 //! is done only where a condition holds is a `CASE`. What a trigger does to a row before it is
 //! written is one such expression too, a [`schema::Reaction`], for the host to compute of each row.
 //!
+//! A function may be several statements of SQL, each done after the one before it, and what is
+//! `OUT` in what it takes is what it gives. `CALL` is the query that calls a function of what the
+//! procedure takes, with a column for each value that it gives or with none, and a `DO` that has
+//! variables calls one that nobody declares ([`Verb::Call`], [`Verb::Do`]). What needs a
+//! transaction of its own or declares something is done by no procedure yet.
+//!
 //! One that changes tables is no expression. A query whose items call such, or whose only table is
 //! of one, is [`Lowered::Calls`]: a query of what each row gives them, the [`schema::Stage`]s that
 //! the host goes through for those rows, and a query of what came of it. Each row goes through all
@@ -160,13 +166,15 @@ pub use copying::{
 };
 pub use domain::Domain;
 pub use error::{
-    Amiss, Among, Clause, Construct, Flank, Location, Misrecursion, Misroutine, Misrow, Missteps,
-    Mistrigger, Miswindow, Position, Sought, SqlError, Unreadable,
+    Amiss, Among, Clause, Construct, Flank, Location, Miscall, Misrecursion, Misroutine, Misrow,
+    Missteps, Mistrigger, Miswindow, Position, Sought, SqlError, Unreadable,
 };
 pub use locks::{Hold, Lock, LockAct, Term, Turn};
 pub use lower::type_name::type_name;
 pub use numbering::Recall;
-pub use routine::{Language, OnNull, Param, Returns, Routine, Row, Rows};
+pub use routine::{
+    Argument, Language, OnNull, Param, Passing, Returns, Routine, RoutineKind, Row, Rows,
+};
 pub use session::{
     Access, Block, Discarded, Handler, Heeded, Held, Level, Motion, Next, Outcome, Owned, Passed,
     PlanFormat, Session, Setting, Step, Tending, count, split,
@@ -371,8 +379,18 @@ pub enum Verb {
     DropDomain,
     /// `CREATE FUNCTION`
     CreateFunction,
+    /// `CREATE PROCEDURE`
+    CreateProcedure,
     /// `DROP FUNCTION`
     DropFunction,
+    /// `DROP PROCEDURE`
+    DropProcedure,
+    /// `DROP ROUTINE`
+    DropRoutine,
+    /// `CALL`
+    Call,
+    /// `DO`
+    Do,
     /// `CREATE TRIGGER`
     CreateTrigger,
     /// `DROP TRIGGER`
@@ -395,6 +413,14 @@ pub enum Verb {
     Grant,
     /// `REVOKE`
     Revoke,
+}
+
+impl Verb {
+    /// Whether what does it is a query, which changes something only if it calls what does.
+    #[must_use]
+    pub const fn is_query(self) -> bool {
+        matches!(self, Self::Select | Self::Call | Self::Do)
+    }
 }
 
 impl fmt::Display for Verb {
@@ -428,7 +454,12 @@ impl fmt::Display for Verb {
             Self::AlterDomain => "ALTER DOMAIN",
             Self::DropDomain => "DROP DOMAIN",
             Self::CreateFunction => "CREATE FUNCTION",
+            Self::CreateProcedure => "CREATE PROCEDURE",
             Self::DropFunction => "DROP FUNCTION",
+            Self::DropProcedure => "DROP PROCEDURE",
+            Self::DropRoutine => "DROP ROUTINE",
+            Self::Call => "CALL",
+            Self::Do => "DO",
             Self::CreateTrigger => "CREATE TRIGGER",
             Self::DropTrigger => "DROP TRIGGER",
             Self::CreateSchema => "CREATE SCHEMA",
@@ -565,8 +596,21 @@ impl Parsed {
             syntax::ast::Statement::CreateDomain(_) => Verb::CreateDomain,
             syntax::ast::Statement::AlterDomain(_) => Verb::AlterDomain,
             syntax::ast::Statement::DropDomain(_) => Verb::DropDomain,
-            syntax::ast::Statement::CreateFunction(_) => Verb::CreateFunction,
-            syntax::ast::Statement::DropFunction(_) => Verb::DropFunction,
+            syntax::ast::Statement::Invoke(invoke) => match invoke.of {
+                syntax::ast::Invoked::Procedure => Verb::Call,
+                syntax::ast::Invoked::Block => Verb::Do,
+            },
+            syntax::ast::Statement::CreateFunction(create) => {
+                match create.declared.routine.kind() {
+                    RoutineKind::Function => Verb::CreateFunction,
+                    RoutineKind::Procedure => Verb::CreateProcedure,
+                }
+            }
+            syntax::ast::Statement::DropFunction(drop) => match drop.kind() {
+                Some(RoutineKind::Function) => Verb::DropFunction,
+                Some(RoutineKind::Procedure) => Verb::DropProcedure,
+                None => Verb::DropRoutine,
+            },
             syntax::ast::Statement::CreateTrigger(_) => Verb::CreateTrigger,
             syntax::ast::Statement::DropTrigger(_) => Verb::DropTrigger,
             syntax::ast::Statement::CreateSchema(_) => Verb::CreateSchema,
@@ -647,12 +691,18 @@ impl Parsed {
     #[must_use]
     pub fn effect(&self) -> Effect {
         match self.verb() {
-            Verb::Select if !self.whole.asides.iter().any(syntax::ast::Aside::changes) => {
+            Verb::Select | Verb::Call | Verb::Do
+                if !self.whole.asides.iter().any(syntax::ast::Aside::changes) =>
+            {
                 self.called
             }
-            Verb::Select | Verb::Insert | Verb::Update | Verb::Delete | Verb::Merge => {
-                Effect::Writes
-            }
+            Verb::Select
+            | Verb::Call
+            | Verb::Do
+            | Verb::Insert
+            | Verb::Update
+            | Verb::Delete
+            | Verb::Merge => Effect::Writes,
             Verb::CreateTable
             | Verb::CreateTableAs(_)
             | Verb::CreateMaterializedView(_)
@@ -676,7 +726,10 @@ impl Parsed {
             | Verb::AlterDomain
             | Verb::DropDomain
             | Verb::CreateFunction
+            | Verb::CreateProcedure
             | Verb::DropFunction
+            | Verb::DropProcedure
+            | Verb::DropRoutine
             | Verb::CreateTrigger
             | Verb::DropTrigger
             | Verb::CreateSchema
@@ -696,6 +749,10 @@ impl Parsed {
         match &self.whole.statement {
             syntax::ast::Statement::Query(_) | syntax::ast::Statement::Calls(_) => true,
             syntax::ast::Statement::Change(change) => !change.returning().is_empty(),
+            syntax::ast::Statement::Invoke(invoke) => match invoke.gives {
+                syntax::ast::Answers::Row => true,
+                syntax::ast::Answers::Nothing => false,
+            },
             syntax::ast::Statement::CreateTable(_)
             | syntax::ast::Statement::FillTable(_)
             | syntax::ast::Statement::LikeTable(_)

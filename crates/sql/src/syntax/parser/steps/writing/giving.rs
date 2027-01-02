@@ -76,6 +76,10 @@ impl Writing {
     pub(in super::super) fn give_rows(&mut self, gives: Gives, at: Location) {
         if gives.of == Of::Variables {
             for (name, value_type) in gives.columns.clone() {
+                if self.variable(&name).is_some() {
+                    // It is given as well (`INOUT`).
+                    continue;
+                }
                 let nothing = made(super::null(at), &value_type);
                 self.begin(name, value_type, nothing);
             }
@@ -86,6 +90,12 @@ impl Writing {
     /// What rows it gives, if it gives rows.
     pub(in super::super) const fn gives(&self) -> Option<&Gives> {
         self.gives.as_ref()
+    }
+
+    /// Whether it gives one row, which is that of what is `OUT`.
+    pub(super) fn gives_out(&self) -> Option<()> {
+        let gives = self.gives.as_ref()?;
+        (gives.of == Of::Variables && gives.rows == Rows::First).then_some(())
     }
 
     /// Whether it gives as many rows as it likes.

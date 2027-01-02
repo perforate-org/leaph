@@ -3,7 +3,7 @@
 use leaph_gql::ast::ValueType;
 
 use super::{Dependents, OnMissing, OnView};
-use crate::routine::Routine;
+use crate::routine::{Routine, RoutineKind};
 
 /// What a function promises of what it gives for the same values.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,14 +53,21 @@ impl CreateFunction {
     }
 }
 
-/// A function that a statement names.
+/// A function or procedure that a statement names.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Signature {
+    pub(crate) kind: Option<RoutineKind>,
     pub(crate) name: String,
     pub(crate) takes: Option<Vec<ValueType>>,
 }
 
 impl Signature {
+    /// What it is said to be; `None` where it may be either (`ROUTINE`).
+    #[must_use]
+    pub const fn kind(&self) -> Option<RoutineKind> {
+        self.kind
+    }
+
     /// What the host calls it.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -75,15 +82,22 @@ impl Signature {
     }
 }
 
-/// `DROP FUNCTION [IF EXISTS] name [( type, … )], … [CASCADE | RESTRICT]`: all of them go, or none.
+/// `DROP {FUNCTION | PROCEDURE | ROUTINE} [IF EXISTS] name [( type, … )], … [CASCADE | RESTRICT]`: all of them go, or none.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DropFunction {
+    pub(crate) kind: Option<RoutineKind>,
     pub(crate) functions: Vec<Signature>,
     pub(crate) missing: OnMissing,
     pub(crate) dependents: Dependents,
 }
 
 impl DropFunction {
+    /// What all of them are said to be; `None` where each may be either (`DROP ROUTINE`).
+    #[must_use]
+    pub const fn kind(&self) -> Option<RoutineKind> {
+        self.kind
+    }
+
     /// The functions, at least one.
     #[must_use]
     pub fn functions(&self) -> &[Signature] {
