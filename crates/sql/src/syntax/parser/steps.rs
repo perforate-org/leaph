@@ -8,6 +8,7 @@
 //! function comes to there: of all ends, one is reached.
 
 mod catching;
+mod outermost;
 mod rows;
 mod settled;
 mod turning;

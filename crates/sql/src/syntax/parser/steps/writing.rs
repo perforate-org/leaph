@@ -12,6 +12,7 @@ use leaph_gql::chain::balanced;
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 
+pub(super) use self::calling::{is_query, is_writing};
 pub(in super::super) use self::giving::Gives;
 pub(super) use self::giving::Of;
 use self::guarding::Guard;

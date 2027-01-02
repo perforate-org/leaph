@@ -34,12 +34,12 @@ enum Joint {
 }
 
 /// Whether `value` does something to a table, outside of subqueries.
-fn is_writing(value: &Expr) -> bool {
+pub(in super::super) fn is_writing(value: &Expr) -> bool {
     value.any(&|one| matches!(&one.kind, ExprKind::Routine(call) if call.writes()))
 }
 
 /// Whether a query is asked for it.
-const fn is_query(value: &Expr) -> bool {
+pub(in super::super) const fn is_query(value: &Expr) -> bool {
     matches!(
         value.kind,
         ExprKind::Exists(_) | ExprKind::InQuery(..) | ExprKind::Subquery(_) | ExprKind::Rows(_)
@@ -270,6 +270,9 @@ impl Writing {
         if query.values().is_some() {
             return self.call_in_values(query);
         }
+        let is_seeing = query.exprs().any(|expr| expr.any(&is_query));
+        let is_beside = query.from.iter().any(|item| !item.joins.is_empty());
+        let is_beside = is_beside || query.from.len() > 1;
         let Some(first) = query.from.first_mut().map(|item| &mut item.first) else {
             return Ok(());
         };
@@ -282,6 +285,10 @@ impl Writing {
         };
         if !call.writes() {
             return Ok(());
+        }
+        if is_beside || is_seeing {
+            // Nothing else that it reads is to see what is done.
+            return Err(SqlError::unsupported(Construct::Function, at));
         }
         let [way] = call.ways.as_slice() else {
             return Err(SqlError::unsupported(Construct::Function, at));

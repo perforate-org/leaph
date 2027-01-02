@@ -11,8 +11,10 @@
 //! Only what a later stage reads is put down.
 
 mod calling;
+mod outermost;
 
 pub(super) use self::calling::check;
+pub(super) use self::outermost::calls;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;

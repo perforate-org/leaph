@@ -55,6 +55,8 @@ impl Aside {
 pub(crate) enum Statement {
     /// `SELECT …`
     Query(Box<Query>),
+    /// The same of one that calls a function which does something to a table.
+    Calls(Box<Calls>),
     /// `INSERT`, `UPDATE` or `DELETE`
     Change(Box<Change>),
     /// `CREATE [EDGE] TABLE …`
@@ -640,7 +642,42 @@ pub(crate) struct Query {
     pub(crate) offset: Option<Expr>,
 }
 
+/// `SELECT f(x), … FROM …` or `SELECT … FROM f(x)`, where the function does something to a table.
+#[derive(Debug)]
+pub(crate) struct Calls {
+    /// What it reads before, if that is anything: what is done is done for each row of it.
+    pub(crate) given: Option<Box<Query>>,
+    /// What is done.
+    pub(crate) program: Program,
+    /// What gives the rows of the answer that come of one of those, of what is known of that after.
+    /// What an item of [`Self::given`] gives as it is are the columns of a table that is called as
+    /// [`Self::item`] says.
+    pub(crate) answer: Box<Query>,
+}
+
+impl Calls {
+    /// The name of the table of what the item at this place gives.
+    pub(crate) fn item(place: usize) -> String {
+        format!("\u{1}item{place}")
+    }
+}
+
 impl Query {
+    /// What it says of its rows and of what it makes of them, outside of its tables.
+    pub(crate) fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        let grouped = self.group_by.iter().flat_map(|group_by| &group_by.keys);
+        let limit = self.limit.as_ref().map(|limit| &limit.count);
+        let items = self.items.iter().filter_map(SelectItem::expr);
+        items
+            .chain(&self.distinct_on)
+            .chain(&self.filter)
+            .chain(grouped)
+            .chain(&self.having)
+            .chain(self.order_by.iter().map(|key| &key.expr))
+            .chain(limit)
+            .chain(&self.offset)
+    }
+
     /// The values that it computes, if it is `SELECT value, …`, with a `WHERE` or without, and no
     /// more: it gives one row then, or none.
     pub(crate) fn values(&self) -> Option<Vec<&Expr>> {

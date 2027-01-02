@@ -746,7 +746,8 @@ impl Parser<'_> {
             length: self.sql.len(),
         };
         self.aims.fed = self.fed(&whole, first);
-        self.made_table(whole, first)
+        let whole = self.made_table(whole, first)?;
+        self.called(whole)
     }
 
     /// `INSERT …`, `UPDATE …`, `DELETE …` or `MERGE …`, if one comes next.

@@ -92,7 +92,7 @@ pub(crate) struct Stated {
     /// It in GQL.
     pub(crate) lowered: Lowered,
     /// What SQL says of each column.
-    pub(crate) looks: Vec<Look>,
+    pub(crate) headings: Vec<Heading>,
 }
 
 /// The names of `headings`, and what SQL says of them.
@@ -113,7 +113,15 @@ pub(crate) fn statement(
     (rows, source): (Rows, Option<Source>),
     fields: &BTreeSet<String>,
 ) -> Result<Stated, SqlError> {
-    match stated(whole, schema, (rows, source), fields) {
+    let calls = if let sql::Statement::Calls(calls) = &whole.statement {
+        if calls.given.is_none() {
+            return staged::calls(calls, None, schema);
+        }
+        Some(calls)
+    } else {
+        None
+    };
+    let stated = match stated(whole, schema, (rows, source), fields) {
         Err(SqlError::MixedSources) => stated(
             whole,
             schema,
@@ -121,10 +129,15 @@ pub(crate) fn statement(
             fields,
         ),
         stated => stated,
+    };
+    match calls {
+        Some(calls) => staged::calls(calls, Some(stated?), schema),
+        None => stated,
     }
 }
 
-/// The same, whose tables of the system are read as `source` says.
+/// The same, whose tables of the system are read as `source` says. Of one that calls functions
+/// which do something it is what is asked before.
 fn stated(
     whole: &sql::Whole,
     schema: &dyn PropertySchema,
@@ -161,6 +174,13 @@ fn stated(
     let (mut query, headings) = match &whole.statement {
         sql::Statement::Query(query) => {
             let Queried { body, headings, .. } = query_in(query, nest, Called::AsWritten)?;
+            (body, headings)
+        }
+        sql::Statement::Calls(calls) => {
+            let given = calls.given.as_ref();
+            let given =
+                given.ok_or_else(|| SqlError::unsupported(Construct::Function, calls.answer.at))?;
+            let Queried { body, headings, .. } = query_in(given, nest, Called::AsWritten)?;
             (body, headings)
         }
         sql::Statement::Change(change) => {
@@ -202,13 +222,13 @@ fn stated(
         sql::Statement::Grant(_) => return Err(SqlError::GrantStatement),
     };
     query.left.parts.splice(..0, before);
-    let (columns, looks) = told(headings);
+    let columns = headings.iter().map(|heading| heading.name.clone());
     let lowered = Lowered::Gql {
         statement: Statement::Query(Box::new(query)),
-        columns,
+        columns: columns.collect(),
         source: tally.into_source(),
     };
-    Ok(Stated { lowered, looks })
+    Ok(Stated { lowered, headings })
 }
 
 /// What `statement` does to anything but data, or `None` for one that reads or writes that.
@@ -274,7 +294,10 @@ fn schema_change(
         sql::Statement::Comment(comment) => ddl::comment(comment, schema).map(Some),
         sql::Statement::Rename(rename) => ddl::rename(rename, schema).map(Some),
         sql::Statement::Truncate(truncate) => ddl::truncate(truncate, schema).map(Some),
-        sql::Statement::Query(_) | sql::Statement::Change(_) | sql::Statement::Grant(_) => Ok(None),
+        sql::Statement::Query(_)
+        | sql::Statement::Calls(_)
+        | sql::Statement::Change(_)
+        | sql::Statement::Grant(_) => Ok(None),
     }
 }
 
@@ -326,6 +349,15 @@ pub(crate) struct Heading {
     name: String,
     /// What is known of its values.
     look: Look,
+    /// The place of what it is of in the select list.
+    item: usize,
+}
+
+impl Heading {
+    /// What is known of its values.
+    pub(crate) fn into_look(self) -> Look {
+        self.look
+    }
 }
 
 /// A query, lowered.
@@ -903,14 +935,15 @@ impl Selected {
             }
             Ok::<_, SqlError>(())
         };
-        let mut push = |names: &mut Vec<Heading>, read: Expr, name: String, look: Look| {
-            if names.len() >= Self::MOST {
-                return Err(SqlError::TooManyColumns { most: Self::MOST });
-            }
-            lowered.push(return_item(read, name.clone()));
-            names.push(Heading { name, look });
-            Ok(())
-        };
+        let mut push =
+            |names: &mut Vec<Heading>, item: usize, read: Expr, (name, look): (String, Look)| {
+                if names.len() >= Self::MOST {
+                    return Err(SqlError::TooManyColumns { most: Self::MOST });
+                }
+                lowered.push(return_item(read, name.clone()));
+                names.push(Heading { name, look, item });
+                Ok(())
+            };
         for (index, item) in items.iter().enumerate() {
             let scope = scope_of(index);
             match item {
@@ -921,7 +954,12 @@ impl Selected {
                         shown: Shown::Plain,
                         value_type: Some(ValueType::Json),
                     };
-                    push(&mut names, scope.documented(expr)?, column_name(expr), look)?;
+                    push(
+                        &mut names,
+                        index,
+                        scope.documented(expr)?,
+                        (column_name(expr), look),
+                    )?;
                 }
                 sql::SelectItem::Expr { expr, alias } => {
                     let (lowered_expr, name) = if let sql::ExprKind::Column { table, column } =
@@ -934,7 +972,7 @@ impl Selected {
                     };
                     let name = alias.clone().unwrap_or(name);
                     part(names.len(), scope, (Some(expr), &lowered_expr))?;
-                    push(&mut names, lowered_expr, name, scope.look(expr))?;
+                    push(&mut names, index, lowered_expr, (name, scope.look(expr)))?;
                 }
                 sql::SelectItem::Star => {
                     if scope.tables().is_empty() {
@@ -942,7 +980,7 @@ impl Selected {
                     }
                     for column in scope.all_columns()? {
                         part(names.len(), scope, (None, &column.read))?;
-                        push(&mut names, column.read, column.name, column.look)?;
+                        push(&mut names, index, column.read, (column.name, column.look))?;
                     }
                 }
                 sql::SelectItem::TableStar(qualifier) => {
@@ -955,7 +993,7 @@ impl Selected {
                     };
                     for column in columns {
                         part(names.len(), scope, (None, &column.read))?;
-                        push(&mut names, column.read, column.name, column.look)?;
+                        push(&mut names, index, column.read, (column.name, column.look))?;
                     }
                 }
             }
@@ -1372,7 +1410,7 @@ fn value_type_name(target: &ValueType) -> &str {
 
 /// The name SQL gives the column of an unaliased select item, as in PostgreSQL: its own, or else
 /// that of a type which it is cast to, `case`, or `?column?`.
-fn column_name(expr: &sql::Expr) -> String {
+pub(crate) fn column_name(expr: &sql::Expr) -> String {
     own_name(expr).unwrap_or_else(|| lent_name(expr))
 }
 
@@ -1450,6 +1488,13 @@ fn return_item(expr: Expr, alias: String) -> ReturnItem {
         expr,
         alias: Some(alias),
     }
+}
+
+/// The statement that returns `value` and reads nothing.
+pub(crate) fn returned_alone(value: Expr) -> Statement {
+    let item = return_item(value, String::from("__r0"));
+    let body = linear(Vec::new(), Some(returning_items(vec![item])));
+    Statement::Query(Box::new(body))
 }
 
 /// A reference to the output column `alias`.

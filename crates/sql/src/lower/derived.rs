@@ -190,7 +190,7 @@ pub(super) fn of_one(
 /// The columns that `headings` are of, which are bound to `prefix` and the number of each.
 fn bound_to(prefix: &str, headings: Vec<Heading>) -> Vec<Column> {
     let columns = headings.into_iter().enumerate();
-    let columns = columns.map(|(index, Heading { name, look })| Column {
+    let columns = columns.map(|(index, Heading { name, look, .. })| Column {
         name,
         read: variable(format!("{prefix}{index}")),
         look,
