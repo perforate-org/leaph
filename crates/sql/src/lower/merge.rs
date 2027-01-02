@@ -10,7 +10,7 @@ use leaph_gql::ast::{AsideStatement, CmpOp, Expr, ExprKind, SimpleQueryStatement
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::token::Span;
 
-use super::aside::{self, Held};
+use super::aside::{self, Held, Holder};
 use super::dml::{self, Changed};
 use super::expr::{Scope, compare};
 use super::function::call;
@@ -67,6 +67,7 @@ pub(super) fn merge(
         columns = held.columns;
     }
     let all = Held {
+        holder: Holder::Variable,
         variable: format!("{prefix}done"),
         columns,
     };

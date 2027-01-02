@@ -231,7 +231,7 @@ fn a_trigger_may_read_all_rows_of_a_statement() {
         assert_eq!(
             told(stage),
             format!(
-                "change [] LET __new_rows = $__new_rows {row} CALL {{ FOR __d1 IN __new_rows \
+                "change [] {row} CALL {{ FOR __d1 IN $__new_rows \
                  RETURN __d1.id AS __d0_0, __d1.name AS __d0_1 }} INSERT (:\"log\" \
                  {{id: numeric_nearest(__d0_0), name: __d0_1}}) -> []"
             )

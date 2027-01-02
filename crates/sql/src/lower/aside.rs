@@ -3,6 +3,8 @@
 //! Each is an [`AsideStatement`] before the statement that `WITH` stands before, and what
 //! it returns a list that is read wherever its name is.
 
+use std::cell::Cell;
+
 use leaph_gql::ast::{AsideStatement, Expr, ExprKind, SimpleQueryStatement};
 use leaph_gql::token::Span;
 
@@ -14,9 +16,20 @@ use super::{Called, Nest, Queried, dml, query_in, variable};
 use crate::error::SqlError;
 use crate::syntax::ast as sql;
 
-/// Rows that a variable holds the list of.
+/// What holds the list of some rows.
+pub(super) enum Holder {
+    /// A variable of the statement.
+    Variable,
+    /// A parameter of it, of which this says whether anything reads it. Rows that had it in a
+    /// variable would each hold the whole list.
+    Parameter(Cell<bool>),
+}
+
+/// Rows that a variable or a parameter holds the list of.
 pub(super) struct Held {
-    /// The variable.
+    /// What that is.
+    pub(super) holder: Holder,
+    /// What it is called.
     pub(super) variable: String,
     /// The columns, in order.
     pub(super) columns: Vec<Field>,
@@ -49,7 +62,23 @@ impl Held {
             look: column.look.clone(),
         });
         let columns = columns.collect();
-        (each_of(row, variable(self.variable.clone())), columns)
+        (each_of(row, self.list()), columns)
+    }
+
+    /// What reads the list of them.
+    fn list(&self) -> Expr {
+        match &self.holder {
+            Holder::Variable => variable(self.variable.clone()),
+            Holder::Parameter(read) => {
+                read.set(true);
+                Expr::new(ExprKind::Parameter(self.variable.clone()))
+            }
+        }
+    }
+
+    /// Whether they are a parameter that something reads.
+    pub(super) const fn is_read(&self) -> bool {
+        matches!(&self.holder, Holder::Parameter(read) if read.get())
     }
 }
 
@@ -95,6 +124,7 @@ pub(super) fn held(ended: Ended, variable: String, prefix: &str) -> Done {
             look: heading.look,
         });
     let held = Held {
+        holder: Holder::Variable,
         variable: variable.clone(),
         columns: columns.collect(),
     };

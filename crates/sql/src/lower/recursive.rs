@@ -3,7 +3,7 @@
 use leaph_gql::ast::{FixpointStatement, SimpleQueryStatement};
 use leaph_gql::token::Span;
 
-use super::aside::{Field, Held};
+use super::aside::{Field, Held, Holder};
 use super::derived::Bound;
 use super::placing::selected;
 use super::table::{Column, Naming};
@@ -76,6 +76,7 @@ pub(super) fn rows(query: &sql::Recursive, nest: Nest<'_>, n: usize) -> Result<B
     let newest = Newest {
         number: query.number,
         rows: Held {
+            holder: Holder::Variable,
             variable: format!("__r{n}"),
             columns: columns.collect(),
         },
@@ -93,6 +94,7 @@ pub(super) fn rows(query: &sql::Recursive, nest: Nest<'_>, n: usize) -> Result<B
     let Held {
         variable: held,
         columns,
+        ..
     } = newest.rows;
     if others.len() != columns.len() {
         return Err(SqlError::SetArity {

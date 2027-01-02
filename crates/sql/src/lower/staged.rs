@@ -10,6 +10,7 @@
 //!
 //! Only what a later stage reads is put down.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::iter;
 
@@ -20,7 +21,7 @@ use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::{collect_expr_variables, linear_query_referenced_variables};
 
-use super::aside::{Field as HeldField, Held};
+use super::aside::{Field as HeldField, Held, Holder};
 use super::expr::Scope;
 use super::recursive::Around;
 use super::returning::{Rows, each_of};
@@ -276,13 +277,6 @@ fn ask(parts: Vec<SimpleQueryStatement>, result: Option<ResultStatement>, act: A
         .filter(|name| is_field(name))
         .cloned()
         .collect();
-    let tables = TRIGGERED_TABLES
-        .iter()
-        .filter(|table| named.contains(**table));
-    let tables = tables.map(|table| {
-        let value = Expr::new(ExprKind::Parameter((*table).to_owned()));
-        bound((*table).to_owned(), value)
-    });
     let fields = reads.iter().map(|name| {
         let value = Expr::new(ExprKind::PropertyAccess {
             expr: Box::new(variable(RECORD.to_owned())),
@@ -291,10 +285,7 @@ fn ask(parts: Vec<SimpleQueryStatement>, result: Option<ResultStatement>, act: A
         bound(name.clone(), value)
     });
     let rows = Expr::new(ExprKind::Parameter(TRIGGERED_ROWS.to_owned()));
-    let before = bind(tables.collect())
-        .into_iter()
-        .chain(iter::once(each_of(RECORD.to_owned(), rows)))
-        .chain(bind(fields.collect()));
+    let before = iter::once(each_of(RECORD.to_owned(), rows)).chain(bind(fields.collect()));
     let before: Vec<_> = before.collect();
     body.left.parts.splice(..0, before);
     Ask {
@@ -358,6 +349,7 @@ pub(super) fn series(
         return Err(SqlError::unsupported(Construct::Trigger, sql.at));
     };
     let all = TRIGGERED_TABLES.map(|table| Held {
+        holder: Holder::Parameter(Cell::new(false)),
         variable: table.to_owned(),
         columns: columns
             .iter()
@@ -406,6 +398,11 @@ pub(super) fn series(
     if steps.tally.clone().into_source() != crate::Source::Own {
         return Err(SqlError::unsupported(Construct::Trigger, sql.at));
     }
+    let tables = Version::ALL.into_iter().zip(&steps.all);
+    let tables: Vec<_> = tables
+        .filter(|(_, table)| table.is_read())
+        .map(|(version, _)| version)
+        .collect();
     let stages = steps.into_stages();
     let when = when.map(|when| reckoning(Vec::new(), when));
     let read = stages.iter().flat_map(|stage| match stage {
@@ -420,18 +417,9 @@ pub(super) fn series(
         names.map(move |name| (version, name.clone()))
     });
     let reads = fields.filter(|(version, name)| read.contains(&Reaction::variable(*version, name)));
-    let is_read = |table: &str| {
-        stages.iter().any(|stage| match stage {
-            Stage::Reckon(_) => false,
-            Stage::Ask(ask) => matches!(&ask.statement, Statement::Query(query)
-                if linear_query_referenced_variables(&query.left).contains(table)),
-        })
-    };
-    let tables = Version::ALL.into_iter().zip(TRIGGERED_TABLES);
-    let tables = tables.filter(|(_, table)| is_read(table));
     Ok(Series {
         reads: reads.collect(),
-        tables: tables.map(|(version, _)| version).collect(),
+        tables,
         when,
         looks_at: program.reads.clone(),
         stages,
