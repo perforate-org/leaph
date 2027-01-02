@@ -293,31 +293,8 @@ impl<'a> Names<'a> {
                 self.give(record.as_ref(), vec![Column { name, read, look }])
             }
             sql::Step::Fetch { names, query } if let Some(values) = query.values() => {
-                let holds = match &query.filter {
-                    Some(filter) => {
-                        let holds = self.scope(asking).truth(filter, Position::Where)?;
-                        let name = format!("{computed}_w");
-                        bound.push(binding(name.clone(), holds));
-                        Some(variable(name))
-                    }
-                    None => None,
-                };
-                let mut columns = Vec::with_capacity(names.len());
-                for (place, (name, value)) in names.iter().zip(values).enumerate() {
-                    let (mut read, look) = self.value((value, None), asking)?;
-                    if let Some(holds) = &holds {
-                        let nothing = Expr::new(ExprKind::Literal(Value::Null));
-                        read = either(holds.clone(), read, nothing);
-                    }
-                    if !is_read(&read) {
-                        let own = format!("{computed}_f{place}");
-                        let value = variable(own.clone());
-                        bound.push(binding(own, std::mem::replace(&mut read, value)));
-                    }
-                    let name = name.clone();
-                    columns.push(Column { name, read, look });
-                }
-                self.give(None, columns)
+                let values = names.iter().zip(values);
+                self.values(values, query.filter.as_ref(), (&computed, bound, asking))
             }
             sql::Step::Fetch { names, query } => {
                 let inside = self.scope(asking);
@@ -392,6 +369,41 @@ impl<'a> Names<'a> {
         };
         let read = inside.expr(value);
         Ok((read.map_err(|why| self.of_record(why))?, look))
+    }
+
+    /// Gives each of the function's own names its one of `values`, or NULL where `filter` is not
+    /// true.
+    fn values<'v, 's>(
+        &mut self,
+        values: impl Iterator<Item = (&'v String, &'v sql::Expr)>,
+        filter: Option<&sql::Expr>,
+        (computed, bound, asking): (&str, &mut Bound<'s>, Option<&'s Subqueries<'s>>),
+    ) -> Result<(), SqlError> {
+        let holds = match filter {
+            Some(filter) => {
+                let holds = self.scope(asking).truth(filter, Position::Where)?;
+                let name = format!("{computed}_w");
+                bound.push(binding(name.clone(), holds));
+                Some(variable(name))
+            }
+            None => None,
+        };
+        let mut columns = Vec::with_capacity(values.size_hint().0);
+        for (place, (name, value)) in values.enumerate() {
+            let (mut read, look) = self.value((value, None), asking)?;
+            if let Some(holds) = &holds {
+                let nothing = Expr::new(ExprKind::Literal(Value::Null));
+                read = either(holds.clone(), read, nothing);
+            }
+            if !is_read(&read) {
+                let own = format!("{computed}_f{place}");
+                let value = variable(own.clone());
+                bound.push(binding(own, std::mem::replace(&mut read, value)));
+            }
+            let name = name.clone();
+            columns.push(Column { name, read, look });
+        }
+        self.give(None, columns)
     }
 
     /// Takes `steps`, those of a loop that computes what begins with `computed`.
